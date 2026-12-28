@@ -29,13 +29,17 @@ impl Plugin for FishingPlugin {
                 Update,
                 (
                     OwnLine::sync.run_if(resource_exists::<LocalVitals>),
-                    (Line::follow, Line::show)
+                    (
+                        (Line::follow, Line::show)
+                            .chain()
+                            .run_if(not(Paused::is_paused)),
+                        Line::draw,
+                    )
                         .chain()
                         .run_if(
                             in_state(ClientState::Playing)
                                 .and_then(Tackle::is_known),
-                        )
-                        .run_if(not(Paused::is_paused)),
+                        ),
                 )
                     .chain()
                     .after(WorldCamera::follow)

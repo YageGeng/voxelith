@@ -13,7 +13,7 @@ use voxelith_protocol::FirePit;
 
 use crate::{
     ChunkMap, ColumnLoader, Edits, PlayerInventory, WorldClock,
-    environment::Environment, terrain::TerrainWriter,
+    environment::Environment, terrain::TerrainWriter, views::Locale,
 };
 
 /// Carry the rounding remainder per active cell so a 48-hour torch lasts its full duration.
@@ -238,7 +238,11 @@ impl Fires {
             if let Ok(mut replica) = replicas.get_mut(entity) {
                 replica.set_if_neq(pit);
             } else {
-                commands.entity(entity).insert((Replicated, pit));
+                commands.entity(entity).insert((
+                    Replicated,
+                    pit,
+                    Locale::of(pos.0.as_dvec3()),
+                ));
             }
         }
     }
@@ -318,15 +322,14 @@ impl TerrainWriter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
-    use voxelith_core::{BlockRegistry, FireState, LocalIndex, PitTop, Rack};
+
+    use voxelith_core::{FireState, LocalIndex, PitTop, Rack};
 
     /// A flame counts by its distance, on whichever side of a chunk border it burns.
     #[test]
     fn flames_are_near_across_chunks() {
-        let content =
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
-        let mut fires = Fires::try_from(&content).unwrap();
+        let content = crate::tests::Harness::pack();
+        let mut fires = Fires::try_from(&*content).unwrap();
         let cells: Vec<_> = (0..4000)
             .map(|i| BlockPos(IVec3::new(i * 37, i * 53, i * 71) % 90 - 40))
             .map(|cell| BlockPos(cell.0.with_y(cell.0.y + 60)))
@@ -359,9 +362,8 @@ mod tests {
     /// Relighting and extinguishing keep the same rack and fuel.
     #[test]
     fn pit_swaps_preserve_rack_and_refuel() {
-        let content =
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
-        let fires = Fires::try_from(&content).unwrap();
+        let content = crate::tests::Harness::pack();
+        let fires = Fires::try_from(&*content).unwrap();
         let blocks = fires.blocks;
         let mut chunk = Chunk::uniform(BlockId::AIR);
         let index = LocalIndex(0);

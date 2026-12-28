@@ -2,7 +2,7 @@
 use std::time::Duration;
 
 use bevy::{math::DVec3, prelude::*, time::common_conditions::on_timer};
-use voxelith_core::{BlockPos, Vicinity};
+use voxelith_core::{BlockPos, Span};
 
 use crate::{
     ClientContent, ClientSet, ClientState, Paused, chunks::ClientChunks,
@@ -43,11 +43,7 @@ impl BeesPlugin {
     ) {
         let Some(bees) = &content.0.bees else { return };
         let ear = BlockPos::from(motion.pose.position);
-        let around = Vicinity {
-            center: ear,
-            reach: Self::REACH,
-        };
-        let near = around
+        let near = Span::around(ear, Self::REACH)
             .find(|pos| chunks.snapshot(pos), |id| bees.is_colony(id))
             .into_iter()
             .min_by_key(|(at, _)| at.0.distance_squared(ear.0));

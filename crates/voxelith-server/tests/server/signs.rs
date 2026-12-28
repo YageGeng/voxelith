@@ -5,27 +5,11 @@ use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
     BlockId, BlockPos, DamageCause, HeldSlot::Hotbar, SignText,
 };
-use voxelith_protocol::{BlockChanged, ChunkData, SignChanged, WriteSign};
+use voxelith_protocol::{BlockChanged, ChunkData, SignChanged};
 
 use super::harness::Harness;
 
 impl Harness {
-    /// Wrap a text that has to fit on a sign.
-    fn text(text: &str) -> SignText {
-        SignText::try_from(text.to_owned()).expect("a text that fits")
-    }
-
-    /// Send a text without waiting for it.
-    pub(super) fn write_on(
-        &mut self,
-        player: usize,
-        pos: BlockPos,
-        text: &str,
-    ) {
-        let text = Self::text(text);
-        self.send(player, WriteSign { pos, text });
-    }
-
     /// Read what the live sign says.
     fn sign(&self, pos: BlockPos) -> &str {
         let text = self.layer(pos).signs.get(&pos.local());

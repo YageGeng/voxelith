@@ -22,9 +22,11 @@ impl TestWorld {
         let path = self.0.world_dir.join("session.lock");
         // Some fixtures create only a directory and never open a world.
         if path.exists() {
-            fs::File::open(path)
-                .and_then(|lock| lock.lock())
-                .expect("released world");
+            let lock = fs::File::open(path).expect("lock file");
+            lock.lock().expect("released world");
+            // Another test may start a program right now, which inherits the file for a
+            // moment. Closing it here would then not release the world.
+            lock.unlock().expect("own lock");
         }
     }
 
@@ -33,6 +35,15 @@ impl TestWorld {
         let bytes =
             fs::read(self.0.world_dir.join("world.json")).expect("metadata");
         serde_json::from_slice(&bytes).expect("world JSON")
+    }
+
+    /// Tell whether a save that is younger than an hour has found its place. An older one may
+    /// still have been on its way at that time, without the latest changes.
+    pub fn is_younger(&self, hour: f64) -> bool {
+        let written = self.metadata();
+        let written = written.get("total_hours").and_then(|it| it.as_f64());
+        // The last digit can get lost in the text, which is far less than a tick.
+        written > Some(hour + 1e-9) && !self.journal().exists()
     }
 
     /// Install a metadata fixture before the server opens the world.
@@ -106,14 +117,27 @@ impl TestWorld {
         self.write_chunk(pos, &chunk, content);
     }
 
-    /// Locate the save of a player by the name without any unsafe letters.
+    /// Locate the save of a player, whose name has only small letters there.
     pub fn player_path(&self, name: &str) -> PathBuf {
+        let name = name.to_ascii_lowercase();
         self.0.world_dir.join(format!("players/{name}.json"))
     }
 
     /// Locate the batch that is still being written.
     pub fn journal(&self) -> PathBuf {
         self.0.world_dir.join("journal.bin")
+    }
+
+    /// Lay out a batch that nobody has applied yet, as a crash leaves it behind.
+    pub fn batch(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let entries: Vec<_> = files
+            .iter()
+            .map(|(path, data)| {
+                let sum = crc32fast::hash(&[path.as_bytes(), data].concat());
+                (path, data, sum)
+            })
+            .collect();
+        postcard::to_stdvec(&entries).expect("journal fixture")
     }
 
     /// Locate files from actual chunk coordinates, including negative columns.

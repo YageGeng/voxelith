@@ -14,6 +14,8 @@ fn support_drops_attached_blocks() {
     let mut h = Harness::playing(1);
     let pos = BlockPos(Harness::target(h.spawn).0 + IVec3::X * 2);
     let floor = BlockPos(pos.0 - IVec3::Y);
+    // The rain would put the torch out.
+    h.stamp(BlockPos(pos.0 + IVec3::Y * 2), h.id("base:planks"));
     // Creative mining suppresses the floor reward, isolating passive drops.
     h.player(0).mode = GameMode::Creative;
     for (code, item) in [
@@ -57,8 +59,12 @@ fn support_drops_attached_blocks() {
         assert_eq!(h.block(pos), BlockId::AIR);
         assert!(!h.layer(pos).fires.contains_key(&pos.local()));
         let drops = &h.drops()[before..];
-        // Bush sticks have an independent 50 percent chance.
-        if code == "base:berry-bush-blueberry" && drops.is_empty() {
+        // Bush sticks have an independent 50 percent chance, and the bush can have ripened
+        // if a full hour has struck meanwhile.
+        let ripe = h.content.items.id("base:blueberry");
+        if code == "base:berry-bush-blueberry"
+            && drops.iter().all(|it| Some(it.stack.item) == ripe)
+        {
             continue;
         }
         assert_eq!(drops.len(), if code == "base:fire-pit" { 2 } else { 1 });
@@ -87,6 +93,8 @@ fn glass_supports_torch_and_vine() {
     let torch = h.id("base:torch");
     let vine = h.id("base:vine");
     h.stamp(above, BlockId::AIR);
+    // The rain would put the torch out.
+    h.stamp(BlockPos(above.0 + IVec3::Y), h.id("base:planks"));
     // Vines have no item. Writing their ceiling rechecks the seeded plant.
     h.stamp(below, vine);
     assert!(voxelith_server::ChunkMap::set_block(
@@ -123,7 +131,9 @@ fn torch_dropped_by_a_paused_load_survives() {
         .pausable = true;
     let mut pos = Harness::target(h.spawn);
     pos.0.y = SEA_LEVEL;
-    let now = CalendarConfig::default().new_world().total_hours;
+    let now = CalendarConfig::default()
+        .new_world_in(Default::default())
+        .total_hours;
     let floor = BlockPos(pos.0 - IVec3::Y);
     h.seed_cell(
         pos,
@@ -159,7 +169,9 @@ fn torch_drops_when_supporting_ice_melts() {
         pos.0.y = SEA_LEVEL;
         let floor = BlockPos(pos.0 - IVec3::Y);
         assert_ne!(floor.chunk(), pos.chunk());
-        let now = CalendarConfig::default().new_world().total_hours;
+        let now = CalendarConfig::default()
+            .new_world_in(Default::default())
+            .total_hours;
         h.seed_cell(
             pos,
             "base:torch",

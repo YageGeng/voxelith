@@ -47,10 +47,14 @@ impl WorldSeed {
     pub(crate) const STRATA: u32 =
         Self::DENSITY + crate::Landform::OCTAVES as u32;
 
+    /// Every list of a pack has room for so many entries before the channels of the next one
+    /// begin. The loader refuses longer lists.
+    pub(crate) const LIST: u32 = 1 << 16;
+
     /// Seed one patch field per flower, indexed by position in the pack.
     pub(crate) const FLOWER_PATCH: u32 = 1 << 20;
-    /// Reserve 65,536 patch channels before density draws in the same list order.
-    pub(crate) const FLOWER_DRAW: u32 = Self::FLOWER_PATCH + (1 << 16);
+    /// Reserve all patch channels before density draws in the same list order.
+    pub(crate) const FLOWER_DRAW: u32 = Self::FLOWER_PATCH + Self::LIST;
     /// Jitter the outcrops on a wide grid of their own.
     pub(crate) const OUTCROP_JITTER: [u32; 2] = [u32::MAX - 19, u32::MAX - 18];
     /// Decide whether a site has an outcrop, how large it is and where it points.
@@ -91,13 +95,13 @@ impl WorldSeed {
     /// Seed one patch field per lakebed material, indexed by position in the pack.
     pub(crate) const BED_PATCH: u32 = 1 << 23;
     /// Give every water plant its own region, patches and density in pack order.
-    pub(crate) const AQUATIC_RANGE: u32 = Self::BED_PATCH + (1 << 16);
-    pub(crate) const AQUATIC_PATCH: u32 = Self::AQUATIC_RANGE + (1 << 16);
-    pub(crate) const AQUATIC_DRAW: u32 = Self::AQUATIC_PATCH + (1 << 16);
+    pub(crate) const AQUATIC_RANGE: u32 = Self::BED_PATCH + Self::LIST;
+    pub(crate) const AQUATIC_PATCH: u32 = Self::AQUATIC_RANGE + Self::LIST;
+    pub(crate) const AQUATIC_DRAW: u32 = Self::AQUATIC_PATCH + Self::LIST;
     /// Place the rocks of the sea and cut them into steps.
     pub(crate) const SEA_ROCKS: [u32; 2] = [
-        Self::AQUATIC_DRAW + (1 << 16),
-        Self::AQUATIC_DRAW + (1 << 16) + 1,
+        Self::AQUATIC_DRAW + Self::LIST,
+        Self::AQUATIC_DRAW + Self::LIST + 1,
     ];
 
     /// Place the reefs, cut their steps and wind their grooves.
@@ -398,9 +402,11 @@ mod tests {
         }
         used.extend(Seed::CONTINENTS);
         used.extend(Seed::REEF);
-        used.extend(Seed::DENSITY..=Seed::STRATA);
-        for i in 0..64 {
+        used.extend(Seed::DENSITY..Seed::STRATA);
+        // The last places of a full list count as well.
+        for i in (0..64).chain(Seed::LIST - 64..Seed::LIST) {
             for channel in [
+                Seed::STRATA,
                 Seed::FLOWER_PATCH,
                 Seed::FLOWER_DRAW,
                 Seed::BED_PATCH,

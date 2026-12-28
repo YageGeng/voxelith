@@ -4,6 +4,7 @@ mod blanks;
 mod click;
 mod held_use;
 mod mining;
+mod placing;
 mod stab;
 mod targeting;
 
@@ -12,7 +13,7 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
-use voxelith_core::{BlockId, HeldSlot};
+use voxelith_core::{BlockId, HeldSlot, RayHit};
 use voxelith_protocol::{
     Craft, FellingTime, HoldUse, Interact, InventoryRequest, LineRequest,
     MiningTarget, Pat, PlaceBlock, PlayerPose, Rise, SetDown, WorkStopped,
@@ -33,11 +34,11 @@ use crate::{
 };
 use actions::Whiff;
 pub(crate) use actions::{HandActions, Swing};
-use blanks::Strokes;
-use click::Sowing;
+use blanks::{Stroke, Strokes};
 pub(crate) use held_use::{ActiveUse, UseProgress};
 pub(crate) use mining::Cracks;
 use mining::MiningProgress;
+use placing::Sowing;
 use stab::Fight;
 pub(crate) use targeting::Aim;
 use targeting::{Outline, Targeting};
@@ -239,66 +240,109 @@ impl Pointer<'_, '_> {
         let blocked = *screen != crate::InventoryScreen::Closed
             || interaction.local.dead().is_some();
         let captured = !blocked && pointer.captured();
-        let lying = interaction.bed.lying;
-        // Hands do nothing in the dark, except that another click gets up. Neither do they
-        // around an animal, except that a click puts it down.
-        let carrying = interaction.arms.0.is_some();
         let front = *view == Perspective::Front;
+        let pose = &motion.pose;
         if captured
             && !front
             && [Action::Use, Action::UseItem]
                 .into_iter()
                 .any(|action| input.just_pressed(action))
         {
-            if lying {
-                interaction.requests.rises.write(Rise);
-            } else if carrying {
-                tracing::debug!("asking to set the animal down");
-                let PlayerPose { yaw, pitch, .. } = motion.pose;
-                interaction.requests.set_downs.write(SetDown { yaw, pitch });
-            }
+            interaction.let_go(pose);
         }
-        if blocked || lying || carrying || front {
-            interaction.target.aim.set_if_neq(Aim::Other);
-            interaction.hold(Some(HoldUse::Cancel));
-            *interaction.pressed.sowing = None;
-            interaction.mine(None, &terrain);
+        if blocked || front || interaction.is_occupied() {
+            interaction.rest(&terrain);
             return;
         }
-        let dir = motion.pose.look();
         // Non-solid stones and sticks can be mined through their visible boxes.
-        let hit = Self::target(&motion.pose, dir, |pos, out| {
+        let hit = Self::target(pose, pose.look(), |pos, out| {
             terrain.selection_boxes(pos, out)
         });
-        match interaction.target.animal(hit, &motion.pose, &terrain) {
+        match interaction.target.animal(hit, pose, &terrain) {
             Some(animal) => {
                 interaction.target.aim.set_if_neq(animal);
             },
             None => interaction.target.update(hit, &terrain),
         }
-        let stroke = interaction.aimed_stroke(&motion.pose.ray(dir));
+        let stroke = interaction.aimed_stroke(&pose.ray(pose.look()));
         if let Some(hit) = hit {
             let reach = stroke.map(|stroke| stroke.bounds);
             interaction.progress.bounds = outline.draw(hit, reach, &terrain);
         }
+        interaction.follow_use(&input, captured, hit, pose, &terrain);
+        let down = |key| captured && input.key_down(key);
+        interaction.sweep(down, pose, &terrain);
+        if captured
+            && input.just_pressed(Action::PlaceBasket)
+            && !matches!(*interaction.target.aim, Aim::Animal { .. })
+            && let Some(hit) = hit
+        {
+            interaction.place(hit, HeldSlot::Basket, pose, &terrain);
+        }
+        let attack = Attack {
+            struck: captured && input.just_pressed(Action::Attack),
+            held: captured && input.pressed(Action::Attack),
+        };
+        interaction.attack(attack, stroke, hit, pose, &terrain);
+    }
+}
+
+/// The attack key in one frame. A tap can begin and end within it.
+#[derive(Clone, Copy)]
+struct Attack {
+    struck: bool,
+    held: bool,
+}
+
+impl Interaction<'_, '_> {
+    /// Tell whether the hands are out of reach for everything: they do nothing in the dark,
+    /// and neither do they around an animal.
+    fn is_occupied(&self) -> bool {
+        self.bed.lying || self.arms.0.is_some()
+    }
+
+    /// Get up from the bed or put the carried animal down, which another click asks for.
+    fn let_go(&mut self, pose: &PlayerPose) {
+        if self.bed.lying {
+            self.requests.rises.write(Rise);
+        } else if self.arms.0.is_some() {
+            tracing::debug!("asking to set the animal down");
+            let PlayerPose { yaw, pitch, .. } = *pose;
+            self.requests.set_downs.write(SetDown { yaw, pitch });
+        }
+    }
+
+    /// End everything that a button has begun, and aim at nothing.
+    fn rest(&mut self, terrain: &TerrainQuery<'_>) {
+        self.target.aim.set_if_neq(Aim::Other);
+        self.hold(Some(HoldUse::Cancel));
+        *self.pressed.sowing = None;
+        self.mine(None, terrain);
+    }
+
+    /// Go on with a held use or end it, and turn a new press into a click.
+    fn follow_use(
+        &mut self,
+        input: &Input,
+        captured: bool,
+        hit: Option<RayHit>,
+        pose: &PlayerPose,
+        terrain: &TerrainQuery<'_>,
+    ) {
         // A second binding cannot interrupt a bite or inherit it on release.
-        let owner = interaction
-            .pressed
-            .active
-            .progress
-            .press()
-            .map(|press| press.key);
+        let owner = self.pressed.active.progress.press();
+        let owner = owner.map(|press| press.key);
         let released = owner.is_some_and(|key| {
             !input.key_down(key) || input.just_released(key)
         });
         // Keys that another window has taken away shoot nothing.
-        interaction.hold(if captured && !input.lost_keys() {
+        self.hold(if captured && !input.lost_keys() {
             released.then_some(HoldUse::Release)
         } else {
             Some(HoldUse::Cancel)
         });
         if captured
-            && interaction.pressed.active.progress.press().is_none()
+            && self.pressed.active.progress.press().is_none()
             && let Some((action, key)) = [Action::Use, Action::UseItem]
                 .into_iter()
                 .find_map(|action| {
@@ -306,50 +350,43 @@ impl Pointer<'_, '_> {
                 })
             && owner.is_none_or(|original| key == original)
         {
-            interaction.right_click(
-                hit,
-                &motion.pose,
-                &terrain,
-                action,
-                input.key_down(key).then_some(key),
-            );
+            let held = input.key_down(key).then_some(key);
+            self.right_click(hit, pose, terrain, action, held);
         }
-        let down = |key| captured && input.key_down(key);
-        interaction.sweep(down, &motion.pose, &terrain);
-        if captured
-            && input.just_pressed(Action::PlaceBasket)
-            && !matches!(*interaction.target.aim, Aim::Animal { .. })
-            && let Some(hit) = hit
-        {
-            let slot = HeldSlot::Basket;
-            interaction.place(hit, slot, &motion.pose, &terrain);
-        }
-        // A tap can begin and end within one frame.
-        let struck = captured && input.just_pressed(Action::Attack);
-        let attacking = captured && input.pressed(Action::Attack);
-        let working = interaction.craft(stroke, struck || attacking, struck);
-        let fighting = !working
-            && attacking
-            && interaction.stab(&motion.pose, hit.is_some(), &terrain);
+    }
+
+    /// Spend the attack key on a blank, a fight or the aimed block, or on thin air.
+    fn attack(
+        &mut self,
+        Attack { struck, held }: Attack,
+        stroke: Option<Stroke>,
+        hit: Option<RayHit>,
+        pose: &PlayerPose,
+        terrain: &TerrainQuery<'_>,
+    ) {
+        let working = self.craft(stroke, struck || held, struck);
+        let fighting =
+            !working && held && self.stab(pose, hit.is_some(), terrain);
         let target = hit
-            .filter(|_| attacking && !working && !fighting)
+            .filter(|_| held && !working && !fighting)
             .filter(|hit| terrain.bounds.border.contains_block(hit.pos))
             .map(|hit| hit.pos);
         if struck && !working && !fighting && target.is_none() {
-            interaction.requests.whiffs.write(Whiff);
+            self.requests.whiffs.write(Whiff);
         }
-        interaction.mine(target, &terrain);
+        self.mine(target, terrain);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ClientContent, blanks::LiveBlank};
+    use crate::{ClientContent, blanks::LiveBlank, tests::Harness};
     use bevy::math::DVec3;
+    use std::sync::Arc;
     use voxelith_core::{
-        BlockId, BlockPos, Content, FireState, HeldSlot::Hotbar, Inventory,
-        ItemId, ItemStack, PitTop, Rack, UseAction,
+        BlockId, BlockPos, FireState, HeldSlot::Hotbar, Inventory, ItemId,
+        ItemStack, PitTop, Rack, UseAction,
     };
     use voxelith_protocol::{BlankChanged, FirePit, TerrainEvent};
 
@@ -464,6 +501,141 @@ mod tests {
                 .init_resource::<MiningProgress>()
                 .init_resource::<UseProgress>();
             session
+        }
+    }
+
+    /// What the clicks of one gesture on a field have asked the server for.
+    #[derive(Debug, PartialEq)]
+    pub(super) enum FieldEffect {
+        Use(IVec3),
+        /// The same by the other hand.
+        Other(IVec3),
+        Put(IVec3),
+        /// A line goes out, or comes back.
+        Line(LineRequest),
+    }
+
+    impl Harness {
+        pub(super) const FIELD: IVec3 = IVec3::new(4, 4, 5);
+
+        /// Lay out farmland in a row, some of it with crops, and a pond at the end.
+        pub(super) fn field_scene(item: &str) -> Self {
+            use voxelith_core::{CellState, ChunkPos, LocalIndex};
+            use voxelith_protocol::{BlockBatch, TerrainEvent};
+            let mut session = Self::bundled(None);
+            let chunk = ChunkPos(IVec3::ZERO);
+            session.block(chunk, BlockId::AIR);
+            Self::capture(&mut session.0);
+            let world = session.0.world_mut();
+            let content = &world.resource::<ClientContent>().0;
+            let id = |code| content.blocks.id(&format!("base:{code}")).unwrap();
+            let changes = [
+                ((4, 4, 5), "farmland-low"),
+                ((5, 4, 5), "farmland-low"),
+                ((6, 4, 5), "farmland-low"),
+                ((6, 5, 5), "crop-carrot-3"),
+                ((7, 4, 5), "farmland-low"),
+                ((7, 5, 5), "crop-carrot-6"),
+                ((8, 4, 5), "granite"),
+                ((8, 5, 5), "wild-carrot"),
+                ((9, 4, 5), "granite"),
+                ((9, 5, 5), "wild-carrot-young"),
+                ((10, 3, 5), "granite"),
+                ((10, 4, 5), "water-fresh"),
+                ((11, 4, 5), "farmland-low"),
+                ((12, 3, 5), "granite"),
+                ((12, 4, 5), "water-salt"),
+                ((13, 4, 5), "farmland-low"),
+                ((13, 5, 5), "crop-dead"),
+            ];
+            let changes = changes.map(|((x, y, z), code)| {
+                (LocalIndex::new(x, y, z), CellState::from(id(code)))
+            });
+            let changes = changes.to_vec();
+            let item = content.items.id(&format!("base:{item}")).unwrap();
+            // A pot does not stack.
+            let count = content.items.def(item).unwrap().max_stack.min(8);
+            let stack = ItemStack::fresh(item, count, content);
+            world.resource_mut::<ClientInventory>().inventory.hotbar[0] = stack;
+            let batch = BlockBatch { chunk, changes };
+            world.write_message(TerrainEvent::Batch(batch));
+            session.0.update();
+            session
+                .0
+                .init_resource::<Aim>()
+                .init_resource::<MiningProgress>()
+                .init_resource::<UseProgress>();
+            session
+        }
+
+        /// Do the same as [`Self::frame_above`] close over the cell.
+        pub(super) fn field_frame(
+            &mut self,
+            button: Option<bool>,
+            target: IVec3,
+        ) -> Vec<FieldEffect> {
+            // Straight above the middle of the cell.
+            let eye = target.as_dvec3() + DVec3::new(0.5, 1.5, 0.5);
+            self.frame_above(button, eye)
+        }
+
+        /// Look straight down from some place, see [`Self::field_look`].
+        pub(super) fn frame_above(
+            &mut self,
+            button: Option<bool>,
+            place: DVec3,
+        ) -> Vec<FieldEffect> {
+            let down = -std::f32::consts::FRAC_PI_2;
+            let pose = PlayerPose::builder().position(place);
+            self.field_look(button, pose.yaw(0.).pitch(down).build())
+        }
+
+        /// Change the right button, look along this pose, and collect the requests.
+        pub(super) fn field_look(
+            &mut self,
+            button: Option<bool>,
+            pose: PlayerPose,
+        ) -> Vec<FieldEffect> {
+            use crate::player::Motion;
+            use bevy::{
+                input::{ButtonState, mouse::MouseButtonInput},
+                window::WindowEvent,
+            };
+            let world = self.0.world_mut();
+            if let Some(down) = button {
+                world.write_message(WindowEvent::from(MouseButtonInput {
+                    button: MouseButton::Right,
+                    state: if down {
+                        ButtonState::Pressed
+                    } else {
+                        ButtonState::Released
+                    },
+                    window: Entity::PLACEHOLDER,
+                }));
+            }
+            self.0.update();
+            let world = self.0.world_mut();
+            world.resource_mut::<Motion>().pose = pose;
+            world.run_system_cached(Pointer::interact).unwrap();
+            let mut effects = Vec::new();
+            for request in world.resource_mut::<Messages<Interact>>().drain() {
+                effects.push(if request.slot == HeldSlot::Offhand {
+                    FieldEffect::Other(request.pos.0)
+                } else {
+                    assert_eq!(request.slot, Hotbar(0));
+                    FieldEffect::Use(request.pos.0)
+                });
+            }
+            for request in world.resource_mut::<Messages<PlaceBlock>>().drain()
+            {
+                assert_eq!(request.slot, Hotbar(0));
+                effects.push(FieldEffect::Put(request.pos.0));
+            }
+            for request in world.resource_mut::<Messages<LineRequest>>().drain()
+            {
+                effects.push(FieldEffect::Line(request));
+            }
+            effects
         }
     }
 
@@ -722,12 +894,14 @@ mod tests {
                 ServerConfig, ServerPlugin, WorldRules, WorldSave,
             };
             let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+            let content = Self::pack();
             let Self(mut app, peer) =
-                Self::connect(Content::load(root).unwrap());
+                Self::connect_in(Self::stores(), Arc::clone(&content));
             let mut server = ServerConfig::builder()
                 .world_dir(dir.to_owned())
                 .creation(Some(WorldRules::for_directory(dir, 0)))
                 .content_root(root.to_owned())
+                .content(content)
                 .view_radius(1)
                 .build()
                 .build_app(peer.unwrap())

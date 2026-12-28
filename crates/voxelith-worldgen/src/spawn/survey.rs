@@ -17,7 +17,7 @@ use voxelith_core::{
 use typed_builder::TypedBuilder;
 
 use super::camp::Camp;
-use crate::{Generator, column::ColumnSites};
+use crate::{ColumnRules, Generator, column::ColumnSites};
 
 /// The top of one vertical line of blocks, as a walker meets it.
 #[derive(Clone, Copy)]
@@ -494,7 +494,7 @@ impl Promise {
                 | Camp::WATER.when(surface.has_fresh_water())
                 | Camp::FOOD.when(food);
             // The others take a closer look, which one find makes superfluous.
-            if let Some(goods) = &rules.layers.camp {
+            if let Some(goods) = &rules.spawn.camp {
                 if !camp.has(Camp::CLAY) {
                     let ground = rules.ground(surface, p);
                     camp = camp | Camp::CLAY.when(goods.clay.contains(&ground));
@@ -529,7 +529,7 @@ impl Supplies {
     pub(super) fn of(world: &Generator, column: IVec2) -> Self {
         let chunks = world.generate_column(column);
         let sites = world.terrain(column);
-        let layers = &world.rules().layers;
+        let ColumnRules { layers, spawn, .. } = world.rules();
         let origin = column * CHUNK_SIZE;
         let mut floors = Vec::with_capacity(COLUMN_CELLS);
         let [mut stones, mut sticks, mut food] = [const { Vec::new() }; 3];
@@ -555,12 +555,12 @@ impl Supplies {
             let plant = line.cell(1).occupant();
             let wild = ripe.contains(&above) || bolete == Some(above);
             food.extend(wild.then_some(p));
-            let satiety = layers.foods.get(usize::from(plant.0));
+            let satiety = spawn.foods.get(usize::from(plant.0));
             let satiety = satiety.copied().unwrap_or_default();
             if satiety > 0. && (wild || !layers.is_bush(plant)) {
                 meals.push((p, satiety));
             }
-            if let Some(goods) = &layers.camp {
+            if let Some(goods) = &spawn.camp {
                 clay.extend(goods.clay.contains(&line.block(0)).then_some(p));
                 reeds.extend(goods.reeds.contains(&plant).then_some(p));
             }
@@ -610,13 +610,13 @@ impl Line<'_> {
 
     /// Check for firm ground with room for a body.
     fn stands_clear(&self, world: &Generator) -> bool {
-        let layers = &world.rules().layers;
+        let ColumnRules { layers, spawn, .. } = world.rules();
         let ground = self.block(0);
         // Allow air and replaceable non-fluid decorations in both body cells.
         // Keep the separate ground checks intact, including canopy exclusions.
         let clear = |dy| {
-            layers
-                .spawn_passable
+            spawn
+                .passable
                 .get(usize::from(self.block(dy).0))
                 .copied()
                 .unwrap_or(false)
@@ -715,7 +715,7 @@ mod tests {
                 {
                     let mut surface = grove.surface;
                     surface.temperature = if column.x < 0 { west } else { 3.9 };
-                    world.cached_column(column, || {
+                    world.columns.get_or_build(column, || {
                         let surfaces = vec![surface; COLUMN_CELLS];
                         crate::ColumnTerrain::new(surfaces, Vec::new())
                     });
@@ -795,7 +795,7 @@ mod tests {
                         floors[index(near)] = Floor::Blocked;
                     }
                 }
-                world.cached_column(column, || {
+                world.columns.get_or_build(column, || {
                     crate::ColumnTerrain::new(surfaces, Vec::new())
                 });
                 let supplies = Supplies::builder().floors(floors.into());
@@ -822,7 +822,7 @@ mod tests {
         // The circle cuts through this column on the diagonal.
         let column = IVec2::splat(1448 / CHUNK_SIZE);
         let surfaces = vec![grove.surface; COLUMN_CELLS];
-        world.cached_column(column, || {
+        world.columns.get_or_build(column, || {
             crate::ColumnTerrain::new(surfaces, Vec::new())
         });
         let promise = Promise::of(&world, column);

@@ -1,11 +1,13 @@
 //! Judge rooms made of the shipped blocks, from scratch and through the cache.
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use glam::{IVec2, IVec3, ivec3};
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CellarFlaw, ChunkCells, ChunkPos,
-    ChunkStorage, Content, Draft, Face, Leak, Room, Rooms, Space, Survey,
+    ChunkStorage, Draft, Face, Leak, Room, Rooms, Space, Survey,
 };
+
+use super::Shipped;
 
 /// An empty world of real blocks.
 struct Site {
@@ -19,8 +21,7 @@ impl Site {
 
     /// Load the columns around the origin with nothing but air.
     fn new() -> Self {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let blocks = Content::load(root).expect("base content").blocks;
+        let blocks = Shipped::content().blocks;
         let layers = ChunkPos::column_neighborhood(IVec2::ZERO)
             .flat_map(ChunkPos::column_layers)
             .map(|pos| (pos, ChunkStorage::Uniform(BlockId::AIR).into()))

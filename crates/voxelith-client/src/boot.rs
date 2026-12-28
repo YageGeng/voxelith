@@ -1,15 +1,10 @@
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use crate::session::SessionResources;
-use bevy::{asset::RenderAssetUsages, image::ImageSampler, prelude::*};
+use bevy::{asset::RenderAssetUsages, prelude::*};
 use bevy_replicon::prelude::{ClientState as ConnectionState, RepliconPlugins};
 use typed_builder::TypedBuilder;
 use voxelith_core::{Content, Translations};
-use voxelith_mesh::clouds::CloudDensity;
 use voxelith_protocol::{
     Hello, LocalClient, LocalClientPlugin, LocalEndpoint, PROTOCOL_VERSION,
     ProtocolPlugin, Rejected, Welcome,
@@ -18,10 +13,10 @@ use voxelith_server::WorldRules;
 
 use crate::{
     AppState, Cli, ClientContent, ClientInventory, ClientState, Failure,
-    SessionPlugin, SessionRequest, Settings,
+    MenuScreen, SessionPlugin, SessionRequest, Settings,
     animals::AnimalModels,
     atlas::{Atlas, AtlasLayout, PackedAtlas},
-    avatar::Wardrobe,
+    avatar::{AvatarSkin, Wardrobe},
     chunks::WorldBounds,
     climate::{ClientClimate, ClientClock},
     fires::{ClientFire, ParticleSheet},
@@ -31,69 +26,16 @@ use crate::{
     items::ItemVisuals,
     player::Motion,
     render::{IconAtlas, MeshQueue, Terrain},
+    sky::Environment,
     sounds::Sounds,
 };
-
-/// The base pack supplies both the sky sprites and the cloud mesher's density field.
-#[derive(Resource)]
-pub struct Environment {
-    pub sun: Handle<Image>,
-    pub phases: [Handle<Image>; 4],
-    pub clouds: Arc<CloudDensity>,
-}
-
-impl Environment {
-    /// Decode environment assets at boot so invalid files use the normal failure screen.
-    pub fn load(
-        root: &Path,
-        images: &mut Assets<Image>,
-    ) -> Result<Self, String> {
-        let directory = root.join("base/textures/environment");
-        let open = |name: &str| {
-            let path = directory.join(name);
-            image::open(&path)
-                .map_err(|err| format!("{}: {err}", path.display()))
-        };
-        let mut sprite = |name| {
-            let mut image = Image::from_dynamic(
-                open(name)?,
-                true,
-                RenderAssetUsages::RENDER_WORLD,
-            );
-            image.sampler = ImageSampler::nearest();
-            Ok::<_, String>(images.add(image))
-        };
-        // The mesher indexes one cell per texel on the generated 256-square map.
-        let map = open("clouds.png")?.into_luma8();
-        if map.dimensions() != (256, 256) {
-            return Err(format!(
-                "{}: expected a 256x256 cloud map",
-                directory.join("clouds.png").display()
-            ));
-        }
-        let density = map
-            .into_raw()
-            .into_boxed_slice()
-            .try_into()
-            .expect("validated cloud dimensions");
-        Ok(Self {
-            sun: sprite("sun.png")?,
-            phases: [
-                sprite("moon_new.png")?,
-                sprite("moon_first_quarter.png")?,
-                sprite("moon_full.png")?,
-                sprite("moon_third_quarter.png")?,
-            ],
-            clouds: Arc::new(CloudDensity(density)),
-        })
-    }
-}
 
 /// Keep the original pack and atlas across negotiations with different ID orders.
 /// Environment and Cracks retain their own shared GPU handles alongside this resource.
 #[derive(Resource, TypedBuilder)]
 pub struct ClientAssets {
-    local: Content,
+    /// A server in this process plays by the same tables.
+    pub(crate) local: Arc<Content>,
     // The UI resolves both sprite UVs and baked rectangles against each new ID table.
     pub(crate) atlas: AtlasLayout,
     pub(crate) icons: IconAtlas<Handle<Image>>,
@@ -105,19 +47,19 @@ pub struct ClientAssets {
 /// Both entry points validate the CPU images before a session can start.
 #[derive(TypedBuilder)]
 struct PreparedAssets {
-    local: Content,
+    local: Arc<Content>,
     terrain: PackedAtlas,
     icons: IconAtlas,
     particles: ParticleSheet,
     pictures: Vec<(PathBuf, image::DynamicImage)>,
 }
 
-impl TryFrom<Content> for PreparedAssets {
+impl TryFrom<Arc<Content>> for PreparedAssets {
     type Error = String;
 
     /// Bake while terrain pixels are still on the CPU, before either upload.
-    fn try_from(local: Content) -> Result<Self, Self::Error> {
-        let terrain = Atlas::from(&local).pack()?;
+    fn try_from(local: Arc<Content>) -> Result<Self, Self::Error> {
+        let terrain = Atlas::from(&*local).pack()?;
         let icons = IconAtlas::bake(&local, &terrain)?;
         let particles = ParticleSheet::try_from(&local.blocks)?;
         let files = local.handbook.guides.iter();
@@ -230,7 +172,7 @@ impl Cli {
                 .world_mut()
                 .get_resource_or_init::<Assets<AudioSource>>(),
         );
-        let assets = PreparedAssets::try_from(local)?;
+        let assets = PreparedAssets::try_from(Arc::new(local))?;
         Cracks::install(app, &self.content)?;
         let environment = Environment::load(
             &self.content,
@@ -238,8 +180,7 @@ impl Cli {
         )?;
         assets.install(app);
         // Install both static skin projections once alongside the terrain layers.
-        let skin = Terrain::cutout(app, wardrobe);
-        app.insert_resource(skin);
+        AvatarSkin::install(app, wardrobe);
         app.insert_resource(environment);
         app.insert_resource(sounds);
         animals.install(app);
@@ -255,7 +196,7 @@ pub struct ClientSession {
 
 impl ClientSession {
     /// Pack textures before opening a save so invalid content cannot start a server.
-    pub fn new(local: Content, hello: Hello) -> Result<Self, String> {
+    pub fn new(local: Arc<Content>, hello: Hello) -> Result<Self, String> {
         // Keep all fallible asset work here, before the caller starts the server.
         Ok(Self {
             assets: PreparedAssets::try_from(local)?,
@@ -308,18 +249,35 @@ impl Handshake {
             "received Welcome with view radius {}",
             welcome.view_radius
         );
+        // The same codes can still mean something else on the other side.
+        let local = &assets.local;
+        if welcome.fingerprint != local.fingerprint {
+            tracing::error!(
+                "the server plays by other content: {:016x} instead of {:016x}",
+                welcome.fingerprint,
+                local.fingerprint
+            );
+            return Err("failed.other_content".into());
+        }
         // Deserialization rejects invalid calendars before admission.
-        let content = assets
-            .local
-            .reordered(&welcome.block_codes, &welcome.item_codes)
-            .map_err(|e| e.to_string())?;
-        if welcome.border < 0 {
+        // The server of a local game has the tables of this client in their own order.
+        let content = if welcome.block_codes == local.blocks.codes()
+            && welcome.item_codes == local.items.codes()
+        {
+            Arc::clone(local)
+        } else {
+            let content =
+                local.reordered(&welcome.block_codes, &welcome.item_codes);
+            Arc::new(content.map_err(|e| e.to_string())?)
+        };
+        if welcome.border <= 0 {
             return Err(format!("invalid world border {}", welcome.border));
         }
         // Preserve the saved view before the first movement packet.
         let motion = Motion::from(welcome.pose);
         // Resolve required IDs before publishing any partially usable gameplay state.
-        let fire = ClientFire::try_from(&content).map_err(|e| e.to_string())?;
+        let fire =
+            ClientFire::try_from(&*content).map_err(|e| e.to_string())?;
         commands.insert_resource(fire);
         // Bind both prediction and drop geometry to the same negotiated IDs.
         let tables = Arc::new(assets.atlas.tables(&content.blocks));
@@ -359,7 +317,10 @@ impl Handshake {
         assets: Res<'_, ClientAssets>,
         mut welcomes: MessageReader<'_, '_, Welcome>,
         mut rejections: MessageReader<'_, '_, Rejected>,
-        mut next: ResMut<'_, NextState<ClientState>>,
+        (mut next, mut screen): (
+            ResMut<'_, NextState<ClientState>>,
+            ResMut<'_, NextState<MenuScreen>>,
+        ),
     ) {
         let result = if let Some(rejected) = rejections.read().next() {
             Err(rejected.reason.clone())
@@ -370,7 +331,10 @@ impl Handshake {
         };
         commands.remove_resource::<Self>();
         match result {
-            Ok(()) => next.set(ClientState::Playing),
+            Ok(()) => {
+                next.set(ClientState::Playing);
+                screen.set(MenuScreen::None);
+            },
             Err(reason) => {
                 commands.insert_resource(Failure(reason));
                 next.set(ClientState::Failed);
@@ -526,6 +490,39 @@ mod tests {
         }
         let wrong = ["voxelith", "--season", "winter"];
         assert!(Cli::try_parse_from(wrong).is_err());
+    }
+
+    /// A server in the same process has the same tables. The same codes with other rules
+    /// behind them must keep the player out.
+    #[test]
+    fn admission_compares_the_rules_behind_the_codes() {
+        for changed in [false, true] {
+            let local = Harness::layer_content();
+            let mut welcome = Harness::welcome(&local.blocks);
+            welcome.item_codes = local.items.codes();
+            if changed {
+                welcome.fingerprint ^= 1;
+            }
+            let Harness(mut app, _peer) = Harness::connect(local);
+            app.world_mut().write_message(welcome);
+            app.update();
+            app.update();
+            let world = app.world();
+            let state = **world.resource::<State<ClientState>>();
+            let content = world.get_resource::<ClientContent>();
+            if changed {
+                assert_eq!(state, ClientState::Failed);
+                assert_eq!(
+                    world.resource::<Failure>().0,
+                    "failed.other_content"
+                );
+                assert!(content.is_none());
+            } else {
+                assert_eq!(state, ClientState::Playing);
+                let own = &world.resource::<ClientAssets>().local;
+                assert!(Arc::ptr_eq(own, &content.unwrap().0));
+            }
+        }
     }
 
     /// Show the missing codes and prevent any mesh work with mismatched IDs.

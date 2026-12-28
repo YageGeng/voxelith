@@ -5,7 +5,6 @@ use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_SIZE, DamageCause, FireState, GameMode,
     HeldSlot::{Hotbar, Offhand},
-    ItemStack,
 };
 use voxelith_protocol::{
     BlockChanged, FirePit, InventorySnapshot, MiningTarget,
@@ -15,28 +14,6 @@ use voxelith_server::WorldClock;
 use super::harness::Harness;
 
 impl Harness {
-    const PIT: [IVec3; 5] =
-        [IVec3::NEG_Y, IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
-
-    /// The hand and the block of every step, from the raw piece to the fire.
-    const STEPS: [(&str, u16, &str); 4] = [
-        ("base:dry-grass", 8, "base:kiln-grass"),
-        ("base:stick", 8, "base:kiln-sticks"),
-        ("base:log-birch", 4, "base:kiln-logs"),
-        ("base:torch", 1, "base:kiln-lit"),
-    ];
-
-    /// Put a raw piece into a pit of stone, with a roof high above against the rain.
-    pub(super) fn dig_in(&mut self, pos: BlockPos, raw: &str) {
-        let granite = self.id("base:granite");
-        for side in Self::PIT {
-            self.stamp(BlockPos(pos.0 + side), granite);
-        }
-        self.stamp(BlockPos(pos.0 + 3 * IVec3::Y), granite);
-        self.stamp(BlockPos(pos.0 + IVec3::Y), BlockId::AIR);
-        self.stamp(pos, self.id(raw));
-    }
-
     /// Let everybody in and prepare one pit within their reach.
     fn kiln_scene(players: usize, raw: &str) -> (Self, BlockPos) {
         let mut h = Self::playing(players);
@@ -58,24 +35,6 @@ impl Harness {
             self.click(pos);
         }
         self.player(0).inventory.hotbar[0] = None;
-    }
-
-    /// Read the time that a finished kiln needs, and the logs that it still contains.
-    pub(super) fn kiln(&self, pos: BlockPos) -> (f32, Option<ItemStack>) {
-        let fire = self.layer(pos).fires.get(&pos.local());
-        let Some(&FireState::Kiln { hours_left, logs }) = fire else {
-            unreachable!("no kiln but {fire:?} at {pos:?}")
-        };
-        (hours_left, logs)
-    }
-
-    /// Shorten the time that is left, because eight hours take sixteen minutes.
-    pub(super) fn hurry(&mut self, pos: BlockPos, hours_left: f32) {
-        let fire = FireState::Kiln {
-            hours_left,
-            logs: None,
-        };
-        self.layer_mut(pos).fires.insert(pos.local(), fire);
     }
 
     /// Read what the first client knows about the clocks of pits and kilns.

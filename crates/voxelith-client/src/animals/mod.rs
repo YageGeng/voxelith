@@ -1,38 +1,30 @@
 //! Show the animals that the server sends, between and beyond its samples.
 mod arms;
+mod figure;
 mod model;
+mod quarry;
 mod rope;
 
 use std::{collections::HashMap, sync::Arc};
 
 use bevy::{
-    asset::RenderAssetUsages,
-    camera::{
-        primitives::{Frustum, Sphere},
-        visibility::NoFrustumCulling,
-    },
+    camera::primitives::{Frustum, Sphere},
     ecs::system::SystemParam,
-    image::ImageSampler,
     math::DVec3,
-    mesh::MeshTag,
     prelude::*,
-    render::batching::NoAutomaticBatching,
 };
 use image::RgbaImage;
 use typed_builder::TypedBuilder;
-use voxelith_core::{
-    AnimalBook, AnimalDef, AnimalId, BlockPos, CHUNK_SIZE, Gait, Ray, Sex,
-};
-use voxelith_protocol::{
-    AnimalAct, AnimalCare, AnimalLook, AnimalPose, AnimalTraits,
-};
+use voxelith_core::{AnimalBook, BlockPos, CHUNK_SIZE, Gait};
+use voxelith_protocol::{AnimalAct, AnimalLook, AnimalPose};
 use voxelith_server::ServerPlugin;
 
 use crate::{
     ClientLight, ClientSet, ClientState, Motion, Paused, TerrainMaterial,
+    atlas::PixelArt,
     avatar::AvatarSet,
     chunks::WorldBounds,
-    render::{RenderOrigin, Terrain},
+    render::{RenderOrigin, Terrain, TerrainProjection},
     session::SessionResources,
     ui::Shown,
     view::WorldCamera,
@@ -40,7 +32,9 @@ use crate::{
 };
 pub(crate) use arms::Arms;
 use arms::Burden;
+use figure::{AnimalPart, Figure, Joints, Playback};
 use model::{AnimalModel, Clip};
+pub(crate) use quarry::{Quarry, Sighted};
 use rope::Rope;
 
 pub(crate) struct AnimalPlugin;
@@ -137,19 +131,14 @@ impl LoadedModels {
                     .map(|part| meshes.add(Terrain::mesh(model.mesh(part))))
                     .collect();
                 let mut images = world.resource_mut::<Assets<Image>>();
-                let sheets = sheets.map(|sheet| {
-                    let mut image = Image::from_dynamic(
-                        sheet.into(),
-                        true,
-                        RenderAssetUsages::RENDER_WORLD,
-                    );
-                    image.sampler = ImageSampler::nearest();
-                    images.add(image)
-                });
+                let sheets = sheets.map(|sheet| images.add(PixelArt(sheet)));
                 let hides = world.resource_scope(
                     |world, mut materials: Mut<'_, Assets<TerrainMaterial>>| {
                         let terrain = world.resource::<Terrain>();
-                        sheets.map(|sheet| terrain.hide(&mut materials, sheet))
+                        let hand = TerrainProjection::Hand;
+                        sheets.map(|sheet| {
+                            terrain.cutout(&mut materials, sheet, hand)
+                        })
                     },
                 );
                 let species = Species::builder()
@@ -163,168 +152,6 @@ impl LoadedModels {
         let models = AnimalModels(species.collect());
         tracing::info!("installed the models of {} animals", models.0.len());
         app.insert_resource(models);
-    }
-}
-
-/// One part of a figure, marked so that joints of travellers never match its queries.
-#[derive(Component)]
-pub(crate) struct AnimalPart;
-
-/// The joints of a figure, borrowed by everything that shows an animal.
-pub(crate) type Joints<'w, 's> = Query<
-    'w,
-    's,
-    (&'static mut Transform, &'static mut MeshTag),
-    With<AnimalPart>,
->;
-
-/// The body of one animal, wherever it is attached.
-struct Figure {
-    look: AnimalLook,
-    /// Kept at hand, because every frame needs it.
-    species: Arc<Species>,
-    /// The places of its parts in the model and their entities.
-    parts: Vec<(usize, Entity)>,
-}
-
-impl Figure {
-    /// Assemble the parts that this animal has below a root.
-    fn spawn(
-        commands: &mut Commands<'_, '_>,
-        species: &Arc<Species>,
-        root: Entity,
-        look: &AnimalLook,
-        in_arms: bool,
-    ) -> Self {
-        let [grown, young] = &species.hides;
-        let [world, arms] = if look.grown { grown } else { young };
-        let hide = if in_arms { arms } else { world };
-        let mut entities: Vec<Option<Entity>> = Vec::new();
-        let worn = species.model.worn(look);
-        let parts = species.model.parts.iter().zip(&species.meshes);
-        for ((part, mesh), worn) in parts.zip(worn) {
-            let parent =
-                part.parent.and_then(|i| entities.get(i).copied().flatten());
-            entities.push(worn.then(|| {
-                let mut entity = commands.spawn((
-                    AnimalPart,
-                    ChildOf(parent.unwrap_or(root)),
-                    Transform::default(),
-                    Mesh3d(mesh.clone()),
-                    MeshTag::default(),
-                    MeshMaterial3d(hide.clone()),
-                ));
-                if in_arms {
-                    // The projection of the hands moves it away from its bounds.
-                    entity.insert((NoFrustumCulling, NoAutomaticBatching));
-                }
-                entity.id()
-            }));
-        }
-        let parts = entities.into_iter().enumerate();
-        Self {
-            look: look.clone(),
-            species: Arc::clone(species),
-            parts: parts.filter_map(|(i, id)| Some((i, id?))).collect(),
-        }
-    }
-
-    /// Find the joint between the neck and the head, which every model has.
-    fn neck(&self) -> Option<Entity> {
-        let head =
-            self.species.model.parts.iter().position(|part| part.head)?;
-        let (_, entity) = self.parts.iter().find(|(i, _)| *i == head)?;
-        Some(*entity)
-    }
-
-    /// Take the figure apart, but keep what it was attached to.
-    fn despawn(&self, commands: &mut Commands<'_, '_>) {
-        for (_, entity) in &self.parts {
-            // A part may already be gone along with its parent.
-            commands.entity(*entity).try_despawn();
-        }
-    }
-
-    /// Bend all joints and light them alike, touching only what changes. Tell whether all of
-    /// them were there.
-    fn show(
-        &self,
-        playback: &Playback,
-        share: f32,
-        level: u8,
-        joints: &mut Joints<'_, '_>,
-    ) -> bool {
-        let light = MeshTag::new(level.into());
-        let mut complete = true;
-        for &(index, entity) in &self.parts {
-            // The parts of a fresh figure arrive with the next frame.
-            let Ok((mut joint, mut tag)) = joints.get_mut(entity) else {
-                complete = false;
-                continue;
-            };
-            let pose = self.species.model.pose(
-                index,
-                playback.clip,
-                playback.phase,
-                self.look.grown,
-            );
-            let pose = if share < 1. {
-                Transform {
-                    translation: joint
-                        .translation
-                        .lerp(pose.translation, share),
-                    rotation: joint.rotation.slerp(pose.rotation, share),
-                    scale: pose.scale,
-                }
-            } else {
-                pose
-            };
-            joint.set_if_neq(pose);
-            tag.set_if_neq(light.clone());
-        }
-        complete
-    }
-}
-
-/// A clip on its way, and the rest of the blend from the one before.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Playback {
-    clip: Clip,
-    phase: f32,
-    blend: f32,
-}
-
-impl Playback {
-    /// Joints glide into a new clip for this long.
-    const BLEND_SECONDS: f32 = 0.15;
-
-    /// Go on by some time and way. Returns how much of the pose to take over right now.
-    fn advance(
-        &mut self,
-        model: &AnimalModel,
-        clip: Clip,
-        seconds: f32,
-        blocks: f32,
-    ) -> f32 {
-        if clip != self.clip {
-            // A cycle of steps goes on between walk and run, so no foot starts anew.
-            if !matches!(
-                (self.clip, clip),
-                (Clip::Walk, Clip::Run) | (Clip::Run, Clip::Walk)
-            ) {
-                self.phase = 0.;
-            }
-            self.clip = clip;
-            self.blend = Self::BLEND_SECONDS;
-        }
-        self.phase = model.advance(clip, self.phase, seconds, blocks);
-        let share = if self.blend > seconds {
-            seconds / self.blend
-        } else {
-            1.
-        };
-        self.blend = (self.blend - seconds).max(0.);
-        share
     }
 }
 
@@ -603,87 +430,12 @@ impl Animal {
     }
 }
 
-/// Every animal around, where the server last had it, for weapons, knives and names.
-#[derive(SystemParam)]
-pub(crate) struct Quarry<'w, 's> {
-    animals: Query<'w, 's, Quarried<'static>>,
-}
-
-/// Everything that the server tells about one animal.
-type Quarried<'a> = (
-    Entity,
-    &'a AnimalLook,
-    &'a AnimalPose,
-    &'a AnimalAct,
-    Option<&'a AnimalCare>,
-    Option<&'a AnimalTraits>,
-);
-
-/// An animal on a line of sight.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, TypedBuilder)]
-pub(crate) struct Sighted {
-    pub(crate) entity: Entity,
-    pub(crate) species: AnimalId,
-    pub(crate) grown: bool,
-    pub(crate) dead: bool,
-    /// The trap that it sits in.
-    #[builder(default)]
-    pub(crate) cage: Option<BlockPos>,
-    pub(crate) sex: Sex,
-    /// How it fares, if it can live with people.
-    #[builder(default)]
-    pub(crate) care: Option<AnimalCare>,
-    /// What it is good for by birth.
-    #[builder(default)]
-    pub(crate) traits: Option<AnimalTraits>,
-}
-
-impl Quarry<'_, '_> {
-    /// Find the nearest animal on a line that does something wanted, with its distance.
-    ///
-    /// This only gives hints. The server decides what really gets hit.
-    pub(crate) fn nearest(
-        &self,
-        animals: &AnimalBook,
-        sight: &Ray,
-        wanted: impl Fn(AnimalAct) -> bool,
-    ) -> Option<(f64, Sighted)> {
-        let reach = (sight.max_dist + AnimalDef::RADIUS).powi(2);
-        self.animals
-            .iter()
-            .filter(|(_, _, pose, act, ..)| {
-                wanted(**act)
-                    && pose.position.distance_squared(sight.origin) <= reach
-            })
-            .filter_map(|(entity, look, pose, act, care, traits)| {
-                let species = animals.id(&look.species)?;
-                let dead = *act == AnimalAct::Dead;
-                let def = animals.def(species)?;
-                let bounds = def.bounds(pose.position, look.grown, dead);
-                // It sits on the floor of its trap.
-                let cage = (*act == AnimalAct::Held)
-                    .then(|| BlockPos::from(pose.position));
-                let sighted = Sighted::builder()
-                    .entity(entity)
-                    .species(species)
-                    .grown(look.grown)
-                    .dead(dead)
-                    .cage(cage)
-                    .sex(look.sex)
-                    .care(care.copied())
-                    .traits(traits.copied())
-                    .build();
-                Some((sight.distance(&bounds)?, sighted))
-            })
-            .min_by(|(a, _), (b, _)| a.total_cmp(b))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::{f32::consts::PI, time::Duration};
 
     use bevy::{camera::CameraProjection, time::TimeUpdateStrategy};
+    use voxelith_core::Sex;
     use voxelith_protocol::{Carrying, PlayerName};
 
     use super::*;
@@ -703,7 +455,7 @@ mod tests {
 
     impl Harness {
         /// Start a session with the bundled animals and a clock of 20 frames per second.
-        fn zoo() -> Self {
+        pub(super) fn zoo() -> Self {
             let mut session = Self::bundled(None);
             let app = &mut session.0;
             let content = &app.world().resource::<ClientContent>().0;
@@ -717,7 +469,7 @@ mod tests {
         }
 
         /// Replicate a rabbit some blocks east of the player.
-        fn rabbit(&mut self, east: f64, act: AnimalAct) -> Entity {
+        pub(super) fn rabbit(&mut self, east: f64, act: AnimalAct) -> Entity {
             let look = AnimalLook {
                 species: "base:rabbit".into(),
                 sex: Sex::Male,
@@ -1063,42 +815,5 @@ mod tests {
         session.0.update();
         assert!(session.0.world().resource::<Arms>().0.is_none());
         assert_eq!(session.parts(), 0);
-    }
-
-    /// Lines of sight find living and dead animals, but nothing inside a trap.
-    #[test]
-    fn sight_meets_the_nearest_animal() {
-        use bevy::ecs::system::RunSystemOnce;
-        let mut session = Harness::zoo();
-        for (east, act) in [
-            (3., AnimalAct::Held),
-            (5., AnimalAct::Dead),
-            (7., AnimalAct::Idle),
-        ] {
-            session.rabbit(east, act);
-        }
-        let origin = Harness::pose().position + DVec3::Y * 0.1;
-        for (dir, max_dist, expected) in [
-            (DVec3::X, 9., Some(true)),
-            (DVec3::X, 4., None),
-            (DVec3::Z, 9., None),
-        ] {
-            let sight = Ray {
-                origin,
-                dir,
-                max_dist,
-            };
-            let world = session.0.world_mut();
-            let look =
-                move |quarry: Quarry<'_, '_>,
-                      content: Res<'_, ClientContent>| {
-                    quarry
-                        .nearest(&content.0.animals, &sight, |act| {
-                            act != AnimalAct::Held
-                        })
-                        .map(|(_, it)| it.dead)
-                };
-            assert_eq!(world.run_system_once(look).unwrap(), expected);
-        }
     }
 }

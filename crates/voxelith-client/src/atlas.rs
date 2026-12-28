@@ -11,7 +11,7 @@ use bevy::{
     prelude::{Image, UVec2, Vec3},
 };
 use image::{
-    Rgba, RgbaImage,
+    DynamicImage, Rgba, RgbaImage,
     imageops::{self, FilterType},
 };
 use voxelith_core::{BlockRegistry, Content, RenderLayer, TextureRef};
@@ -115,6 +115,19 @@ impl From<&BlockRegistry> for Atlas {
 pub struct BlockTables {
     /// Keep culling and texture data together so each ID needs one lookup.
     pub blocks: Vec<Option<MeshBlock>>,
+}
+
+/// A picture whose pixels stay sharp however near one sees them.
+pub(crate) struct PixelArt<T>(pub(crate) T);
+
+impl<T: Into<DynamicImage>> From<PixelArt<T>> for Image {
+    /// Upload the only size of a picture, whose colors are in the space of the display.
+    fn from(PixelArt(picture): PixelArt<T>) -> Self {
+        let usage = RenderAssetUsages::RENDER_WORLD;
+        let mut image = Self::from_dynamic(picture.into(), true, usage);
+        image.sampler = ImageSampler::nearest();
+        image
+    }
 }
 
 /// Terrain, icons and particles prepare individual RGBA tiles before packing their sheets.
@@ -329,8 +342,9 @@ impl TileGrid {
             data.extend_from_slice(level.as_raw());
         }
         image.texture_descriptor.mip_level_count = levels;
-        // Keep close-up pixels sharp. wgpu rejects anisotropy above one
-        // with nearest magnification, so use trilinear minification alone.
+        // Keep the pixels of the interface sharp. The terrain samples through
+        // `AtlasLayout::filtering`. Anisotropy would only sharpen the ground a little, and
+        // long footprints would reach into other tiles.
         image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
             mag_filter: ImageFilterMode::Nearest,
             ..ImageSamplerDescriptor::linear()
@@ -370,6 +384,14 @@ impl TileGrid {
 impl AtlasLayout {
     /// Texture coordinates are stored in whole steps of this binary grid.
     pub(crate) const UV_STEPS: f32 = 65_536.;
+
+    /// Carry the sampler of the terrain shader, which needs a filter at every distance.
+    pub(crate) fn filtering() -> Image {
+        Image {
+            sampler: ImageSampler::linear(),
+            ..Default::default()
+        }
+    }
 
     /// Find a sprite or an item texture, which share the sheet of the opaque blocks.
     pub(crate) fn uv(&self, path: &Path) -> UvRect {
@@ -460,19 +482,22 @@ mod tests {
     }
 
     impl Shore {
+        /// Negotiate a few shipped blocks with a server that has no other items.
+        fn negotiated(content: &Content, codes: &[&str]) -> BlockRegistry {
+            let codes: Vec<_> =
+                codes.iter().map(|code| (*code).to_owned()).collect();
+            let items = codes.iter().cloned();
+            let items: Vec<_> =
+                items.filter(|it| content.items.id(it).is_some()).collect();
+            content.reordered(&codes, &items).unwrap().blocks
+        }
+
         /// Keep the fixture independent of the shipped runtime ID order.
         fn new() -> (Self, Image) {
             // Only block faces from the validated pack enter the atlas.
-            let registry =
-                Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                    .unwrap()
-                    .blocks
-                    .reordered(&[
-                        "core:air".into(),
-                        "base:water-fresh".into(),
-                        "base:lake-ice".into(),
-                    ])
-                    .unwrap();
+            let content = crate::tests::Harness::pack();
+            let codes = ["core:air", "base:water-fresh", "base:lake-ice"];
+            let registry = Self::negotiated(&content, &codes);
             let packed = Atlas::from(&registry).pack().unwrap();
             (
                 Self {
@@ -507,9 +532,8 @@ mod tests {
     /// Both bundled sheets need binary fractions for exact terrain coordinates.
     #[test]
     fn bundled_atlas_sides_are_powers_of_two() {
-        let content =
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
-        let packed = Atlas::from(&content).pack().unwrap();
+        let content = crate::tests::Harness::pack();
+        let packed = Atlas::from(&*content).pack().unwrap();
         for image in [packed.terrain, packed.translucent] {
             assert!(image.width().is_power_of_two(), "{:?}", image.size());
             assert!(image.height().is_power_of_two(), "{:?}", image.size());
@@ -608,9 +632,7 @@ mod tests {
     /// Check all frame origins against the original pixels in both shipped sheets.
     #[test]
     fn strip_frames_packed_contiguously() {
-        let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-            .unwrap()
-            .blocks;
+        let registry = crate::tests::Harness::pack().blocks.clone();
         let mut atlas = Atlas::from(&registry);
         // The shipped pictures have 32 pixels, and other packs may use fewer.
         let dir = tempfile::tempdir().unwrap();
@@ -672,11 +694,9 @@ mod tests {
     fn box_texture_override_meshes_part_uv() {
         use voxelith_core::{ChunkPos, ChunkStorage, LocalIndex};
         use voxelith_mesh::{ColumnTints, MeshInput};
-        let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-            .unwrap()
-            .blocks
-            .reordered(&["core:air".into(), "base:kiln-lit".into()])
-            .unwrap();
+        let content = crate::tests::Harness::pack();
+        let codes = ["core:air", "base:kiln-lit"];
+        let registry = Shore::negotiated(&content, &codes);
         let layout = Atlas::from(&registry).pack().unwrap().layout;
         let tables = layout.tables(&registry);
         let block = tables.blocks[1].as_ref().unwrap();
@@ -869,8 +889,9 @@ mod tests {
     #[test]
     fn reordered_faces_point_to_their_packed_pixels() {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let local = Content::load(root).unwrap().blocks;
-        let atlas = Atlas::from(&local);
+        let content = crate::tests::Harness::pack();
+        let local = &content.blocks;
+        let atlas = Atlas::from(local);
         let PackedAtlas {
             terrain: image,
             layout: atlas,
@@ -884,14 +905,13 @@ mod tests {
                 ..ImageSamplerDescriptor::linear()
             })
         );
-        let registry = local
-            .reordered(&[
-                "core:air".into(),
-                "base:soil-medium-grass".into(),
-                "base:slab-planks".into(),
-                "base:snow-layer-8".into(),
-            ])
-            .unwrap();
+        let codes = [
+            "core:air",
+            "base:soil-medium-grass",
+            "base:slab-planks",
+            "base:snow-layer-8",
+        ];
+        let registry = Shore::negotiated(&content, &codes);
         let tables = atlas.tables(&registry);
         // Air stays invisible even though its definition defaults to opaque.
         assert!(tables.blocks[0].is_none());
@@ -932,8 +952,7 @@ mod tests {
     /// Check the entire expanded gutter against the source edge pixels.
     #[test]
     fn atlas_tiles_have_edge_gutters() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let atlas = Atlas::from(&Content::load(root).unwrap().blocks);
+        let atlas = Atlas::from(&crate::tests::Harness::pack().blocks);
         let PackedAtlas {
             terrain: packed,
             layout: atlas,
@@ -971,8 +990,7 @@ mod tests {
     /// Aliased slots and out-of-range UVs corrupt face textures.
     #[test]
     fn atlas_uv_rects_distinct_and_in_unit_square() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root).expect("shipped content").blocks;
+        let registry = crate::tests::Harness::pack().blocks.clone();
         // Validate the final UVs after the source dimensions are known.
         let atlas = Atlas::from(&registry);
         let atlas = atlas.pack().unwrap().layout;

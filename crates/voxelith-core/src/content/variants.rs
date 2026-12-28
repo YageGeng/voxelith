@@ -76,17 +76,6 @@ impl<'de> Visitor<'de> for VariantsVisitor {
 impl Block {
     pub(super) const VARIANT: &str = "{variant}";
 
-    /// Require a real value when the field is present, leaving omission to Serde's default.
-    pub(super) fn deserialize_present<'de, T, D>(
-        deserializer: D,
-    ) -> Result<Option<T>, D::Error>
-    where
-        T: Deserialize<'de>,
-        D: Deserializer<'de>,
-    {
-        T::deserialize(deserializer).map(Some)
-    }
-
     /// Read every block of a file. The original schema is checked before any substitution.
     pub(super) fn read(
         file: PackFile<'_>,

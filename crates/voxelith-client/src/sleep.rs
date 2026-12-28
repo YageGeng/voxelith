@@ -186,7 +186,7 @@ impl Darkness {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{hud::SelectionText, tests::Harness};
+    use crate::{hud::selection::SelectionText, tests::Harness};
     use std::time::Duration;
 
     impl Harness {

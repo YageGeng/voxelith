@@ -9,17 +9,12 @@ import math
 import random
 
 import numpy as np
+from canvas import blank_canvas, blend_rgb, value_noise
 from common import Output
 from flora.pack import (
     angles,
-    blend,
-    collect_into,
     make_card,
-    save_image,
-    value_noise,
-    write_model,
 )
-from PIL import Image
 
 N = 32
 
@@ -36,10 +31,13 @@ def grey(v):
 
 
 def target(x, y, wrap):
-    """Wrap a core texel around the sheet, or reject one on the clear rim of a card."""
+    """Find the row and column of a core texel, wrapped around the sheet, or of one on a card.
+
+    The clear rim of a card has none.
+    """
     if wrap:
-        return x % N, y % N
-    return (x, y) if 0 < x < N - 1 and 0 < y < N - 1 else None
+        return y % N, x % N
+    return (y, x) if 0 < x < N - 1 and 0 < y < N - 1 else None
 
 
 def stamp_sprite(px, x0, y0, grid, tone, rng, wrap=False, tip_boost=18, dark_drop=26):
@@ -72,17 +70,15 @@ def rot_sprite(grid, k):
 def canvas(seed, shade=None, jitter=0):
     """Start a sheet with its own random numbers, clear or filled with slightly uneven shade."""
     rng = random.Random(seed)
-    im = Image.new("RGBA", (N, N))
-    px = im.load()
-    assert px is not None  # A new image always has pixel access
+    px = blank_canvas()
     if shade is not None:
         for y in range(N):
             for x in range(N):
-                px[x, y] = grey(shade + rng.randint(-jitter, jitter))
-    return rng, im, px
+                px[y, x] = grey(shade + rng.randint(-jitter, jitter))
+    return rng, px
 
 
-def draw_line(px, x0, y0, x1, y1, color_fn, wrap=False):
+def draw_twig(px, x0, y0, x1, y1, color_fn, wrap=False):
     """Draw a line whose colour depends on the way along it."""
     steps = max(1, int(max(abs(x1 - x0), abs(y1 - y0)) * 1.5))
     for s in range(steps + 1):
@@ -289,17 +285,17 @@ WILLOW_BLADE_C = [
 
 def gen_oak():
     """Lobed oak leaves in overlapping clusters."""
-    rng, cube, px = canvas(101, 68, 6)
+    rng, cube = canvas(101, 68, 6)
     leaves = (OAK_LOBE_A, OAK_LOBE_B, OAK_SMALL)
     layers = ((88, 44), (112, 42), (136, 26), (158, 10))
-    fill_core(px, rng, leaves, layers, (16, 24))
+    fill_core(cube, rng, leaves, layers, (16, 24))
 
-    rng, sheet, px = canvas(102)
+    rng, sheet = canvas(102)
     leaves = (OAK_LOBE_A, OAK_LOBE_A, OAK_LOBE_B, OAK_SMALL)
     layers = ((118, 36), (152, 36), (186, 26), (218, 12))
-    fill_card(px, rng, leaves, layers, (18, 26), (2, 2))
+    fill_card(sheet, rng, leaves, layers, (18, 26), (2, 2))
 
-    rng, spray, px = canvas(103)
+    rng, spray = canvas(103)
     branches = [
         (16, 30, 15, 8),
         (16, 25, 5, 13),
@@ -308,7 +304,7 @@ def gen_oak():
         (16, 16, 25, 6),
     ]
     for x0, y0, x1, y1 in branches:
-        draw_line(px, x0, y0, x1, y1, lambda t: grey(100 + 26 * t))
+        draw_twig(spray, x0, y0, x1, y1, lambda t: grey(100 + 26 * t))
     tips = [
         (15, 8),
         (6, 12),
@@ -329,7 +325,7 @@ def gen_oak():
                 rng.choice((OAK_LOBE_A, OAK_LOBE_B, OAK_SMALL)), rng.randrange(4)
             )
             stamp_sprite(
-                px,
+                spray,
                 tx + rng.randint(-4, 3) - 1,
                 ty + rng.randint(-3, 3) - 1,
                 sp,
@@ -343,11 +339,11 @@ def gen_oak():
 
 def gen_birch():
     """Small birch leaves on fine dark twigs."""
-    rng, cube, px = canvas(201, 78, 6)
+    rng, cube = canvas(201, 78, 6)
     for _ in range(8):
         x0, y0 = rng.randrange(N), rng.randrange(N)
-        draw_line(
-            px,
+        draw_twig(
+            cube,
             x0,
             y0,
             x0 + rng.randint(-7, 7),
@@ -357,9 +353,9 @@ def gen_birch():
         )
     leaves = (BIRCH_LEAF_A, BIRCH_LEAF_B, BIRCH_TINY)
     layers = ((98, 48), (124, 44), (150, 30), (174, 12))
-    fill_core(px, rng, leaves, layers, (16, 20))
+    fill_core(cube, rng, leaves, layers, (16, 20))
 
-    rng, sheet, px = canvas(202)
+    rng, sheet = canvas(202)
     for x0, y0, x1, y1 in (
         (16, 16, 4, 5),
         (16, 16, 27, 6),
@@ -367,12 +363,12 @@ def gen_birch():
         (16, 16, 26, 25),
         (16, 16, 16, 3),
     ):
-        draw_line(px, x0, y0, x1, y1, lambda t: grey(102 + 18 * t))
+        draw_twig(sheet, x0, y0, x1, y1, lambda t: grey(102 + 18 * t))
     leaves = (BIRCH_LEAF_A, BIRCH_LEAF_B, BIRCH_TINY)
     layers = ((134, 40), (166, 40), (200, 32), (228, 16))
-    fill_card(px, rng, leaves, layers, (18, 22), (1, 1))
+    fill_card(sheet, rng, leaves, layers, (18, 22), (1, 1))
 
-    rng, spray, px = canvas(203)
+    rng, spray = canvas(203)
     twigs = [
         (16, 30, 15, 3),
         (16, 24, 5, 11),
@@ -381,7 +377,7 @@ def gen_birch():
         (16, 13, 25, 4),
     ]
     for x0, y0, x1, y1 in twigs:
-        draw_line(px, x0, y0, x1, y1, lambda t: grey(94 + 24 * t))
+        draw_twig(spray, x0, y0, x1, y1, lambda t: grey(94 + 24 * t))
         for s in (0.25, 0.50, 0.76, 1.0):
             bx = int(x0 + (x1 - x0) * s)
             by = int(y0 + (y1 - y0) * s)
@@ -392,7 +388,7 @@ def gen_birch():
                 )
                 tone = clamp(148 + 66 * s + rng.randint(-16, 20), 126, 232)
                 stamp_sprite(
-                    px,
+                    spray,
                     bx + side * rng.randint(1, 3) - 1,
                     by + rng.randint(-2, 2) - 1,
                     sp,
@@ -430,11 +426,11 @@ def stamp_pine_tuft(px, cx, cy, length, angle0, n_needles, tone, rng, wrap=False
 
 def gen_pine():
     """Tufts of long pine needles around their buds."""
-    rng, cube, px = canvas(301, 62, 5)
+    rng, cube = canvas(301, 62, 5)
     for tone, n in zip((78, 102, 126, 148), (24, 24, 18, 8)):
         for _ in range(n):
             stamp_pine_tuft(
-                px,
+                cube,
                 rng.randrange(N),
                 rng.randrange(N),
                 rng.uniform(4.5, 7.2),
@@ -445,22 +441,22 @@ def gen_pine():
                 wrap=True,
             )
 
-    rng, sheet, px = canvas(302)
+    rng, sheet = canvas(302)
     for x0, y0, x1, y1 in (
         (16, 16, 5, 6),
         (16, 16, 26, 7),
         (16, 16, 6, 25),
         (16, 16, 25, 24),
     ):
-        draw_line(px, x0, y0, x1, y1, lambda t: grey(88 + 14 * t))
+        draw_twig(sheet, x0, y0, x1, y1, lambda t: grey(88 + 14 * t))
     for tone, n in zip((118, 152, 186, 218), (18, 20, 16, 9)):
         for cx, cy in spread_centers_for_sheet(rng, n):
             a = math.atan2(cy - 15.5, cx - 15.5) + rng.uniform(-0.7, 0.7)
             stamp_pine_tuft(
-                px, cx, cy, rng.uniform(4.5, 6.8), a, rng.randint(5, 8), tone, rng
+                sheet, cx, cy, rng.uniform(4.5, 6.8), a, rng.randint(5, 8), tone, rng
             )
 
-    rng, spray, px = canvas(303)
+    rng, spray = canvas(303)
     shoots = [
         (16, 30, 14, 6),
         (16, 24, 4, 12),
@@ -469,13 +465,13 @@ def gen_pine():
         (16, 16, 25, 6),
     ]
     for x0, y0, x1, y1 in shoots:
-        draw_line(px, x0, y0, x1, y1, lambda t: grey(84 + 18 * t))
+        draw_twig(spray, x0, y0, x1, y1, lambda t: grey(84 + 18 * t))
         base_ang = math.atan2(y1 - y0, x1 - x0)
         for s in (0.42, 0.76, 1.0):
             cx = x0 + (x1 - x0) * s
             cy = y0 + (y1 - y0) * s
             stamp_pine_tuft(
-                px,
+                spray,
                 cx,
                 cy,
                 rng.uniform(5.0, 7.0),
@@ -513,11 +509,11 @@ def draw_spruce_bough(px, x0, y0, length, dx_drift, tone, rng, wrap=False, width
 
 def gen_spruce():
     """Drooping spruce boughs with short needles."""
-    rng, cube, px = canvas(401, 56, 5)
+    rng, cube = canvas(401, 56, 5)
     for tone, n in zip((72, 92, 114, 134), (28, 28, 18, 8)):
         for _ in range(n):
             draw_spruce_bough(
-                px,
+                cube,
                 rng.randrange(N),
                 rng.randrange(N),
                 rng.uniform(6, 11),
@@ -528,7 +524,7 @@ def gen_spruce():
                 width=rng.uniform(2.2, 3.2),
             )
 
-    rng, sheet, px = canvas(402)
+    rng, sheet = canvas(402)
     for tone, n, yrange in (
         (116, 16, (1, 18)),
         (146, 18, (2, 21)),
@@ -540,7 +536,7 @@ def gen_spruce():
             by = rng.uniform(*yrange)
             drift = (bx - 15.5) / 30.0 + rng.uniform(-0.22, 0.22)
             draw_spruce_bough(
-                px,
+                sheet,
                 bx,
                 by,
                 rng.uniform(6, 10.5),
@@ -550,7 +546,7 @@ def gen_spruce():
                 width=rng.uniform(2.0, 2.8),
             )
 
-    rng, spray, px = canvas(403)
+    rng, spray = canvas(403)
     # The boughs leave notches between them, like fingers
     boughs = [
         (13, 2, 23, 0.10, 2.6, 146),
@@ -564,13 +560,13 @@ def gen_spruce():
         (25, 15, 10, 0.20, 1.8, 202),
     ]
     for x0, y0, L, drift, w, tone in boughs:
-        draw_spruce_bough(px, x0, y0, L, drift, tone, rng, width=w)
+        draw_spruce_bough(spray, x0, y0, L, drift, tone, rng, width=w)
     return cube, sheet, spray
 
 
 def draw_acacia_pinna(px, x0, y0, x1, y1, tone, rng, wrap=False):
     """Draw one stalk with paired leaflets."""
-    draw_line(px, x0, y0, x1, y1, lambda t: grey(tone - 30 + 10 * t), wrap=wrap)
+    draw_twig(px, x0, y0, x1, y1, lambda t: grey(tone - 30 + 10 * t), wrap=wrap)
     dx, dy = x1 - x0, y1 - y0
     L = max(1.0, math.hypot(dx, dy))
     nx, ny = -dy / L, dx / L
@@ -597,14 +593,14 @@ def draw_acacia_pinna(px, x0, y0, x1, y1, tone, rng, wrap=False):
 
 def gen_acacia():
     """Stalks with tiny paired leaflets."""
-    rng, cube, px = canvas(501, 60, 5)
+    rng, cube = canvas(501, 60, 5)
     for tone, n in zip((78, 98, 120, 140), (26, 26, 20, 10)):
         for _ in range(n):
             x0, y0 = rng.randrange(N), rng.randrange(N)
             ang = rng.random() * math.tau
             L = rng.uniform(6, 10)
             draw_acacia_pinna(
-                px,
+                cube,
                 x0,
                 y0,
                 x0 + math.cos(ang) * L,
@@ -614,16 +610,16 @@ def gen_acacia():
                 wrap=True,
             )
 
-    rng, sheet, px = canvas(502)
+    rng, sheet = canvas(502)
     for tone, n in zip((126, 156, 186, 216), (16, 18, 14, 8)):
         for x0, y0 in spread_centers_for_sheet(rng, n):
             ang = rng.random() * math.tau
             L = rng.uniform(6, 9.5)
             draw_acacia_pinna(
-                px, x0, y0, x0 + math.cos(ang) * L, y0 + math.sin(ang) * L, tone, rng
+                sheet, x0, y0, x0 + math.cos(ang) * L, y0 + math.sin(ang) * L, tone, rng
             )
 
-    rng, spray, px = canvas(503)
+    rng, spray = canvas(503)
     branches = [
         (16, 29, 15, 10),
         (16, 22, 3, 11),
@@ -639,24 +635,24 @@ def gen_acacia():
     ]
     for i, (x0, y0, x1, y1) in enumerate(branches):
         tone = 136 + (i % 4) * 22
-        draw_acacia_pinna(px, x0, y0, x1, y1, tone, rng)
+        draw_acacia_pinna(spray, x0, y0, x1, y1, tone, rng)
     return cube, sheet, spray
 
 
 def gen_jungle():
     """Broad pointed tropical leaves."""
-    rng, cube, px = canvas(601, 66, 6)
+    rng, cube = canvas(601, 66, 6)
     leaves = (JUNGLE_LEAF_L, JUNGLE_LEAF_M, JUNGLE_LEAF_S)
     layers = ((88, 30), (114, 28), (140, 20), (164, 10))
-    fill_core(px, rng, leaves, layers, (18, 22))
+    fill_core(cube, rng, leaves, layers, (18, 22))
 
-    rng, sheet, px = canvas(602)
+    rng, sheet = canvas(602)
     leaves = (JUNGLE_LEAF_L, JUNGLE_LEAF_M, JUNGLE_LEAF_M, JUNGLE_LEAF_S)
     layers = ((118, 28), (152, 28), (186, 22), (218, 12))
-    fill_card(px, rng, leaves, layers, (20, 24), (2, 3))
+    fill_card(sheet, rng, leaves, layers, (20, 24), (2, 3))
 
-    rng, spray, px = canvas(603)
-    draw_line(px, 16, 30, 15, 10, lambda t: grey(94 + 18 * t))
+    rng, spray = canvas(603)
+    draw_twig(spray, 16, 30, 15, 10, lambda t: grey(94 + 18 * t))
     # An uneven rosette: position, leaf, quarter turns and tone
     placements = [
         (11, 2, JUNGLE_LEAF_L, 0, 218),
@@ -683,7 +679,7 @@ def gen_jungle():
     ]
     for ox, oy, sp, r, tone in placements:
         stamp_sprite(
-            px, ox, oy, rot_sprite(sp, r), tone, rng, tip_boost=18, dark_drop=24
+            spray, ox, oy, rot_sprite(sp, r), tone, rng, tip_boost=18, dark_drop=24
         )
     return cube, sheet, spray
 
@@ -698,7 +694,7 @@ def draw_curved_willow_shoot(px, x0, y0, length, curve_amp, tone, rng):
         Y = y0 + s
         if target(X, Y, False) is None:
             continue
-        px[X, Y] = grey(tone - 26 + 14 * t)
+        px[Y, X] = grey(tone - 26 + 14 * t)
         if s % 3 == 1 and s < length - 3:
             side = -1 if ((s // 3) % 2 == 0) else 1
             sp = rng.choice((WILLOW_BLADE_A, WILLOW_BLADE_B, WILLOW_BLADE_C))
@@ -709,12 +705,12 @@ def draw_curved_willow_shoot(px, x0, y0, length, curve_amp, tone, rng):
 
 def gen_willow():
     """Curtains of curving willow whips with tapering leaves."""
-    rng, cube, px = canvas(701, 74, 6)
+    rng, cube = canvas(701, 74, 6)
     leaves = (WILLOW_BLADE_A, WILLOW_BLADE_B, WILLOW_BLADE_C)
     layers = ((96, 24), (118, 26), (142, 20), (164, 10))
-    fill_core(px, rng, leaves, layers, (16, 20), (0, 0, 0, 1, 3))
+    fill_core(cube, rng, leaves, layers, (16, 20), (0, 0, 0, 1, 3))
 
-    rng, sheet, px = canvas(702)
+    rng, sheet = canvas(702)
     for x, y0, L, tone in (
         (4, 2, 24, 142),
         (9, 1, 27, 168),
@@ -723,14 +719,16 @@ def gen_willow():
         (24, 2, 25, 152),
         (28, 5, 20, 138),
     ):
-        draw_curved_willow_shoot(px, x, y0, L, rng.uniform(-2.6, 2.6), tone, rng)
+        draw_curved_willow_shoot(sheet, x, y0, L, rng.uniform(-2.6, 2.6), tone, rng)
     # Loose leaves close the gaps between the whips
     for tone, n in zip((134, 166, 198, 222), (16, 18, 14, 8)):
         for cx, cy in spread_centers_for_sheet(rng, n):
             sp = rng.choice((WILLOW_BLADE_A, WILLOW_BLADE_B, WILLOW_BLADE_C))
-            stamp_sprite(px, cx - 1, cy - 2, sp, tone, rng, tip_boost=18, dark_drop=20)
+            stamp_sprite(
+                sheet, cx - 1, cy - 2, sp, tone, rng, tip_boost=18, dark_drop=20
+            )
 
-    rng, spray, px = canvas(703)
+    rng, spray = canvas(703)
     for x, y0, L, curve, tone in (
         (6, 3, 22, -2.2, 150),
         (11, 1, 27, 2.4, 176),
@@ -738,23 +736,23 @@ def gen_willow():
         (20, 2, 26, 2.0, 192),
         (25, 4, 21, 1.5, 158),
     ):
-        draw_curved_willow_shoot(px, x, y0, L, curve, tone, rng)
+        draw_curved_willow_shoot(spray, x, y0, L, curve, tone, rng)
     return cube, sheet, spray
 
 
 def gen_mangrove():
     """Thick oval mangrove leaves."""
-    rng, cube, px = canvas(801, 64, 5)
+    rng, cube = canvas(801, 64, 5)
     leaves = (MANGROVE_OVAL_A, MANGROVE_OVAL_B, MANGROVE_SMALL)
     layers = ((86, 36), (110, 36), (136, 26), (160, 10))
-    fill_core(px, rng, leaves, layers, (22, 24))
+    fill_core(cube, rng, leaves, layers, (22, 24))
 
-    rng, sheet, px = canvas(802)
+    rng, sheet = canvas(802)
     leaves = (MANGROVE_OVAL_A, MANGROVE_OVAL_B, MANGROVE_SMALL)
     layers = ((118, 30), (152, 32), (186, 24), (218, 12))
-    fill_card(px, rng, leaves, layers, (24, 24), (2, 2))
+    fill_card(sheet, rng, leaves, layers, (24, 24), (2, 2))
 
-    rng, spray, px = canvas(803)
+    rng, spray = canvas(803)
     for x0, y0, x1, y1 in (
         (16, 30, 15, 9),
         (16, 22, 6, 10),
@@ -762,7 +760,7 @@ def gen_mangrove():
         (15, 15, 9, 5),
         (16, 15, 23, 6),
     ):
-        draw_line(px, x0, y0, x1, y1, lambda t: grey(92 + 16 * t))
+        draw_twig(spray, x0, y0, x1, y1, lambda t: grey(92 + 16 * t))
     clusters = [
         (15, 6),
         (6, 9),
@@ -783,7 +781,7 @@ def gen_mangrove():
                 rng.randrange(4),
             )
             stamp_sprite(
-                px,
+                spray,
                 cx + rng.randint(-3, 2) - 1,
                 cy + rng.randint(-2, 2) - 1,
                 sp,
@@ -803,7 +801,7 @@ def cut_clump(sheet, seed):
     rng = random.Random(seed)
     lobes = [rng.uniform(0.0, 0.16) for _ in range(5)]
     phases = [rng.uniform(0, math.tau) for _ in range(5)]
-    pixels = np.array(sheet)
+    pixels = sheet.copy()
     for y in range(N):
         for x in range(N):
             dx, dy = x - 15.5, y - 15.5
@@ -813,7 +811,7 @@ def cut_clump(sheet, seed):
             )
             if math.hypot(dx, dy) > 13.2 * (1 + waves) + rng.uniform(-1.1, 1.1):
                 pixels[y, x] = 0
-    return Image.fromarray(pixels)
+    return pixels
 
 
 # How strongly the cards of a species face sideways or upwards
@@ -871,9 +869,7 @@ def make_log_top(
 ):
     """Paint the cut end of a log with uneven rings inside its bark."""
     rng = random.Random(seed)
-    im = Image.new("RGBA", (N, N))
-    px = im.load()
-    assert px is not None  # A new image always has pixel access
+    px = blank_canvas()
     n_wob = value_noise(rng, 4)
     n_fine = value_noise(rng, 8)
     cx = 15.5 + rng.uniform(-0.8, 0.8)
@@ -888,22 +884,22 @@ def make_log_top(
             d = max(0.0, dist_sq * 0.72 + dist_eu * 0.28 + (n_wob[y, x] - 0.5) * 0.08)
             edge_dist = (1.0 - dist_sq) * 16.0
             if edge_dist < bark_thick * (0.78 + 0.42 * n_fine[y, x]):
-                c = blend(
+                c = blend_rgb(
                     outer_rgb,
                     tuple(v * 0.72 for v in outer_rgb),
                     0.35 + 0.5 * n_fine[y, x],
                 )
-                px[x, y] = c + (255,)
+                px[y, x] = c + (255,)
                 continue
             r_norm = min(1.0, d / (1.0 - bark_thick / 16.0))
             ring = 0.5 + 0.5 * math.sin(
                 (r_norm * ring_count + n_wob[y, x] * 0.55) * math.tau
             )
-            wood = blend(heart_rgb, sap_rgb, r_norm**0.75)
-            wood = blend(
+            wood = blend_rgb(heart_rgb, sap_rgb, r_norm**0.75)
+            wood = blend_rgb(
                 wood,
                 tuple(v * 0.74 for v in wood),
-                (1.0 - ring) * 0.48 + (n_fine[y, x] - 0.5) * 0.14,
+                max(0.0, (1.0 - ring) * 0.48 + (n_fine[y, x] - 0.5) * 0.14),
             )
             ang = math.atan2(y - cy, x - cx)
             if dist_eu < 0.075:
@@ -915,8 +911,8 @@ def make_log_top(
                 and math.cos(ang - crack_a) > 0
             ):
                 wood = tuple(clamp(v * 0.55) for v in heart_rgb)
-            px[x, y] = wood + (255,)
-    return im
+            px[y, x] = wood + (255,)
+    return px
 
 
 def blend_bark_plate(
@@ -926,15 +922,15 @@ def blend_bark_plate(
     local_thresh = thresh * (0.42 + 0.90 * n_break)
     if g < local_thresh:
         depth = 1.0 - max(0.0, g / max(0.05, local_thresh))
-        base = blend(mid, dark, depth * soft_factor + max(0.0, -fiber_val) * 0.35)
+        base = blend_rgb(mid, dark, depth * soft_factor + max(0.0, -fiber_val) * 0.35)
     else:
         t = max(
             0.0,
             min(1.0, 0.44 + pt_val * 1.45 + fiber_val * 0.58 + (n_fine - 0.5) * 0.22),
         )
-        base = blend(mid, light, t)
+        base = blend_rgb(mid, light, t)
         if g < local_thresh + 0.75:
-            base = blend(base, dark, 0.16 * (1.0 - (g - local_thresh) / 0.75))
+            base = blend_rgb(base, dark, 0.16 * (1.0 - (g - local_thresh) / 0.75))
     return base
 
 
@@ -946,9 +942,7 @@ def make_bark_plates(
     gap, pt = voronoi_plates(rng, plates, *stretch, warp)
     fib = value_noise(rng, 16, grain) - 0.5
     n_b, n_f = value_noise(rng, 8), value_noise(rng, 16)
-    im = Image.new("RGBA", (N, N))
-    px = im.load()
-    assert px is not None  # A new image always has pixel access
+    px = blank_canvas()
     colour, strength, shows = accent
     for y in range(N):
         for x in range(N):
@@ -963,9 +957,9 @@ def make_bark_plates(
                 soft,
             )
             if shows(gap[y, x], n_b[y, x], n_f[y, x]):
-                c = blend(c, colour, strength)
-            px[x, y] = c + (255,)
-    return im, make_log_top(seed + 1, *top)
+                c = blend_rgb(colour, c, 1 - strength)
+            px[y, x] = c + (255,)
+    return px, make_log_top(seed + 1, *top)
 
 
 # Seed, plates, stretch, warp, grain, dark to light tones, crack width and softness,
@@ -1052,9 +1046,7 @@ def make_bark_birch():
     n1 = value_noise(rng, 4)
     n2 = value_noise(rng, 8)
     fib = value_noise(rng, 16, 8) - 0.5
-    im = Image.new("RGBA", (N, N))
-    px = im.load()
-    assert px is not None  # A new image always has pixel access
+    px = blank_canvas()
     cream, warm, ash, char = (
         (224, 218, 206),
         (204, 195, 180),
@@ -1078,10 +1070,10 @@ def make_bark_birch():
                     + fib[y, x] * 0.12,
                 ),
             )
-            c = blend(cream, warm, t)
+            c = blend_rgb(cream, warm, t)
             if n2[y, x] > 0.78 and abs(band) > 0.12:
-                c = blend(c, ash, 0.34)
-            px[x, y] = c + (255,)
+                c = blend_rgb(c, ash, 0.34)
+            px[y, x] = c + (255,)
     lenticels = [
         (3, 4, 7, 1, True),
         (18, 9, 5, 1, False),
@@ -1098,16 +1090,16 @@ def make_bark_birch():
             for dx in range(w):
                 X, Y = (lx + dx) % N, (ly + dy) % N
                 edge = dx == 0 or dx == w - 1
-                px[X, Y] = blend(
+                px[Y, X] = blend_rgb(
                     char, ash, 0.32 if edge else 0.08 + rng.random() * 0.12
                 ) + (255,)
         if knot:
             for dx in range(1, w - 1):
-                px[(lx + dx) % N, (ly - 1) % N] = blend(cream, (236, 231, 222), 0.7) + (
-                    255,
-                )
-                px[(lx + dx) % N, (ly + h) % N] = blend(ash, warm, 0.55) + (255,)
-            px[(lx + w // 2) % N, (ly + h) % N] = (72, 62, 54, 255)
+                px[(ly - 1) % N, (lx + dx) % N] = blend_rgb(
+                    cream, (236, 231, 222), 0.7
+                ) + (255,)
+                px[(ly + h) % N, (lx + dx) % N] = blend_rgb(ash, warm, 0.55) + (255,)
+            px[(ly + h) % N, (lx + w // 2) % N] = (72, 62, 54, 255)
     top = make_log_top(
         1202,
         (206, 198, 184),
@@ -1117,12 +1109,11 @@ def make_bark_birch():
         ring_count=5.8,
         crack=False,
     )
-    tpx = top.load()
     for _ in range(10):
         side = rng.randrange(4)
         p = rng.randrange(N)
-        tpx[[(p, 0), (p, N - 1), (0, p), (N - 1, p)][side]] = (62, 54, 48, 255)
-    return im, top
+        top[[(0, p), (N - 1, p), (p, 0), (p, N - 1)][side]] = (62, 54, 48, 255)
+    return px, top
 
 
 def make_bark_jungle():
@@ -1133,9 +1124,7 @@ def make_bark_jungle():
     n1 = value_noise(rng, 4)
     n2 = value_noise(rng, 8)
     n3 = value_noise(rng, 16)
-    im = Image.new("RGBA", (N, N))
-    px = im.load()
-    assert px is not None  # A new image always has pixel access
+    px = blank_canvas()
     dark, mid, light = (78, 70, 56), (128, 118, 98), (168, 158, 136)
     moss, lichen = (94, 118, 66), (148, 160, 132)
     for y in range(N):
@@ -1153,11 +1142,11 @@ def make_bark_jungle():
                 soft_factor=0.48,
             )
             if n1[y, x] > 0.62 and n2[y, x] > 0.52:
-                c = blend(c, moss, min(0.68, (n1[y, x] - 0.56) * 1.7))
+                c = blend_rgb(c, moss, min(0.68, (n1[y, x] - 0.56) * 1.7))
             elif n1[y, x] < 0.30 and n2[y, x] > 0.60:
-                c = blend(c, lichen, 0.48)
-            px[x, y] = c + (255,)
-    return im, make_log_top(
+                c = blend_rgb(c, lichen, 0.48)
+            px[y, x] = c + (255,)
+    return px, make_log_top(
         1602,
         (112, 102, 82),
         (188, 148, 106),
@@ -1186,7 +1175,7 @@ VINE_LEAF_R = [
 
 def paint_vines():
     """Paint three leafy vines side by side that repeat from block to block."""
-    rng, im, px = canvas(2101)
+    rng, px = canvas(2101)
     strips = [
         (5, 1.4, 1.0, 0.0, (0, 10)),
         (16, 1.5, 2.0, 1.4, (11, 21)),
@@ -1197,7 +1186,7 @@ def paint_vines():
             t = y / N * math.tau * freq + phase
             sx = round(cx + math.sin(t) * amp)
             sx = max(xmin + 1, min(xmax - 1, sx))
-            px[sx, y] = grey(108 + rng.randint(-6, 6))
+            px[y, sx] = grey(108 + rng.randint(-6, 6))
             if y % 4 == (int(phase * 2) % 4):
                 side = -1 if ((y // 4) % 2 == 0) else 1
                 sp = VINE_LEAF_L if rng.random() < 0.65 else VINE_LEAF_R
@@ -1221,13 +1210,13 @@ def paint_vines():
                                 )
                                 + rng.randint(-4, 4)
                             )
-                            px[X, Y] = grey(v)
-    return im
+                            px[Y, X] = grey(v)
+    return px
 
 
 def paint_willow_strands():
     """Paint three thin willow twigs side by side that repeat from block to block."""
-    rng, im, px = canvas(2201)
+    rng, px = canvas(2201)
     strips = [
         (5, 1.0, 1.0, 0.0, (0, 10)),
         (16, 1.1, 1.0, 1.8, (11, 21)),
@@ -1237,7 +1226,7 @@ def paint_willow_strands():
         for y in range(N):
             sx = round(cx + math.sin(y / N * math.tau * freq + phase) * amp)
             sx = max(xmin + 1, min(xmax - 1, sx))
-            px[sx, y] = grey(120 + rng.randint(-6, 6))
+            px[y, sx] = grey(120 + rng.randint(-6, 6))
             if y % 4 == (int(phase * 2) % 4):
                 side = -1 if ((y // 4) % 2 == 0) else 1
                 tone = rng.randint(168, 216)
@@ -1246,13 +1235,13 @@ def paint_willow_strands():
                     if xmin <= lx <= xmax:
                         Y = (y + k) % N
                         v = tone + (24 if k == 4 else (4 * k - 12)) + rng.randint(-4, 4)
-                        px[lx, Y] = grey(v)
+                        px[Y, lx] = grey(v)
                     if k in (1, 2):
                         lx2 = sx + side * 2
                         if xmin <= lx2 <= xmax:
                             Y = (y + k) % N
-                            px[lx2, Y] = grey(tone + 10 + rng.randint(-4, 4))
-    return im
+                            px[Y, lx2] = grey(tone + 10 + rng.randint(-4, 4))
+    return px
 
 
 # Offset from the centre and heading of each strip, for three variants
@@ -1301,15 +1290,14 @@ SPECIES = {
 
 def build(out: Output) -> None:
     """Rebuild every leaf, bark and hanging plant in place."""
-    collect_into(out)
     for species, (paint, growth) in SPECIES.items():
         core, sheet, spray = paint()
         images = {"cube": core, "clump": cut_clump(sheet, species), "spray": spray}
         for kind, image in images.items():
-            save_image(image, f"leaves/{species}_{kind}")
+            out.picture(f"leaves/{species}_{kind}", image)
         sheets = {kind: f"leaves/{species}_{kind}" for kind in ("clump", "spray")}
         for variant in range(1, 5):
-            write_model(
+            out.model(
                 f"leaves-{species}-{variant}",
                 sheets,
                 leaf_ball(species, variant, growth),
@@ -1318,13 +1306,13 @@ def build(out: Output) -> None:
     bark |= {"birch": make_bark_birch(), "jungle": make_bark_jungle()}
     for species, images in bark.items():
         for face, image in zip(("side", "top"), images):
-            save_image(image.convert("RGB"), f"block/log_{species}_{face}")
+            out.picture(f"block/log_{species}_{face}", image[..., :3])
     for name, image, layouts, width, foot in (
         ("vine", paint_vines(), VINES, 5.5, 0.84),
         ("willow-strand", paint_willow_strands(), WILLOW_STRANDS, 5.0, 0.88),
     ):
         sheet = f"plant/{name.replace('-', '_')}"
-        save_image(image, sheet)
+        out.picture(sheet, image)
         for variant, layout in enumerate(layouts):
             cards = hanging_cards(variant, layout, width, foot)
-            write_model(f"{name}-{variant + 1}", {"strip": sheet}, cards)
+            out.model(f"{name}-{variant + 1}", {"strip": sheet}, cards)

@@ -6,9 +6,17 @@ import math
 import random
 
 import numpy as np
-from canvas import RGB, blend_rgb, shift
+from canvas import (
+    RGB,
+    blank_canvas,
+    blend_rgb,
+    clear_border,
+    draw_line,
+    paint_pixel,
+    shift,
+)
 from common import Card, Output
-from flora.pack import clear_border, draw_line, new_canvas, px, upright
+from flora.pack import upright
 
 from .parts import (
     blossom,
@@ -44,7 +52,7 @@ def paint_leaves(
     stage: int, flower: bool, ripe: bool, rng: random.Random
 ) -> np.ndarray:
     """Paint broad scalloped squash leaves on trailing petioles (optional yellow blossom)."""
-    c = new_canvas()
+    c = blank_canvas()
     pal = (
         (PUMP_RIPE_DARK, PUMP_RIPE_MID, PUMP_RIPE_LIT)
         if ripe
@@ -138,7 +146,7 @@ def paint_leaves(
 
 def paint_fruit_side(ripe: bool, rng: random.Random) -> np.ndarray:
     """Paint plump softly ribbed pumpkin rind panel (2 wide lobes per facet, barrel curve)."""
-    c = new_canvas()
+    c = blank_canvas()
     dark = PUMP_ORANGE_DARK if ripe else PUMP_GREEN_DARK
     mid = PUMP_ORANGE_MID if ripe else PUMP_GREEN_MID
     lit = PUMP_ORANGE_LIT if ripe else PUMP_GREEN_LIT
@@ -161,13 +169,13 @@ def paint_fruit_side(ripe: bool, rng: random.Random) -> np.ndarray:
                 col = blend_rgb(col, dark, (y - 26) / 7.0)
             elif y < 8:
                 col = blend_rgb(col, lit, (8 - y) / 9.0)
-            px(c, x, y, shift(col, rng.randint(-4, 4)))
+            paint_pixel(c, x, y, shift(col, rng.randint(-4, 4)))
     return c
 
 
 def paint_fruit_top(ripe: bool, rng: random.Random) -> np.ndarray:
     """Paint radial ribbed circular pumpkin crown cap closing the 3D multi-card fruit."""
-    c = new_canvas()
+    c = blank_canvas()
     dark = PUMP_ORANGE_DARK if ripe else PUMP_GREEN_DARK
     mid = PUMP_ORANGE_MID if ripe else PUMP_GREEN_MID
     lit = PUMP_ORANGE_LIT if ripe else PUMP_GREEN_LIT
@@ -182,13 +190,13 @@ def paint_fruit_top(ripe: bool, rng: random.Random) -> np.ndarray:
             col = dark if rib < -0.55 else lit if rib > 0.52 else mid
             if r < 4.5:
                 col = blend_rgb(col, PUMP_STEM_DARK, 0.55)
-            px(c, x, y, shift(col, rng.randint(-4, 4)))
+            paint_pixel(c, x, y, shift(col, rng.randint(-4, 4)))
     return c
 
 
 def paint_fruit_stem(rng: random.Random) -> np.ndarray:
     """Paint gnarled crooked woody olive-brown pumpkin stem."""
-    c = new_canvas()
+    c = blank_canvas()
     prev = (15.5, 31.0)
     for i in range(1, 9):
         t = i / 8.0

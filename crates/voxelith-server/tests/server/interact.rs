@@ -23,17 +23,6 @@ impl Harness {
         h.set_pit(pos, h.raw_pit(hours));
         (h, pos)
     }
-
-    /// Start the targeted action on the first hotbar slot.
-    pub(super) fn drill(&mut self, pos: BlockPos) {
-        self.send(
-            0,
-            HoldUse::Start(Hold {
-                slot: Hotbar(0),
-                target: Some(pos),
-            }),
-        );
-    }
 }
 
 /// Fuel, drill wear, torch inputs and whole rack batches all come from the named hand.

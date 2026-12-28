@@ -1,12 +1,13 @@
 //! Follow hives and fish through the seasons, without any terrain around them.
-use std::{collections::HashMap, path::Path};
+use std::collections::HashMap;
 
 use glam::{IVec2, IVec3};
 use voxelith_core::{
-    Angling, Apiary, BlockId, BlockPos, BlockRegistry, CellState, ChunkCells,
-    ChunkPos, ChunkStorage, Content, Fauna, Hive, HiveStage, Meadow, Plenty,
-    Ray, School,
+    Angling, Apiary, BlockId, BlockPos, CellState, ChunkCells, ChunkPos,
+    ChunkStorage, Content, Fauna, Hive, HiveStage, Meadow, Plenty, Ray, School,
 };
+
+use super::Shipped;
 
 /// The bundled pack with some blocks in the air.
 struct Garden {
@@ -20,9 +21,8 @@ impl Garden {
 
     /// Load the pack that every world uses.
     fn new() -> Self {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
         Self {
-            content: Content::load(root).expect("bundled pack"),
+            content: Shipped::content(),
             layers: HashMap::new(),
         }
     }
@@ -286,7 +286,9 @@ fn saved_bees_and_fish_are_exact_and_checked() {
         Fauna::from_saved_bytes(&bytes, IVec2::ZERO, &garden.content)
     };
     assert_eq!(read(&fauna).expect("valid"), fauna);
-    let bad: [fn(&mut Fauna); 7] = [
+    let bad: [fn(&mut Fauna); 9] = [
+        |it| it.hives[0].hour = -1e300,
+        |it| it.school.as_mut().expect("fish").room = 1e300,
         |it| it.hives[0].progress = 1.5,
         |it| it.hives[0].hour = f64::NAN,
         |it| it.hives[0].pos.0.x += 32,

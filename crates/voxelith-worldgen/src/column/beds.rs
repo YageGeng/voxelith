@@ -47,7 +47,7 @@ impl Bed<NoisePatch> {
 
 /// What rocks or a reef do to one place on the floor of the sea.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Outcrop {
+pub(super) struct SeaRock {
     /// The block that replaces the common bed, with the number of its layers.
     pub cover: Option<(BlockId, u8)>,
     /// The number of blocks on top of the old floor.
@@ -106,9 +106,9 @@ impl SeaBed<NoisePatch> {
         p: IVec2,
         climate: &CellClimate,
         floor: i32,
-    ) -> Outcrop {
+    ) -> SeaRock {
         if !climate.is_seaside() {
-            return Outcrop::default();
+            return SeaRock::default();
         }
         let warmth = self.reef.as_ref().map_or(f32::NEG_INFINITY, |reef| {
             (climate.temperature - reef.min_temp) / Self::FADE
@@ -120,7 +120,7 @@ impl SeaBed<NoisePatch> {
                 reef.outcrop(p, climate.offshore, growth, floor)
             },
             (_, Some(rocks)) => rocks.outcrop(p, climate.offshore, growth),
-            _ => Outcrop::default(),
+            _ => SeaRock::default(),
         }
     }
 }
@@ -136,17 +136,17 @@ impl Rocks<NoisePatch> {
 
     /// Raise the middle of a patch and cut it into steps and gullies.
     #[expect(clippy::cast_sign_loss, reason = "all factors are positive")]
-    fn outcrop(&self, p: IVec2, offshore: f32, growth: f32) -> Outcrop {
+    fn outcrop(&self, p: IVec2, offshore: f32, growth: f32) -> SeaRock {
         let depth = self.patch.intensity(p);
         if depth <= 0. {
-            return Outcrop::default();
+            return SeaRock::default();
         }
         let detail =
             Self::GULLY + (1. - Self::GULLY) * self.detail.intensity(p);
         let shore =
             ((offshore - Self::FLAT) / (Self::FULL - Self::FLAT)).clamp(0., 1.);
         let height = f32::from(self.height) * growth * shore;
-        Outcrop {
+        SeaRock {
             cover: Some(if depth > Self::RIM {
                 // Enough to reach below the foot of most steps.
                 (self.block, 4)
@@ -203,21 +203,21 @@ impl Reef<NoisePatch> {
         offshore: f32,
         growth: f32,
         floor: i32,
-    ) -> Outcrop {
+    ) -> SeaRock {
         let depth = SEA_LEVEL - 1 - floor;
         if !Self::DEPTH.contains(&depth) {
-            return Outcrop::default();
+            return SeaRock::default();
         }
         let crowd = Curve::follow(&Self::CROWD, offshore);
         let margin = self.patch.margin(p) as f32 + crowd;
         if margin <= -Self::RING {
-            return Outcrop::default();
+            return SeaRock::default();
         }
         let root = self.rock.thickness;
         // From zero in the middle of a groove to one at its edge
         let aside = self.grooves.margin(p).abs() as f32 / Self::GROOVE;
         if margin <= 0. || aside <= 1. {
-            return Outcrop {
+            return SeaRock {
                 cover: Some((self.rim, root)),
                 rise: 0,
             };
@@ -230,7 +230,7 @@ impl Reef<NoisePatch> {
         let rise = smoothstep(margin / Self::SLOPE) * (height * wall - steps);
         let rise = rise.max(0.).round() as u8;
         let rock = self.rock.block(p, depth - i32::from(rise));
-        Outcrop {
+        SeaRock {
             cover: Some((rock, root + rise)),
             rise,
         }
@@ -275,7 +275,7 @@ mod tests {
             p: IVec2,
             [temperature, offshore]: [f32; 2],
             depth: i32,
-        ) -> Outcrop {
+        ) -> SeaRock {
             let climate = CellClimate::builder()
                 .temperature(temperature)
                 .rainfall(0.5)
@@ -296,7 +296,7 @@ mod tests {
             &self,
             climate: [f32; 2],
             depth: i32,
-        ) -> impl Iterator<Item = Outcrop> {
+        ) -> impl Iterator<Item = SeaRock> {
             Self::places().map(move |p| self.at(p, climate, depth))
         }
 
@@ -332,7 +332,7 @@ mod tests {
             for beach in [shore, edge] {
                 assert_eq!((beach.cover, beach.rise), (shelf.cover, 0));
             }
-            assert_eq!(land, Outcrop::default());
+            assert_eq!(land, SeaRock::default());
         }
         assert_eq!(highest, height);
         let share = floor.share([10., 0.8], 9, |_| true);
@@ -355,7 +355,7 @@ mod tests {
             let [rocks, none] = [&rocky, &bare]
                 .map(|floor| floor.at(p, [-5., 2.], SEA_LEVEL - 1 - sand));
             assert_eq!(ground - sand, i32::from(rocks.rise), "{p}");
-            assert_eq!(none, Outcrop::default());
+            assert_eq!(none, SeaRock::default());
             highest = highest.max(rocks.rise);
         }
         assert!(highest >= 3, "{highest}");
@@ -375,7 +375,7 @@ mod tests {
             let highest =
                 places.iter().map(|place| i32::from(place.rise)).max();
             if !(3..=16).contains(&depth) {
-                assert!(places.iter().all(|&p| p == Outcrop::default()));
+                assert!(places.iter().all(|&p| p == SeaRock::default()));
                 continue;
             }
             let height = match depth {
@@ -385,7 +385,7 @@ mod tests {
                 _ => height.min(depth - crest),
             };
             assert_eq!(highest, Some(height), "{depth}");
-            for Outcrop { cover, rise } in places {
+            for SeaRock { cover, rise } in places {
                 let Some((block, layers)) = cover else {
                     assert_eq!(rise, 0);
                     continue;
@@ -432,7 +432,7 @@ mod tests {
                 0.10.. => (2, 7..=9),
                 _ => continue,
             };
-            let Outcrop { rise, .. } = floor.at(p, Floor::REEFS, 13);
+            let SeaRock { rise, .. } = floor.at(p, Floor::REEFS, 13);
             assert!(rises.contains(&rise), "{p}: {rise}, not in {rises:?}");
             counts[kind] += 1;
         }
@@ -464,7 +464,7 @@ mod tests {
         let bare =
             Floor::with(|bed| bed.reef.as_mut().unwrap().patch.cover = 0.);
         let mut places = bare.everywhere(Floor::REEFS, 10);
-        assert!(places.all(|place| place == Outcrop::default()));
+        assert!(places.all(|place| place == SeaRock::default()));
     }
 
     /// Where the climate changes from rocks to reefs, neither of them stands up.
@@ -475,7 +475,7 @@ mod tests {
         let highest = |temperature| {
             let mut kinds = BTreeSet::new();
             let mut highest = 0;
-            for Outcrop { cover, rise } in
+            for SeaRock { cover, rise } in
                 floor.everywhere([temperature, Floor::EDGE], 12)
             {
                 highest = highest.max(rise);

@@ -14,10 +14,9 @@ use super::Fixtures;
 #[test]
 fn every_block_has_its_role() {
     let content = Fixtures::bundled();
-    let fires = FireContent::try_from(&content).unwrap();
     let mut found = BTreeMap::<String, BTreeSet<&str>>::new();
     for (id, def) in content.blocks.iter() {
-        let role = content.role(id, &fires);
+        let role = content.role(id);
         if role == BlockRole::Plain {
             continue;
         }
@@ -122,7 +121,7 @@ fn no_block_has_two_roles() {
             def.is_kiln(),
         ];
         let claims = claims.into_iter().filter(|&claim| claim).count();
-        let plain = content.role(id, &fires) == BlockRole::Plain;
+        let plain = content.role(id) == BlockRole::Plain;
         assert!(claims <= 1 && !(plain && claims > 0), "{}", def.code);
     }
 }
@@ -131,7 +130,6 @@ fn no_block_has_two_roles() {
 #[test]
 fn a_hand_goes_on_with_one_thing() {
     let content = Fixtures::bundled();
-    let fires = FireContent::try_from(&content).unwrap();
     let stack = |code: &str| {
         let item = content.items.id(&format!("base:{code}")).unwrap();
         ItemStack::fresh(item, 1, &content).unwrap()
@@ -153,7 +151,7 @@ fn a_hand_goes_on_with_one_thing() {
     let pos = BlockPos(IVec3::ZERO);
     let at = |block: &str, code| {
         let block = content.blocks.id(&format!("base:{block}")).unwrap();
-        UseAction::at(pos, block, &stack(code), &content, &fires)
+        UseAction::at(pos, block, &stack(code), &content)
     };
     let drill = stack("bow-drill");
     let ignite = Some(UseAction::Ignite { pos, drill });

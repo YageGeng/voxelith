@@ -35,6 +35,31 @@ impl Growth {
         (limb + self.pads.radius.1 * stretch).max(self.tip * stretch)
     }
 
+    /// Count the cells of the scratch volume.
+    pub(crate) fn volume(&self) -> f64 {
+        let side = f64::from(2 * self.reach() + 1);
+        side * side * f64::from(self.ceiling())
+    }
+
+    /// Bound the cells that limbs and leaves look at while one tree grows.
+    pub(crate) fn work(&self) -> f64 {
+        let (limbs, pads) = (&self.limbs, &self.pads);
+        // Rounding outwards adds up to one cell to both ends of a clump.
+        let clump = |radius: f32| {
+            let width = f64::from(2. * radius + 3.);
+            let height = f64::from(2. * (radius * pads.flat).max(0.6) + 3.);
+            width * width * height
+        };
+        let crown = (1. - limbs.from) * f32::from(self.height.1);
+        let whorls = (crown / (limbs.every * (1. - Self::SPREAD))).floor() + 1.;
+        let steps = self.longest_limb() * (1. + Self::SPREAD) / 0.5 + 1.;
+        // A clump needs a step of its own, and the last one stands at the very end.
+        let clumps = (steps * 0.5 / pads.every).min(steps) + 1.;
+        let limb = f64::from(steps) + f64::from(clumps) * clump(pads.radius.1);
+        let count = f64::from(whorls) * f64::from(limbs.count.1);
+        count * limb + clump(self.tip)
+    }
+
     /// Return the length of the longest limb before its random variation.
     fn longest_limb(&self) -> f32 {
         self.limbs.length.into_iter().fold(0., f32::max)
@@ -479,6 +504,74 @@ mod tests {
             assert_ne!(tree.blocks[&IVec3::ZERO], tree.species.leaves);
             assert!(top >= trunk, "{top} above {trunk}");
         }
+    }
+
+    /// Try trees of all allowed forms. None may leave its volume, which growing one checks, or
+    /// have more cells than its file was judged by. The shipped trees are nowhere near that.
+    #[test]
+    #[expect(clippy::cast_sign_loss, reason = "no drawn number is negative")]
+    fn allowed_trees_keep_their_bounds() {
+        let species = Bundled::load().config.trees.species;
+        for tree in &species {
+            let most = tree.growth.volume().max(tree.growth.work());
+            assert!(most < Growth::CELLS / 10., "{most}");
+        }
+        let stilts = species.iter().find_map(|it| it.growth.stilts.clone());
+        assert!(stilts.is_some(), "mangroves stand on stilts");
+        let mut random = SplitMix64(7);
+        let mut unit = || (random.draw() >> 40) as f32 / (1 << 24) as f32;
+        // Squares prefer small numbers, or most trees would be too large.
+        let mut upto = |most: f32| most * unit().powi(2);
+        let mut tree = species.first().unwrap().clone();
+        let mut largest = [0_f64; 2];
+        let mut allowed = 0;
+        for seed in 0..4000 {
+            let mut whole = |most: f32| 1 + upto(most - 1.) as u8;
+            let height = whole(96.);
+            let mut growth = tree.growth.clone();
+            growth.height = (height, height.saturating_add(whole(30.)));
+            growth.thick = seed % 2 == 0;
+            growth.flare = whole(16.);
+            growth.spire = whole(255.);
+            growth.limbs.count = (1, whole(16.));
+            growth.stilts = stilts.clone().filter(|_| seed % 3 == 0);
+            if let Some(stilts) = &mut growth.stilts {
+                stilts.count = (1, whole(16.));
+                stilts.height = whole(96.);
+            }
+            growth.lean = upto(1.);
+            growth.tip = upto(24.);
+            growth.limbs.from = upto(1.);
+            growth.limbs.every = 0.25 + upto(4.);
+            growth.limbs.pitch = (upto(360.) - 180., upto(360.) - 180.);
+            growth.limbs.bend = upto(360.) - 180.;
+            growth.limbs.length = [upto(24.), upto(24.), upto(24.)];
+            growth.limbs.wood = upto(1.);
+            growth.pads.radius.1 = 0.1 + upto(23.9);
+            growth.pads.radius.0 = 0.01 + upto(0.09);
+            growth.pads.flat = 0.1 + upto(3.9);
+            growth.pads.bare = upto(1.);
+            growth.pads.every = 0.1 + upto(4.);
+            if growth.validate().is_err() {
+                continue;
+            }
+            allowed += 1;
+            let bounds = [growth.volume(), growth.work()];
+            tree.growth = growth;
+            let root = TreeRoot {
+                pos: IVec3::ZERO,
+                species: 0,
+                seed,
+            };
+            let cells = Tree::new(&tree, &root).blocks.len() as f64;
+            assert!(cells <= bounds[0], "{:?}", tree.growth);
+            largest = [0, 1].map(|i| largest[i].max(bounds[i]));
+        }
+        assert!(allowed > 200, "{allowed}");
+        assert!(
+            largest.iter().all(|&it| it > Growth::CELLS / 2.),
+            "{largest:?}"
+        );
     }
 
     /// Limbs and roots may bend over an edge, but no wood floats beside the trunk.

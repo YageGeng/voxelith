@@ -779,8 +779,14 @@ fn more_traps_bring_no_more_luck() {
             for &cage in &cages {
                 h.put_up(cage, "base:cage-trap-baited");
             }
-            let now = h.hours();
-            let mut h = h.come_back().reopen_at(now + 17.);
+            // The luck of a session depends on the moment in which it opens, so that must not
+            // depend on how long the land has taken to load.
+            let next = h.hours().floor() + 17. + f64::from(minutes) / 60.;
+            let mut h = h.come_back();
+            // The hen wakes up as soon as the columns around are there. While others are
+            // still on their way, it could walk into a trap on its own.
+            h.save.0.view_radius = 1;
+            let mut h = h.reopen_at(next);
             h.pump_until(|h| !h.animals().is_empty(), 200);
             h.pump(5);
             cages.iter().any(|&it| h.code(it) == "cage-trap-shut")

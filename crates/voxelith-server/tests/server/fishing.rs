@@ -13,87 +13,12 @@ use voxelith_protocol::{
 };
 use voxelith_server::{ChunkMap, PlayerInventory};
 
-use super::harness::{Harness, NOON, TestWorld};
+use super::harness::{Harness, TestWorld};
 
 /// A fish as one app knows it: what it is, and where it swims.
 type Shown = (Entity, ItemId, FishCourse);
 
 impl Harness {
-    /// Read what everybody can see of the only line.
-    fn angler(&self) -> Option<Angler> {
-        let world = self.server.world();
-        let mut query = world.try_query::<&Angler>().expect("replicated");
-        query.iter(world).next().copied()
-    }
-
-    /// Ask for a line along the sight of a player.
-    pub(super) fn cast(&mut self, player: usize) {
-        let cast = self.sight(player);
-        self.send(player, cast);
-        self.pump(3);
-    }
-
-    /// Name the cast that a client asks for with what it sees and holds.
-    fn sight(&mut self, player: usize) -> LineRequest {
-        let pose = *self.pose(player);
-        let content = std::sync::Arc::clone(&self.content);
-        let any = self.stack("base:fishing-rod", 1);
-        let bags = &self.player(player).inventory;
-        LineRequest::Cast {
-            yaw: pose.yaw,
-            pitch: pose.pitch,
-            slot: bags.main_hand(),
-            // Without a rod a broken client can still send anything.
-            rod: bags.held(bags.main_hand()).copied().unwrap_or(any),
-            bait: bags.bait(&content.items),
-        }
-    }
-
-    /// Ask for the end of a line.
-    pub(super) fn reel(&mut self, player: usize) {
-        self.send(player, LineRequest::Reel);
-        self.pump(3);
-    }
-
-    /// Dig a pond of this size and depth into the column of the spawn, stand at its edge
-    /// with a rod, and look at the water.
-    fn flood(save: TestWorld, size: i32, depth: i32, players: usize) -> Self {
-        let mut h = Self::meadow_in(save, NOON, players, &[], |_| {});
-        let corner = h.corner();
-        for (x, z) in (0..size).flat_map(|x| (0..size).map(move |z| (x, z))) {
-            for y in 0..depth {
-                let at = BlockPos(corner + IVec3::new(x, -y, z));
-                h.put_up(at, "base:water-fresh");
-            }
-        }
-        for player in 0..players {
-            h.in_hand(player, "base:fishing-rod", 1);
-            h.bank(player, size);
-            h.player(player).mode = GameMode::Survival;
-        }
-        h
-    }
-
-    /// Put a player on the bank to the east of the pond, with the eyes on the water.
-    fn bank(&mut self, player: usize, size: i32) {
-        let z = 3 + player as i32 * 2;
-        let bank = (self.corner() + IVec3::new(size, 1, z)).as_dvec3();
-        let west = std::f32::consts::FRAC_PI_2;
-        self.face(player, bank + DVec3::new(0.5, 0., 0.5), west);
-        self.pose(player).pitch = -0.5;
-    }
-
-    /// Dig a flat pond, in which no fish ever shows itself.
-    pub(super) fn pond(size: i32) -> Self {
-        Self::flood(TestWorld::new(), size, 1, 1)
-    }
-
-    /// Name the ground cell in the corner of the column where everything begins.
-    fn corner(&self) -> IVec3 {
-        let ground = BlockPos::from(self.spawn - DVec3::Y * 0.5);
-        ground.chunk().origin().0.with_y(ground.0.y)
-    }
-
     /// Put bait into the other hand of the first player.
     fn bait(&mut self, code: &str, count: u16) {
         self.player(0).inventory.offhand = Some(self.stack(code, count));
@@ -102,17 +27,6 @@ impl Harness {
     /// Count what is left in the other hand of the first player.
     fn left(&mut self) -> u16 {
         self.player(0).inventory.offhand.map_or(0, |it| it.count)
-    }
-
-    /// Wait until something pulls at the only line, and tell what it is.
-    pub(super) fn tug(&mut self, ticks: usize) -> Option<ItemId> {
-        for _ in 0..ticks {
-            if let Some(it) = self.angler().and_then(|it| it.bites) {
-                return Some(it);
-            }
-            self.pump(1);
-        }
-        None
     }
 
     /// Count the ticks until something pulls at the only line.
@@ -125,6 +39,7 @@ impl Harness {
             }
             bites
         });
+        let bite = bite.ok_or_else(|| (self.hours(), self.angler()));
         bite.expect("something bites")
     }
 
@@ -370,12 +285,20 @@ fn bait_and_warmth_save_time() {
     );
     h.reel(0);
     let mut h = Harness::pond(16);
-    // The coldest hour of a night in January, before anything has turned into ice.
+    // The coldest hour of a night in January.
     let hour = h.next(voxelith_climate::Season::Winter) + 24. * 13. + 5.;
     // Nobody survives the way there without any food.
     h.player(0).mode = GameMode::Creative;
     h.jump_to(hour);
-    h.pump(100);
+    // Later on the ice would cut the line. The whole column freezes at once.
+    let first = BlockPos(h.corner());
+    let frozen = |h: &Harness| {
+        let surface = (0..16).flat_map(|x| (0..16).map(move |z| (x, z)));
+        let mut surface = surface
+            .map(|(x, z)| h.code(BlockPos(first.0 + IVec3::new(x, 0, z))));
+        surface.any(|code| code == "lake-ice")
+    };
+    h.pump_until(frozen, 300);
     h.player(0).mode = GameMode::Survival;
     h.bait("base:dough", 1);
     // Somebody has broken all of the ice.

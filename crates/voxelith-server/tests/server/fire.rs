@@ -1,88 +1,16 @@
 use std::time::Duration;
 
 use bevy::{math::DVec3, prelude::*};
-use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
+use voxelith_climate::CalendarConfig;
 use voxelith_core::{
     BlockId, BlockPos, Chunk, DamageCause, FireState, Hearth, PitTop,
-    SEA_LEVEL, WORLD_HEIGHT,
 };
 use voxelith_protocol::{
-    BlockChanged, ColumnClimate, FirePit, Hurt, MiningTarget, PlayerPose,
+    BlockChanged, FirePit, Hurt, MiningTarget, PlayerPose,
 };
 use voxelith_server::{ChunkMap, ServerPlugin, WorldClock, WorldSave};
 
 use super::harness::Harness;
-
-impl Harness {
-    /// Select a deterministic wet interval using the exact fields sent to a client.
-    pub(super) fn wet_scene(
-        snow: bool,
-    ) -> (Self, BlockPos, BlockPos, BlockPos) {
-        let h = Self::connected(1);
-        let mut cell = h.spawn.floor().as_ivec3();
-        cell.y = if snow {
-            WORLD_HEIGHT - 6
-        } else {
-            SEA_LEVEL + 4
-        };
-        let exposed = BlockPos(cell);
-        let sheltered = BlockPos(cell + IVec3::X);
-        let torch = BlockPos(cell + IVec3::Z);
-        let generator = h.generator();
-        let clock = ClimateClock::new(generator.climate_seed(), default());
-        let sites = [exposed, sheltered, torch].map(|p| {
-            let col = p.column();
-            (
-                p,
-                ColumnClimate::from((col, &generator.column_climate(col))),
-            )
-        });
-        let now = (0..2592)
-            .map(f64::from)
-            .find(|&start| {
-                sites.iter().all(|(p, grid)| {
-                    // Find a wet interval on the same decoded grid as both peers.
-                    (0..=10).all(|minute| {
-                        let time = GameTime {
-                            total_hours: start + f64::from(minute) / 60.,
-                        };
-                        let weather =
-                            grid.weather_at(*p, &clock.instant(&time));
-                        weather.precipitation > 0.05
-                            && weather.is_snow() == snow
-                    })
-                })
-            })
-            .expect("wet interval");
-        for (p, _) in sites {
-            // Clear the whole shaft, including any tree canopy in a higher layer.
-            for layer in voxelith_core::ChunkPos::column_layers(p.column())
-                .filter(|layer| layer.0.y > p.chunk().0.y)
-            {
-                h.seed_cell(layer.origin(), "core:air", None, now);
-            }
-            h.seed_cell(BlockPos(p.0 - IVec3::Y), "base:planks", None, now);
-        }
-        for pos in [exposed, sheltered] {
-            h.seed_cell(pos, "base:fire-pit-lit", Some(h.raw_pit(3.)), now);
-        }
-        h.seed_cell(
-            BlockPos(sheltered.0 + 3 * IVec3::Y),
-            "base:planks",
-            None,
-            now,
-        );
-        h.seed_cell(
-            torch,
-            "base:torch",
-            Some(FireState::Torch { hours_left: 48. }),
-            now,
-        );
-        let mut h = h.reopen_at(now);
-        h.pump(Self::ticks(Duration::from_secs(2)) + 1);
-        (h, exposed, sheltered, torch)
-    }
-}
 
 /// One game hour is 120 seconds on the default calendar, so a twentieth burns in six.
 #[test]
@@ -142,7 +70,9 @@ fn rack_cooks_only_while_lit() {
 fn torch_burns_out_after_48_hours() {
     let h = Harness::connected(1);
     let pos = Harness::target(h.spawn);
-    let now = CalendarConfig::default().new_world().total_hours;
+    let now = CalendarConfig::default()
+        .new_world_in(Default::default())
+        .total_hours;
     h.seed_cell(
         pos,
         "base:torch",
@@ -160,7 +90,9 @@ fn torch_burns_out_after_48_hours() {
 fn set_block_retires_a_burning_torch() {
     let h = Harness::connected(1);
     let pos = Harness::target(h.spawn);
-    let now = CalendarConfig::default().new_world().total_hours;
+    let now = CalendarConfig::default()
+        .new_world_in(Default::default())
+        .total_hours;
     h.seed_cell(
         pos,
         "base:torch",
@@ -240,7 +172,10 @@ fn standing_in_lit_pit_burns_and_kills() {
 fn catch_up_after_unload() {
     let h = Harness::connected(1);
     let pos = Harness::target(h.spawn);
-    let now = CalendarConfig::default().new_world().total_hours + 50.375;
+    let now = CalendarConfig::default()
+        .new_world_in(Default::default())
+        .total_hours
+        + 50.375;
     h.seed_cell(pos, "base:fire-pit-lit", Some(h.raw_pit(3.)), now - 2.);
     // A different layer can have an independent save instant.
     let torch = BlockPos(pos.0 + IVec3::Y * voxelith_core::CHUNK_SIZE);
@@ -254,7 +189,9 @@ fn catch_up_after_unload() {
     let (fuel, rack) = h.pit(pos);
     let elapsed =
         h.server.world().resource::<WorldClock>().time().total_hours - now;
-    assert!((fuel - (1. - elapsed as f32)).abs() < 1e-5);
+    // Two of the three hours have passed. The rain may put the fire out before we look.
+    let left = 1. - elapsed as f32;
+    assert!((left - 1e-5..=1.).contains(&fuel), "{fuel} after {elapsed}");
     let rack = rack.unwrap();
     assert_eq!(rack.stack.item, h.item("base:roasted-bolete"));
     assert!(rack.stack.spoil.unwrap() > 0);
@@ -282,8 +219,9 @@ fn reload_without_save_matches_continuous_burn() {
         );
         let now = h.server.world().resource::<WorldClock>().time();
         let elapsed = (now.total_hours
-            - CalendarConfig::default().new_world().total_hours)
-            as f32;
+            - CalendarConfig::default()
+                .new_world_in(Default::default())
+                .total_hours) as f32;
         assert!((h.pit(pos).0 - (3. - elapsed)).abs() <= 1. / 2400.);
         assert!(!h.layer(pos).dirty);
         assert_eq!(std::fs::read(&path).unwrap(), initial);
@@ -387,7 +325,10 @@ fn fires_survive_save() {
 fn rack_spoils_with_ground_food() {
     let h = Harness::connected(1);
     let pos = Harness::target(h.spawn);
-    let now = CalendarConfig::default().new_world().total_hours + 0.9;
+    let now = CalendarConfig::default()
+        .new_world_in(Default::default())
+        .total_hours
+        + 0.9;
     h.seed_cell(pos, "base:fire-pit", Some(h.raw_pit(1.)), now);
     h.seed_cell(BlockPos(pos.0 - IVec3::Y), "base:planks", None, now);
     let mut h = h.reopen_at(now);

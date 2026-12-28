@@ -67,13 +67,15 @@ class References:
 
     def add(self, paths: set[str], words: set[str]) -> None:
         """Remember paths, some with gaps that a number or one of the words fills."""
+        gapped = {path for path in paths if GAP.search(path)}
+        self.paths |= paths - gapped
+        if not gapped:
+            # Hardly any file has gaps, and the words of the whole pack take long to join.
+            return
         filler = "|".join([r"\d+", *(re.escape(w) for w in words if WORD.fullmatch(w))])
-        for path in paths:
+        for path in gapped:
             parts = [re.escape(part) for part in GAP.split(path)]
-            if len(parts) == 1:
-                self.paths.add(path)
-            else:
-                self.templates.append(re.compile(f"(?:{filler})".join(parts)))
+            self.templates.append(re.compile(f"(?:{filler})".join(parts)))
 
     def __contains__(self, path: str) -> bool:
         """Tell whether anything names the picture at this path."""

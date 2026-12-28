@@ -1,10 +1,10 @@
 //! Show how a felled tree comes apart, whose blocks the server has just taken away.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use typed_builder::TypedBuilder;
-use voxelith_core::{Face, RenderLayer, ShapeBox};
+use voxelith_core::{BlockRegistry, Face, RenderLayer, ShapeBox};
 use voxelith_light::ChunkLight;
 use voxelith_mesh::{ChunkMeshData, PackedTint};
-use voxelith_protocol::{TerrainEvent, TreeFelled};
+use voxelith_protocol::TreeFelled;
 
 use crate::{
     ClientAssets, ClientClock, ClientContent, ClientLight, ClientSet,
@@ -16,12 +16,14 @@ use crate::{
 pub(crate) struct FellingPlugin;
 
 impl Plugin for FellingPlugin {
-    /// Look at a tree before the mirror forgets its colors and its light.
+    /// Show the pieces in the frame in which the mirror clears the tree.
     fn build(&self, app: &mut App) {
         app.add_message::<Thud>().add_systems(
             Update,
             (
-                Flakes::shed.before(ClientSet::Mirror),
+                Flakes::shed
+                    .after(ClientSet::Mirror)
+                    .before(ClientSet::Present),
                 Flake::drift
                     .after(WorldCamera::follow)
                     .in_set(ClientSet::Present)
@@ -29,6 +31,46 @@ impl Plugin for FellingPlugin {
             )
                 .run_if(in_state(ClientState::Playing)),
         );
+    }
+}
+
+/// A felled tree as the mirror has shown it last. The edits that follow take away its light
+/// and its color, so nobody could look them up any more.
+#[derive(Message)]
+pub(crate) struct Fallen {
+    tree: TreeFelled,
+    /// The color of its leaves today.
+    tint: PackedTint,
+    /// The brightest light of the tree, in the packing of a mesh.
+    light: u8,
+}
+
+impl Fallen {
+    /// Take the last look at a tree, before any of its cells is cleared.
+    pub(crate) fn new(
+        tree: TreeFelled,
+        blocks: &BlockRegistry,
+        climate: &mut ClientClimate,
+        clock: &ClientClock,
+        light: &ClientLight,
+    ) -> Self {
+        let leaf = tree.cells.iter().find(|it| it.1 == tree.leaves);
+        let art = blocks.def(tree.leaves).and_then(|def| def.art.tint);
+        let tint = leaf.zip(art).map_or(PackedTint::WHITE, |((pos, _), it)| {
+            let midpoint =
+                clock.now().bucket_midpoint(climate.fields.calendar());
+            let tints = climate.column_tints(pos.column(), midpoint, blocks);
+            tints.packed(it.colormap, pos.local().column())
+        });
+        let levels = tree.cells.iter().map(|&(at, _)| light.sample(at));
+        let [sky, block] = levels.fold([0, 0], |[sky, block], packed| {
+            [sky.max(packed & ChunkLight::MAX), block.max(packed >> 4)]
+        });
+        Self {
+            tree,
+            tint,
+            light: sky | block << 4,
+        }
     }
 }
 
@@ -42,9 +84,6 @@ struct Flakes<'w> {
     content: Res<'w, ClientContent>,
     assets: Res<'w, ClientAssets>,
     terrain: Res<'w, Terrain>,
-    climate: ResMut<'w, ClientClimate>,
-    clock: Res<'w, ClientClock>,
-    light: Res<'w, ClientLight>,
     meshes: ResMut<'w, Assets<Mesh>>,
 }
 
@@ -55,21 +94,10 @@ impl Flakes<'_> {
     /// Cut a small piece out of the leaves of a tree, in their color of today.
     ///
     /// All pieces share the brightest light of the tree.
-    fn mesh(&mut self, tree: &TreeFelled) -> Option<Handle<Mesh>> {
-        let blocks = &self.content.0.blocks;
-        let (pos, _) = tree.cells.iter().find(|it| it.1 == tree.leaves)?;
-        let def = blocks.def(tree.leaves)?;
-        let calendar = self.climate.fields.calendar();
-        let midpoint = self.clock.now().bucket_midpoint(calendar);
-        let tint = def.art.tint.map_or(PackedTint::WHITE, |tint| {
-            let column = pos.column();
-            let tints = self.climate.column_tints(column, midpoint, blocks);
-            tints.packed(tint.colormap, pos.local().column())
-        });
-        let levels = tree.cells.iter().map(|&(at, _)| self.light.sample(at));
-        let [sky, block] = levels.fold([0, 0], |[sky, block], packed| {
-            [sky.max(packed & ChunkLight::MAX), block.max(packed >> 4)]
-        });
+    fn mesh(&mut self, fallen: &Fallen) -> Option<Handle<Mesh>> {
+        let Fallen { tree, tint, light } = fallen;
+        tree.cells.iter().find(|it| it.1 == tree.leaves)?;
+        let def = self.content.0.blocks.def(tree.leaves)?;
         // All sides show the same picture here, as only one of them is left.
         let leaf = def.art.textures.first()?.path();
         let uvs = [self.assets.atlas.find(leaf)?; 6];
@@ -80,28 +108,26 @@ impl Flakes<'_> {
         // The other sides of a box are darker, but a leaf is as bright from below.
         let sides = piece.faces().into_iter();
         let sides = sides.filter(|side| side.face == Face::Up);
-        let sides = sides.map(|side| (side, tint));
-        let data = ChunkMeshData::of_faces(sides, &uvs, sky | block << 4);
+        let sides = sides.map(|side| (side, *tint));
+        let data = ChunkMeshData::of_faces(sides, &uvs, *light);
         Some(self.meshes.add(Terrain::mesh(data)))
     }
 
     /// Fill the place of every crown that has just gone with pieces of its leaves.
     fn shed(
         mut commands: Commands<'_, '_>,
-        mut events: MessageReader<'_, '_, TerrainEvent>,
+        mut events: MessageReader<'_, '_, Fallen>,
         mut flakes: Flakes<'_>,
         mut thuds: MessageWriter<'_, Thud>,
     ) {
-        for event in events.read() {
-            let TerrainEvent::Felled(tree) = event else {
-                continue;
-            };
+        for fallen in events.read() {
+            let tree = &fallen.tree;
             let middle = DVec3::splat(0.5);
             if let Some((notch, _)) = tree.cells.first() {
                 thuds.write(Thud(notch.0.as_dvec3() + middle));
             }
             // A stump without any leaves has none to lose.
-            let Some(mesh) = flakes.mesh(tree) else {
+            let Some(mesh) = flakes.mesh(fallen) else {
                 continue;
             };
             let leaves = tree.cells.iter().filter(|it| it.1 == tree.leaves);
@@ -172,6 +198,7 @@ mod tests {
 
     use bevy::time::TimeUpdateStrategy;
     use voxelith_core::{BlockId, BlockPos};
+    use voxelith_protocol::TerrainEvent;
 
     use super::*;
     use crate::tests::Harness;
@@ -186,6 +213,61 @@ mod tests {
                 .map(|it| it.at)
                 .collect()
         }
+    }
+
+    /// The edits of the same frame take the tree away, and its whole column may go as well.
+    /// The pieces keep the color and the light of the tree, and all of it happens once.
+    #[test]
+    fn a_crown_looks_the_same_when_its_cells_go_at_once() {
+        use voxelith_core::ChunkPos;
+        use voxelith_protocol::{BlockBatch, ColumnUnload};
+
+        let mut session = Harness::bundled(None);
+        session.0.update();
+        let content = &session.0.world().resource::<ClientContent>().0;
+        let leaves = content.blocks.id("base:leaves-oak").unwrap();
+        let chunk = ChunkPos(IVec3::ZERO);
+        let mut thuds =
+            session.0.world().resource::<Messages<Thud>>().get_cursor();
+        let mut looks = Vec::new();
+        for steps in 0..3 {
+            session.block(chunk, leaves);
+            session.send_climate(chunk.0.xz());
+            session.settle();
+            let world = session.0.world_mut();
+            let old = world.query_filtered::<Entity, With<Flake>>();
+            let old: Vec<_> = { old }.iter(world).collect();
+            for id in old {
+                world.despawn(id);
+            }
+            let cells = world.resource::<crate::ClientChunks>();
+            let cells = cells.snapshot(chunk).unwrap();
+            let (at, _) = cells.find(|id| id == leaves).next().unwrap();
+            let changes = vec![(at, BlockId::AIR.into())];
+            let events = [
+                TerrainEvent::Felled(TreeFelled {
+                    leaves,
+                    cells: vec![(chunk.block(at), leaves)],
+                }),
+                TerrainEvent::Batch(BlockBatch { chunk, changes }),
+                TerrainEvent::Unload(ColumnUnload(chunk.0.xz())),
+            ];
+            world.write_message_batch(events.into_iter().take(steps + 1));
+            session.0.update();
+            assert_eq!(session.flakes().len(), Flakes::COUNT);
+            let world = session.0.world_mut();
+            let messages = world.resource::<Messages<Thud>>();
+            assert_eq!(thuds.read(messages).count(), 1);
+            let mut meshes = world.query_filtered::<&Mesh3d, With<Flake>>();
+            let mesh = meshes.iter(world).next().unwrap().0.id();
+            let mesh = world.resource::<Assets<Mesh>>().get(mesh).unwrap();
+            let look = Terrain::unpack(mesh);
+            looks.push((look.colors, look.light));
+            session.0.update();
+            assert_eq!(session.flakes().len(), Flakes::COUNT);
+        }
+        assert_ne!(looks[0].0[0], PackedTint::WHITE);
+        assert!(looks.iter().all(|look| *look == looks[0]));
     }
 
     /// The leaves break into pieces where they were, which sink and vanish. A bare stump

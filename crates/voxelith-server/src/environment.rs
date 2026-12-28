@@ -387,6 +387,13 @@ pub(crate) struct Environment {
     running: HashMap<IVec2, Job>,
     #[builder(default)]
     cache: HashMap<IVec2, Arc<ColumnEnvironment>>,
+    /// The columns that have caught up in this tick. No field of theirs can be behind again
+    /// before the next one, however many clicks and edits still come.
+    #[builder(default)]
+    fresh: HashSet<IVec2>,
+    /// So much of its scarcest nutrient has to be missing from medium soil that somebody must
+    /// have farmed there: two thirds of what the most modest crop takes.
+    pub(crate) worked_soil: f32,
 }
 
 impl Environment {
@@ -402,6 +409,10 @@ impl Environment {
         calendar: CalendarConfig,
         time: GameTime,
     ) -> Result<Self, ContentError> {
+        let needs = content.blocks.iter().filter_map(|(_, def)| {
+            Some(def.crop()?.needs.into_iter().fold(0., f32::max))
+        });
+        let least = needs.filter(|&it| it > 0.).fold(f32::INFINITY, f32::min);
         Ok(Self::builder()
             .simulation(Arc::new(
                 Simulation::builder()
@@ -416,6 +427,7 @@ impl Environment {
                     .build(),
             ))
             .last_hour(time.whole_hours())
+            .worked_soil(least * (2. / 3.))
             .build())
     }
 
@@ -431,11 +443,12 @@ impl Environment {
             self.pending.push_back(column);
         }
         self.cache.insert(column, potentials);
+        // The disk can have older fields than the ones that were here before.
+        self.fresh.remove(&column);
     }
 
     /// Cancel work that could otherwise target a later incarnation of a layer.
-    pub fn retain(&mut self, chunks: &ChunkMap) {
-        let resident = |column| chunks.column(column).is_some();
+    pub fn retain(&mut self, resident: impl Fn(IVec2) -> bool) {
         self.running.retain(|&column, _| resident(column));
         self.pending.retain(|&column| resident(column));
         self.cache.retain(|&column, _| resident(column));
@@ -513,6 +526,7 @@ impl Environment {
             pending,
             running,
             cache,
+            ..
         } = self;
         if *last_hour != hour {
             // A time jump supersedes unfinished work, including across anchors.
@@ -569,6 +583,9 @@ impl Environment {
         column: IVec2,
         terrain: &mut TerrainWriter<'_, '_>,
     ) {
+        if !self.fresh.insert(column) {
+            return;
+        }
         let hour = self.hour();
         let behind = |chunk: &Chunk| {
             chunk.farms.values().any(|farm| farm.settled < hour)
@@ -596,6 +613,7 @@ impl Environment {
         clock: Res<'_, WorldClock>,
         mut terrain: TerrainWriter<'_, '_>,
     ) {
+        env.fresh.clear();
         let Self { running, cache, .. } = &mut *env;
         running.retain(|&column, job| {
             let Some(update) = check_ready(&mut job.task) else {
@@ -630,7 +648,7 @@ mod tests {
         fn new() -> Self {
             let path = Path::new(BlockRegistry::BUNDLED_CONTENT);
             // Resolve the test palette through the server startup loader.
-            let content = Arc::new(Content::load(path).unwrap());
+            let content = crate::tests::Harness::pack();
             let registry = &content.blocks;
             let config = WorldGenConfig::load(path, registry).unwrap();
             let generator = Arc::new(Generator::new(
@@ -645,7 +663,7 @@ mod tests {
                 generator,
                 &content,
                 CalendarConfig::default(),
-                CalendarConfig::default().new_world(),
+                CalendarConfig::default().new_world_in(Default::default()),
             )
             .unwrap();
             Self {
@@ -1026,7 +1044,7 @@ mod tests {
         let fresh = env.simulation.compute(
             column,
             layers.each_ref(),
-            CalendarConfig::default().new_world(),
+            CalendarConfig::default().new_world_in(Default::default()),
         );
         env.publish(column, fresh.potentials);
         assert!(env.pending.is_empty());

@@ -1,10 +1,9 @@
-use std::path::Path;
-
 use voxelith_core::{
-    BlockId, BlockRegistry, CellState, Chunk, Content, FireContent, FireState,
-    Hearth, HearthView, ItemStack, Lighter, LocalIndex, PitAction, PitTop,
-    Rack,
+    BlockId, CellState, Chunk, Content, FireContent, FireState, Hearth,
+    HearthView, ItemStack, Lighter, LocalIndex, PitAction, PitTop, Rack,
 };
+
+use super::Shipped;
 
 /// Build racks from the same item definitions used in live simulation.
 struct Fireside(Content);
@@ -12,10 +11,7 @@ struct Fireside(Content);
 impl Fireside {
     /// Load both registries for cooking and persistence checks.
     fn load() -> Self {
-        Self(
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .expect("base content"),
-        )
+        Self(Shipped::content())
     }
 
     /// Start with a full rack of aged food so the conversion must reset spoilage.

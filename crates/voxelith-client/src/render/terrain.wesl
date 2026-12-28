@@ -7,12 +7,15 @@ import bevy_pbr::render::{
 };
 import bevy_pbr::prepass::utils::prepass_depth;
 import super::lightmap::{shade, with_held_light};
+import super::texels::crisp;
 import super::wind::sway;
 import super::super::sky::atmosphere::{dome, sky_color};
 
 // The normalized distance between two frames and the frame rate.
 @group(constants::MATERIAL_BIND_GROUP) @binding(101)
 var<uniform> animation: vec2<f32>;
+// Filters the atlas between its texels, which its own sampler does only from afar.
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var filtering: sampler;
 
 // The samples of a pixel, as `WorldCamera::spawn` sets them.
 const samples = 4u;
@@ -141,8 +144,8 @@ fn fragment(in: TerrainVaryings, @builtin(front_facing) outside: bool) -> Terrai
         let frame = u32(globals.time * animation.y) % in.frames;
         uv.y += f32(frame) * animation.x;
     }
-    let texel = in.color * textureSampleBias(base_color_texture, base_color_sampler, uv, view.mip_bias);
     @if(BLEND_MULTIPLY) {
+        let texel = in.color * textureSampleBias(base_color_texture, base_color_sampler, uv, view.mip_bias);
         // The scene behind glass is already lit and fogged. Fade the multiplier
         // toward white and use unit alpha to leave only the colour product.
         let radius = distance(in.world_position.xyz, view.world_position.xyz);
@@ -151,6 +154,11 @@ fn fragment(in: TerrainVaryings, @builtin(front_facing) outside: bool) -> Terrai
         return TerrainOutput(vec4(mix(texel.rgb, vec3(1.0), fog), 1.0));
     }
     @else {
+        let size = vec2<f32>(textureDimensions(base_color_texture));
+        let across = dpdx(uv) * size;
+        let along = dpdy(uv) * size;
+        let place = crisp(uv * size, sqrt(across * across + along * along)) / size;
+        let texel = in.color * textureSampleBias(base_color_texture, filtering, place, view.mip_bias);
         @if(MAY_DISCARD)
         let mask = covered(texel.a, in.card);
         @if(MAY_DISCARD)

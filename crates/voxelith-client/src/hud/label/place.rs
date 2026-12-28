@@ -110,13 +110,15 @@ impl Label<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use bevy::prelude::*;
     use voxelith_core::Meadow;
 
     use super::*;
     use crate::{
         ClientContent,
-        hud::{SelectionPanel, SelectionText},
+        hud::selection::{SelectionPanel, SelectionText},
         interaction::Aim,
         rooms::Keeping,
     };
@@ -213,7 +215,7 @@ mod tests {
     fn cutting_label_text() {
         let mut app = SelectionPanel::selection_app();
         app.update();
-        let content = app.world().resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&app.world().resource::<ClientContent>().0);
         let block = content.blocks.id("base:strawberry-cutting").unwrap();
         let mut label = app
             .world_mut()

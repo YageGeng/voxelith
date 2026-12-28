@@ -30,8 +30,8 @@ use cache::LruCache;
 use column::{ColumnPass, ColumnSites, ColumnTerrain, PoolFields};
 use config::{
     Bed, BlockLayers, Deposit, GenDirection, Growth, Landform, LayerBlock,
-    LayerGate, RockGroup, RockStrata, SeaBed, Stratum, TreeSpecies, Trees,
-    Vegetation,
+    LayerGate, RockGroup, RockStrata, SeaBed, SpawnRules, Stratum, TreeSpecies,
+    Trees, Vegetation,
 };
 pub use config::{WorldGenConfig, WorldGenError};
 // Both surface extraction and server edits use the negotiated environment IDs.
@@ -83,6 +83,7 @@ struct ColumnRules {
     #[builder(default)]
     pools: Option<PoolFields>,
     layers: BlockLayers,
+    spawn: SpawnRules,
     deposits: Box<[(Deposit, NoisePatch)]>,
     lakebed: Bed<NoisePatch>,
     seabed: SeaBed<NoisePatch>,
@@ -117,6 +118,7 @@ impl Generator {
             .pools(PoolFields::new(seed, &config.landforms))
             .landforms(config.landforms)
             .layers(config.layers)
+            .spawn(config.spawn)
             .deposits(
                 (WorldSeed::DEPOSIT_PATCH..)
                     .zip(config.deposits)
@@ -188,21 +190,16 @@ impl Generator {
         data
     }
 
-    /// Reuse a caller's pinned region when it already has a column pass.
-    fn cached_column(
-        &self,
-        column: IVec2,
-        build: impl FnOnce() -> ColumnTerrain,
-    ) -> Arc<ColumnTerrain> {
-        self.columns.get_or_build(column, build)
+    /// Shape the bare terrain of a column for the first of all passes that ask for it.
+    fn column(&self, column: IVec2) -> Arc<ColumnTerrain> {
+        self.columns
+            .get_or_build(column, || ColumnPass::new(self, column).build())
     }
 
     /// Query beds and roots without allocating a dense block column.
     fn terrain(&self, column: IVec2) -> Arc<ColumnSites> {
-        let raw = self
-            .cached_column(column, || ColumnPass::new(self, column).build());
         // Height and root queries never need a dense block buffer.
-        Arc::clone(raw.sites(self, column))
+        Arc::clone(self.column(column).sites(self, column))
     }
 
     /// Grow a tree for the first column that it reaches.
@@ -223,8 +220,7 @@ impl Generator {
         column: IVec2,
     ) -> [ChunkCells; CHUNK_LAYERS as usize] {
         // Reject remote requests before scaling possibly extreme chunk coordinates.
-        let range = self.rules.border.chunk_range();
-        if !range.contains(&column.x) || !range.contains(&column.y) {
+        if !self.rules.border.contains_column(column) {
             return std::array::from_fn(|_| {
                 ChunkStorage::Uniform(BlockId::AIR).into()
             });
@@ -238,9 +234,9 @@ impl Generator {
         column: IVec2,
     ) -> impl Iterator<Item = (BlockPos, BlockId)> + '_ {
         // Keep the cached sites alive for the iterator without exposing species or seeds.
-        let range = self.rules.border.chunk_range();
-        let sites = (range.contains(&column.x) && range.contains(&column.y))
-            .then(|| self.terrain(column));
+        let border = self.rules.border;
+        let sites =
+            border.contains_column(column).then(|| self.terrain(column));
         let mut index = 0;
         std::iter::from_fn(move || {
             let root = sites.as_ref()?.roots.get(index)?;
@@ -271,7 +267,7 @@ mod tests {
         column::Surface,
         trees::{IRect, TreeRoot},
     };
-    use std::path::Path;
+    use std::{path::Path, sync::LazyLock};
     use voxelith_core::{
         BlockRegistry, Content, LocalIndex, WORLD_HEIGHT, WorldBorder,
     };
@@ -285,10 +281,23 @@ mod tests {
     impl Bundled {
         /// Resolve the pack as the server does. Only tests may change its validated rules.
         pub(crate) fn load() -> Self {
-            let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            let registry = Content::load(root).unwrap().blocks;
-            let config = WorldGenConfig::load(root, &registry).unwrap();
-            Self { registry, config }
+            static CONFIG: LazyLock<WorldGenConfig> = LazyLock::new(|| {
+                let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+                WorldGenConfig::load(root, &Bundled::pack().blocks).unwrap()
+            });
+            Self {
+                registry: Self::pack().blocks.clone(),
+                config: CONFIG.clone(),
+            }
+        }
+
+        /// Load the bundled pack once for all tests.
+        pub(crate) fn pack() -> &'static Content {
+            static PACK: LazyLock<Content> = LazyLock::new(|| {
+                Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                    .unwrap()
+            });
+            &PACK
         }
 
         /// Look up a block of the base pack by its short name.
@@ -352,7 +361,7 @@ mod tests {
             for z in -1..=0 {
                 for x in -1..=0 {
                     let column = IVec2::new(x, z);
-                    world.cached_column(column, || {
+                    world.columns.get_or_build(column, || {
                         let mut surfaces = vec![self.surface; COLUMN_CELLS];
                         if let Some(root) = self.lone_root {
                             let local = root - column * CHUNK_SIZE;
@@ -375,7 +384,7 @@ mod tests {
 
         /// Request one joint reference area spanning both sides of each seam.
         pub(crate) fn roots(&self, world: &Generator) -> Vec<TreeRoot> {
-            ColumnPass::new(world, IVec2::ZERO).roots_near(IRect {
+            world.roots_near(IRect {
                 min: IVec2::splat(-Self::BORDER),
                 max: IVec2::splat(Self::BORDER - 1),
             })

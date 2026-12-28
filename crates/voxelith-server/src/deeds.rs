@@ -1,5 +1,8 @@
 //! Watch what survival players achieve, and keep the only record of every first time.
-use bevy::prelude::*;
+use bevy::{
+    ecs::{schedule::ScheduleConfigs, system::ScheduleSystem},
+    prelude::*,
+};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{Latitude, Season};
@@ -10,8 +13,8 @@ use voxelith_core::{
 use voxelith_protocol::{PlayerPose, Progress};
 
 use crate::{
-    ChunkMap, PlayerInventory, PlayerVitals, WorldClock, session::Session,
-    world::Registry,
+    ChunkMap, PlayerInventory, PlayerVitals, Playlog, WorldClock,
+    session::Session, world::Registry,
 };
 
 /// A player did something that the handbook may ask for, first time or not.
@@ -67,6 +70,19 @@ type Watched<'a> = (
 );
 
 impl Record {
+    /// Install what the handbook and the notes on play make of a tick, in their order.
+    pub(crate) fn tell() -> ScheduleConfigs<ScheduleSystem> {
+        (
+            Self::follow,
+            Playlog::join,
+            Playlog::turn_day,
+            Playlog::listen,
+            Playlog::watch,
+            Self::publish,
+        )
+            .chain()
+    }
+
     /// Take down a feat unless the player has done it before.
     fn accomplish(&mut self, feat: Feat) {
         if self.deeds.feats.insert(feat) {

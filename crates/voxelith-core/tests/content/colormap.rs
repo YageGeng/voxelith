@@ -112,10 +112,10 @@ fn tint_faces_default_all() {
 /// A later pack can supply the same local name without shadowing the local map.
 #[test]
 fn cross_pack_tint_survives_reordering() {
-    let registry = Fixtures::load("layers").unwrap();
-    let mut codes = registry.codes();
+    let content = Fixtures::content("layers").unwrap();
+    let mut codes = content.blocks.codes();
     codes[1..].reverse();
-    let reordered = registry.reordered(&codes).unwrap();
+    let reordered = Fixtures::negotiated(&content, &codes).unwrap();
     assert_eq!(reordered.colormaps().len(), 2);
     let rock = Fixtures::block(&reordered, "test:rock");
     let tint = rock.art.tint.unwrap();

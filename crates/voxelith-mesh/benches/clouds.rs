@@ -19,7 +19,7 @@ fn main() {
             .expect("256 square"),
     );
     let clock = ClimateClock::new(17, CalendarConfig::default());
-    let time = CalendarConfig::default().new_world();
+    let time = CalendarConfig::default().new_world_in(Default::default());
     let center = Vec2::ZERO;
     let sample = || {
         let instant = clock.instant(&time);

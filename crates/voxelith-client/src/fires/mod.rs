@@ -5,7 +5,7 @@ mod pot;
 
 use std::collections::HashMap;
 
-use bevy::{math::DVec3, prelude::*};
+use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockPos, BlockShape, Content, ContentError, FireContent, PitTop, Pot,
@@ -178,7 +178,7 @@ impl TryFrom<&Content> for ClientFire {
 
 /// Index pit replicas independently of rack occupancy and terrain arrival order.
 #[derive(Resource, Default)]
-pub(crate) struct PitIndex(pub HashMap<BlockPos, Entity>);
+pub(crate) struct PitIndex(HashMap<BlockPos, Entity>);
 
 impl PitIndex {
     /// Make a newly replicated pit available to the current frame's ray query.
@@ -201,6 +201,21 @@ impl PitIndex {
         if index.0.get(&pit.pos) == Some(&event.entity) {
             index.0.remove(&pit.pos);
         }
+    }
+}
+
+/// Look up the replica of a pit, an oven or a kiln by its block.
+#[derive(SystemParam)]
+pub(crate) struct Pits<'w, 's> {
+    index: Res<'w, PitIndex>,
+    pits: Query<'w, 's, &'static FirePit>,
+}
+
+impl Pits<'_, '_> {
+    /// Read what the server says about the fire here. Terrain and entity replication can
+    /// arrive in different frames.
+    pub(crate) fn at(&self, pos: BlockPos) -> Option<FirePit> {
+        self.pits.get(*self.index.0.get(&pos)?).ok().copied()
     }
 }
 
@@ -249,6 +264,8 @@ impl RackDisplay {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::{ClientContent, tests::Harness};
     use bevy::time::TimeUpdateStrategy;
@@ -343,7 +360,7 @@ mod tests {
     fn a_pot_stands_on_the_pit() {
         let mut session = Harness::bundled(None);
         let world = session.0.world_mut();
-        let content = world.resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&world.resource::<ClientContent>().0);
         let item = |code: &str| content.items.id(code).unwrap();
         let lit = content.blocks.id("base:fire-pit-lit").unwrap();
         let meal = ItemStack::builder()

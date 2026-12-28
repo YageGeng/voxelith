@@ -57,6 +57,22 @@ fn orientation_restored_from_welcome() {
     assert!(camera.rotation.abs_diff_eq(expected, 1e-6));
 }
 
+/// A world without any land has nowhere to stand.
+#[test]
+fn a_world_without_width_is_refused() {
+    let content = Harness::layer_content();
+    let mut welcome = Harness::welcome(&content.blocks);
+    welcome.border = 0;
+    let Harness(mut app, _peer) = Harness::connect(content);
+    app.world_mut().write_message(welcome);
+    app.update();
+    app.update();
+    let world = app.world();
+    let reason = &world.resource::<Failure>().0;
+    assert!(reason.contains("invalid world border 0"), "{reason}");
+    assert!(!world.contains_resource::<Motion>());
+}
+
 /// Reject the entire table and report every unresolved item before publishing gameplay state.
 #[test]
 fn unknown_item_code_rejected_at_handshake() {

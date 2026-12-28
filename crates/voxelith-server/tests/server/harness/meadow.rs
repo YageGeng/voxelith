@@ -254,15 +254,15 @@ impl Harness {
     /// Pause until everything is on the disk, read the file of the first player, and go on.
     pub fn saved(&mut self) -> PlayerSave {
         let player = self.save.player_path("Player0");
-        let journal = self.save.journal();
         self.server
             .world_mut()
             .resource_mut::<ServerConfig>()
             .pausable = true;
         fs::remove_file(&player).expect("player file");
+        let hour = self.hours();
         self.send(0, Pause(true));
         self.pump(2);
-        self.pump_until(|_| player.is_file() && !journal.exists(), 300);
+        self.pump_until(|h| player.is_file() && h.save.is_younger(hour), 300);
         self.send(0, Pause(false));
         self.pump(3);
         let bytes = fs::read(player).expect("player file");

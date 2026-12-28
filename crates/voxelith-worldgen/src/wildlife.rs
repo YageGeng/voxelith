@@ -40,8 +40,7 @@ impl Generator {
         animals: &'a AnimalBook,
         column: IVec2,
     ) -> impl Iterator<Item = Den> + 'a {
-        let range = self.rules().border.chunk_range();
-        let inside = range.contains(&column.x) && range.contains(&column.y);
+        let inside = self.rules().border.contains_column(column);
         animals
             .iter()
             .filter(move |_| inside)
@@ -106,9 +105,7 @@ impl Generator {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, path::Path};
-
-    use voxelith_core::{BlockRegistry, Content};
+    use std::collections::BTreeMap;
 
     use super::*;
     use crate::tests::Bundled;
@@ -118,8 +115,7 @@ mod tests {
     #[test]
     fn herds_live_where_their_species_belongs() {
         let pack = Bundled::load();
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let animals = Content::load(root).unwrap().animals;
+        let animals = &Bundled::pack().animals;
         let mut found = BTreeMap::new();
         for seed in 0..6 {
             let world = pack.world(seed);
@@ -128,8 +124,8 @@ mod tests {
             for z in -12..=12 {
                 for x in -12..=12 {
                     let column = center + IVec2::new(x, z);
-                    let dens: Vec<_> = world.dens(&animals, column).collect();
-                    let again: Vec<_> = world.dens(&animals, column).collect();
+                    let dens: Vec<_> = world.dens(animals, column).collect();
+                    let again: Vec<_> = world.dens(animals, column).collect();
                     assert_eq!(dens, again);
                     for den in dens {
                         let def = animals.def(den.species).unwrap();
@@ -153,11 +149,10 @@ mod tests {
     #[test]
     fn herds_live_far_away_too() {
         let world = Bundled::load().world(0);
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let animals = Content::load(root).unwrap().animals;
+        let animals = &Bundled::pack().animals;
         let dens = (0..32).flat_map(|z| (1900..1910).map(move |x| (x, z)));
         let dens = dens.flat_map(|(x, z)| {
-            world.dens(&animals, IVec2::new(x, z)).collect::<Vec<_>>()
+            world.dens(animals, IVec2::new(x, z)).collect::<Vec<_>>()
         });
         let hunter = |den: &Den| animals.def(den.species).unwrap().predator;
         assert!(dens.filter_map(|den| hunter(&den)).count() > 0);

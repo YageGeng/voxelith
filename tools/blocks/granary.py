@@ -11,6 +11,7 @@ from canvas import (
     Grid,
     blank_canvas,
     blend_rgb,
+    color_at,
     mottled,
     paint_pixel,
     paint_wrap,
@@ -175,7 +176,7 @@ def granary_cap(rng: random.Random) -> Grid:
     rows = clay_fired(rng, blend_rgb(CLAY_FIRED_BASE, DAUB_MID, 0.28))
     for y in range(SIZE):
         for x in range(SIZE):
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             if x in (0, 31) or y in (0, 31):
                 col = blend_rgb(col, CLAY_FIRED_DARK, 0.35)
             paint_pixel(rows, x, y, shift(col, rng.randint(-3, 3)))

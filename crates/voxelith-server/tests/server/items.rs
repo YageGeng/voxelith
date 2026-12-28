@@ -41,16 +41,6 @@ impl Harness {
         );
         stack
     }
-
-    /// Inspect live entities including the server-only clock.
-    pub(super) fn ground_items(&mut self) -> Vec<(DVec3, ItemStack, f32)> {
-        let world = self.server.world_mut();
-        world
-            .query::<(&ItemPosition, &DroppedItem, &ItemBody)>()
-            .iter(world)
-            .map(|(p, item, body)| (p.0, item.stack, body.age.as_secs_f32()))
-            .collect()
-    }
 }
 
 /// Check the half extent of the box and the position seen by a real client.
@@ -556,4 +546,139 @@ fn the_same_world_scatters_the_same() {
     });
     assert_ne!(first.x, 0.);
     assert_eq!(first, again);
+}
+
+/// How a crowd of drops looks to whoever merges them.
+#[derive(Clone, Copy, Debug)]
+enum Crowd {
+    /// Nothing can take any more.
+    Full,
+    /// Full and nearly full stacks of several kinds, all of them in one place.
+    Mixed,
+    /// Food of every age.
+    Aging,
+    /// Partial stacks that nobody may pick up yet.
+    Waiting,
+}
+
+impl Harness {
+    /// Drop so many stacks into one cell, each a little beside the others.
+    fn crowd(&mut self, crowd: Crowd, count: u32) {
+        let codes = ["base:stone", "base:stick", "base:clay", "base:granite"];
+        let rock = codes.map(|code| self.stack(code, 1));
+        let food = self.stack("base:bolete", 1);
+        let place = self.spawn + DVec3::new(4., 0.5, 0.);
+        let kinds = rock.into_iter().cycle();
+        for (i, kind) in (0..count).zip(kinds) {
+            let mut stack = match crowd {
+                Crowd::Full | Crowd::Waiting => rock[0],
+                Crowd::Mixed => kind,
+                Crowd::Aging => food,
+            };
+            let def = self.content.items.def(stack.item).expect("known");
+            let most = def.max_stack;
+            stack.count = match crowd {
+                Crowd::Mixed if i % 5 == 0 => most - 1,
+                Crowd::Waiting => 1,
+                _ => most,
+            };
+            stack.spoil = stack.spoil.map(|_| i);
+            let turn = f64::from(i) * 2.4;
+            let away = 0.4 * (f64::from(i) / f64::from(count)).sqrt();
+            let drop = DropSpawn::builder()
+                .pos(place + DVec3::new(turn.cos(), 0., turn.sin()) * away)
+                .stack(stack)
+                .velocity(Vec3::ZERO)
+                .pickup_delay(std::time::Duration::from_secs(600));
+            self.server.world_mut().write_message(drop.build());
+        }
+        self.pump(1);
+    }
+
+    /// Add up the pieces on the ground.
+    fn pieces(&mut self) -> u32 {
+        let items = self.ground_items();
+        items.iter().map(|(_, it, _)| u32::from(it.count)).sum()
+    }
+}
+
+/// However crowded a place is, nothing gets lost, unlike things stay apart, and as few
+/// stacks as possible are left where partial ones can take from others.
+#[test]
+fn crowds_of_drops_merge_without_loss() {
+    for (crowd, left) in [
+        (Crowd::Full, Some(200)),
+        (Crowd::Mixed, None),
+        (Crowd::Aging, Some(200)),
+        (Crowd::Waiting, Some(4)),
+    ] {
+        let mut h = Harness::item_floor();
+        h.crowd(crowd, 200);
+        let before = h.pieces();
+        h.pump(80);
+        assert_eq!(h.pieces(), before, "{crowd:?}");
+        let items = h.ground_items();
+        if let Some(left) = left {
+            assert_eq!(items.len(), left, "{crowd:?}");
+        }
+        for (_, stack, _) in &items {
+            let most = h.content.items.def(stack.item).unwrap().max_stack;
+            assert!(stack.count <= most, "{crowd:?}: {stack:?}");
+        }
+        // At most one stack of each kind is still a partial one.
+        let mut partial: Vec<_> = items
+            .iter()
+            .filter(|(_, it, _)| {
+                let def = h.content.items.def(it.item).unwrap();
+                it.count < def.max_stack
+            })
+            .map(|(_, it, _)| it.item)
+            .collect();
+        let all = partial.len();
+        partial.sort_unstable_by_key(|it| it.0);
+        partial.dedup();
+        assert_eq!(partial.len(), all, "{crowd:?}");
+    }
+}
+
+/// The first drop on the line takes what it lacks from a full one, too. That one is only a
+/// partial stack from then on, and still as old and as shut off as before.
+#[test]
+fn a_partial_drop_takes_from_a_full_one() {
+    let mut h = Harness::item_floor();
+    let most = h.content.items.def(h.item("base:stone")).unwrap().max_stack;
+    let feet = h.spawn + DVec3::X * 3.;
+    h.drop_stones(feet, most - 3);
+    h.drop_stones(feet + DVec3::X * 0.5, most);
+    // The third one is too far away from the first, and the second one takes from it.
+    h.drop_stones(feet + DVec3::X * 1.3, most);
+    h.pump(15);
+    let mut items = h.ground_items();
+    items.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    let counts: Vec<_> = items.iter().map(|it| it.1.count).collect();
+    assert_eq!(counts, [most, most, most - 3]);
+}
+
+/// Report the slowest ticks around a crowd of drops.
+#[test]
+#[ignore = "a measurement for release builds"]
+fn the_cost_of_crowded_drops() {
+    for crowd in [Crowd::Full, Crowd::Mixed, Crowd::Aging, Crowd::Waiting] {
+        for count in [512, 1024, 1536] {
+            let mut h = Harness::item_floor();
+            h.crowd(crowd, count);
+            let mut times: Vec<_> = (0..40)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    h.server.update();
+                    start.elapsed()
+                })
+                .collect();
+            times.sort_unstable();
+            println!(
+                "{crowd:?} {count}: slowest {:.2?}, median {:.2?}",
+                times[39], times[20]
+            );
+        }
+    }
 }

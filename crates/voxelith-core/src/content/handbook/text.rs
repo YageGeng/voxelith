@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use typed_builder::TypedBuilder;
 
-use super::{Guide, Quotable, Store};
+use super::{Guide, Larder, Quotable};
 use crate::{
     Angling, BlockDef, BowDef, Call, CellarFlaw, Content, ContentError,
     Exposure, Farm, FoodDef, Garment, Hive, Ingredient, ItemDef, Night,
@@ -166,7 +166,7 @@ impl GuideWriter<'_> {
     /// nothing if it does not go in there.
     fn keeps(
         &self,
-        store: &Store,
+        store: &Larder,
         def: &ItemDef,
         food: &FoodDef,
     ) -> Option<f64> {

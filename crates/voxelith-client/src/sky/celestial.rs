@@ -10,8 +10,9 @@ use bevy::{
 };
 use voxelith_climate::{Latitude, SunPosition};
 
+use super::Environment;
 use super::{SkyLayer, SkyState, SkyView};
-use crate::{WorldCamera, boot::Environment, climate::ClientClock};
+use crate::{WorldCamera, climate::ClientClock};
 
 #[derive(Debug, PartialEq)]
 struct MoonPhase(u8);

@@ -108,13 +108,12 @@ impl Larder<'_> {
         pos: BlockPos,
         factor: f32,
     ) -> Option<Keeping> {
-        let weather = self.climate.weather_at(pos, &self.clock.now())?;
+        let rate = self.rate(pos, factor)?.into();
         let blocks = &self.content.0.blocks;
         let layer = |chunk| self.chunks.snapshot(chunk);
+        // The survey behind the rate is still at hand.
         let rooms = &mut self.rooms.bypass_change_detection().0;
         let (survey, leak) = rooms.inspect(pos, blocks, layer);
-        let cellar = survey.space.cellar();
-        let rate = FoodDef::decay(weather.temperature, cellar, factor).into();
         let place = match &survey.space {
             Space::Closed(room) => match room.flaw() {
                 None => Place::Cellar,

@@ -1,4 +1,9 @@
 //! Authoritative dropped-item simulation and chunk snapshots.
+mod flight;
+mod merging;
+
+use flight::{Flight, Targets};
+use merging::Loose;
 use std::time::Duration;
 
 use bevy::{
@@ -10,39 +15,19 @@ use bevy::{
 use bevy_replicon::prelude::Replicated;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Aabb, BlockPos, CellState, Chunk, ChunkPos, Gear, Hull, ItemDef, ItemStack,
-    Ray, SavedItem, WORLD_HEIGHT,
+    Aabb, BlockPos, CellState, Chunk, ChunkPos, Gear, Hull, ItemDef, SavedItem,
+    WORLD_HEIGHT,
 };
-use voxelith_protocol::{
-    DroppedItem, ItemHeading, ItemPosition, Noise, PlayerPose,
-};
+use voxelith_protocol::{DroppedItem, ItemHeading, ItemPosition, PlayerPose};
 
 use crate::{
-    DropSpawn, PlayerInventory, PlayerVitals, WorldClock,
-    combat::{Combat, Fighters},
+    DropSpawn, PlayerInventory, PlayerVitals,
     deeds::Record,
-    luck::Luck,
-    movement::Movement,
     playlog::{News, Note},
     session::Session,
     terrain::CellFilled,
-    wildlife::Beasts,
-    world::Registry,
+    world::{Registry, Terrain},
 };
-
-/// A weapon that somebody threw. It sticks to the first surface instead of sliding.
-#[derive(TypedBuilder)]
-struct Flight {
-    /// Nobody knows after a reload, which only a weapon at rest survives as one.
-    #[builder(default)]
-    thrower: Option<Entity>,
-    damage: f32,
-    /// Came from a bow, and can break in whatever it hits.
-    #[builder(default)]
-    arrow: bool,
-    /// Nobody gets hurt any more once it has hit anything.
-    spent: bool,
-}
 
 /// Motion and timers are server-only. Pickup delay is measured from birth.
 #[derive(Component, TypedBuilder)]
@@ -180,14 +165,9 @@ impl ItemBody {
         }
     }
 
-    /// Tell whether this is a thrown weapon that has come to rest.
-    fn is_stuck(&self) -> bool {
-        self.flight.is_some() && self.velocity == Vec3::ZERO
-    }
-
     /// Locate the exact supporting face once on landing, even across cell edges.
     fn support(
-        world: &Movement<'_>,
+        world: &Terrain<'_>,
         pos: DVec3,
     ) -> Option<(BlockPos, CellState)> {
         let min = pos - Self::HALF;
@@ -212,80 +192,11 @@ impl ItemBody {
         None
     }
 
-    /// Recognize a weapon that breaks as soon as it lands.
-    fn is_worn_out(stack: &ItemStack) -> bool {
-        stack.durability == Some(0)
-    }
-
-    /// Bound everything that a stuck weapon touches on any side.
-    fn grasp(pos: DVec3) -> [DVec3; 2] {
-        let reach = Self::HALF + Self::CLEARANCE;
-        [pos - reach, pos + reach]
-    }
-
-    /// List the cells around a stuck weapon that can hold it.
-    fn holders(pos: DVec3) -> impl Iterator<Item = BlockPos> {
-        let [from, to] = Self::grasp(pos).map(|end| end.floor().as_ivec3());
-        (from.y..=to.y).flat_map(move |y| {
-            (from.z..=to.z).flat_map(move |z| {
-                (from.x..=to.x).map(move |x| BlockPos(IVec3::new(x, y, z)))
-            })
-        })
-    }
-
-    /// Find a block that a stuck weapon touches on any side.
-    fn touched(
-        world: &Movement<'_>,
-        pos: DVec3,
-    ) -> Option<(BlockPos, CellState)> {
-        let [min, max] = Self::grasp(pos);
-        let mut boxes = Vec::new();
-        Self::holders(pos)
-            .find(|&at| {
-                boxes.clear();
-                world.collision_boxes(at, &mut boxes);
-                boxes.iter().any(|part| {
-                    min.cmplt(part.max).all() && max.cmpgt(part.min).all()
-                })
-            })
-            .and_then(|at| Some((at, world.cell(at)?)))
-    }
-
-    /// Carry a thrown weapon through one server step and stop it at the first surface.
-    fn fly(&mut self, world: &Movement<'_>, mut pos: DVec3, dt: f32) -> DVec3 {
-        // Another block may have taken the place of the one that held it.
-        if self.velocity == Vec3::ZERO {
-            self.resting = Self::touched(world, pos);
-            // The block that holds it can arrive later than the weapon itself.
-            if self.resting.is_some()
-                || Self::holders(pos).any(|at| world.is_missing(at))
-            {
-                return pos;
-            }
-        }
-        // A sweep moves along one axis after another, so only short ones follow the path
-        // around the corner of a block.
-        let path = self.velocity.length() * dt;
-        #[expect(clippy::cast_sign_loss, reason = "at least one step")]
-        let steps = (path / ItemPosition::HALF as f32).ceil().max(1.) as u16;
-        let dt = dt / f32::from(steps);
-        for _ in 0..steps {
-            let (next, blocked) = self.advance(world, pos, dt);
-            pos = next;
-            if blocked.any() {
-                self.velocity = Vec3::ZERO;
-                self.resting = Self::touched(world, pos);
-                break;
-            }
-        }
-        pos
-    }
-
     /// Find the nearest free place for an item inside the new form of a cell.
     ///
     /// A sweep ignores what it starts in, so the item would stay in there for good.
     fn squeezed(
-        world: &Movement<'_>,
+        world: &Terrain<'_>,
         pos: DVec3,
         filled: BlockPos,
     ) -> Option<DVec3> {
@@ -317,7 +228,7 @@ impl ItemBody {
     /// were blocked.
     fn advance(
         &mut self,
-        world: &Movement<'_>,
+        world: &Terrain<'_>,
         mut pos: DVec3,
         dt: f32,
     ) -> (DVec3, BVec3) {
@@ -380,7 +291,7 @@ impl ItemBody {
     /// Offer each remainder to nearby owners and acknowledge only actual transfers.
     pub(crate) fn pickup(
         mut commands: Commands<'_, '_>,
-        world: Movement<'_>,
+        world: Terrain<'_>,
         mut items: Query<
             '_,
             '_,
@@ -450,120 +361,21 @@ impl ItemBody {
 #[derive(SystemParam)]
 pub(crate) struct ItemSimulation<'w, 's> {
     commands: Commands<'w, 's>,
-    world: Movement<'w>,
+    world: Terrain<'w>,
     items: Query<'w, 's, MovingItem<'static>>,
     filled: MessageReader<'w, 's, CellFilled>,
     targets: Targets<'w, 's>,
 }
 
-/// Everybody whom a thrown weapon can hit, or who hears that it broke.
-#[derive(SystemParam)]
-struct Targets<'w, 's> {
-    clock: Res<'w, WorldClock>,
-    players: Fighters<'w, 's>,
-    beasts: Beasts<'w, 's>,
-    rng: Local<'s, Luck>,
-}
-
-impl Targets<'_, '_> {
-    /// How many arrows out of three survive a hit.
-    const SURVIVORS: u8 = 2;
-
-    /// Move a thrown weapon until it hits somebody or sticks, and tell where it points.
-    fn carry(
-        &mut self,
-        world: &Movement<'_>,
-        body: &mut ItemBody,
-        from: DVec3,
-        dt: f32,
-    ) -> (DVec3, Option<Vec3>) {
-        let before = body.velocity;
-        let mut next = body.fly(world, from, dt);
-        // It sticks the way it came, and points down once it falls again.
-        let way = before.try_normalize().or(body.velocity.try_normalize());
-        if let Some(Flight {
-            thrower,
-            damage,
-            arrow,
-            spent,
-        }) = &mut body.flight
-            && !*spent
-            && let Some(thrower) = *thrower
-        {
-            let stop = self.hit(world, thrower, *damage, [from, next]);
-            *spent = stop.is_some() || body.resting.is_some();
-            if *arrow && *spent {
-                self.beasts.noise(Noise::ArrowHit, stop.unwrap_or(next));
-            }
-            if let Some(stop) = stop {
-                body.broken = *arrow && self.rng.u8(..3) >= Self::SURVIVORS;
-                next = stop;
-                body.velocity = Vec3::ZERO;
-                body.resting = None;
-            }
-        }
-        (next, way)
-    }
-
-    /// Tell the thrower that the weapon broke where it landed.
-    fn lose(&mut self, body: &ItemBody, stack: ItemStack) {
-        let thrower = body.flight.as_ref().and_then(|flight| flight.thrower);
-        tracing::debug!("{stack:?} broke after a throw by {thrower:?}");
-        if let Some(thrower) = thrower
-            && let Ok((_, _, mut inventory, ..)) = self.players.get_mut(thrower)
-        {
-            inventory.broke(stack.item);
-        }
-    }
-
-    /// Hit the first player or animal between two points and tell where the weapon stops.
-    fn hit(
-        &mut self,
-        world: &Movement<'_>,
-        thrower: Entity,
-        damage: f32,
-        [from, to]: [DVec3; 2],
-    ) -> Option<DVec3> {
-        let path = to - from;
-        let line = Ray {
-            origin: from,
-            dir: path.try_normalize()?,
-            max_dist: path.length(),
-        };
-        let person = Combat::target(thrower, &line, &self.players);
-        let (distance, target) = [person, self.beasts.target(&line)]
-            .into_iter()
-            .flatten()
-            .min_by(|(a, _), (b, _)| a.total_cmp(b))?;
-        if let Ok((_, pose, mut inventory, mut state, _, gait)) =
-            self.players.get_mut(target)
-        {
-            let now = self.clock.elapsed;
-            let body = (pose, gait.is_low());
-            // What counts for a shield is the flight, not where it touches the body.
-            let behind = pose.position - line.dir;
-            let blow = (damage, behind);
-            let hurt = state.strike(blow, now, body, &mut inventory, world);
-            tracing::debug!(
-                "a weapon thrown by {thrower} hit {target}, hurting: {hurt}"
-            );
-        } else {
-            self.beasts.strike(target, thrower, damage);
-        }
-        Some(from + line.dir * distance)
-    }
-}
-
 impl ItemSimulation<'_, '_> {
     const MERGE_INTERVAL: Duration = Duration::from_millis(500);
-    const MERGE_RADIUS: f64 = 1.;
 
     /// Step resident drops and collect merge candidates only on shared timer ticks.
     pub(crate) fn simulate(
         mut sim: ItemSimulation<'_, '_>,
         time: Res<'_, Time<Fixed>>,
         mut elapsed: Local<'_, Duration>,
-        mut active: Local<'_, Vec<(Entity, DVec3)>>,
+        mut active: Local<'_, Vec<Loose>>,
     ) {
         if sim.items.is_empty() {
             *elapsed = Duration::ZERO;
@@ -623,7 +435,11 @@ impl ItemSimulation<'_, '_> {
                 sim.commands.entity(entity).despawn();
             } else if due && !body.keep_separate {
                 // Exclude both donor and recipient roles before sorting.
-                active.push((entity, position.0));
+                active.push(Loose {
+                    entity,
+                    at: position.0,
+                    stack: item.stack,
+                });
             }
         }
         if due {
@@ -643,70 +459,6 @@ impl ItemSimulation<'_, '_> {
                     tracing::debug!("pushed an item out of {cell:?}");
                     position.0 = next;
                     body.resting = None;
-                }
-            }
-        }
-    }
-
-    /// Sort the centres along the axis on which they lie farthest apart, and name it.
-    ///
-    /// A fallen column of scaffolds has all of its parts at the same X and Z.
-    fn line_up(active: &mut [(Entity, DVec3)]) -> usize {
-        let places = active.iter().map(|&(_, pos)| pos);
-        let low = places.clone().fold(DVec3::INFINITY, DVec3::min);
-        let high = places.fold(DVec3::NEG_INFINITY, DVec3::max);
-        let axis = (high - low).max_position();
-        active.sort_unstable_by(|a, b| a.1[axis].total_cmp(&b.1[axis]));
-        axis
-    }
-
-    /// Sweep sorted centres so distant drops never need a pair of mutable borrows.
-    fn merge(&mut self, active: &mut [(Entity, DVec3)]) {
-        let axis = Self::line_up(active);
-        let mut remaining = &*active;
-        while let Some((&(a, pos), tail)) = remaining.split_first() {
-            remaining = tail;
-            for &(b, other) in tail {
-                if other[axis] - pos[axis] > Self::MERGE_RADIUS {
-                    break;
-                }
-                if pos.distance_squared(other) > Self::MERGE_RADIUS.powi(2) {
-                    continue;
-                }
-                let [
-                    (_, _, mut target, mut body, _),
-                    (_, _, mut donor, source, _),
-                ] = self
-                    .items
-                    .get_many_mut([a, b])
-                    .expect("distinct live drops");
-                // Deferred despawns still appear in this query until the next system.
-                if target.stack.count == 0 || donor.stack.count == 0 {
-                    continue;
-                }
-                let Some(def) =
-                    self.world.content().items.def(target.stack.item)
-                else {
-                    continue;
-                };
-                // Stage the weighted merge so full or incompatible drops do not
-                // trigger Bevy change detection and redundant replication.
-                let mut merged = target.stack;
-                let moved = merged.merge_from(donor.stack, def.max_stack);
-                if moved == 0 {
-                    continue;
-                }
-                target.stack = merged;
-                donor.stack.count -= moved;
-                // Preserve both pickup waits before adopting the youngest age.
-                let wait = body
-                    .pickup_delay
-                    .saturating_sub(body.age)
-                    .max(source.pickup_delay.saturating_sub(source.age));
-                body.age = body.age.min(source.age);
-                body.pickup_delay = body.age + wait;
-                if donor.stack.count == 0 {
-                    self.commands.entity(b).despawn();
                 }
             }
         }
@@ -784,8 +536,12 @@ impl ItemSnapshots {
                         || old.age.to_bits() == new.age.to_bits())
             })
         {
-            for (old, (_, new)) in chunk.items.iter_mut().zip(items) {
-                old.age = new.age;
+            // Without a write the chunk goes on with the ages that the disk knows, or the
+            // last copy would find nothing new.
+            if chunk.dirty {
+                for (old, (_, new)) in chunk.items.iter_mut().zip(items) {
+                    old.age = new.age;
+                }
             }
         } else {
             chunk.items.clear();
@@ -794,35 +550,10 @@ impl ItemSnapshots {
         }
     }
 
-    /// Hand the remaining groups to shutdown after all resident layers were captured.
-    pub(crate) fn unloaded(
-        self,
-    ) -> impl Iterator<Item = (ChunkPos, Vec<(Entity, SavedItem)>)> {
-        self.groups.into_iter()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Whichever way the drops lie in a row, a merge compares only direct neighbors.
-    #[test]
-    fn merging_follows_the_longest_axis() {
-        for (axis, way) in DVec3::AXES.into_iter().enumerate() {
-            // The other axes only add some noise below the merge radius.
-            let mut drops: Vec<_> = (0..383)
-                .map(|i| {
-                    let noise = DVec3::splat(f64::from(i % 7) / 10.);
-                    let pos = noise + way * f64::from(i * 5 % 383) * 2.;
-                    (Entity::PLACEHOLDER, pos)
-                })
-                .collect();
-            assert_eq!(ItemSimulation::line_up(&mut drops), axis);
-            let steps = drops.array_windows().map(|[a, b]| b.1 - a.1);
-            for step in steps {
-                assert!(step[axis] > ItemSimulation::MERGE_RADIUS, "{step}");
-            }
-        }
+    /// List what is left after the capture of all resident layers. It lies where no land is
+    /// in memory, so no chunk can keep it yet.
+    pub(crate) fn strays(self) -> Vec<SavedItem> {
+        let items = self.groups.into_values().flatten();
+        items.map(|(_, item)| item).collect()
     }
 }

@@ -13,7 +13,7 @@ mod wild;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock, OnceLock},
     thread,
 };
 
@@ -38,12 +38,25 @@ struct Terrain {
 impl Terrain {
     /// Load real material IDs so chunk assertions survive registry reordering.
     fn load() -> Self {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        // Use the same validated palette as the server generator.
-        let registry = Content::load(root).expect("bundled registry").blocks;
-        let config =
-            WorldGenConfig::load(root, &registry).expect("bundled terrain");
-        Self { registry, config }
+        static CONFIG: LazyLock<WorldGenConfig> = LazyLock::new(|| {
+            let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+            // Use the same validated palette as the server generator.
+            WorldGenConfig::load(root, &Terrain::pack().blocks)
+                .expect("bundled terrain")
+        });
+        Self {
+            registry: Self::pack().blocks.clone(),
+            config: CONFIG.clone(),
+        }
+    }
+
+    /// Load the bundled pack once for all tests.
+    fn pack() -> &'static Content {
+        static PACK: LazyLock<Content> = LazyLock::new(|| {
+            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .expect("bundled pack")
+        });
+        &PACK
     }
 
     /// Spread numbered pieces of work over a few threads.

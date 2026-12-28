@@ -1,6 +1,6 @@
 //! Keep bees, look after ill animals, and stay out of the way of a bear.
 use bevy::{math::DVec3, prelude::*};
-use voxelith_climate::{GameTime, Latitude, Season};
+use voxelith_climate::Season;
 use voxelith_core::{
     BlockId, BlockPos, Care, DamageCause, Feat, GameMode, HeldSlot::Hotbar,
     Hive, HiveStage,
@@ -9,30 +9,6 @@ use voxelith_protocol::{AnimalAct, AnimalCare, PlayerPose, Respawn};
 use voxelith_server::{ChunkMap, WorldClock};
 
 use super::harness::{Harness, NOON};
-
-impl Harness {
-    /// Find the next hour from now on with this season around the spawn.
-    pub(super) fn next(&self, season: Season) -> f64 {
-        let clock = self.server.world().resource::<WorldClock>();
-        let north = Latitude::at(self.spawn.z as i32).northern;
-        let start = clock.time().total_hours.ceil();
-        let hours = (0..10_000).map(|step| start + f64::from(step));
-        let hour = hours.into_iter().find(|&total_hours| {
-            let time = GameTime { total_hours };
-            time.season(&clock.calendar(), north) == season
-        });
-        hour.expect("a year has all of them")
-    }
-
-    /// Let hours pass that the first player does not have to eat for, and look around then.
-    pub(super) fn leap(&mut self, hours: f64) {
-        self.player(0).mode = GameMode::Creative;
-        self.wait_hours(hours);
-        self.player(0).mode = GameMode::Survival;
-        // Whatever counts by the minute has to notice.
-        self.pump(45);
-    }
-}
 
 /// A swarm moves from one hive into the next, fills it, and starts over once somebody has
 /// taken the honey. A straw man takes the stings.

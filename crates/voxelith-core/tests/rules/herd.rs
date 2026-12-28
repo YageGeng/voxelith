@@ -1,20 +1,19 @@
 //! Check the arithmetic of herds, and what the disk keeps of an animal.
-use std::path::Path;
-
 use glam::{DVec3, IVec3};
 use voxelith_core::{
-    AnimalDef, BlockPos, BlockRegistry, Care, Content, Fauna, Herd, Individual,
-    Plight, Pregnancy, Sex, Sire,
+    AnimalDef, BlockPos, Care, Content, Fauna, Herd, Individual, Plight,
+    Pregnancy, Sex, Sire,
 };
+
+use super::Shipped;
 
 /// The bundled pack with its deer, which the numbers of the design are about.
 struct Deer(Content);
 
 impl Deer {
-    /// Load the pack that every world uses.
+    /// Copy the pack that every world uses. It is loaded only once.
     fn load() -> Self {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        Self(Content::load(root).expect("bundled pack"))
+        Self(Shipped::content())
     }
 
     /// Look up the species.
@@ -160,7 +159,11 @@ fn saved_herds_are_exact_and_checked() {
         Fauna::from_saved_bytes(&bytes, column, &deer.0)
     };
     assert_eq!(read(&herd).expect("valid").herds, [herd.clone()]);
-    let bad: [fn(&mut Herd); 18] = [
+    let bad: [fn(&mut Herd); 21] = [
+        // Hours that no clock ever shows.
+        |it| it.hour = -1e300,
+        |it| it.animals[0].care.ready = -1e300,
+        |it| it.animals[0].born = 1e300,
         |it| it.animals[0].care.illness = -1.,
         |it| {
             it.animals[0].pregnancy.as_mut().expect("young").litter = 0;

@@ -53,16 +53,6 @@ impl Harness {
         assert!(!layer.tended.contains_key(&lower.local()));
         assert!(layer.dirty);
     }
-
-    /// Read the running clock.
-    #[expect(clippy::cast_sign_loss, reason = "the clock starts at zero")]
-    pub(super) fn hour(&self) -> u32 {
-        let clock = self
-            .server
-            .world()
-            .resource::<voxelith_server::WorldClock>();
-        clock.time().total_hours.floor() as u32
-    }
 }
 
 /// Either half gives the same reeds once, and only to a knife in the main hand.

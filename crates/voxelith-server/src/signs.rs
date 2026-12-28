@@ -1,10 +1,12 @@
 //! Let players write on signs.
 use bevy::prelude::*;
-use bevy_replicon::prelude::*;
 use voxelith_core::{BlockDef, Furniture, SignText};
 use voxelith_protocol::WriteSign;
 
-use crate::{Edits, session::Session};
+use crate::{
+    Edits,
+    budget::{Request, Requests},
+};
 
 impl Edits<'_, '_> {
     /// Replace texts in the order of their arrival, so the last writer in a tick wins.
@@ -12,22 +14,15 @@ impl Edits<'_, '_> {
     /// Text beyond the limits never gets here, because [`SignText`] checks what it reads.
     pub(crate) fn write_sign(
         mut edits: Edits<'_, '_>,
-        sessions: Query<'_, '_, &Session>,
-        mut requests: MessageReader<'_, '_, FromClient<WriteSign>>,
+        mut requests: Requests<'_, '_, WriteSign>,
     ) {
-        for request in requests.read() {
-            if let ClientId::Client(client) = request.client_id
-                && let Ok(session) = sessions.get(client)
-                && let Err(reason) =
-                    edits.inscribe(session.player, &request.message)
-            {
-                let pos = Some(request.message.pos);
-                edits.reports.refuse(
-                    session.player,
-                    "text of a sign",
-                    pos,
-                    reason,
-                );
+        for Request {
+            player, message, ..
+        } in requests.read()
+        {
+            if let Err(reason) = edits.inscribe(player, message) {
+                let pos = Some(message.pos);
+                edits.reports.refuse(player, "text of a sign", pos, reason);
             }
         }
     }

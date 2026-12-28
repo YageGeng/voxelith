@@ -7,8 +7,8 @@ use voxelith_core::{BlockId, BlockPos, SEA_LEVEL, WORLD_HEIGHT};
 
 use crate::{
     Generator,
-    column::{ColumnPass, ColumnTerrain},
-    trees::{IRect, TreeRoot},
+    column::ColumnTerrain,
+    trees::{IRect, TreeGround, TreeRoot},
 };
 
 /// One tree with everything that the world had of it when it was new.
@@ -77,6 +77,9 @@ struct Claims<'a> {
     blocks: Vec<BlockId>,
     /// The number of the tree in the order in which they grow, counted from one.
     owners: Vec<u16>,
+    /// The tree that grows just now.
+    #[builder(default)]
+    current: u16,
     #[builder(default)]
     ground: HashMap<IVec2, Arc<ColumnTerrain>>,
 }
@@ -96,91 +99,16 @@ impl<'a> Claims<'a> {
             .build()
     }
 
-    /// Locate a cell, clipping everything outside of the area and of the world.
-    fn index(&self, p: IVec3) -> Option<usize> {
-        let local = p.xz() - self.area.min;
-        let inside = local.cmpge(IVec2::ZERO).all()
-            && local.cmplt(self.size).all()
-            && BlockPos(p).in_world()
-            && self.world.rules().border.contains_block(BlockPos(p));
-        inside.then(|| {
-            ((p.y * self.size.y + local.y) * self.size.x + local.x)
-                .cast_unsigned() as usize
-        })
-    }
-
-    /// Read what stands in a cell so far. Rock stands for any kind of ground.
-    fn block(&mut self, p: IVec3, index: usize) -> BlockId {
-        let block = self.blocks.get(index).copied().unwrap_or(BlockId::AIR);
-        if block != BlockId::AIR {
-            return block;
-        }
-        let rules = self.world.rules();
-        let column = BlockPos(p).column();
-        let cell = BlockPos(p).local().column();
-        let terrain = self.ground.entry(column).or_insert_with(|| {
-            self.world.cached_column(column, || {
-                ColumnPass::new(self.world, column).build()
-            })
-        });
-        let sites = terrain.sites(self.world, column);
-        let surface = sites.surfaces().get(cell).expect("horizontal cell");
-        if p.y <= surface.y {
-            if !terrain.is_gap(cell, p.y) {
-                rules.strata.base_rock
-            } else if p.y < SEA_LEVEL {
-                rules.layers.fresh_water
-            } else {
-                BlockId::AIR
-            }
-        } else if p.y <= surface.y + surface.water_depth() {
-            rules.layers.fresh_water
-        } else {
-            BlockId::AIR
-        }
-    }
-
     /// Let all trees around grow in their order, and return them.
     fn settle(&mut self) -> Vec<TreeRoot> {
-        let column = BlockPos(self.area.min.extend(0).xzy()).column();
-        let roots = ColumnPass::new(self.world, column).roots_near(self.area);
+        let world = self.world;
+        let roots = world.roots_near(self.area);
         for (owner, root) in (1..).zip(&roots) {
-            self.grow(owner, root);
+            self.current = owner;
+            let tree = world.tree(root);
+            world.species(root).settle(world.rules(), root, &tree, self);
         }
         roots
-    }
-
-    /// Place one tree by the same rules as a column does.
-    fn grow(&mut self, owner: u16, root: &TreeRoot) {
-        let rules = self.world.rules();
-        let species = self.world.species(root);
-        let tree = self.world.tree(root);
-        for &(p, id) in &tree.blocks {
-            let Some(index) = self.index(p) else { continue };
-            let old = self.block(p, index);
-            if !species.claims(rules, id, old) {
-                continue;
-            }
-            self.put(index, owner, id);
-            let foot = p.y == root.pos.y && id != species.leaves;
-            if !foot || species.growth.stilts.is_none() {
-                continue;
-            }
-            // The feet of stilts go on through the water down to the bed.
-            let mut below = p - IVec3::Y;
-            while let Some(index) = self.index(below)
-                && rules.layers.is_water(self.block(below, index))
-            {
-                self.put(index, owner, id);
-                below.y -= 1;
-            }
-        }
-    }
-
-    /// Hand a cell over to a tree.
-    fn put(&mut self, index: usize, owner: u16, id: BlockId) {
-        *self.blocks.get_mut(index).expect("claimed cell") = id;
-        *self.owners.get_mut(index).expect("claimed cell") = owner;
     }
 
     /// Find the place in the order of growth of the tree that holds a cell.
@@ -203,6 +131,55 @@ impl<'a> Claims<'a> {
                 (BlockPos(corner + local), id)
             })
             .collect()
+    }
+}
+
+impl TreeGround for Claims<'_> {
+    /// Locate a cell in the area.
+    fn index(&self, p: IVec3) -> Option<usize> {
+        let local = p.xz() - self.area.min;
+        let inside = local.cmpge(IVec2::ZERO).all()
+            && local.cmplt(self.size).all()
+            && BlockPos(p).in_world()
+            && self.world.rules().border.contains_block(BlockPos(p));
+        inside.then(|| {
+            ((p.y * self.size.y + local.y) * self.size.x + local.x)
+                .cast_unsigned() as usize
+        })
+    }
+
+    /// Read what stands in a cell so far. Rock stands for any kind of ground.
+    fn block(&mut self, p: IVec3, index: usize) -> BlockId {
+        let block = self.blocks.get(index).copied().unwrap_or(BlockId::AIR);
+        if block != BlockId::AIR {
+            return block;
+        }
+        let rules = self.world.rules();
+        let column = BlockPos(p).column();
+        let cell = BlockPos(p).local().column();
+        let ground = self.ground.entry(column);
+        let terrain = ground.or_insert_with(|| self.world.column(column));
+        let sites = terrain.sites(self.world, column);
+        let surface = sites.surfaces().get(cell).expect("horizontal cell");
+        if p.y <= surface.y {
+            if !terrain.is_gap(cell, p.y) {
+                rules.strata.base_rock
+            } else if p.y < SEA_LEVEL {
+                rules.layers.fresh_water
+            } else {
+                BlockId::AIR
+            }
+        } else if p.y <= surface.y + surface.water_depth() {
+            rules.layers.fresh_water
+        } else {
+            BlockId::AIR
+        }
+    }
+
+    /// Remember the tree along with its block.
+    fn put(&mut self, index: usize, id: BlockId) {
+        *self.blocks.get_mut(index).expect("claimed cell") = id;
+        *self.owners.get_mut(index).expect("claimed cell") = self.current;
     }
 }
 
@@ -311,31 +288,43 @@ mod tests {
         assert!(lost > 0);
     }
 
+    impl Bundled {
+        /// Preload four columns of shallow sea over an uneven bed, right up to the walls, in
+        /// which only mangroves grow.
+        fn swamp(mut self, spacing: i32) -> Generator {
+            let log = self.id("log-mangrove");
+            let trees = &mut self.config.trees;
+            trees.species.retain(|tree| tree.log == log);
+            trees.spacing = spacing;
+            let world = Generator::new(1, CHUNK_SIZE - 1, self.config);
+            for column in
+                [IVec2::ZERO, IVec2::NEG_X, IVec2::NEG_Y, IVec2::NEG_ONE]
+            {
+                world.columns.get_or_build(column, || {
+                    let bed = |index| {
+                        let (x, _, z) = LocalIndex::from_column(index, 0).xyz();
+                        let deep = (x / 2 + z / 2) % 2 == 0;
+                        Surface::builder()
+                            .y(SEA_LEVEL - if deep { 6 } else { 2 })
+                            .temperature(20.)
+                            .rainfall(0.5)
+                            .forest(1.)
+                            .seaside(true)
+                            .build()
+                    };
+                    let surfaces = (0..COLUMN_CELLS).map(bed).collect();
+                    ColumnTerrain::new(surfaces, Vec::new())
+                });
+            }
+            world
+        }
+    }
+
     /// The feet of mangroves reach down to a bed that lies deeper than their trunk.
     #[test]
     fn stilts_own_their_feet() {
-        let mut pack = Bundled::load();
-        let log = pack.id("log-mangrove");
-        pack.config.trees.species.retain(|tree| tree.log == log);
-        let world = Generator::new(1, CHUNK_SIZE - 1, pack.config);
-        for column in [IVec2::ZERO, IVec2::NEG_X, IVec2::NEG_Y, IVec2::NEG_ONE]
-        {
-            world.cached_column(column, || {
-                let bed = |index| {
-                    let (x, _, z) = LocalIndex::from_column(index, 0).xyz();
-                    let deep = (x / 2 + z / 2) % 2 == 0;
-                    Surface::builder()
-                        .y(SEA_LEVEL - if deep { 6 } else { 2 })
-                        .temperature(20.)
-                        .rainfall(0.5)
-                        .forest(1.)
-                        .seaside(true)
-                        .build()
-                };
-                let surfaces = (0..COLUMN_CELLS).map(bed).collect();
-                ColumnTerrain::new(surfaces, Vec::new())
-            });
-        }
+        let spacing = Bundled::load().config.trees.spacing;
+        let world = Bundled::load().swamp(spacing);
         let mut land = Land::new(&world);
         let mut feet = 0;
         for (root, _) in world.tree_roots(IVec2::ZERO) {
@@ -345,6 +334,34 @@ mod tests {
         }
         assert!(feet > 10, "{feet}");
         land.check(IVec2::ZERO);
+    }
+
+    /// Crowded mangroves share out every cell of the land alike, whether their feet and
+    /// crowns cross into another column, run into each other or end at a wall.
+    #[test]
+    fn mangroves_agree_across_columns_and_walls() {
+        let world = Bundled::load().swamp(6);
+        let border = world.rules().border;
+        let mut land = Land::new(&world);
+        let (mut lost, mut sunk, mut cut) = (0, 0, 0);
+        for column in [IVec2::ZERO, IVec2::NEG_X, IVec2::NEG_Y, IVec2::NEG_ONE]
+        {
+            lost += land.check(column);
+            for (root, _) in world.tree_roots(column) {
+                let tree = world.tree_at(root).expect("a mangrove");
+                let abroad = |p: &BlockPos| p.column() != column;
+                let feet = tree.cells.iter().filter(|(p, id)| {
+                    *id != tree.leaves && p.0.y < root.0.y && abroad(p)
+                });
+                sunk += feet.count();
+                let edge = tree.cells.iter().any(|(p, _)| {
+                    !border.contains_block(BlockPos(p.0 + IVec3::X))
+                });
+                cut += u32::from(edge);
+            }
+        }
+        // All three really occur here.
+        assert!(lost > 50 && sunk > 5 && cut > 2, "{lost}, {sunk}, {cut}");
     }
 
     /// Measure the lookup where the trees are largest, with and without the caches.

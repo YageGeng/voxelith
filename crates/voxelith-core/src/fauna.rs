@@ -7,6 +7,7 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     BlockPos, CodecError, Content, Herd, Hive, Individual, Plight, School,
+    chunk::Checksummed,
 };
 
 /// The herds, the fish and the bees of one column.
@@ -36,7 +37,7 @@ impl SavedHerd<'_> {
         self.home.in_world()
             && self.home.column() == column
             && (0. ..=f64::from(self.room)).contains(&self.stock)
-            && self.hour.is_finite()
+            && Herd::is_hour(self.hour)
             && self.animals.iter().all(|own| {
                 // Animals in traps move to the column of the trap.
                 let trap = match own.plight {
@@ -79,7 +80,7 @@ impl Fauna {
             school: self.school,
             hives: Cow::Borrowed(&self.hives),
         };
-        postcard::to_stdvec(&saved).expect("animals serialize into a vector")
+        Checksummed(saved).to_bytes()
     }
 
     /// Restore the animals of a column. Species that the packs no longer have are gone.
@@ -88,11 +89,8 @@ impl Fauna {
         column: IVec2,
         content: &Content,
     ) -> Result<Self, CodecError> {
-        let (saved, rest) = postcard::take_from_bytes::<SavedFauna<'_>>(bytes)?;
-        if !rest.is_empty() {
-            let what = "trailing bytes after the hives".to_owned();
-            return Err(CodecError::Corrupt(what));
-        }
+        let Checksummed(saved) =
+            Checksummed::<SavedFauna<'_>>::from_bytes(bytes)?;
         let place = |hive: &Hive| hive.pos.column() == column;
         if !saved.school.is_none_or(|it| it.is_valid())
             || !saved.hives.iter().all(|it| it.is_valid() && place(it))

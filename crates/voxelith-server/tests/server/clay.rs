@@ -34,7 +34,8 @@ impl Harness {
 
     /// Dab at the first missing voxels until this many are left, without checking the result.
     ///
-    /// Returns the expected work, which is a finished one if nothing is left.
+    /// Returns the expected work, which is a finished one if nothing is left. No hands are as
+    /// quick as this, so the dabs of a large pot take more than one tick.
     fn dab(
         &mut self,
         player: usize,
@@ -42,8 +43,15 @@ impl Harness {
         pattern: &Pattern,
         until: impl Fn(&Blank) -> bool,
     ) -> Blank {
+        /// The server serves a few more than these at once.
+        const AT_ONCE: usize = 60;
         let mut blank = self.work(pos).expect("work to go on with");
+        let mut dabs = 0;
         while !until(&blank) {
+            dabs += 1;
+            if dabs % AT_ONCE == 0 {
+                self.pump(1);
+            }
             let next = pattern.todo(&blank).voxels().next();
             let (x, z) = next.expect("missing voxel");
             self.craft(player, pos, Shape(x, z));

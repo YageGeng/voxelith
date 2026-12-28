@@ -2,7 +2,8 @@
 
 use std::{
     collections::BTreeSet,
-    fs, io,
+    fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -146,54 +147,36 @@ impl Settings {
     pub(crate) const MAX_VOLUME: f32 = 1.;
 
     /// Recover each field independently and report at most one warning per file.
+    ///
+    /// A file with anything unreadable in it is kept under another name, because the next
+    /// change of a setting replaces it.
     pub fn load(path: &Path) -> Self {
-        let result = fs::read(path).and_then(|bytes| {
-            serde_json::from_slice::<Map<String, Value>>(&bytes)
-                .map_err(io::Error::from)
-        });
-        let mut fields = match result {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                // Nobody has changed any setting before the first launch.
+                if err.kind() != io::ErrorKind::NotFound {
+                    tracing::warn!("cannot read {}: {err}", path.display());
+                }
+                return Self::default();
+            },
+        };
+        let fields = match serde_json::from_slice::<Map<String, Value>>(&bytes)
+        {
             Ok(fields) => fields,
             Err(err) => {
                 tracing::warn!(
                     "cannot load {}: {err}, using defaults",
                     path.display()
                 );
+                Self::keep_damaged(path, &bytes);
                 return Self::default();
             },
         };
-        let mut settings = Self::default();
-        let mut invalid = Vec::new();
-        // Decode into the destination type without rejecting valid siblings.
-        macro_rules! read {
-            ($field:ident) => {
-                match fields
-                    .remove(stringify!($field))
-                    .and_then(|value| serde_json::from_value(value).ok())
-                {
-                    Some(value) => settings.$field = value,
-                    None => invalid.push(stringify!($field)),
-                }
-            };
+        let (settings, invalid) = Self::merged(fields);
+        if !invalid.is_empty() {
+            Self::keep_damaged(path, &bytes);
         }
-        // Clamp signed and oversized integers before narrowing to a column count.
-        match fields.get("view_distance").and_then(Value::as_number) {
-            Some(n) if n.is_i64() || n.is_u64() => {
-                settings.view_distance =
-                    n.as_u64().unwrap_or(0).min(u32::MAX.into()) as u32;
-            },
-            _ => invalid.push("view_distance"),
-        }
-        read!(fov);
-        read!(brightness);
-        read!(fullscreen);
-        read!(vsync);
-        read!(ui_scale);
-        read!(sensitivity);
-        read!(invert_y);
-        read!(volume);
-        read!(language);
-        read!(hints);
-        read!(learned);
         let clamped = settings.clone().clamped();
         if !invalid.is_empty() || clamped != settings {
             tracing::warn!(
@@ -205,12 +188,75 @@ impl Settings {
         clamped
     }
 
+    /// Put the fields of a file over the defaults, and name those that do not fit.
+    ///
+    /// The defaults name every field that there is, so a new one needs no entry here. Those
+    /// that a file does not know yet keep their default.
+    fn merged(fields: Map<String, Value>) -> (Self, Vec<String>) {
+        let mut settings = Self::default();
+        let mut invalid = Vec::new();
+        for (name, mut value) in fields {
+            // Clamp signed and oversized integers before narrowing to a column count.
+            if name == "view_distance" && (value.is_i64() || value.is_u64()) {
+                let distance = value.as_u64().unwrap_or(0);
+                value = distance.min(u32::MAX.into()).into();
+            }
+            let mut all = serde_json::to_value(&settings)
+                .expect("settings serialize into an object");
+            // A later version of the game may know more of them.
+            let Some(field) = all.get_mut(&name) else {
+                continue;
+            };
+            *field = value;
+            match serde_json::from_value::<Self>(all) {
+                // A number beyond its type becomes infinite, which no file can hold. The next
+                // field would then find nothing that it could go into.
+                Ok(changed)
+                    if serde_json::to_value(&changed).is_ok_and(|all| {
+                        all.get(&name).is_some_and(|it| !it.is_null())
+                    }) =>
+                {
+                    settings = changed;
+                },
+                _ => invalid.push(name),
+            }
+        }
+        (settings, invalid)
+    }
+
+    /// Keep what was in a file that cannot be read as a whole, so that its owner can still
+    /// repair it. The file itself may have changed since.
+    fn keep_damaged(path: &Path, bytes: &[u8]) {
+        let copy = path.with_added_extension("damaged");
+        // Replace an older copy. Whatever a link in its place leads to stays as it is, also
+        // where nobody may remove the link.
+        let _ = fs::remove_file(&copy);
+        let kept = fs::File::create_new(&copy)
+            .and_then(|mut file| file.write_all(bytes));
+        match kept {
+            Ok(()) => tracing::warn!("kept a copy in {}", copy.display()),
+            Err(err) => {
+                tracing::warn!("cannot copy {}: {err}", path.display());
+            },
+        }
+    }
+
     /// Write only explicit preferences, creating the directory on first save.
+    ///
+    /// The old file stays until the new one is complete. The game does not wait for the disk,
+    /// which takes a third of a frame. A power cut right now can only cost preferences.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(path, serde_json::to_vec_pretty(&self.clone().clamped())?)
+        let bytes = serde_json::to_vec_pretty(&self.clone().clamped())?;
+        // Two games can share the directory, and nobody may write through a link.
+        let temp =
+            path.with_added_extension(format!("{}.tmp", std::process::id()));
+        let _ = fs::remove_file(&temp);
+        let mut file = fs::File::create_new(&temp)?;
+        file.write_all(&bytes)?;
+        fs::rename(&temp, path)
     }
 
     /// Write to the data directory. A failure costs only the preferences of this session.

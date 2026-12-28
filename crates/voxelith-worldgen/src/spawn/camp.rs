@@ -50,7 +50,7 @@ impl Camp {
     /// Tell how much a camp in a world with these rules can be expected to have.
     pub(super) fn goal(world: &Generator, food: bool) -> u32 {
         let rules = world.rules();
-        let goods = rules.layers.camp.as_ref();
+        let goods = rules.spawn.camp.as_ref();
         let clay = goods.is_some_and(|goods| {
             rules.has_ground(|id| goods.clay.contains(&id))
         });
@@ -179,14 +179,14 @@ mod tests {
                 config.vegetation.aquatic = Box::default();
             }),
             ("neither reeds nor clay", 3, |config| {
-                config.layers.camp = None;
+                config.spawn.camp = None;
             }),
             ("no soil for clay and forage", 3, |config| {
                 config.deposits.clear();
                 config.layers.forage = None;
             }),
             ("water alone", 1, |config| {
-                config.layers.camp = None;
+                config.spawn.camp = None;
                 config.layers.forage = None;
                 config.trees.species.clear();
             }),

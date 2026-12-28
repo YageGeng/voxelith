@@ -1,4 +1,8 @@
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ops::DerefMut,
+    time::{Duration, Instant},
+};
 
 use crate::session::SessionResources;
 use bevy::{
@@ -12,14 +16,20 @@ use voxelith_core::{
     ChunkStorage, Colormap, LocalIndex, ShapeBox, VoxelFace,
 };
 use voxelith_protocol::{
-    ChunkData, FarmView, PlantTended, SignChanged, TerrainEvent, ViewDistance,
-    ViewDistanceConfirmed,
+    ChunkData, FarmView, LocalClient, PlantTended, SignChanged, TerrainEvent,
+    ViewDistance, ViewDistanceConfirmed,
 };
 
 use crate::{
-    ClientContent, ClientSet, ClientState, Settings, blanks::Blanks,
-    climate::ClientClimate, light::ClientLight, rooms::ClientRooms,
-    signs::Signs, weather::RainHeightmap,
+    ClientClock, ClientContent, ClientSet, ClientState, Settings,
+    blanks::{Blanks, LiveBlank},
+    climate::ClientClimate,
+    felling::Fallen,
+    light::ClientLight,
+    render::MeshQueue,
+    rooms::ClientRooms,
+    signs::{LiveSign, Signs},
+    weather::RainHeightmap,
 };
 
 /// Own the simulation mirror independently of GPU assets and mesh scheduling.
@@ -30,7 +40,9 @@ impl Plugin for ChunkPlugin {
     fn build(&self, app: &mut App) {
         // Session entry owns the mirror, but lighting requires negotiated block IDs.
         // Negotiate view changes alongside incoming column updates.
-        app.session_resource::<ClientChunks>()
+        app.add_message::<Fallen>()
+            .session_resource::<ClientChunks>()
+            .session_resource::<Incoming>()
             .session_resource::<Blanks>()
             .session_resource::<Signs>()
             .session_resource::<Tended>()
@@ -92,16 +104,41 @@ pub(crate) struct ChunkChanges {
     pub retint: HashSet<IVec2>,
 }
 
-/// Share immutable versions between the mirror and concurrent mesh jobs.
-#[derive(Resource, Default)]
-pub struct ClientChunks(pub(crate) HashMap<ChunkPos, ChunkCells>);
-
-/// What the server tells about single cells of the loaded world beyond their blocks.
+/// What the server has told and the mirror has not taken over yet, in its order.
 ///
-/// A layer without any has no entry.
+/// A client that was busy finds many changes at once, and must not stand still for all of
+/// them.
+#[derive(Resource, Default)]
+struct Incoming(VecDeque<TerrainEvent>);
+
+impl Incoming {
+    /// The share of a frame that the changes may take, and while nobody plays yet.
+    const BUDGET: Duration = Duration::from_millis(3);
+    const LOADING: Duration = Duration::from_millis(10);
+    /// Take over at least so many bytes or changes, however slow the machine is. The bytes
+    /// are less than two columns or eight layers full of new snow. A column that goes away
+    /// has none, but it still takes a while.
+    const LEAST: (usize, usize) = (64 << 10, 256);
+}
+
+/// Share immutable versions between the mirror and concurrent mesh jobs.
+///
+/// The second part names the layers whose file is damaged. The first one holds air for them,
+/// so that their column gets its light and its neighbours show their sides. Everybody who
+/// wants to know what is there asks [`ClientChunks::snapshot`], which knows nothing of them.
+#[derive(Resource, Default)]
+pub struct ClientChunks(
+    pub(crate) HashMap<ChunkPos, ChunkCells>,
+    pub(crate) HashSet<ChunkPos>,
+);
+
+/// What there is to know about single cells of the loaded world beyond their blocks.
+///
+/// A layer without any has no entry. Everything that writes here looks first whether that
+/// makes a difference, so only real news count as a change of the resource.
 #[derive(Resource)]
 pub(crate) struct Notes<T: Send + Sync + 'static>(
-    pub(crate) HashMap<ChunkPos, BTreeMap<LocalIndex, T>>,
+    HashMap<ChunkPos, BTreeMap<LocalIndex, T>>,
 );
 
 /// The hours in which players planted the cuttings.
@@ -117,28 +154,79 @@ impl<T: Send + Sync + 'static> Default for Notes<T> {
     }
 }
 
-impl<T: Copy + Send + Sync + 'static> Notes<T> {
+impl<T: PartialEq + Send + Sync + 'static> Notes<T> {
     /// Read what is known about one cell.
-    pub(crate) fn at(&self, pos: BlockPos) -> Option<T> {
-        self.0.get(&pos.chunk())?.get(&pos.local()).copied()
+    pub(crate) fn get(&self, pos: BlockPos) -> Option<&T> {
+        self.0.get(&pos.chunk())?.get(&pos.local())
     }
 
-    /// Take over what came with a complete layer.
-    fn load(&mut self, chunk: ChunkPos, notes: BTreeMap<LocalIndex, T>) {
+    /// List everything that is known.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (BlockPos, &T)> {
+        self.0.iter().flat_map(|(&chunk, notes)| {
+            notes
+                .iter()
+                .map(move |(&index, note)| (chunk.block(index), note))
+        })
+    }
+
+    /// List the noted cells of one layer.
+    pub(crate) fn layer(
+        &self,
+        chunk: ChunkPos,
+    ) -> impl Iterator<Item = BlockPos> {
+        let notes = self.0.get(&chunk).into_iter();
+        notes.flat_map(move |notes| {
+            notes.keys().map(move |&index| chunk.block(index))
+        })
+    }
+
+    /// Take over what came with a complete layer, which replaces everything older.
+    pub(crate) fn load(
+        this: &mut impl DerefMut<Target = Self>,
+        chunk: ChunkPos,
+        notes: BTreeMap<LocalIndex, T>,
+    ) {
         if notes.is_empty() {
-            self.0.remove(&chunk);
-        } else {
-            self.0.insert(chunk, notes);
+            Self::unload(this, chunk);
+        } else if this.0.get(&chunk) != Some(&notes) {
+            this.0.insert(chunk, notes);
+        }
+    }
+
+    /// Learn something about one cell.
+    pub(crate) fn set(
+        this: &mut impl DerefMut<Target = Self>,
+        pos: BlockPos,
+        note: T,
+    ) {
+        if this.get(pos) != Some(&note) {
+            let notes = this.0.entry(pos.chunk()).or_default();
+            notes.insert(pos.local(), note);
         }
     }
 
     /// Forget everything about a block that has left this cell.
-    fn forget(&mut self, chunk: ChunkPos, index: LocalIndex) {
-        if let Entry::Occupied(mut notes) = self.0.entry(chunk) {
-            notes.get_mut().remove(&index);
+    pub(crate) fn forget(
+        this: &mut impl DerefMut<Target = Self>,
+        pos: BlockPos,
+    ) {
+        if this.get(pos).is_some()
+            && let Entry::Occupied(mut notes) = this.0.entry(pos.chunk())
+        {
+            notes.get_mut().remove(&pos.local());
             if notes.get().is_empty() {
                 notes.remove();
             }
+        }
+    }
+
+    /// Forget a layer that leaves the view.
+    pub(crate) fn unload(
+        this: &mut impl DerefMut<Target = Self>,
+        chunk: ChunkPos,
+    ) {
+        if this.0.contains_key(&chunk) {
+            this.0.remove(&chunk);
         }
     }
 }
@@ -224,7 +312,7 @@ impl TerrainQuery<'_> {
         pos: BlockPos,
         out: &mut Vec<Aabb>,
     ) -> BlockPos {
-        if !self.bounds.border.contains_block(pos) {
+        if self.is_wall(pos) {
             out.push(ShapeBox::FULL.to_aabb(pos));
             return pos;
         }
@@ -257,12 +345,37 @@ impl TerrainQuery<'_> {
         boxes.into_iter().flat_map(ShapeBox::faces).collect()
     }
 
-    /// Movement still collides only with solids and the world border.
+    /// Tell whether nobody can get in here, or aim through, although there is nothing to
+    /// see: beyond the border, and where the save is damaged.
+    fn is_wall(&self, pos: BlockPos) -> bool {
+        !self.bounds.border.contains_block(pos)
+            || self.chunks.1.contains(&pos.chunk())
+    }
+
+    /// Collide with solids, damaged layers and the world border. The player meets more
+    /// than that, see [`Self::obstacles`].
     pub fn collision_boxes(&self, pos: BlockPos, out: &mut Vec<Aabb>) {
-        if !self.bounds.border.contains_block(pos) {
+        if self.is_wall(pos) {
             out.push(ShapeBox::FULL.to_aabb(pos));
         } else if let Some(cell) = self.cell(pos) {
             self.content.0.blocks.collision_boxes(cell, pos, out);
+        }
+    }
+
+    /// Tell whether the layer of a cell has yet to arrive. Those above and below the world
+    /// never do.
+    pub(crate) fn awaits(&self, pos: BlockPos) -> bool {
+        let chunk = pos.chunk();
+        chunk.in_world() && !self.chunks.0.contains_key(&chunk)
+    }
+
+    /// Find what stops the player. A layer that has not arrived does so as well, since its
+    /// save may be damaged, and nobody who is in there gets in again.
+    pub(crate) fn obstacles(&self, pos: BlockPos, out: &mut Vec<Aabb>) {
+        if self.awaits(pos) {
+            out.push(ShapeBox::FULL.to_aabb(pos));
+        } else {
+            self.collision_boxes(pos, out);
         }
     }
 }
@@ -281,25 +394,32 @@ struct ChunkMessages<'w, 's> {
     rooms: ResMut<'w, ClientRooms>,
     light: ResMut<'w, ClientLight>,
     updates: ResMut<'w, ChunkChanges>,
-    // Keep the set allocation across successive streaming frames.
-    columns: Local<'s, HashSet<IVec2>>,
     // One snow batch can change hundreds of plants in the same layer.
     tint_layers: Local<'s, HashSet<ChunkPos>>,
     // Release the layer borrow before lighting and roof removals read the mirror.
     visible_edits: Local<'s, Vec<(LocalIndex, BlockId, BlockId)>>,
     climate: ResMut<'w, ClientClimate>,
+    // The only reader of the terrain messages. Others get messages of their own.
     events: ResMut<'w, Messages<TerrainEvent>>,
+    incoming: ResMut<'w, Incoming>,
+    // Without a server or meshes nobody waits for the next frame.
+    server: Option<Res<'w, LocalClient>>,
+    meshes: Option<Res<'w, MeshQueue>>,
+    clock: Res<'w, ClientClock>,
+    fallen: MessageWriter<'w, Fallen>,
 }
 
 impl ClientChunks {
     /// Borrow a shared snapshot without allowing callers to bypass mirror notifications.
+    ///
+    /// Nobody knows what a damaged layer holds.
     pub fn snapshot(&self, pos: ChunkPos) -> Option<&ChunkCells> {
-        self.0.get(&pos)
+        self.0.get(&pos).filter(|_| !self.1.contains(&pos))
     }
 
     /// Recognize a loaded layer of nothing but air.
     pub(crate) fn is_air(&self, pos: ChunkPos) -> bool {
-        self.snapshot(pos).is_some_and(|cells| {
+        self.0.get(&pos).is_some_and(|cells| {
             matches!(*cells.storage, ChunkStorage::Uniform(BlockId::AIR))
         })
     }
@@ -315,12 +435,8 @@ impl ClientChunks {
             .filter(move |&pos| pos != chunk && self.0.contains_key(&pos))
     }
 
-    /// The server skips damaged layers, so one arrival shows that it sent a column.
-    pub(crate) fn started(&self, column: IVec2) -> bool {
-        ChunkPos::column_layers(column).any(|pos| self.0.contains_key(&pos))
-    }
-
-    /// A missing layer anywhere in the column may conceal a roof.
+    /// A missing layer anywhere in the column may conceal a roof. A damaged one counts,
+    /// because nothing will ever come for it.
     pub(crate) fn complete(&self, column: IVec2) -> bool {
         ChunkPos::column_layers(column).all(|pos| self.0.contains_key(&pos))
     }
@@ -333,54 +449,103 @@ impl ChunkMessages<'_, '_> {
         messages.updates.dirty.clear();
         messages.updates.retired.clear();
         messages.updates.retint.clear();
-        let events: Vec<_> = messages.events.drain().collect();
-        for event in events {
-            match event {
-                TerrainEvent::Climate(grid) => {
-                    // Notify presentation without requiring a mesh queue.
-                    messages.updates.retint.insert(grid.column);
-                    messages.climate.insert(grid);
-                },
-                TerrainEvent::Data(data) => messages.snapshot(data),
-                TerrainEvent::Batch(batch) => {
-                    messages.edit_layer(batch.chunk, &batch.changes)
-                },
-                TerrainEvent::Edit(change) => messages.edit_layer(
-                    change.pos.chunk(),
-                    &[(change.pos.local(), change.cell)],
-                ),
-                TerrainEvent::Blank(change) => {
-                    messages.blanks.update(change, &messages.content.0);
-                },
-                TerrainEvent::Sign(SignChanged { pos, text }) => {
-                    let blocks = &messages.content.0.blocks;
-                    let layer = messages.chunks.snapshot(pos.chunk());
-                    let cell = layer.map(|cells| cells.cell(pos.local()));
-                    Signs::write(&mut messages.signs, pos, text, cell, blocks);
-                },
-                TerrainEvent::Tended(PlantTended { pos, hour }) => {
-                    // A late notice cannot bring an unloaded layer back.
-                    if messages.chunks.0.contains_key(&pos.chunk()) {
-                        let layer = messages.tended.0.entry(pos.chunk());
-                        layer.or_default().insert(pos.local(), hour);
-                    }
-                },
-                TerrainEvent::Farms(batch) => {
-                    if messages.chunks.0.contains_key(&batch.chunk) {
-                        let layer = messages.farms.0.entry(batch.chunk);
-                        layer.or_default().extend(batch.farms);
-                    }
-                },
-                TerrainEvent::Unload(unload) => messages.unload(unload.0),
-                // The edits that clear its cells follow, and `Flakes` shows the rest.
-                TerrainEvent::Felled(_) => {},
+        messages.receive();
+        let budget = if messages.meshes.as_ref().is_some_and(|it| it.playable())
+        {
+            Incoming::BUDGET
+        } else {
+            Incoming::LOADING
+        };
+        let start = Instant::now();
+        let (mut done, mut count) = (0, 0);
+        while let Some(event) = messages.incoming.0.pop_front() {
+            done += event.size();
+            count += 1;
+            messages.apply(event);
+            let (bytes, changes) = Incoming::LEAST;
+            if (done >= bytes || count >= changes) && start.elapsed() >= budget
+            {
+                break;
             }
         }
+        if let Some(server) = &messages.server {
+            server.backlog().remove(done);
+        }
         messages.refresh_tint_layers();
-        // Scan each streamed roof only once, whatever happened to it above.
-        for column in messages.columns.drain() {
-            let blocks = &messages.content.0.blocks;
-            messages.heights.refresh(column, &messages.chunks, blocks);
+    }
+
+    /// Queue what has arrived. The server counts it until the mirror has taken it over.
+    fn receive(&mut self) {
+        let mut size = 0;
+        self.incoming
+            .0
+            .extend(self.events.drain().inspect(|event| size += event.size()));
+        if let Some(server) = &self.server {
+            server.backlog().add(size);
+        }
+    }
+
+    /// Carry out one change.
+    fn apply(&mut self, event: TerrainEvent) {
+        match event {
+            TerrainEvent::Climate(grid) => {
+                // Notify presentation without requiring a mesh queue.
+                self.updates.retint.insert(grid.column);
+                self.climate.insert(grid);
+            },
+            TerrainEvent::Data(data) => self.snapshot(data),
+            TerrainEvent::Damaged(pos) => self.mark_damaged(pos),
+            TerrainEvent::Batch(batch) => {
+                self.edit_layer(batch.chunk, &batch.changes)
+            },
+            TerrainEvent::Edit(change) => self.edit_layer(
+                change.pos.chunk(),
+                &[(change.pos.local(), change.cell)],
+            ),
+            TerrainEvent::Blank(change) => {
+                Blanks::update(&mut self.blanks, change, &self.content.0);
+            },
+            TerrainEvent::Sign(SignChanged { pos, text }) => {
+                let blocks = &self.content.0.blocks;
+                let layer = self.chunks.snapshot(pos.chunk());
+                let cell = layer.map(|cells| cells.cell(pos.local()));
+                Signs::write(&mut self.signs, pos, text, cell, blocks);
+            },
+            TerrainEvent::Tended(PlantTended { pos, hour }) => {
+                // A late notice cannot bring an unloaded layer back.
+                if self.chunks.snapshot(pos.chunk()).is_some() {
+                    Tended::set(&mut self.tended, pos, hour);
+                }
+            },
+            TerrainEvent::Farms(batch) => {
+                if self.chunks.snapshot(batch.chunk).is_some() {
+                    for (index, farm) in batch.farms {
+                        let pos = batch.chunk.block(index);
+                        Farms::set(&mut self.farms, pos, farm);
+                    }
+                }
+            },
+            TerrainEvent::Unload(unload) => self.unload(unload.0),
+            // The edits that clear its cells follow, so this is the last look at it.
+            TerrainEvent::Felled(tree) => {
+                self.fallen.write(Fallen::new(
+                    tree,
+                    &self.content.0.blocks,
+                    &mut self.climate,
+                    &self.clock,
+                    &self.light,
+                ));
+            },
+        }
+    }
+
+    /// Leave a gap in a column that nothing else will ever fill.
+    fn mark_damaged(&mut self, pos: ChunkPos) {
+        let air = ChunkStorage::Uniform(BlockId::AIR).into();
+        self.snapshot(ChunkData::builder().pos(pos).cells(air).build());
+        if self.chunks.0.contains_key(&pos) {
+            tracing::warn!("the save of chunk {pos:?} is damaged");
+            self.chunks.1.insert(pos);
         }
     }
 
@@ -431,16 +596,20 @@ impl ChunkMessages<'_, '_> {
         // Column lighting owns all 3x3 seam invalidations, including
         // replacement snapshots. Partial arrivals need no eager remesh.
         let column = pos.0.xz();
-        self.blanks.load(pos, &cells, &blanks, &self.content.0);
-        Signs::load(&mut self.signs, pos, &cells, signs, blocks);
-        self.tended.load(pos, tended);
-        self.farms.load(pos, farms);
+        let blanks = LiveBlank::layer(&cells, &blanks, &self.content.0);
+        let signs = LiveSign::layer(&cells, signs, blocks);
+        Blanks::load(&mut self.blanks, pos, blanks);
+        Signs::load(&mut self.signs, pos, signs);
+        Tended::load(&mut self.tended, pos, tended);
+        Farms::load(&mut self.farms, pos, farms);
         self.chunks.0.insert(pos, cells);
+        self.chunks.1.remove(&pos);
         self.rooms.0.load(pos);
         self.tint_layers.insert(pos);
-        self.columns.insert(column);
         if self.chunks.complete(column) {
             self.light.queue_column(column);
+            // The last layer of a column finds all others, so its roof takes a single scan.
+            self.heights.refresh(column, &self.chunks, blocks);
         }
     }
 
@@ -455,8 +624,10 @@ impl ChunkMessages<'_, '_> {
             tracing::error!("invalid edit position {chunk:?}");
             return;
         }
-        // A late edit cannot create a layer after an unload.
-        let Some(cells) = self.chunks.0.get_mut(&chunk) else {
+        // A late edit cannot create a layer after an unload, nor repair a damaged one.
+        let known = !self.chunks.1.contains(&chunk);
+        let Some(cells) = self.chunks.0.get_mut(&chunk).filter(|_| known)
+        else {
             tracing::debug!("ignored edits in unloaded chunk {chunk:?}");
             return;
         };
@@ -483,9 +654,10 @@ impl ChunkMessages<'_, '_> {
             let old = cells.set(index, cell);
             remesh |= old != cell;
             if old.occupant() != cell.occupant() {
-                self.tended.forget(chunk, index);
-                self.farms.forget(chunk, index);
-                Signs::forget(&mut self.signs, chunk.block(index));
+                let pos = chunk.block(index);
+                Tended::forget(&mut self.tended, pos);
+                Farms::forget(&mut self.farms, pos);
+                Signs::forget(&mut self.signs, pos);
             }
             retint |= old.inner != cell.inner;
             if old.block != cell.block {
@@ -493,7 +665,8 @@ impl ChunkMessages<'_, '_> {
                 retint |= was.art.tint.map(|t| t.colormap)
                     != new.art.tint.map(|t| t.colormap);
                 self.visible_edits.push((index, old.block, cell.block));
-                self.blanks.edit(chunk.block(index), cell.block, new);
+                let pos = chunk.block(index);
+                Blanks::edit(&mut self.blanks, pos, cell.block, new);
             }
         }
         // Both kinds of edit share a single notification for this layer.
@@ -532,10 +705,11 @@ impl ChunkMessages<'_, '_> {
         }
         for pos in ChunkPos::column_layers(column) {
             self.chunks.0.remove(&pos);
-            self.blanks.unload(pos);
+            self.chunks.1.remove(&pos);
+            Blanks::unload(&mut self.blanks, pos);
             Signs::unload(&mut self.signs, pos);
-            self.tended.0.remove(&pos);
-            self.farms.0.remove(&pos);
+            Tended::unload(&mut self.tended, pos);
+            Farms::unload(&mut self.farms, pos);
             self.tint_layers.insert(pos);
             self.updates.retired.insert(pos);
         }
@@ -1004,6 +1178,135 @@ mod tests {
         check(events, None, None);
     }
 
+    /// A damaged layer completes its column. Its neighbours show the sides towards it, but
+    /// nobody can get in, look through or build there until a repaired save brings it back.
+    #[test]
+    fn damaged_layer_is_an_empty_wall() {
+        let mut mirror = Harness::new();
+        let column = IVec2::ZERO;
+        let gap = ChunkPos(IVec3::Y * 2);
+        let inside = gap.block(LocalIndex::new(3, 4, 5));
+        let rock = BlockId(1);
+        let send = |mirror: &mut Harness, whole: bool| {
+            mirror.send_climate(column);
+            for pos in ChunkPos::column_layers(column) {
+                // Two layers of rock hide each other, so only the gap shows the lower one.
+                let block =
+                    BlockId(u16::from((3..=4).contains(&pos.0.y)) * rock.0);
+                let event = if pos == gap && !whole {
+                    TerrainEvent::Damaged(pos)
+                } else {
+                    Harness::layer(pos, ChunkStorage::Uniform(block))
+                };
+                mirror.0.world_mut().write_message(event);
+            }
+        };
+        let read = |mirror: &mut Harness| {
+            let world = mirror.0.world_mut();
+            assert!(world.resource::<ClientLight>().levels.is_lit(column));
+            let mut state = SystemState::<TerrainQuery<'_>>::new(world);
+            let terrain = state.get(world).unwrap();
+            let mut boxes = Vec::new();
+            terrain.collision_boxes(inside, &mut boxes);
+            let solid = boxes == [ShapeBox::FULL.to_aabb(inside)];
+            boxes.clear();
+            terrain.selection_boxes(inside, &mut boxes);
+            assert_eq!(boxes == [ShapeBox::FULL.to_aabb(inside)], solid);
+            assert!(!solid || !terrain.replaceable(inside));
+            assert!(terrain.chunks.is_air(gap));
+            (solid, terrain.cell(inside).map(|cell| cell.block))
+        };
+        send(&mut mirror, false);
+        mirror.settle();
+        assert_eq!(read(&mut mirror), (true, None));
+        let queue = mirror.0.world().resource::<MeshQueue>();
+        let rocks = queue.layers(ChunkPos(IVec3::Y * 3));
+        assert!(rocks[RenderLayer::Opaque as usize].is_some());
+        // A stray edit cannot give the gap any contents.
+        let world = mirror.0.world_mut();
+        world.write_message(Harness::edit(inside, rock));
+        mirror.settle();
+        assert_eq!(read(&mut mirror), (true, None));
+        let world = mirror.0.world_mut();
+        world.write_message(TerrainEvent::Unload(ColumnUnload(column)));
+        send(&mut mirror, true);
+        mirror.settle();
+        assert_eq!(read(&mut mirror), (false, Some(BlockId::AIR)));
+        assert!(mirror.0.world().resource::<ClientChunks>().1.is_empty());
+    }
+
+    /// Whoever has fallen far behind takes over the changes in several frames, even in a
+    /// pause, and the server hears how much is left. Their order never changes.
+    #[test]
+    fn late_events_take_several_frames_in_order() {
+        let Harness(mut app, _peer) = Harness::new();
+        app.update();
+        let cell = ChunkPos(IVec3::X).block(LocalIndex(7));
+        let column = cell.column();
+        let data = |block| {
+            ChunkPos::column_layers(column).map(move |pos| {
+                Harness::layer(pos, ChunkStorage::Uniform(block))
+            })
+        };
+        let edit = |block| Harness::edit(cell, BlockId(block));
+        // So many edits take far longer than any budget. The last one of the first column
+        // must not reach the second one.
+        let mut events: Vec<_> = data(BlockId::AIR).collect();
+        events.extend((0..200_000).map(|i| edit(1 + u16::from(i % 2 == 0))));
+        events.push(TerrainEvent::Unload(ColumnUnload(column)));
+        events.extend(data(BlockId(1)));
+        events.push(edit(3));
+        app.world_mut().write_message_batch(events);
+        app.world_mut().resource_mut::<crate::Paused>().0 = true;
+        let backlog =
+            |app: &App| app.world().resource::<LocalClient>().backlog().bytes();
+        let read = |app: &App| {
+            let chunks = app.world().resource::<ClientChunks>();
+            chunks
+                .snapshot(cell.chunk())
+                .map(|it| it.get(cell.local()).0)
+        };
+        app.update();
+        let first = backlog(&app);
+        assert!(first > 0);
+        assert!(read(&app).is_some_and(|block| block != 3));
+        let mut frames = 1;
+        while backlog(&app) > 0 {
+            app.update();
+            frames += 1;
+            assert!(frames < 100_000);
+        }
+        assert!(app.world().resource::<Incoming>().0.is_empty());
+        assert_eq!(read(&app), Some(3));
+    }
+
+    /// A much shorter view lets many columns go at once. They weigh next to nothing on the
+    /// way, but not in the frame.
+    #[test]
+    fn many_columns_leave_in_several_frames() {
+        let Harness(mut app, _peer) = Harness::new();
+        app.update();
+        // Fewer bytes than one frame takes over in any case.
+        let columns: Vec<_> = (0..90)
+            .flat_map(|z| (0..90).map(move |x| IVec2::new(x, z)))
+            .collect();
+        let air = ChunkCells::from(ChunkStorage::Uniform(BlockId::AIR));
+        let mut chunks = app.world_mut().resource_mut::<ClientChunks>();
+        for &column in &columns {
+            let layers = ChunkPos::column_layers(column);
+            chunks.0.extend(layers.map(|pos| (pos, air.clone())));
+        }
+        let events: Vec<_> = columns
+            .into_iter()
+            .map(|column| TerrainEvent::Unload(ColumnUnload(column)))
+            .collect();
+        let size: usize = events.iter().map(TerrainEvent::size).sum();
+        assert!(size < Incoming::LEAST.0);
+        app.world_mut().write_message_batch(events);
+        app.update();
+        assert!(!app.world().resource::<Incoming>().0.is_empty());
+    }
+
     /// Exercise the real message, climate and light schedule without any render resources.
     #[test]
     fn mirror_tracks_changes_without_rendering() {
@@ -1019,6 +1322,7 @@ mod tests {
             .0
             // The isolated mirror bypasses normal session resource initialization.
             .init_resource::<ClientChunks>()
+            .init_resource::<Incoming>()
             .init_resource::<Blanks>()
             .init_resource::<Signs>()
             .init_resource::<Tended>()
@@ -1031,7 +1335,7 @@ mod tests {
             .insert_resource(crate::climate::ClientClock::from(&welcome))
             .insert_resource(ClientClimate::from(&welcome))
             .insert_resource(crate::player::Motion::from(welcome.pose))
-            .insert_resource(ClientContent(content))
+            .insert_resource(ClientContent(content.into()))
             .add_message::<voxelith_protocol::TimeSync>()
             .add_message::<TerrainEvent>()
             .add_plugins((ChunkPlugin, crate::climate::ClimatePlugin));
@@ -1391,7 +1695,7 @@ mod tests {
             mirror.0.world_mut().write_message(event);
             mirror.0.update();
             let farms = mirror.0.world().resource::<Farms>();
-            (farms.at(pos), farms.0.len())
+            (farms.get(pos).copied(), farms.0.len())
         };
         let view = |moisture| {
             FarmView::builder()

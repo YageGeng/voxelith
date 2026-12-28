@@ -6,9 +6,8 @@ import math
 import random
 
 import numpy as np
-from canvas import RGB, shift
+from canvas import RGB, blank_canvas, clear_border, draw_line, paint_pixel, shift
 from common import Card, Output
-from flora.pack import clear_border, draw_line, new_canvas, px, write_model
 
 from .parts import VARIANTS, Model, collect_crop, ring_slices
 
@@ -30,7 +29,7 @@ def paint_strip(
     rng: random.Random,
 ) -> np.ndarray:
     """Paint a lush seamless strip of curved grain stalks + leaves + optional ears (like grass-tall)."""
-    c = new_canvas()
+    c = blank_canvas()
     if mode == "ripe":
         pals = [
             ((156, 120, 52), (192, 154, 68), (222, 186, 92)),
@@ -121,13 +120,13 @@ def paint_strip(
                 if t > 0.28
                 else pal[0]
             )
-            px(c, sx, sy, col, cols)
+            paint_pixel(c, sx, sy, col, cols)
             if s == max(3, int(steps * rng.uniform(0.28, 0.52))) and h >= 9.0:
                 side = -1 if idx % 2 == 0 else 1
                 blen = rng.uniform(2.6, 4.2)
                 for k in range(1, int(blen) + 1):
                     bt = k / blen
-                    px(
+                    paint_pixel(
                         c,
                         sx + side * k,
                         sy - 2.0 * math.sin(bt * math.pi * 0.7) + bt * 0.8,
@@ -140,16 +139,16 @@ def paint_strip(
             e_pts = pts[len(pts) - e_count :]
             for ei, (ex, ey) in enumerate(e_pts):
                 et = ei / max(1, len(e_pts) - 1)
-                px(c, ex, ey, ear_pal[2] if ei % 2 == 0 else ear_pal[1], cols)
+                paint_pixel(c, ex, ey, ear_pal[2] if ei % 2 == 0 else ear_pal[1], cols)
                 if 0.14 <= et <= 0.84:
-                    px(
+                    paint_pixel(
                         c,
                         ex - 0.9,
                         ey,
                         ear_pal[2] if ei % 2 == 1 else ear_pal[1],
                         cols,
                     )
-                    px(
+                    paint_pixel(
                         c,
                         ex + 0.9,
                         ey,
@@ -173,7 +172,7 @@ def paint_strip(
 
 def paint_dead(rng: random.Random) -> np.ndarray:
     """Paint varied withered, bent, snapped ash-brown stalks seamlessly rooted on soil."""
-    c = new_canvas()
+    c = blank_canvas()
     for bx in (4, 9, 14, 19, 24, 28):
         side = -1 if rng.random() < 0.5 else 1
         reach = rng.uniform(5.5, 9.5) * side
@@ -272,4 +271,4 @@ def build(out: Output) -> None:
         wild_model,
     )
     for variant in VARIANTS:
-        write_model(f"crop-dead-{variant}", *dead_model(variant))
+        out.model(f"crop-dead-{variant}", *dead_model(variant))

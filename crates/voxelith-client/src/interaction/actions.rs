@@ -1,6 +1,4 @@
 //! Sample one-shot strokes and sustained hand actions for the avatar.
-use std::time::Duration;
-
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{Gear, InventoryAction, ToolKind, UseAction, Work};
 use voxelith_protocol::{
@@ -8,7 +6,7 @@ use voxelith_protocol::{
     PlaceBlock, Stab,
 };
 
-use super::{MiningProgress, UseProgress};
+use super::{MiningProgress, UseProgress, held_use::UsePress};
 use crate::{
     ClientContent, ClientInventory, Motion,
     animals::Arms,
@@ -78,6 +76,29 @@ impl HandActions<'_, '_> {
         for remaining in &mut swing.remaining {
             *remaining = (*remaining - dt).max(0.);
         }
+        self.start_strokes(swing);
+        let using = match *self.using {
+            UseProgress::Running(press, elapsed) => Some((press, elapsed)),
+            _ => None,
+        };
+        // The server throws as soon as the aim is full, without another request.
+        let thrown = using.filter(|(press, elapsed)| {
+            matches!(press.action, UseAction::Throw(_))
+                && *elapsed >= press.action.duration().as_secs_f32()
+        });
+        if let Some((press, _)) = thrown.filter(|_| !swing.thrown) {
+            swing.start(press.slot.into());
+        }
+        swing.thrown = thrown.is_some();
+        let mut hands = self.rest(swing);
+        if let Some((press, elapsed)) = using {
+            self.pose(&mut hands, press, elapsed, swing.thrown);
+        }
+        hands
+    }
+
+    /// Begin a stroke for everything that a hand has just done.
+    fn start_strokes(&mut self, swing: &mut Swing) {
         // A placement may already have consumed the last item, so use its wire identity.
         let ignitions =
             self.holds.read().filter_map(|request| match *request {
@@ -122,21 +143,10 @@ impl HandActions<'_, '_> {
                 _ => {},
             }
         }
-        let using = match *self.using {
-            UseProgress::Running(press, elapsed) => {
-                Some((Side::from(press.slot), press.action, elapsed))
-            },
-            _ => None,
-        };
-        // The server throws as soon as the aim is full, without another request.
-        let thrown = using.filter(|(_, action, elapsed)| {
-            matches!(action, UseAction::Throw(_))
-                && *elapsed >= action.duration().as_secs_f32()
-        });
-        if let Some((side, ..)) = thrown.filter(|_| !swing.thrown) {
-            swing.start(side);
-        }
-        swing.thrown = thrown.is_some();
+    }
+
+    /// Show what both hands hold and where their strokes are.
+    fn rest(&self, swing: &Swing) -> [HandInput; 2] {
         // Keep each wrist's item and action clocks together for both camera projections.
         let mut hands = Side::ALL.map(|side| {
             // Both arms are full with an animal, whatever the slots hold.
@@ -162,39 +172,41 @@ impl HandActions<'_, '_> {
             Side::Right.select(hands.each_mut()).swing =
                 (self.mining.elapsed / Swing::STROKE).fract();
         }
-        let Some((side, action, elapsed)) = using else {
-            return hands;
-        };
-        // Only the wrist performing the bite should override its swing pose.
+        hands
+    }
+
+    /// Move the hand that holds the use key. Only its own swing gives way to that.
+    fn pose(
+        &self,
+        hands: &mut [HandInput; 2],
+        press: UsePress,
+        elapsed: f32,
+        thrown: bool,
+    ) {
+        let items = &self.content.0.items;
+        let side = Side::from(press.slot);
+        let share = press.share(elapsed, items);
         let hand = side.select(hands.each_mut());
-        match action {
-            UseAction::Eat(_) => {
-                let bite = elapsed / action.duration().as_secs_f32();
-                hand.grasp = Some(Grasp::Bite(bite));
-            },
+        match press.action {
+            UseAction::Eat(_) => hand.grasp = Some(Grasp::Bite(share)),
             UseAction::Butcher(_)
             | UseAction::Tether(_)
             | UseAction::Milk(_) => {
                 hand.swing = (elapsed / Swing::STROKE).fract();
             },
             // The hand is empty for the rest of the hold.
-            UseAction::Throw(_) if !swing.thrown => {
-                let aimed = elapsed / action.duration().as_secs_f32();
-                hand.grasp = Some(Grasp::Throw(aimed));
+            UseAction::Throw(_) if !thrown => {
+                hand.grasp = Some(Grasp::Throw(share));
             },
             UseAction::Draw(stack) => {
-                let (power, models) =
-                    match stack.usable_gear(&self.content.0.items) {
-                        Some(Gear::Bow { bow, drawn }) => {
-                            let elapsed = Duration::from_secs_f32(elapsed);
-                            (bow.power(elapsed), drawn.len())
-                        },
-                        _ => (0., 0),
-                    };
-                hand.item = Some(ItemLook::drawn(stack.item, models, power));
+                let models = match stack.usable_gear(items) {
+                    Some(Gear::Bow { drawn, .. }) => drawn.len(),
+                    _ => 0,
+                };
+                hand.item = Some(ItemLook::drawn(stack.item, models, share));
                 let grasp = |string| Grasp::Draw {
                     seconds: elapsed,
-                    power,
+                    power: share,
                     string,
                 };
                 hand.grasp = Some(grasp(false));
@@ -206,16 +218,12 @@ impl HandActions<'_, '_> {
             },
             _ => {},
         }
-        hands
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        held_use::{UsePress, UseRing},
-        mining::MiningInput,
-    };
+    use super::super::{held_use::UseRing, mining::MiningInput};
     use super::*;
     use crate::{ClientContent, tests::Harness};
     use bevy::ecs::system::SystemState;

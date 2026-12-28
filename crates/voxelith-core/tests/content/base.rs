@@ -470,7 +470,7 @@ fn base_pack_biome_blocks() {
 #[test]
 fn coloured_blocks_are_complete() {
     let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-    let content = Content::load(root).unwrap();
+    let content = Fixtures::bundled();
     let lang = Translations::load(root).unwrap();
     let pick = Some(ToolKind::Pickaxe);
     let mut textures = HashSet::new();

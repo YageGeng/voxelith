@@ -35,6 +35,82 @@ fn worldgen_only_pack_loads_but_metadata_alone_fails() {
     assert!(blocks.id("test:andesite").is_some());
 }
 
+/// Two peers agree wherever their packs lie, and whatever only one of them reads. Any rule
+/// that differs shows, even though all codes are the same.
+#[test]
+fn fingerprints_tell_rules_apart() {
+    use std::fs;
+    let make = |directory: &str, block: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join(directory);
+        for name in ["blocks", "lang", "textures"] {
+            fs::create_dir_all(pack.join(name)).unwrap();
+        }
+        fs::write(pack.join("pack.json"), r#"{"id":"test"}"#).unwrap();
+        fs::write(pack.join("blocks/rock.json"), block).unwrap();
+        fs::write(pack.join("textures/rock.png"), directory).unwrap();
+        let text = format!(r#"{{"block.test.rock":"{directory}"}}"#);
+        fs::write(pack.join("lang/en_us.json"), text).unwrap();
+        let content = Content::load(dir.path()).unwrap();
+        assert_eq!(content.blocks.codes(), ["core:air", "test:rock"]);
+        content
+    };
+    let rock = |hardness| {
+        format!(
+            "{{\"code\":\"rock\",\"solid\":true,\n\
+             \"hardness\":{hardness},\"textures\":{{\"all\":\"rock\"}}}}\n"
+        )
+    };
+    let own = make("one", &rock(1.5));
+    // The directory, the pictures, the texts and the ends of the lines do not matter.
+    let other = make("two", &rock(1.5).replace('\n', "\r\n"));
+    assert_eq!(own.fingerprint, other.fingerprint);
+    assert_ne!(own.fingerprint, make("one", &rock(2.5)).fingerprint);
+    // Neither does a whole pack of texts, which has no rules at all.
+    let texts = |directory: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        for id in ["base", directory] {
+            let pack = dir.path().join(id);
+            let kind = if id == "base" { "blocks" } else { "lang" };
+            fs::create_dir_all(pack.join(kind)).unwrap();
+            fs::create_dir_all(pack.join("textures")).unwrap();
+            let info = format!(r#"{{"id":"{id}"}}"#);
+            fs::write(pack.join("pack.json"), info).unwrap();
+            fs::write(pack.join("textures/rock.png"), "").unwrap();
+        }
+        fs::write(dir.path().join("base/blocks/rock.json"), rock(1.5)).unwrap();
+        let lang = dir.path().join(directory).join("lang/xx.json");
+        if lang.parent().unwrap().is_dir() {
+            fs::write(lang, "{}").unwrap();
+        }
+        Content::load(dir.path()).unwrap().fingerprint
+    };
+    assert_eq!(texts("base"), texts("zlang"));
+    // The order counts, since the first of two meals that fit is the one that comes out.
+    let ordered = |ids: [&str; 2]| {
+        let dir = tempfile::tempdir().unwrap();
+        for (place, id) in ["first", "second"].into_iter().zip(ids) {
+            let pack = dir.path().join(place);
+            for name in ["blocks", "textures"] {
+                fs::create_dir_all(pack.join(name)).unwrap();
+            }
+            let info = format!(r#"{{"id":"{id}"}}"#);
+            fs::write(pack.join("pack.json"), info).unwrap();
+            fs::write(pack.join("textures/rock.png"), "").unwrap();
+            fs::write(pack.join("blocks/rock.json"), rock(1.5)).unwrap();
+        }
+        Content::load(dir.path()).unwrap().fingerprint
+    };
+    assert_ne!(ordered(["one", "two"]), ordered(["two", "one"]));
+    // Nobody may change how it is computed without a new version of the protocol.
+    assert_eq!(own.fingerprint, 1_361_728_276_018_638_287);
+    let codes =
+        |content: &Content| (content.blocks.codes(), content.items.codes());
+    let (blocks, items) = codes(&own);
+    let negotiated = own.reordered(&blocks, &items).unwrap();
+    assert_eq!(negotiated.fingerprint, own.fingerprint);
+}
+
 /// A block that names only its texture is an ordinary solid cube of stone.
 #[test]
 fn omitted_fields_describe_a_plain_cube() {
@@ -79,10 +155,10 @@ fn mistakes_name_their_field() {
 /// Reverse all assignable IDs while retaining the reserved air slot.
 #[test]
 fn reordered_follows_server() {
-    let reg = Fixtures::base();
-    let mut codes = reg.codes();
+    let content = Fixtures::bundled();
+    let mut codes = content.blocks.codes();
     codes[1..].reverse();
-    let reordered = reg.reordered(&codes).unwrap();
+    let reordered = Fixtures::negotiated(&content, &codes).unwrap();
     assert_eq!(reordered.codes(), codes);
     for (i, code) in codes.iter().enumerate() {
         let id = BlockId(i as u16);
@@ -92,12 +168,12 @@ fn reordered_follows_server() {
     // Even a complete table is unusable if it moves air away from zero.
     codes.swap(0, 1);
     assert!(matches!(
-        reg.reordered(&codes),
+        Fixtures::negotiated(&content, &codes),
         Err(ContentError::InvalidRegistry(_))
     ));
     codes.swap(0, 1);
     codes.push("x:nope".into());
-    assert!(matches!(reg.reordered(&codes),
+    assert!(matches!(Fixtures::negotiated(&content, &codes),
         Err(ContentError::MissingBlocks(missing)) if missing == ["x:nope"]));
 }
 
@@ -206,4 +282,60 @@ fn definitions_survive_shuffled_ids() {
             Fixtures::spelled(&content, id)
         );
     }
+}
+
+/// Whatever nobody would ever read has the wrong name or lies in the wrong place, so it must
+/// not vanish without a word.
+#[test]
+fn misplaced_files_are_named() {
+    for file in [
+        "blocks/stone/marble.json",
+        "blocks/marble.jsn",
+        "items/pick.JSON",
+        "items/pick",
+        "lang/en_us.txt",
+        "lang/en-US.json",
+        "block.json",
+    ] {
+        let dir = Fixtures::crafting();
+        let path = dir.path().join("test").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        let error = Content::load(dir.path()).unwrap_err();
+        let ContentError::Invalid { file: blamed, .. } = &error else {
+            panic!("{file}: {error}");
+        };
+        // A directory is wrong as a whole.
+        let blamed = std::fs::canonicalize(blamed).unwrap();
+        let path = std::fs::canonicalize(path).unwrap();
+        assert!(path.starts_with(&blamed), "{file}: {error}");
+        assert!(!blamed.ends_with("test"), "{file}: {error}");
+    }
+    // Editors and version control keep their own files there, and so do authors.
+    let dir = Fixtures::crafting();
+    for file in ["blocks/.rock.json", ".gitignore", "README.md"] {
+        std::fs::write(dir.path().join("test").join(file), "").unwrap();
+    }
+    Fixtures::load(dir.path()).unwrap();
+}
+
+/// Codes become keys, file names and parts of other codes, so they share a small alphabet.
+/// The colon only separates them from the ID of their pack.
+#[test]
+fn codes_share_a_small_alphabet() {
+    for name in ["", "Rock", "a:b", "a b", "a.b", "röck", "a/b"] {
+        let dir = Fixtures::crafting();
+        for (file, field) in [("pack", "id"), ("blocks/rock", "code")] {
+            let dir = Fixtures::crafting();
+            Fixtures::change(&dir, file, field, name);
+            Fixtures::rejected(&dir, file, field, &["a-z"]);
+        }
+        Fixtures::change(&dir, "items/axe", "code", name);
+        Fixtures::rejected(&dir, "items/axe", "code", &["a-z"]);
+    }
+    let dir = Fixtures::crafting();
+    Fixtures::change(&dir, "pack", "id", "my_pack-2");
+    Fixtures::change(&dir, "blocks/rock", "code", "rock_1-a");
+    let blocks = Fixtures::load(dir.path()).unwrap();
+    assert!(blocks.id("my_pack-2:rock_1-a").is_some());
 }

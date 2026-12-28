@@ -1,35 +1,35 @@
 //! Turn blanks on the ground into pieces of stone or clay, stroke by stroke.
 use bevy::prelude::*;
-use bevy_replicon::prelude::*;
 use voxelith_core::{BlockPos, ItemId};
 use voxelith_protocol::{Craft, CraftAction};
 
-use crate::{DropSpawn, Edits, PlayerInventory, session::Session};
+use crate::{
+    DropSpawn, Edits, PlayerInventory,
+    budget::{Request, Requests},
+};
 
 impl Edits<'_, '_> {
     /// Take every step in the order of its arrival, so that players can share a blank.
     pub(crate) fn craft(
         mut edits: Edits<'_, '_>,
-        sessions: Query<'_, '_, &Session>,
         mut players: Query<'_, '_, &mut PlayerInventory>,
-        mut requests: MessageReader<'_, '_, FromClient<Craft>>,
+        mut requests: Requests<'_, '_, Craft>,
     ) {
-        for request in requests.read() {
-            if let ClientId::Client(client) = request.client_id
-                && let Ok(session) = sessions.get(client)
-                && let Ok(mut inventory) = players.get_mut(session.player)
-                && let Err(reason) =
-                    edits.shape(session.player, request.message, &mut inventory)
-            {
+        for Request {
+            player, message, ..
+        } in requests.read()
+        {
+            let Ok(mut inventory) = players.get_mut(player) else {
+                continue;
+            };
+            if let Err(reason) = edits.shape(player, *message, &mut inventory) {
                 // Nobody predicts a step, so a refusal needs no correction.
-                let Craft { pos, action } = request.message;
-                let action = match action {
+                let action = match message.action {
                     CraftAction::Choose(_) => "choice of a shape",
                     CraftAction::Shape(..) => "stroke",
                 };
-                edits
-                    .reports
-                    .refuse(session.player, action, Some(pos), reason);
+                let pos = Some(message.pos);
+                edits.reports.refuse(player, action, pos, reason);
             }
         }
     }

@@ -476,7 +476,6 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::sync::Arc;
-    use voxelith_core::{BlockRegistry, Content};
 
     /// A pack with one tiny animal, ready to be broken in one place at a time.
     struct Pack(tempfile::TempDir);
@@ -544,8 +543,7 @@ mod tests {
     /// Every species of the game loads, stands on its feet and has two eyes on its sheet.
     #[test]
     fn bundled_animals_stand_on_the_ground() {
-        let content =
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let content = crate::tests::Harness::pack();
         assert!(content.animals.iter().count() >= 5);
         for (_, def) in content.animals.iter() {
             let (model, _) = AnimalModel::load(&def.model).unwrap();

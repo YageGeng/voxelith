@@ -25,6 +25,25 @@ impl MenuScreen {
         );
     }
 
+    /// Offer the way back while the server loads the world.
+    pub(super) fn connecting(
+        mut commands: Commands<'_, '_>,
+        font: Res<'_, UiFont>,
+    ) {
+        Self::Connecting.page(
+            &mut commands,
+            false,
+            MenuScreen::SAVING_WIDTH,
+            |panel| {
+                panel.spawn((
+                    LocalizedText::from("connecting.title"),
+                    font.at(24.),
+                ));
+                font.button(panel, "menu.cancel", MenuAction::Back, true);
+            },
+        );
+    }
+
     /// Block further interaction until the server finishes its final write.
     pub(super) fn saving(
         mut commands: Commands<'_, '_>,

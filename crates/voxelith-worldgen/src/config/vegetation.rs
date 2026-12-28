@@ -357,6 +357,10 @@ impl ConfigFile<'_> {
     /// Resolve the communities of the land and the plants of every fluid.
     pub(super) fn vegetation(&self) -> Result<Vegetation, WorldGenError> {
         let data: VegetationFile = self.read()?;
+        // All flowers share one list of noise fields, and so do all water plants.
+        let flowers = data.communities.iter().map(|it| it.flowers.len());
+        self.fits("communities.flowers", flowers.sum())?;
+        self.fits("aquatic", data.aquatic.values().map(Vec::len).sum())?;
         let communities = data
             .communities
             .into_iter()
@@ -505,7 +509,7 @@ impl Ferns<WeightedBlock<f32>> {
 mod tests {
     use super::*;
     use std::path::Path;
-    use voxelith_core::{BlockRegistry, Content};
+    use voxelith_core::BlockRegistry;
 
     /// Decimal limits must reach full or zero membership even at extreme hash draws.
     #[test]
@@ -536,7 +540,7 @@ mod tests {
     #[test]
     fn fallbacks_belong_to_individual_entries() {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root).unwrap().blocks;
+        let registry = crate::tests::Bundled::pack().blocks.clone();
         let file = ConfigFile {
             file: root.join("base/worldgen/vegetation.json"),
             registry: &registry,

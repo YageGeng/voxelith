@@ -33,14 +33,6 @@ impl Default for ChunkMeshData {
 }
 
 impl ChunkMeshData {
-    /// Expand a single packed sky and block sample to the terrain vertex's four-corner sums.
-    pub fn light_channels(level: u8) -> [u8; 2] {
-        [
-            (level & voxelith_light::ChunkLight::MAX) * 4,
-            (level >> 4) * 4,
-        ]
-    }
-
     /// Emit both full and partial faces with independent tint and light data.
     ///
     /// `motion` is the last byte of the light at each corner.

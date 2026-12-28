@@ -4,7 +4,6 @@ use bevy::{
     input::mouse::MouseScrollUnit,
     prelude::*,
     ui::{CalculatedClip, RelativeCursorPosition, UiGlobalTransform},
-    ui_widgets::Scrollbar,
 };
 use voxelith_core::{
     BlockPos, ClickButton, GameMode, HeldSlot, InventoryAction, ItemId, SlotRef,
@@ -12,6 +11,7 @@ use voxelith_core::{
 
 use super::{
     Catalog, Frame, Slot, SpreadPreview,
+    catalog::CatalogBar,
     gesture::{Cells, MenuMouse, Pointed},
 };
 use crate::{
@@ -50,7 +50,7 @@ pub(super) struct ScreenInput<'w, 's> {
             &'static UiGlobalTransform,
             &'static Visibility,
         ),
-        With<Scrollbar>,
+        With<CatalogBar>,
     >,
     catalog: Single<
         'w,
@@ -353,6 +353,8 @@ impl ScreenInput<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::{
         ClientContent, ClientInventory, InventoryScreen, tests::Harness,
@@ -887,7 +889,7 @@ mod tests {
         session.0.update();
         session.0.update();
         let content = session.0.world().resource::<crate::ClientContent>();
-        let content = content.0.clone();
+        let content = Arc::clone(&content.0);
         let player = session.player();
         assert_eq!(player.stack(SlotRef::Chest(11), &content), stone);
         for index in [12, 26, 27] {

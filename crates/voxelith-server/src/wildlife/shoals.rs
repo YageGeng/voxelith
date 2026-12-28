@@ -13,14 +13,14 @@ use voxelith_core::{
 };
 use voxelith_protocol::{FishCourse, FishLook};
 
-use super::{Locale, Wildlife};
-use crate::{WorldClock, movement::Movement};
+use super::Wildlife;
+use crate::{WorldClock, views::Locale, world::Terrain};
 
 /// The schools of all columns with the water that they live in.
 #[derive(SystemParam)]
 pub(super) struct Waters<'w> {
     pub(super) wildlife: ResMut<'w, Wildlife>,
-    pub(super) world: Movement<'w>,
+    pub(super) world: Terrain<'w>,
     pub(super) clock: Res<'w, WorldClock>,
 }
 
@@ -398,7 +398,7 @@ impl Shoals<'_, '_> {
                 speed: speed as f32,
             };
             fish.turn(&mut course, next, now, rest);
-            let column = Locale(cell.column());
+            let column = Locale::of(at);
             if *locale != column {
                 self.commands.entity(id).insert(column);
             }
@@ -408,7 +408,7 @@ impl Shoals<'_, '_> {
     /// Find water between these heights that is at least two blocks deep, and a place for a
     /// fish not far below its surface.
     fn berth(
-        world: &Movement<'_>,
+        world: &Terrain<'_>,
         place: IVec2,
         [high, low]: [i32; 2],
         rng: &mut fastrand::Rng,
@@ -446,12 +446,9 @@ impl Shoals<'_, '_> {
     /// Let one more fish show itself, if this column has water that is deep enough.
     fn appear(&mut self, column: IVec2, players: &[DVec3]) {
         let content = self.waters.world.content();
-        let rods = content.items.iter().filter_map(|(_, def)| def.gear());
-        let rod = rods.into_iter().find_map(|gear| match gear {
-            Gear::Rod(rod) => Some(rod),
-            _ => None,
-        });
-        let Some(rod) = rod else { return };
+        let rod = self.waters.wildlife.rod;
+        let rod = rod.and_then(|it| content.items.def(it)?.gear());
+        let Some(Gear::Rod(rod)) = rod else { return };
         let corner = column * CHUNK_SIZE;
         let mut rng = self.waters.wildlife.rng.fork();
         let place = (0..8).find_map(|_| {
@@ -481,7 +478,7 @@ impl Shoals<'_, '_> {
                 to: place,
                 speed: 1.,
             },
-            Locale(column),
+            Locale::of(place),
             Fish::builder()
                 .size(size)
                 .home(column)

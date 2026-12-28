@@ -2,10 +2,9 @@
 use bevy::prelude::*;
 use voxelith_climate::CalendarConfig;
 use voxelith_core::{
-    BlockPos, ChestSlots, ClickButton, DamageCause, Feat, FireState,
-    FoodCategory, FoodDef,
+    BlockPos, ChestSlots, DamageCause, Feat, FireState, FoodCategory, FoodDef,
     HeldSlot::{self, Hotbar, Offhand},
-    InventoryAction, ItemStack, Meal, PitTop, Pot, SlotRef,
+    InventoryAction, ItemStack, Meal, PitTop, Pot,
 };
 use voxelith_protocol::{
     FirePit, Hold, HoldUse, InventoryRequest, InventorySnapshot, PlayerPose,
@@ -15,67 +14,6 @@ use voxelith_server::WorldClock;
 use super::harness::{Harness, TestWorld};
 
 impl Harness {
-    /// Shift-click the first hotbar slot into the open pot.
-    const FILL: InventoryAction = InventoryAction::Click {
-        slot: SlotRef::Hotbar(0),
-        button: ClickButton::Left,
-        shift: true,
-    };
-
-    /// Take a whole slot of the open pot with the cursor.
-    const GRAB: InventoryAction = InventoryAction::Click {
-        slot: SlotRef::Chest(0),
-        button: ClickButton::Left,
-        shift: false,
-    };
-
-    /// Put a pot over the fuel of a pit, whatever stood there before.
-    pub(super) fn cook(&mut self, pos: BlockPos, fuel_hours: f32, pot: Pot) {
-        let top = Some(PitTop::Pot(pot));
-        self.set_pit(
-            pos,
-            FireState::Pit {
-                ash: 0.,
-                fuel_hours,
-                top,
-            },
-        );
-    }
-
-    /// Fill the slots of a pot in order, where an empty name leaves one free.
-    fn raw(&self, slots: [(&str, u16); 4], cooked_hours: f64) -> Pot {
-        let stack = |(code, count): (&str, u16)| {
-            (count > 0).then(|| self.stack(&format!("base:{code}"), count))
-        };
-        Pot::Raw {
-            slots: slots.map(stack),
-            cooked_hours: Some(cooked_hours),
-        }
-    }
-
-    /// Make a stew of carrots and boletes with some portions.
-    pub(super) fn stew(&self, count: u16) -> ItemStack {
-        let Pot::Raw { slots, .. } = self
-            .raw([("carrot", count), ("bolete", count), ("", 0), ("", 0)], 0.)
-        else {
-            unreachable!()
-        };
-        self.content.meals.mix(&slots, &self.content).expect("stew")
-    }
-
-    /// Look at what stands over the fuel of a pit.
-    fn top(&self, pos: BlockPos) -> Option<PitTop> {
-        self.layer(pos).fires.get(&pos.local())?.top().copied()
-    }
-
-    /// Look into the pot.
-    pub(super) fn kettle(&self, pos: BlockPos) -> Pot {
-        match self.top(pos) {
-            Some(PitTop::Pot(pot)) => pot,
-            other => unreachable!("no pot but {other:?} at {pos:?}"),
-        }
-    }
-
     /// Send a click from the screen of the pot.
     fn at_pot(
         &mut self,
@@ -92,24 +30,6 @@ impl Harness {
         let last = self.received::<InventorySnapshot>(client).last();
         let view = last.expect("inventory snapshot").chest;
         view.map(|view| (view.slots, view.pot))
-    }
-
-    /// Name what is in some portions of a stew.
-    pub(super) fn meal(&self, portions: u8) -> Option<Meal> {
-        let meal = self.stew(1).meal;
-        meal.map(|meal| Meal { portions, ..meal })
-    }
-
-    /// Bite into the first stack of the hotbar for as long as one piece takes.
-    pub(super) fn dine(&mut self) {
-        let hold = Hold {
-            slot: Hotbar(0),
-            target: None,
-        };
-        self.send(0, HoldUse::Start(hold));
-        self.pump(1 + Self::ticks(FoodDef::BITE_DURATION));
-        self.send(0, HoldUse::Release);
-        self.pump(2);
     }
 
     /// Stand two players at a cold pit with a pot over it.
@@ -671,7 +591,9 @@ fn nutrition_survives_death_and_a_restart() {
 /// A pot cooks on while nobody is there, then its meal ages, and the file keeps all of it.
 #[test]
 fn a_pot_cooks_offline() {
-    let start = CalendarConfig::default().new_world().total_hours;
+    let start = CalendarConfig::default()
+        .new_world_in(Default::default())
+        .total_hours;
     for (lit, fuel, hours) in [
         (true, 5., 0.5),
         (true, 5., 3.),

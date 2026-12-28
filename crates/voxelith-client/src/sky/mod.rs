@@ -3,6 +3,7 @@
 mod celestial;
 mod clouds;
 mod dome;
+mod environment;
 mod fog;
 
 use std::time::Duration;
@@ -21,6 +22,7 @@ use crate::{
 use celestial::{Body, Celestial, CelestialMaterial};
 pub(crate) use dome::Atmosphere;
 use dome::SkyMaterial;
+pub(crate) use environment::Environment;
 // Expose immersion for systems that run after the fog boundary update.
 pub(crate) use fog::SkyEye;
 use typed_builder::TypedBuilder;

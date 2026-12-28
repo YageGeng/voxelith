@@ -15,9 +15,10 @@ use crate::{
 };
 
 impl BlockSource for ClientChunks {
-    /// Borrow the live mirror without cloning worker snapshots.
+    /// Borrow the live mirror without cloning worker snapshots. Light passes a damaged
+    /// layer like air.
     fn chunk(&self, pos: ChunkPos) -> Option<&ChunkStorage> {
-        Some(&self.snapshot(pos)?.storage)
+        Some(&self.0.get(&pos)?.storage)
     }
 }
 
@@ -55,6 +56,7 @@ impl LightJob {
                 .flat_map(ChunkPos::column_layers)
                 .filter_map(|pos| Some((pos, chunks.0.get(&pos)?.clone())))
                 .collect(),
+            default(),
         );
         let (departed, arrived) = (detached.clone(), columns.clone());
         let task = AsyncComputeTaskPool::get().spawn(async move {

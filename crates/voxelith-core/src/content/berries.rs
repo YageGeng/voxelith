@@ -7,7 +7,7 @@ use typed_builder::TypedBuilder;
 
 use super::{
     BlockDef, BlockRegistry, ContentError, ItemId, ItemRegistry, Quotable,
-    def::Remap, pack::PackFile,
+    blocks::BlockLinks, def::Remap, pack::PackFile,
 };
 use crate::BlockId;
 
@@ -141,6 +141,66 @@ impl BlockRegistry {
             }
         }
         self.satiety = raw;
+    }
+
+    /// Join both forms of every berry bush, once the fruits have IDs.
+    pub(super) fn link_berries(
+        &mut self,
+        links: &[BlockLinks<'_>],
+        items: &ItemRegistry,
+    ) -> Result<(), ContentError> {
+        let ids = || (1..=u16::MAX).map(BlockId).zip(links);
+        for (id, links) in ids() {
+            let plant = links.block.plant.as_ref();
+            let Some(berry) = plant.and_then(|plant| plant.berry.as_ref())
+            else {
+                continue;
+            };
+            let berry = berry.resolve(id, &links.file, self, items)?;
+            // Whichever bush comes second would take over the ripe form of the first.
+            for form in [berry.green, berry.ripe] {
+                if self.berry(form).is_some() {
+                    return Err(links.file.invalid(
+                        "plant.berry.ripe",
+                        "expected a block that is no bush of another berry",
+                    ));
+                }
+                let plant = self.def_mut(form).plant_mut();
+                plant.berry = Some(berry.clone());
+            }
+        }
+        for (id, links) in ids() {
+            let plant = links.block.plant.as_ref();
+            let green = plant
+                .and_then(|plant| plant.picked_into.as_ref())
+                .map(|name| links.file.block("plant.picked_into", name, self));
+            let green = green.transpose()?;
+            let ripe = self.berry(id).filter(|berry| berry.ripe == id);
+            if ripe.map(|berry| berry.green) != green {
+                let reason = ripe.map_or_else(
+                    || "the bush does not ripen into this block".to_owned(),
+                    |berry| {
+                        let bush = self.def(berry.green).expect("green bush");
+                        format!(
+                            "expected {}, which ripens into this",
+                            bush.code
+                        )
+                    },
+                );
+                return Err(links.file.invalid("plant.picked_into", reason));
+            }
+            let growth = self.def(id).and_then(BlockDef::regrows);
+            if let Some(growth) = growth.filter(|g| g.withers_into.is_some())
+                && self.berry(growth.into).map(|berry| berry.green)
+                    != Some(growth.into)
+            {
+                return Err(links.file.invalid(
+                    "plant.regrows.into",
+                    "a cutting grows into a green berry bush",
+                ));
+            }
+        }
+        Ok(())
     }
 }
 

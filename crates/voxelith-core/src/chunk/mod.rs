@@ -1,16 +1,17 @@
 // Keep persistence separate from in-memory palette operations.
 pub mod codec;
 mod packed;
+pub(crate) use codec::Checksummed;
 pub use codec::CodecError;
 use packed::PalettedStorage;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Blank, BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE, ChestSlots,
-    ChunkPos, Farm, FireState, ItemStack, LocalIndex, SignText, WORLD_HEIGHT,
+    Blank, BlockId, BlockPos, CELL_COUNT, ChestSlots, Farm, FireState,
+    ItemStack, LocalIndex, SignText, WORLD_HEIGHT,
 };
 use glam::{DVec3, IVec3, Vec3};
 use typed_builder::TypedBuilder;
@@ -133,12 +134,39 @@ impl ChunkStorage {
         })
     }
 
+    /// Leave out the entries of the palette that no cell has any more.
+    ///
+    /// Edits only ever add entries. A pack can drop a block that is long gone from here, and
+    /// nobody should have to know its code then.
+    fn compacted(&self) -> Cow<'_, Self> {
+        let Self::Paletted(data) = self else {
+            return Cow::Borrowed(self);
+        };
+        let used =
+            PalettedStorage::usage(data.palette.len(), data.bits, &data.words);
+        if used.expect("a valid layout in memory").contains(&false) {
+            Cow::Owned(Self::from_cells(&self.to_cells()))
+        } else {
+            Cow::Borrowed(self)
+        }
+    }
+
     /// Include the sole uniform ID so registry checks never need the layout.
     #[inline]
     pub fn palette(&self) -> &[BlockId] {
         match self {
             Self::Uniform(id) => std::slice::from_ref(id),
             Self::Paletted(data) => &data.palette,
+        }
+    }
+
+    /// Count the bytes of the packed cells.
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Uniform(id) => size_of_val(id),
+            Self::Paletted(data) => {
+                size_of_val(&*data.palette) + size_of_val(&*data.words)
+            },
         }
     }
 
@@ -308,67 +336,6 @@ impl ChunkCells {
     }
 }
 
-/// A box of cells around a middle, for whoever looks for some kinds of blocks there.
-#[derive(Clone, Copy, Debug)]
-pub struct Vicinity {
-    pub center: BlockPos,
-    /// How far it goes in both directions of each axis.
-    pub reach: IVec3,
-}
-
-impl Vicinity {
-    /// Name the lowest and the highest cell.
-    fn corners(self) -> [IVec3; 2] {
-        [self.center.0 - self.reach, self.center.0 + self.reach]
-    }
-
-    /// List all layers of the world that the box touches.
-    pub fn layers(self) -> impl Iterator<Item = ChunkPos> {
-        let [first, last] = self.corners().map(|it| BlockPos(it).chunk().0);
-        let heights = first.y.max(0)..=last.y.min(CHUNK_LAYERS - 1);
-        heights.flat_map(move |y| {
-            (first.z..=last.z).flat_map(move |z| {
-                (first.x..=last.x).map(move |x| ChunkPos(IVec3::new(x, y, z)))
-            })
-        })
-    }
-
-    /// Find all blocks of some kinds, layer by layer. Whatever is not in memory has none.
-    ///
-    /// The palettes tell in advance which layers have none, and those are nearly all.
-    pub fn find<'a>(
-        self,
-        layer: impl Fn(ChunkPos) -> Option<&'a ChunkCells>,
-        wanted: impl Fn(BlockId) -> bool,
-    ) -> Vec<(BlockPos, BlockId)> {
-        let [low, high] = self.corners();
-        let mut found = Vec::new();
-        for pos in self.layers() {
-            let Some(cells) = layer(pos) else {
-                continue;
-            };
-            if !cells.storage.palette().iter().any(|&id| wanted(id)) {
-                continue;
-            }
-            let origin = pos.origin().0;
-            let from = low.max(origin);
-            let to = high.min(origin + IVec3::splat(CHUNK_SIZE - 1));
-            for y in from.y..=to.y {
-                for z in from.z..=to.z {
-                    for x in from.x..=to.x {
-                        let at = BlockPos(IVec3::new(x, y, z));
-                        let block = cells.get(at.local());
-                        if wanted(block) {
-                            found.push((at, block));
-                        }
-                    }
-                }
-            }
-        }
-        found
-    }
-}
-
 /// A player's removal persists until thaw or the end of the replay window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct EnvOffset {
@@ -510,6 +477,7 @@ impl Chunk {
         if old.occupant() != cell.occupant() {
             self.fires.remove(&index);
             self.chests.remove(&index);
+            self.cellars.remove(&index);
             self.blanks.remove(&index);
             self.signs.remove(&index);
             self.farms.remove(&index);

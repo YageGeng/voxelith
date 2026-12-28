@@ -1,4 +1,8 @@
-use std::{path::Path, sync::Arc, thread};
+use std::{
+    path::Path,
+    sync::{Arc, LazyLock},
+    thread,
+};
 
 use glam::IVec2;
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
@@ -28,10 +32,16 @@ impl World {
 
     /// Keep synthetic surfaces independent of the bundled terrain configuration.
     fn new() -> Self {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        // Use the validated pack IDs for the surface palette.
-        let registry = Content::load(root).expect("blocks").blocks;
-        let config = WorldGenConfig::load(root, &registry).expect("worldgen");
+        // Use the validated pack IDs for the surface palette, loaded once for all tests.
+        static PACK: LazyLock<(BlockRegistry, WorldGenConfig)> =
+            LazyLock::new(|| {
+                let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+                let registry = Content::load(root).expect("blocks").blocks;
+                let config =
+                    WorldGenConfig::load(root, &registry).expect("worldgen");
+                (registry, config)
+            });
+        let (registry, config) = PACK.clone();
         let generator =
             Arc::new(Generator::new(42, WorldBorder::DEFAULT_RADIUS, config));
         // Surface IDs must come from the same registry as the environment model.

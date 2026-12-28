@@ -76,10 +76,10 @@ pub struct RecipeBook {
 #[derive(Default, Deserialize)]
 #[serde(remote = "Self", default, deny_unknown_fields)]
 pub(super) struct InputFile {
-    item: Option<String>,
-    tag: Option<String>,
-    tool: Option<ToolKind>,
-    count: Option<u16>,
+    pub(super) item: Option<String>,
+    pub(super) tag: Option<String>,
+    pub(super) tool: Option<ToolKind>,
+    pub(super) count: Option<u16>,
 }
 
 // An untagged enum discards nested errors, including the offending tool key.

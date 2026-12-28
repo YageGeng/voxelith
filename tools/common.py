@@ -3,7 +3,10 @@
 import io
 import json
 import random
+import struct
+import subprocess
 from collections.abc import Collection, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +18,8 @@ Card = dict[str, Any]
 
 # The last chunk of every PNG file: no data, its name and the checksum
 PNG_END = b"\0\0\0\0IEND\xaeB`\x82"
+# The channels and the rate of every sound, because the game takes no others
+SOUND_FORMAT = (1, 44100)
 # The base pack below the assets root
 PACK = "content/base"
 # Its textures, below the assets root as well
@@ -99,6 +104,47 @@ def same_picture(first: bytes, second: bytes) -> bool:
         return False
 
 
+def same_sound(first: bytes, second: bytes) -> bool:
+    """Compare how two sound files play, since every stream has a serial number of its own.
+
+    The same samples encoded with another build of numpy differ by less than -38 dB, while dulling
+    a sound just above 15 kHz already changes it by more than -31 dB. An error below -35 dB therefore
+    comes from the machine. An encoder with another tuning exceeds that and needs a new encoding.
+    """
+    # The WAV header keeps the channels and the rate, which the game insists on.
+    command = [
+        "ffmpeg",
+        "-v",
+        "quiet",
+        "-i",
+        "-",
+        "-f",
+        "wav",
+        "-c:a",
+        "pcm_f32le",
+        "-",
+    ]
+    played = []
+    for data in (first, second):
+        done = subprocess.run(command, input=data, stdout=subprocess.PIPE, check=False)
+        head, mark, body = done.stdout.partition(b"data")
+        if done.returncode or not mark:
+            return False
+        kind = head.index(b"fmt ") + 8
+        channels, rate = struct.unpack_from("<HI", head, kind + 2)
+        if (channels, rate) != SOUND_FORMAT:
+            return False
+        played.append(np.frombuffer(body[4:], np.float32))
+    # Versions of ffmpeg keep more or less of the silence behind the last sample.
+    length = max(len(samples) for samples in played)
+    old, new = (np.pad(samples, (0, length - len(samples))) for samples in played)
+    return bool(np.sum((old - new) ** 2) < 10**-3.5 * np.sum(new**2))
+
+
+# How to compare two files of a kind whose bytes say nothing
+SAME = {".png": same_picture, ".ogg": same_sound}
+
+
 class Output:
     """Every generated file, by its path below the assets root."""
 
@@ -112,10 +158,17 @@ class Output:
             raise ValueError(f"{path} is generated twice")
         self.files[path] = data
 
+    def picture(self, texture: str, rows: Grid) -> None:
+        """Collect a finished picture under its name below the textures."""
+        self.add(f"{TEXTURES}/{texture}.png", encode(rows))
+
     def paint(self, folder: str, seed: str, painters: Mapping[str, Painter]) -> None:
-        """Paint a table of pictures, each with a seed of its own, so an edit changes only one."""
+        """Paint a table of pictures, each with a seed of its own, so an edit changes only one.
+
+        Without a prefix the name alone is the seed.
+        """
         for name, painter in painters.items():
-            rows = painter(random.Random(f"{seed}:{name}"))
+            rows = painter(random.Random(f"{seed}:{name}" if seed else name))
             self.add(f"{folder}/{name}.png", encode(rows))
 
     def animal(self, model: dict[str, Any], grown: Grid, young: Grid) -> None:
@@ -123,14 +176,13 @@ class Output:
         species = model["texture"].split("/", 1)[1]
         path = f"{PACK}/models/animal/{species}.json"
         self.add(path, (json.dumps(model, indent=2) + "\n").encode())
-        self.add(f"{TEXTURES}/animal/{species}.png", encode(grown))
-        self.add(f"{TEXTURES}/animal/{species}_young.png", encode(young))
+        self.picture(f"animal/{species}", grown)
+        self.picture(f"animal/{species}_young", young)
 
     def icons(self, sprites: Mapping[str, Sprite], palette: Mapping[str, RGB]) -> None:
         """Paint the inventory icon of every sprite."""
         for name in sprites:
-            icon = encode(item_icon(name, sprites, palette))
-            self.add(f"{TEXTURES}/item/{name}.png", icon)
+            self.picture(f"item/{name}", item_icon(name, sprites, palette))
 
     def sheet(self, texture: str) -> np.ndarray:
         """Decode a texture that this run has already painted."""
@@ -145,16 +197,21 @@ class Output:
 
     def stale(self, assets: Path) -> dict[str, str]:
         """Find the files on disk that a run would change, and say what is wrong with each."""
-        found = {}
-        for path, data in self.files.items():
-            file = assets / path
+
+        def problem(path: str) -> str | None:
+            """Compare one file with the disk."""
+            file, data = assets / path, self.files[path]
             if not file.is_file():
-                found[path] = "missing"
-                continue
-            old = file.read_bytes()
-            if old != data and not (path.endswith(".png") and same_picture(old, data)):
-                found[path] = "differs"
-        return found
+                return "missing"
+            old, same = file.read_bytes(), SAME.get(file.suffix)
+            if old == data or (same and same(old, data)):
+                return None
+            return "differs"
+
+        # Decoding the sounds runs in processes of their own, so threads help.
+        with ThreadPoolExecutor() as pool:
+            problems = zip(self.files, pool.map(problem, self.files))
+            return {path: found for path, found in problems if found}
 
     def orphans(self, assets: Path, handmade: Collection[str]) -> list[str]:
         """Find the files on disk that neither a run writes nor anyone made by hand."""

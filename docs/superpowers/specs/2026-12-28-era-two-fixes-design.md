@@ -2,7 +2,7 @@
 
 > 2026-12-28。基线 `244dbae`，存档 25，协议 27。本切片升到存档 26、协议 28，旧存档和旧内容包作废。
 >
-> 状态：部分现行。鱼竿的长按抛线（第 5 节的 `UseAction::bare`）、`Angler` 和协议 28 由[手感与视觉切片第 6、7 节](2026-12-28-feel-and-fishing-design.md)取代。按[实施计划](../plans/2026-12-28-era-two-fixes.md)实施。依据是对 `28639ba..244dbae` 的两份独立审查：一份编号 D、B、A、C（Claude），一份编号 G（icoderdev）。两份都不在仓库里，逐项结果见第 9 节。
+> 状态：部分现行。鱼竿的长按抛线（第 5 节的 `UseAction::bare`）、`Angler` 和协议 28 由[手感与视觉切片第 6、7 节](2026-12-28-feel-and-fishing-design.md)取代。存档 26 和第 10 节“客户端只在启动时读内容包”由[全仓审查修复设计](2026-12-28-repository-fixes-design.md)开头和第 3 节取代。按[实施计划](../plans/2026-12-28-era-two-fixes.md)实施。依据是对 `28639ba..244dbae` 的两份独立审查：一份编号 D、B、A、C（Claude），一份编号 G（icoderdev）。两份都不在仓库里，逐项结果见第 9 节。
 
 ## 1. 目标和范围
 

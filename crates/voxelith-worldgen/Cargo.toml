@@ -36,6 +36,10 @@ image = { workspace = true }
 # Development
 criterion = { workspace = true }
 
+# Only Criterion understands the baseline arguments passed to cargo bench.
+[lib]
+bench = false
+
 [[bench]]
 name = "column"
 harness = false

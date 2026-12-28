@@ -4,7 +4,6 @@ use std::{sync::Arc, time::Duration};
 use bevy::{
     ecs::system::SystemParam, platform::collections::HashSet, prelude::*,
 };
-use bevy_replicon::prelude::*;
 use serde::{Deserialize, Serialize};
 use voxelith_core::{
     AnimalId, Call, Content, Individual, Plight, Ray, WORLD_HEIGHT, WeaponDef,
@@ -13,8 +12,11 @@ use voxelith_protocol::{AnimalLook, Carrying, PlayerPose, SetDown};
 
 use super::{Animal, Chore, Land, Threat, Voices, Wildlife};
 use crate::{
-    PlayerVitals, WorldClock, movement::Movement, session::Session,
-    world::Registry,
+    PlayerVitals, WorldClock,
+    budget::{Request, Requests},
+    edits::Reach,
+    reports::Reports,
+    world::{Registry, Terrain},
 };
 
 /// The animal that a player holds. It is in no herd, and it is saved with the player.
@@ -93,44 +95,35 @@ impl Arms {
     /// Put animals down for those who ask.
     pub(crate) fn receive(
         mut letting: Letting<'_, '_>,
-        world: Movement<'_>,
-        sessions: Query<'_, '_, &Session>,
+        world: Terrain<'_>,
         holders: Query<'_, '_, (&PlayerPose, &Self, &PlayerVitals)>,
         animals: Query<'_, '_, (Entity, &Animal)>,
-        mut requests: MessageReader<'_, '_, FromClient<SetDown>>,
+        mut requests: Requests<'_, '_, SetDown>,
+        mut reports: Reports<'_>,
     ) {
-        let player = |id: ClientId| {
-            let ClientId::Client(client) = id else {
-                return None;
-            };
-            Some(sessions.get(client).ok()?.player)
-        };
         // A second request in this tick would put the same animal down again.
         let mut done = HashSet::new();
-        for request in requests.read() {
-            let Some(id) = player(request.client_id) else {
-                continue;
-            };
+        for Request {
+            player: id,
+            message,
+            ..
+        } in requests.read()
+        {
             let Ok((pose, arms, state)) = holders.get(id) else {
-                tracing::debug!("rejected set down of {id}: empty arms");
+                reports.refuse(id, "set down", None, "empty arms");
                 continue;
             };
             // It gets away in this very tick, and nobody chooses a trap for it any more.
             if state.vitals.dead.is_some()
                 || arms.until <= letting.clock.elapsed
             {
-                tracing::debug!("rejected set down of {id}: too late");
+                reports.refuse(id, "set down", None, "too late");
                 continue;
             }
-            // Only the place comes from the server. Moves travel on another channel, so a
-            // turn right before the click can still be on its way.
-            let SetDown { yaw, pitch } = request.message;
-            let mut pose = *pose;
-            (pose.yaw, pose.pitch) = (yaw, pitch);
-            if !pose.is_finite() {
-                tracing::warn!("rejected set down of {id}: no direction");
+            let Some(pose) = pose.turned(message.yaw, message.pitch) else {
+                reports.refuse(id, "set down", None, Reach::BLIND);
                 continue;
-            }
+            };
             if !done.insert(id) {
                 continue;
             }
@@ -160,7 +153,7 @@ impl Arms {
                 arms.own.get_caught(at, now + hours);
             }
             if !letting.go(id, &arms, &pose) {
-                tracing::debug!("{id} holds on: no land there");
+                reports.refuse(id, "set down", None, "no land there");
             } else if let Some((at, _)) = trap {
                 letting.wildlife.chores.push(Chore::Shut(at));
             }

@@ -129,13 +129,15 @@ impl Label<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use bevy::prelude::*;
     use voxelith_core::{BlockPos, ItemStack};
 
     use super::*;
     use crate::{
         ClientContent, ClientInventory,
-        hud::{SelectionPanel, SelectionText},
+        hud::selection::{SelectionPanel, SelectionText},
         interaction::Aim,
     };
 
@@ -144,7 +146,7 @@ mod tests {
     fn station_label_text() {
         let mut app = SelectionPanel::selection_app();
         app.update();
-        let content = app.world().resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&app.world().resource::<ClientContent>().0);
         let pos = BlockPos(IVec3::ZERO);
         for (block, held, days, zh, en) in [
             (
@@ -207,7 +209,7 @@ mod tests {
     fn blank_label_text() {
         let mut app = SelectionPanel::selection_app();
         app.update();
-        let content = app.world().resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&app.world().resource::<ClientContent>().0);
         let [chosen, struck] =
             [false, true].map(|struck| LiveBlank::axe(&content, struck));
         let new = LiveBlank {
@@ -261,7 +263,7 @@ mod tests {
     fn clay_label_text() {
         let mut app = SelectionPanel::selection_app();
         app.update();
-        let content = app.world().resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&app.world().resource::<ClientContent>().0);
         let pot = |layers, dabs| LiveBlank::pot(&content, layers, dabs);
         let lump = LiveBlank {
             progress: None,

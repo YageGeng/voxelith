@@ -2,9 +2,7 @@
 //! grows.
 use bevy::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{
-    Crop, Farm, FarmStall, Fertility, Glut, HeldSlot, Nutrient,
-};
+use voxelith_core::{Crop, Farm, FarmStall, Fertility, Glut, Nutrient};
 
 use super::Insight;
 use crate::{
@@ -102,11 +100,8 @@ impl FarmLine {
         });
         let ash = view.map_or(0, |view| view.ash);
         let items = &names.content.0.items;
-        let hands = [
-            HeldSlot::Hotbar(player.inventory.selected),
-            HeldSlot::Offhand,
-        ];
-        let fertilizer = hands.into_iter().find_map(|slot| {
+        let mut hands = player.inventory.hands().into_iter();
+        let fertilizer = hands.find_map(|slot| {
             items.def(player.inventory.held(slot)?.item)?.fertilizer
         });
         let glut = fertilizer.zip(view).and_then(|(fertilizer, view)| {
@@ -149,12 +144,7 @@ impl FarmPanel {
         .map(|bytes| {
             (
                 ImageNode::new(Embedded(bytes).load(images)),
-                Node {
-                    width: px(16),
-                    height: px(16),
-                    flex_shrink: 0.,
-                    ..default()
-                },
+                Embedded::beside_text(),
             )
         });
         let row = || Node {
@@ -345,13 +335,15 @@ impl FarmPanel {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use voxelith_core::{BlockPos, CellState, ItemStack};
     use voxelith_protocol::FarmView;
 
     use super::*;
     use crate::{
         ClientContent,
-        hud::{SelectionPanel, SelectionText},
+        hud::selection::{SelectionPanel, SelectionText},
     };
 
     impl FarmPanel {
@@ -394,7 +386,7 @@ mod tests {
         app.add_systems(Update, FarmPanel::update);
         app.update();
         assert_eq!(FarmPanel::read(&mut app), None);
-        let content = app.world().resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&app.world().resource::<ClientContent>().0);
         let id =
             |code: &str| content.blocks.id(&format!("base:{code}")).unwrap();
         let soil = BlockPos(IVec3::ZERO);
@@ -504,7 +496,7 @@ mod tests {
         let mut app = SelectionPanel::selection_app();
         app.add_systems(Update, FarmPanel::update);
         app.update();
-        let content = app.world().resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&app.world().resource::<ClientContent>().0);
         let id =
             |code: &str| content.blocks.id(&format!("base:{code}")).unwrap();
         let soil = BlockPos(IVec3::ZERO);

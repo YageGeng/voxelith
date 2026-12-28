@@ -2,6 +2,7 @@
 //!
 //! Nothing here runs while it is closed, apart from looking for the key that opens it.
 mod book;
+mod list;
 mod page;
 mod scribe;
 
@@ -9,21 +10,18 @@ use std::time::Instant;
 
 use bevy::{
     ecs::system::SystemParam,
-    input_focus::{
-        InputFocus,
-        tab_navigation::{TabGroup, TabIndex},
-    },
+    input_focus::{InputFocus, tab_navigation::TabGroup},
     picking::hover::Hovered,
     prelude::*,
-    text::{EditableText, TextEditChange},
     ui::{InteractionDisabled, RelativeCursorPosition},
-    ui_widgets::{Activate, Button, ScrollArea},
+    ui_widgets::{Activate, ScrollArea},
 };
 use voxelith_core::{Deeds, Page};
 use voxelith_protocol::Progress;
 
 pub(crate) use book::Book;
 use book::Press;
+use list::{Contents, List, Rows, SearchBox};
 use page::Sheet;
 use scribe::Scribe;
 
@@ -36,10 +34,7 @@ use crate::{
     input::{Action, Input, Keymap},
     interaction::Pointer,
     session::SessionResources,
-    ui::{
-        Displayed, Embedded, ItemIcons, ScrollTrack, Shown, Style, UiFont,
-        palette,
-    },
+    ui::{Displayed, Embedded, ItemIcons, ScrollTrack, Style, UiFont, palette},
 };
 
 pub(crate) struct HandbookPlugin;
@@ -48,6 +43,7 @@ impl Plugin for HandbookPlugin {
     /// Draw a page before the layout of the frame in which it was opened.
     fn build(&self, app: &mut App) {
         app.session_resource::<Reader>()
+            .session_resource::<Contents>()
             .session_resource::<Achieved>()
             .session_resource::<GoalIcons>()
             .add_systems(
@@ -75,6 +71,7 @@ impl Plugin for HandbookPlugin {
                         ),
                         BackButton::follow
                             .run_if(resource_exists_and_changed::<Reader>),
+                        List::fill,
                         SearchBox::show,
                         Skin::paint,
                     )
@@ -196,113 +193,6 @@ impl Skin {
 #[derive(Component)]
 struct Panel;
 
-/// The scrolling list on the left, whose children are the entries of the book.
-#[derive(Component)]
-struct List {
-    /// The entries that match the search, in the order in which they are shown.
-    order: Vec<usize>,
-    query: String,
-}
-
-/// The position of a list row among the entries of the book.
-#[derive(Component, Clone, Copy)]
-struct Row(usize);
-
-impl List {
-    const WIDTH: f32 = 270.;
-    const PADDING: f32 = 12.;
-    const ROW: f32 = 30.;
-    const GAP: f32 = 2.;
-
-    /// Show only the matches when the words in the search box change.
-    ///
-    /// The rows stay the same entities, so typing never rebuilds the list.
-    fn search(
-        _: On<'_, '_, TextEditChange>,
-        mut commands: Commands<'_, '_>,
-        text: Single<'_, '_, &EditableText, With<SearchBox>>,
-        reader: Res<'_, Reader>,
-        list: Single<'_, '_, (Entity, &mut Self, &mut ScrollPosition)>,
-        mut rows: Query<'_, '_, (Entity, &Row, &mut Node)>,
-    ) {
-        let Some(book) = &reader.book else {
-            return;
-        };
-        let (entity, mut list, mut scroll) = list.into_inner();
-        // The caret moves through the same event.
-        let query = text.value().to_string();
-        if list.query == query {
-            return;
-        }
-        list.order = book.search(&query);
-        list.query = query;
-        let mut found = vec![None; book.entries.len()];
-        for (rank, &entry) in list.order.iter().enumerate() {
-            if let Some(found) = found.get_mut(entry) {
-                *found = Some(rank);
-            }
-        }
-        let mut order = vec![Entity::PLACEHOLDER; list.order.len()];
-        for (row, &Row(entry), mut node) in &mut rows {
-            let rank = found.get(entry).copied().flatten();
-            node.display = if let Some(rank) = rank {
-                if let Some(place) = order.get_mut(rank) {
-                    *place = row;
-                }
-                Display::Flex
-            } else {
-                Display::None
-            };
-        }
-        commands.entity(entity).insert_children(0, &order);
-        scroll.y = 0.;
-    }
-
-    /// Scroll just far enough to show the row of the open page.
-    fn reveal(&self, entry: usize, height: f32, scroll: &mut ScrollPosition) {
-        let Some(rank) = self.order.iter().position(|&e| e == entry) else {
-            return;
-        };
-        let top = rank as f32 * (Self::ROW + Self::GAP);
-        // A list without a layout is new. Its row then lies a little below the top.
-        let height = if height > 0. { height } else { 6. * Self::ROW };
-        let bottom = top + Self::ROW - height;
-        let place = scroll.y.min(top).max(bottom);
-        scroll.y = place;
-    }
-}
-
-/// The text field above the list.
-#[derive(Component)]
-struct SearchBox;
-
-/// Tells what the empty field is for.
-#[derive(Component)]
-struct Placeholder;
-
-impl SearchBox {
-    /// Mark the field while it takes the letters, and explain it while it is unused.
-    fn show(
-        field: Single<
-            '_,
-            '_,
-            (Entity, &EditableText, &mut BorderColor),
-            With<Self>,
-        >,
-        mut hint: Single<'_, '_, &mut Visibility, With<Placeholder>>,
-        focus: Option<Res<'_, InputFocus>>,
-    ) {
-        let (entity, text, mut edge) = field.into_inner();
-        let focused = focus.is_some_and(|focus| focus.get() == Some(entity));
-        edge.set_if_neq(BorderColor::all(if focused {
-            palette::GOLD
-        } else {
-            palette::EDGE
-        }));
-        hint.set_if_neq(Visibility::shown(!focused && text.value() == ""));
-    }
-}
-
 /// Leads back to the last page, as long as there is one.
 #[derive(Component)]
 struct BackButton;
@@ -422,7 +312,7 @@ impl Reader {
     /// Lay out the frame and the list. The page follows in the same frame.
     fn unfold(
         mut commands: Commands<'_, '_>,
-        mut reader: ResMut<'_, Self>,
+        (mut reader, mut contents): (ResMut<'_, Self>, ResMut<'_, Contents>),
         library: Library<'_>,
         keymap: Res<'_, Keymap>,
         climate: Res<'_, ClientClimate>,
@@ -447,6 +337,7 @@ impl Reader {
                 book.entries.len(),
                 start.elapsed().as_secs_f64() * 1000.
             );
+            contents.open(&book);
             reader.book = Some(book);
         }
         let Self {
@@ -458,7 +349,13 @@ impl Reader {
             return;
         };
         // The guide about a block may be one that could not be written.
-        *page = page.filter(|page| book.has(*page)).or(book.home);
+        *page = page.filter(|page| book.has(*page));
+        if let Some(page) = *page {
+            contents.look_up(page, book);
+        } else {
+            // Nobody has looked for the first page, so the list stays where it was.
+            *page = book.home;
+        }
         commands
             .spawn((
                 DespawnOnExit(MenuScreen::Handbook),
@@ -489,7 +386,7 @@ impl Reader {
                     BackgroundColor(palette::PANEL),
                 ))
                 .with_children(|panel| {
-                    library.list(panel, book);
+                    library.list(panel, book, &contents);
                     Library::column(panel);
                 });
             });
@@ -499,15 +396,15 @@ impl Reader {
     fn turn(
         mut commands: Commands<'_, '_>,
         reader: Res<'_, Self>,
+        mut contents: ResMut<'_, Contents>,
         library: Library<'_>,
-        column: Single<'_, '_, (Entity, &mut Column, &mut ScrollPosition)>,
-        list: Single<
+        column: Single<
             '_,
             '_,
-            (&List, &ComputedNode, &mut ScrollPosition),
-            Without<Column>,
+            (Entity, &mut Column, &mut ScrollPosition),
+            Without<List>,
         >,
-        mut rows: Query<'_, '_, (&Row, &Link, &mut Skin)>,
+        mut rows: Rows<'_, '_>,
     ) {
         let (Some(book), Some(open)) = (&reader.book, reader.page) else {
             return;
@@ -515,17 +412,11 @@ impl Reader {
         let (entity, mut column, mut scroll) = column.into_inner();
         // News about a goal must not move the text under the eyes of the reader.
         if column.0 != Some(open) {
-            column.0 = Some(open);
-            scroll.y = 0.;
-            let (list, node, mut scroll) = list.into_inner();
-            let height = node.size().y * node.inverse_scale_factor;
-            for (row, link, mut skin) in &mut rows {
-                let selected = link.0 == open;
-                skin.set_if_neq(Skin::Row { selected });
-                if selected {
-                    list.reveal(row.0, height, &mut scroll);
-                }
+            // The list of a new panel already is where it belongs.
+            if column.0.replace(open).is_some() {
+                rows.follow(&mut contents, open, book);
             }
+            scroll.y = 0.;
         }
         let scribe = Scribe {
             content: &library.content.0,
@@ -551,8 +442,13 @@ impl Reader {
 }
 
 impl Library<'_> {
-    /// Put the buttons and the search box above one row for every entry.
-    fn list(&self, panel: &mut ChildSpawnerCommands<'_>, book: &Book) {
+    /// Put the buttons and the search box above the list.
+    fn list(
+        &self,
+        panel: &mut ChildSpawnerCommands<'_>,
+        book: &Book,
+        contents: &Contents,
+    ) {
         panel
             .spawn((
                 Node {
@@ -580,14 +476,14 @@ impl Library<'_> {
                         self.button(row, "handbook.home", Link(home));
                     }
                 });
-                self.search(side);
+                self.search(side, contents);
                 // The bar must not scroll away with the rows.
                 side.spawn(Node {
                     flex_grow: 1.,
                     min_height: px(0),
                     ..default()
                 })
-                .with_children(|area| self.rows(area, book));
+                .with_children(|area| self.rows(area, contents));
             });
     }
 
@@ -614,130 +510,6 @@ impl Library<'_> {
                 Pickable::IGNORE,
             ));
         })
-    }
-
-    /// Add the field for the search with a word on what it does.
-    fn search(&self, parent: &mut ChildSpawnerCommands<'_>) {
-        let frame = Node {
-            flex_shrink: 0.,
-            ..default()
-        };
-        parent.spawn(frame).with_children(|frame| {
-            let node = Node {
-                height: px(34),
-                flex_grow: 1.,
-                padding: UiRect::axes(px(8), px(6)),
-                ..default()
-            };
-            frame
-                .spawn((
-                    SearchBox,
-                    TabIndex(0),
-                    self.font.editor("", Sheet::BODY, node),
-                ))
-                .observe(List::search);
-            frame.spawn((
-                Placeholder,
-                Pickable::IGNORE,
-                LocalizedText::from("handbook.search"),
-                self.font.at(Sheet::BODY),
-                TextColor(palette::MUTED.with_alpha(0.6)),
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: px(9),
-                    top: px(7),
-                    ..default()
-                },
-            ));
-        });
-    }
-
-    /// Add all entries once. The search only hides and sorts them.
-    fn rows(&self, area: &mut ChildSpawnerCommands<'_>, book: &Book) {
-        let list = area
-            .spawn((
-                List {
-                    order: (0..book.entries.len()).collect(),
-                    query: String::new(),
-                },
-                ScrollArea,
-                Node {
-                    width: percent(100),
-                    height: percent(100),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: px(List::GAP),
-                    overflow: Overflow::scroll_y(),
-                    ..default()
-                },
-            ))
-            .with_children(|list| {
-                for (index, entry) in book.entries.iter().enumerate() {
-                    self.row(list, Row(index), entry);
-                }
-            })
-            .id();
-        let bar = Node {
-            top: px(0),
-            bottom: px(0),
-            // The bar takes the free edge beside the rows.
-            right: px(-9),
-            width: px(6),
-            ..default()
-        };
-        ScrollTrack::spawn(area, list, bar);
-    }
-
-    /// Add one entry with the picture of its item.
-    fn row(
-        &self,
-        list: &mut ChildSpawnerCommands<'_>,
-        row: Row,
-        entry: &book::Entry,
-    ) {
-        let icon = match entry.page {
-            Page::Item(id) => Some(id),
-            Page::Guide(index) => {
-                let guide = self.content.0.handbook.guides.get(index);
-                guide.and_then(|guide| self.content.0.items.id(&guide.icon))
-            },
-        };
-        list.spawn((
-            Button,
-            row,
-            Link(entry.page),
-            Skin::Row { selected: false },
-            Node {
-                height: px(List::ROW),
-                flex_shrink: 0.,
-                align_items: AlignItems::Center,
-                column_gap: px(8),
-                padding: UiRect::left(px(6)).with_right(px(8)),
-                border: UiRect::left(px(2)),
-                overflow: Overflow::clip_x(),
-                overflow_clip_margin: OverflowClipMargin::content_box(),
-                ..default()
-            },
-        ))
-        .with_children(|row| {
-            if let Some(icon) = icon.and_then(|id| self.icons.get(id)) {
-                row.spawn((
-                    icon.clone(),
-                    Pickable::IGNORE,
-                    Node {
-                        width: px(20),
-                        height: px(20),
-                        flex_shrink: 0.,
-                        ..default()
-                    },
-                ));
-            }
-            row.spawn((
-                Text::new(&entry.title),
-                self.font.at(Sheet::BODY),
-                TextLayout::no_wrap(),
-                Pickable::IGNORE,
-            ));
-        });
     }
 
     /// Add the empty column for the pages with its own scrollbar.
@@ -781,42 +553,45 @@ impl Library<'_> {
 mod tests {
     use super::*;
     use crate::{Settings, chunks::ClientChunks, tests::Harness, ui::Slot};
-    use bevy::ui::UiGlobalTransform;
+    use bevy::{text::EditableText, ui::UiGlobalTransform};
+    use std::sync::Arc;
     use voxelith_core::{
-        BlockId, BlockPos, BlockRegistry, ChunkPos, ChunkStorage, Content,
-        Feat, GameMode, ItemId, SlotRef,
+        BlockId, BlockPos, BlockRegistry, ChunkPos, ChunkStorage, Feat,
+        GameMode, ItemId, SlotRef,
     };
     use voxelith_protocol::Pause;
     use voxelith_server::{ServerConfig, ServerHandle, WorldRules};
 
     /// A session with a real layout, a mouse and a keyboard that writes.
-    struct Desk(Harness);
+    pub(super) struct Desk(pub(super) Harness);
 
     impl Desk {
         /// Stand in an empty world with every menu closed.
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self(Harness::with_keyboard())
         }
 
         /// Open or close the handbook and draw its first page.
-        fn tap(&mut self, key: KeyCode) {
+        pub(super) fn tap(&mut self, key: KeyCode) {
             self.0.tap(key);
             self.0.0.update();
         }
 
         /// Replace whatever the search box contains.
-        fn search(&mut self, words: &str) {
+        pub(super) fn search(&mut self, words: &str) {
             let world = self.0.0.world_mut();
             let mut fields =
                 world.query_filtered::<&mut EditableText, With<SearchBox>>();
             let mut field = fields.single_mut(world).unwrap();
             field.queue_edit(bevy::text::TextEdit::SelectAll);
             field.queue_edit(bevy::text::TextEdit::Insert(words.into()));
+            // The letters arrive after the layout of the first frame.
+            self.0.0.update();
             self.0.0.update();
         }
 
         /// Find the place of a cell on the screen.
-        fn at(&mut self, slot: Slot) -> Vec2 {
+        pub(super) fn at(&mut self, slot: Slot) -> Vec2 {
             let world = self.0.0.world_mut();
             let mut cells = world.query_filtered::<
                 (&Slot, &UiGlobalTransform),
@@ -831,7 +606,7 @@ mod tests {
         }
 
         /// Name the open page by the code of its item or guide.
-        fn page(&self) -> Option<&str> {
+        pub(super) fn page(&self) -> Option<&str> {
             let world = self.0.0.world();
             if **world.resource::<State<MenuScreen>>() != MenuScreen::Handbook {
                 return None;
@@ -844,7 +619,7 @@ mod tests {
         }
 
         /// Continue on a server that lacks every form of one block.
-        fn forget(&mut self, family: &str) {
+        pub(super) fn forget(&mut self, family: &str) {
             let world = self.0.0.world_mut();
             let mut content = world.resource_mut::<ClientContent>();
             let blocks = content.0.blocks.iter();
@@ -857,17 +632,20 @@ mod tests {
                 .filter(|(_, def)| def.code != family)
                 .map(|(_, def)| def.code.clone())
                 .collect();
-            content.0 = content.0.reordered(&blocks, &items).unwrap();
+            let content = &mut content.0;
+            *content = content.reordered(&blocks, &items).unwrap().into();
             world.resource_mut::<Reader>().book = None;
         }
 
         /// Look up an item of the shipped pack.
-        fn item(&self, code: &str) -> ItemId {
+        pub(super) fn item(&self, code: &str) -> ItemId {
             self.0.stack(&format!("base:{code}"), 1).unwrap().item
         }
 
         /// Click the first thing that leads to a page.
-        fn click(&mut self, page: Page) {
+        pub(super) fn click(&mut self, page: Page) {
+            // A row in the list exists only while it is in view.
+            self.leaf_to(page);
             let world = self.0.0.world_mut();
             let mut links = world.query::<(Entity, &Link)>();
             let mut links = links.iter(world);
@@ -877,7 +655,7 @@ mod tests {
         }
 
         /// Read every text below the only node with this marker.
-        fn texts<T: Component>(&mut self) -> Vec<String> {
+        pub(super) fn texts<T: Component>(&mut self) -> Vec<String> {
             let world = self.0.0.world_mut();
             let mut roots = world.query_filtered::<Entity, With<T>>();
             let root = roots.single(world).unwrap();
@@ -890,33 +668,15 @@ mod tests {
                 .collect()
         }
 
-        /// List the titles of the visible rows from top to bottom.
-        fn rows(&mut self) -> Vec<String> {
-            let world = self.0.0.world_mut();
-            let mut lists = world.query_filtered::<&Children, With<List>>();
-            let rows = lists.single(world).unwrap();
-            let shown = rows.iter().filter(|&row| {
-                world.get::<Node>(row).unwrap().display == Display::Flex
-            });
-            shown
-                .map(|row| {
-                    let parts = world.get::<Children>(row).unwrap().iter();
-                    let mut names =
-                        parts.filter_map(|part| world.get::<Text>(part));
-                    names.next().unwrap().0.clone()
-                })
-                .collect()
-        }
-
         /// Collect what the server was asked to do with the time.
-        fn pauses(&mut self) -> Vec<bool> {
+        pub(super) fn pauses(&mut self) -> Vec<bool> {
             let world = self.0.0.world_mut();
             let mut requests = world.resource_mut::<Messages<Pause>>();
             requests.drain().map(|request| request.0).collect()
         }
 
         /// Set the language of the interface.
-        fn speak(&mut self, language: &str) {
+        pub(super) fn speak(&mut self, language: &str) {
             let world = self.0.0.world_mut();
             world.resource_mut::<Settings>().language = language.into();
             self.0.0.update();
@@ -1145,118 +905,6 @@ mod tests {
         assert_eq!(desk.page(), Some("base:planks"));
     }
 
-    /// Letters go into the search box while it has the focus. Otherwise they are keys.
-    #[test]
-    fn letters_do_not_close_the_book_while_typing() {
-        let mut desk = Desk::new();
-        desk.tap(KeyCode::KeyH);
-        let at = desk.0.area::<SearchBox>().center();
-        desk.0.press(MouseButton::Left, at);
-        desk.0.release(MouseButton::Left);
-        desk.0.write(KeyCode::KeyH, "h");
-        desk.0.write(KeyCode::KeyE, "e");
-        assert_eq!(desk.page(), Some("base:first-day"));
-        let world = desk.0.0.world_mut();
-        let list = world.query::<&List>().single(world).unwrap();
-        assert_eq!(list.query, "he");
-        // A click on a page gives the keys back.
-        let page = Page::Item(desk.item("chest"));
-        desk.click(page);
-        desk.tap(KeyCode::KeyE);
-        assert_eq!(desk.page(), None);
-    }
-
-    /// Words match titles first, in any language and any case, and rows are never rebuilt.
-    #[test]
-    fn search_finds_titles_and_texts() {
-        let mut desk = Desk::new();
-        desk.tap(KeyCode::KeyH);
-        let all = desk.rows();
-        let world = desk.0.0.world_mut();
-        let mut rows = world.query_filtered::<Entity, With<Row>>();
-        let before: Vec<_> = rows.iter(world).collect();
-        for (words, first) in [
-            ("野草莓", "野草莓"),
-            ("STONE knife", "石刀"),
-            ("石刀", "石刀"),
-            // Both languages in one search.
-            ("knife 石", "石刀"),
-            ("坑窑", "坑窑"),
-            ("Pit Kiln", "坑窑"),
-        ] {
-            desk.search(words);
-            let found = desk.rows();
-            assert!(found.len() < all.len(), "{words}");
-            assert_eq!(
-                found.first().map(String::as_str),
-                Some(first),
-                "{words}"
-            );
-        }
-        // The word stands only in the text of this guide.
-        desk.search("高草");
-        assert!(desk.rows().contains(&"营地选址".to_owned()));
-        desk.search("nothing at all like this");
-        assert_eq!(desk.rows(), Vec::<String>::new());
-        desk.search("");
-        assert_eq!(desk.rows(), all);
-        let world = desk.0.0.world_mut();
-        assert_eq!(rows.iter(world).collect::<Vec<_>>(), before);
-    }
-
-    /// The panel ends above the hotbar, and every title fits into its row.
-    #[test]
-    fn everything_has_its_place() {
-        for language in ["zh_cn", "en_us"] {
-            let mut desk = Desk::new();
-            desk.speak(language);
-            for scale in [1., 1.25] {
-                desk.0.0.world_mut().resource_mut::<Settings>().ui_scale =
-                    scale;
-                desk.0.resize(1280, 720);
-                desk.tap(KeyCode::KeyH);
-                desk.0.0.update();
-                let world = desk.0.0.world_mut();
-                let mut panels = world.query_filtered::<
-                    (&ComputedNode, &UiGlobalTransform),
-                    With<Panel>,
-                >();
-                let (node, at) = panels.single(world).unwrap();
-                let bottom = at.translation.y + node.size().y / 2.;
-                let mut slots =
-                    world.query::<(&Slot, &ComputedNode, &UiGlobalTransform)>();
-                let cell = Slot::Cell(SlotRef::Hotbar(0));
-                let bar = slots
-                    .iter(world)
-                    .filter(|(slot, ..)| **slot == cell)
-                    .map(|(_, node, at)| at.translation.y - node.size().y / 2.)
-                    .fold(0., f32::max);
-                assert!(bottom < bar, "{scale}: {bottom} below {bar}");
-                let edge = |node: &ComputedNode, at: &UiGlobalTransform| {
-                    at.translation.x + node.size().x / 2.
-                };
-                let mut rows = world.query_filtered::<(
-                    &ComputedNode,
-                    &UiGlobalTransform,
-                    &Children,
-                ), With<Row>>();
-                let mut titles =
-                    world.query::<(&Text, &ComputedNode, &UiGlobalTransform)>();
-                for (node, at, parts) in rows.iter(world) {
-                    let right = edge(node, at);
-                    for (text, node, at) in
-                        titles.iter_many(world, parts).flatten()
-                    {
-                        // The layout rounds to whole pixels.
-                        let space = (right - edge(node, at)) / scale;
-                        assert!(space >= 7., "{language} {}: {space}", text.0);
-                    }
-                }
-                desk.tap(KeyCode::KeyH);
-            }
-        }
-    }
-
     /// A guide leads to the same other guides in both languages.
     #[test]
     fn guides_name_the_same_guides_in_both_languages() {
@@ -1359,9 +1007,10 @@ mod tests {
                 .creation(creation)
                 .world_dir(dir.clone())
                 .content_root(BlockRegistry::BUNDLED_CONTENT.into())
+                .content(Harness::pack())
                 .build();
-            let content = Content::load(&config.content_root).unwrap();
-            let mut client = Harness::connect(content);
+            let mut client =
+                Harness::connect_in(Harness::stores(), Harness::pack());
             let server =
                 ServerHandle::spawn(config, client.1.take().unwrap()).unwrap();
             let start = Instant::now();
@@ -1382,7 +1031,7 @@ mod tests {
         let rules = WorldRules::for_directory(&dir, 0);
         assert_eq!(play(Some(rules)), Deeds::default());
         // Give the player a past, exactly as the server would have saved it.
-        let file = dir.join("players/Player.json");
+        let file = dir.join("players/player.json");
         let mut save: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let past = Deeds {
@@ -1444,7 +1093,7 @@ mod tests {
         let guides = |desk: &mut Desk, change: &dyn Fn(&mut Vec<_>)| {
             let world = desk.0.0.world_mut();
             let content = &mut world.resource_mut::<ClientContent>().0;
-            change(&mut content.handbook.guides);
+            change(&mut Arc::make_mut(content).handbook.guides);
             world.resource_mut::<Reader>().book = None;
         };
         guides(&mut desk, &|guides| guides.swap(0, 3));
@@ -1487,35 +1136,6 @@ mod tests {
             assert_eq!(desk.texts::<Column>()[0], title);
             desk.tap(KeyCode::Escape);
             assert_eq!(count(&mut desk), before);
-        }
-    }
-
-    /// Measure how long a player waits. Run it alone with `--ignored --nocapture`.
-    #[test]
-    #[ignore = "a measurement, not a check"]
-    fn measure_opening_and_searching() {
-        let mut desk = Desk::new();
-        let time = |desk: &mut Desk, act: &dyn Fn(&mut Desk)| {
-            let start = Instant::now();
-            act(desk);
-            start.elapsed().as_secs_f64() * 1000.
-        };
-        // The first frames of a session still build other things.
-        (0..5).for_each(|_| desk.0.0.update());
-        let idle = time(&mut desk, &|desk| desk.0.0.update());
-        for name in ["first", "second"] {
-            let open = time(&mut desk, &|desk| desk.0.tap(KeyCode::KeyH));
-            println!("{name} opening: {open:.1} ms");
-            desk.0.0.update();
-            for words in ["石", "石刀", "stone", "zzz", ""] {
-                let search = time(&mut desk, &|desk| desk.search(words));
-                println!("search for {words:?}: {search:.1} ms");
-            }
-            // Clearing the search has just laid out the whole list again.
-            (0..3).for_each(|_| desk.0.0.update());
-            let open = time(&mut desk, &|desk| desk.0.0.update());
-            println!("one open frame: {open:.1} ms, closed {idle:.1} ms");
-            desk.tap(KeyCode::KeyH);
         }
     }
 }

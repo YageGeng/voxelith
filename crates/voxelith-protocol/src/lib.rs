@@ -11,6 +11,7 @@ use bevy_replicon::prelude::*;
 
 pub use animals::*;
 pub use local::{
+    Backlog,
     // Session teardown closes the transport by dropping this resource.
     LocalClient,
     LocalClientPlugin,
@@ -22,9 +23,9 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 29 casts and reels in with one click each, shows the fish of the water and what
-/// hangs on a hook, and tells how long a whole tree takes and what comes down with it.
-pub const PROTOCOL_VERSION: u32 = 29;
+/// Version 30 compares the rules of the content packs before a player gets in, and names the
+/// layers whose save is damaged.
+pub const PROTOCOL_VERSION: u32 = 30;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

@@ -2,7 +2,9 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use tempfile::tempdir;
-use voxelith_core::{BlockRegistry, Content, ContentError, Translations};
+use voxelith_core::{BlockRegistry, ContentError, Translations};
+
+use crate::Fixtures;
 
 /// Both shipped languages define the same keys and placeholders, and name every item.
 #[test]
@@ -48,7 +50,7 @@ fn shipped_languages_are_complete() {
                 == of_pack.iter().any(|prefix| key.starts_with(prefix))
         }));
     }
-    let content = Content::load(root).unwrap();
+    let content = Fixtures::bundled();
     let lang = Translations::load(root).unwrap();
     for (_, def) in content.items.iter() {
         // The key sets match, so naming an item in one language covers both.

@@ -1,16 +1,21 @@
 //! Server-timed mining. Clients supply a target but never the time or reward.
 use std::time::Duration;
 
-use bevy::{ecs::entity::EntityHashMap, prelude::*};
+use bevy::{
+    ecs::{entity::EntityHashMap, system::SystemParam},
+    prelude::*,
+};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, Content, Feat, Gear, ItemDef, MiningTool,
+    BlockId, BlockPos, Content, Feat, Gear, ItemDef, MiningTool, ToolKind,
 };
 use voxelith_protocol::{FellingTime, MiningTarget};
 
 use crate::{
-    Edits, PlayerInventory, WorldSave, felling::Felling, session::Session,
+    Edits, PlayerInventory, WorldSave,
+    felling::{Felling, Trunk},
+    session::Peers,
 };
 
 /// Bind progress to the original block, slot and tool, independently of stack count.
@@ -30,6 +35,25 @@ pub(crate) struct Mining {
     felling: Option<Felling>,
 }
 
+/// Tell players how long a whole tree takes, which only the server knows.
+#[derive(SystemParam)]
+pub(crate) struct Foreman<'w, 's> {
+    peers: Peers<'w, 's>,
+    times: MessageWriter<'w, ToClients<FellingTime>>,
+}
+
+impl Foreman<'_, '_> {
+    /// Tell one player about the work on the block that they mine.
+    fn announce(&mut self, player: Entity, pos: BlockPos, seconds: f32) {
+        if let Some(client) = self.peers.client(player) {
+            self.times.write(ToClients {
+                targets: SendTargets::Single(client),
+                message: FellingTime { pos, seconds },
+            });
+        }
+    }
+}
+
 impl Mining {
     /// Name the block that a player may break, now and as a whole.
     fn target(
@@ -46,26 +70,17 @@ impl Mining {
     pub(crate) fn receive(
         mut commands: Commands<'_, '_>,
         mut edits: Edits<'_, '_>,
-        (sessions, players): (
-            Query<'_, '_, &Session>,
-            Query<'_, '_, &PlayerInventory>,
-        ),
-        save: Res<'_, WorldSave>,
-        (mut targets, mut times): (
-            MessageReader<'_, '_, FromClient<MiningTarget>>,
-            MessageWriter<'_, ToClients<FellingTime>>,
-        ),
-        mut latest: Local<'_, EntityHashMap<(ClientId, Option<BlockPos>)>>,
+        (players, save): (Query<'_, '_, &PlayerInventory>, Res<'_, WorldSave>),
+        mut targets: MessageReader<'_, '_, FromClient<MiningTarget>>,
+        mut foreman: Foreman<'_, '_>,
+        mut latest: Local<'_, EntityHashMap<Option<BlockPos>>>,
     ) {
         for target in targets.read() {
-            if let ClientId::Client(client) = target.client_id
-                && let Ok(session) = sessions.get(client)
-            {
-                let request = (target.client_id, target.message.0);
-                latest.insert(session.player, request);
+            if let Some(player) = foreman.peers.player(target.client_id) {
+                latest.insert(player, target.message.0);
             }
         }
-        for (id, (client, pos)) in latest.drain() {
+        for (id, pos) in latest.drain() {
             let Ok(player) = players.get(id) else {
                 continue;
             };
@@ -107,11 +122,7 @@ impl Mining {
                     },
                 };
                 required *= felling.effort(&trunk);
-                let seconds = required;
-                times.write(ToClients {
-                    targets: SendTargets::Single(client),
-                    message: FellingTime { pos, seconds },
-                });
+                foreman.announce(id, pos, required);
             }
             entity.insert(
                 Self::builder()
@@ -132,8 +143,7 @@ impl Mining {
         time: Res<'_, Time<Fixed>>,
         mut edits: Edits<'_, '_>,
         mut players: Query<'_, '_, (Entity, &mut Self, &mut PlayerInventory)>,
-        sessions: Query<'_, '_, (Entity, &Session)>,
-        mut times: MessageWriter<'_, ToClients<FellingTime>>,
+        mut foreman: Foreman<'_, '_>,
     ) {
         for (id, mut mining, mut player) in &mut players {
             if Self::target(&edits, id, mining.pos) != Ok(mining.block)
@@ -150,84 +160,101 @@ impl Mining {
             let trunk = mining
                 .felling
                 .as_ref()
-                .map(|it| (it, it.standing(&edits.terrain.chunks)));
-            if let Some((felling, Ok(trunk))) = &trunk {
+                .map(|it| it.standing(&edits.terrain.chunks));
+            if let Some((felling, Ok(trunk))) =
+                mining.felling.as_ref().zip(trunk.as_ref())
+            {
                 // Somebody can have closed a gap below the rest of the tree meanwhile.
                 let needed = mining.single * felling.effort(trunk);
                 if mining.elapsed.as_secs_f32() < needed {
                     mining.required = needed;
-                    let (pos, seconds) = (mining.pos, needed);
-                    let own = sessions.iter().find(|it| it.1.player == id);
-                    if let Some((client, _)) = own {
-                        times.write(ToClients {
-                            targets: SendTargets::Single(ClientId::Client(
-                                client,
-                            )),
-                            message: FellingTime { pos, seconds },
-                        });
-                    }
+                    foreman.announce(id, mining.pos, needed);
                     continue;
                 }
             }
             commands.entity(id).remove::<Self>();
-            let blocks = &edits.content().blocks;
-            if let Some(def) = blocks.def(mining.block)
-                && def.container.is_some()
-            {
-                tracing::debug!("{id} broke {} at {:?}", def.code, mining.pos);
+            match trunk {
+                Some(Ok(trunk)) => {
+                    mining.finish_tree(id, trunk, &mut edits, &mut player);
+                },
+                Some(Err(reason)) => {
+                    let pos = Some(mining.pos);
+                    edits.reports.refuse(id, "felling", pos, reason);
+                },
+                None => mining.finish_block(id, &mut edits, &mut player),
             }
-            let held = mining.tool.def(&edits.content().items);
-            let tool = held.and_then(ItemDef::gear).map(Gear::kind);
-            if let Some((felling, trunk)) = trunk {
-                match trunk {
-                    // Every log costs as much as if it had been cut alone.
-                    Ok(trunk) => {
-                        let logs =
-                            edits.fell(id, felling, trunk, &mut player, tool);
-                        for _ in 0..logs {
-                            mining.complete(edits.content(), &mut player);
-                        }
-                    },
-                    Err(reason) => {
-                        let pos = Some(mining.pos);
-                        edits.reports.refuse(id, "felling", pos, reason);
-                    },
-                }
-                continue;
-            }
-            // The harvest depends on what the crop is by now, not when the mining began.
-            edits.catch_up(mining.pos);
-            let Ok(block) = edits.reach().target(id, mining.pos) else {
-                continue;
-            };
-            let blocks = &edits.content().blocks;
-            let [begun, crop] = [mining.block, block].map(|it| blocks.crop(it));
-            // The same crop may have grown, but whatever snow uncovers was never aimed at.
-            let grown =
-                begun.zip(crop).is_some_and(|(a, b)| std::ptr::eq(a, b));
-            if block != mining.block && !grown {
-                let reason = "something else stands there by now";
-                edits.reports.refuse(id, "mining", Some(mining.pos), reason);
-                continue;
-            }
-            let harvest = crop.is_some_and(|crop| crop.is_ripe(block));
-            // Whatever holds a colony up can fall down with it.
-            let around = [IVec3::ZERO, IVec3::Y, IVec3::NEG_Y]
-                .map(|step| BlockPos(mining.pos.0 + step));
-            let around = around.map(|at| (at, edits.terrain.block(at)));
-            edits.mine(mining.pos, &mut player, tool);
-            for (at, old) in around {
-                let old = old.filter(|_| edits.terrain.block(at) != old);
-                if let Some(old) = old {
-                    edits.stir(id, at, old);
-                }
-            }
-            if harvest {
-                tracing::debug!("{id} harvested {:?}", mining.pos);
-                edits.reports.did(id, Feat::Harvest);
-            }
-            mining.complete(edits.content(), &mut player);
         }
+    }
+
+    /// Name the kind of the tool that the work was done with.
+    fn tool_kind(&self, content: &Content) -> Option<ToolKind> {
+        let held = self.tool.def(&content.items);
+        held.and_then(ItemDef::gear).map(Gear::kind)
+    }
+
+    /// Bring a whole tree down. Every log costs as much as if it had been cut alone.
+    fn finish_tree(
+        &self,
+        id: Entity,
+        trunk: Trunk,
+        edits: &mut Edits<'_, '_>,
+        player: &mut PlayerInventory,
+    ) {
+        let Some(felling) = &self.felling else {
+            return;
+        };
+        let tool = self.tool_kind(edits.content());
+        let logs = edits.fell(id, felling, trunk, player, tool);
+        for _ in 0..logs {
+            self.complete(edits.content(), player);
+        }
+    }
+
+    /// Take a single block out, with whatever it is by now.
+    fn finish_block(
+        &self,
+        id: Entity,
+        edits: &mut Edits<'_, '_>,
+        player: &mut PlayerInventory,
+    ) {
+        let pos = self.pos;
+        // The harvest depends on what the crop is by now, not when the mining began.
+        edits.catch_up(pos);
+        let Ok(block) = edits.reach().target(id, pos) else {
+            return;
+        };
+        let blocks = &edits.content().blocks;
+        let [begun, crop] = [self.block, block].map(|it| blocks.crop(it));
+        // The same crop may have grown, but whatever snow uncovers was never aimed at.
+        let grown = begun.zip(crop).is_some_and(|(a, b)| std::ptr::eq(a, b));
+        if block != self.block && !grown {
+            let reason = "something else stands there by now";
+            edits.reports.refuse(id, "mining", Some(pos), reason);
+            return;
+        }
+        if let Some(def) = blocks.def(block)
+            && def.container.is_some()
+        {
+            tracing::debug!("{id} broke {} at {pos:?}", def.code);
+        }
+        let harvest = crop.is_some_and(|crop| crop.is_ripe(block));
+        let tool = self.tool_kind(edits.content());
+        // Whatever holds a colony up can fall down with it.
+        let around = [IVec3::ZERO, IVec3::Y, IVec3::NEG_Y]
+            .map(|step| BlockPos(pos.0 + step))
+            .map(|at| (at, edits.terrain.block(at)));
+        edits.mine(pos, player, tool);
+        for (at, old) in around {
+            let old = old.filter(|_| edits.terrain.block(at) != old);
+            if let Some(old) = old {
+                edits.stir(id, at, old);
+            }
+        }
+        if harvest {
+            tracing::debug!("{id} harvested {pos:?}");
+            edits.reports.did(id, Feat::Harvest);
+        }
+        self.complete(edits.content(), player);
     }
 
     /// Charge the player for the use of a matching tool.

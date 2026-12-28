@@ -17,7 +17,7 @@ use voxelith_core::{
 };
 
 use crate::{Generator, region::RegionMaps, trees::TreeRoot};
-use beds::Outcrop;
+use beds::SeaRock;
 pub(crate) use cells::{ColumnCells, SurfaceSite};
 use density::Profile;
 pub(super) use pools::PoolFields;
@@ -48,7 +48,7 @@ impl Surface {
     /// Reuse the density profile so surface rules need no second map lookup.
     ///
     /// Rocks stand on the finished floor, but never higher than the world.
-    fn at(profile: &Profile<'_>, floor: i32, outcrop: Outcrop) -> Self {
+    fn at(profile: &Profile<'_>, floor: i32, outcrop: SeaRock) -> Self {
         let climate = &profile.climate;
         let y = (floor + i32::from(outcrop.rise)).min(WORLD_HEIGHT - 1);
         Self::builder()
@@ -323,9 +323,7 @@ impl<'a> ColumnPass<'a> {
 
     /// Decorate the dense terrain before packing it into chunks.
     pub(super) fn chunks(&self) -> [ChunkCells; CHUNK_LAYERS as usize] {
-        let terrain = self
-            .world
-            .cached_column(self.origin / CHUNK_SIZE, || self.build());
+        let terrain = self.world.column(self.origin / CHUNK_SIZE);
         let mut cells = ColumnCells::from(self.terrain_cells(&terrain));
         // A cache hit and a fresh height query both write the same pool beds.
         let sites = terrain.sites(self.world, self.origin / CHUNK_SIZE);
@@ -356,7 +354,7 @@ mod tests {
         let world = Grove::load().world(1);
         let profiles = ColumnPass::new(&world, IVec2::ZERO).profiles();
         for (floor, top) in [(100, 355), (150, WORLD_HEIGHT - 1)] {
-            let rocks = Outcrop {
+            let rocks = SeaRock {
                 cover: None,
                 rise: u8::MAX,
             };

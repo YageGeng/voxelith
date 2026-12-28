@@ -2,7 +2,6 @@
 use std::{sync::Arc, time::Duration};
 
 use bevy::{platform::collections::HashSet, prelude::*};
-use bevy_replicon::prelude::*;
 use voxelith_core::{
     AnimalDef, Call, DamageCause, Feat, Individual, ItemId, ItemStack,
 };
@@ -10,8 +9,11 @@ use voxelith_protocol::{AnimalAct, Carrying, Noise, Pat, PlayerPose};
 
 use super::{Arms, Beasts, Leash};
 use crate::{
-    PlayerInventory, PlayerVitals, deeds::Did, movement::Movement,
-    session::Session, vitals::Assault,
+    PlayerInventory, PlayerVitals,
+    budget::{Request, Requests},
+    edits::Reach,
+    vitals::Assault,
+    world::Terrain,
 };
 
 /// What comes of an attempt to milk an animal.
@@ -28,51 +30,48 @@ impl Beasts<'_, '_> {
     /// Let players with empty hands reach out for the animals in front of them.
     pub(crate) fn receive(
         mut beasts: Beasts<'_, '_>,
-        world: Movement<'_>,
-        sessions: Query<'_, '_, &Session>,
+        world: Terrain<'_>,
         players: Query<
             '_,
             '_,
-            (&PlayerPose, &PlayerInventory, &PlayerVitals),
-            Without<Carrying>,
+            (&PlayerPose, &PlayerInventory, &PlayerVitals, Has<Carrying>),
         >,
-        mut requests: MessageReader<'_, '_, FromClient<Pat>>,
+        mut requests: Requests<'_, '_, Pat>,
     ) {
         // A second hand in this tick would lift the same animal again.
         let mut busy = HashSet::new();
-        for request in requests.read() {
-            let ClientId::Client(client) = request.client_id else {
+        for Request {
+            player, message, ..
+        } in requests.read()
+        {
+            let Ok((pose, inventory, state, carries)) = players.get(player)
+            else {
                 continue;
             };
-            let Ok(&Session { player, .. }) = sessions.get(client) else {
-                continue;
-            };
-            let Ok((pose, inventory, state)) = players.get(player) else {
-                continue;
-            };
-            let Pat { yaw, pitch } = request.message;
-            let mut pose = *pose;
-            (pose.yaw, pose.pitch) = (yaw, pitch);
             let bags = &inventory.inventory;
-            if !pose.is_finite()
-                || !bags.is_empty_handed()
-                || state.vitals.dead.is_some()
-                || !busy.insert(player)
-            {
-                tracing::debug!("rejected pat of {player}: no free hands");
-                continue;
-            }
-            let sight = pose.ray(pose.look());
-            let Some(animal) = beasts.in_reach(&world, sight, false) else {
-                continue;
-            };
-            match beasts.pat(animal, player, bags.basket.is_some()) {
+            let hands = Reach::free_hand(state, carries).and_then(|()| {
+                let free = bags.is_empty_handed() && busy.insert(player);
+                free.then_some(()).ok_or("no free hands")
+            });
+            let pose = pose.turned(message.yaw, message.pitch);
+            let pose = pose.ok_or(Reach::BLIND);
+            let done = hands.and(pose).and_then(|pose| {
+                let sight = pose.ray(pose.look());
+                match beasts.in_reach(&world, sight, false) {
+                    Some(animal) => {
+                        beasts.pat(animal, player, bags.basket.is_some())
+                    },
+                    // Somebody else can have led it away just now.
+                    None => Ok(None),
+                }
+            });
+            match done {
                 Ok(Some(load)) => {
                     beasts.commands.entity(player).insert(load);
                 },
                 Ok(None) => {},
                 Err(reason) => {
-                    tracing::debug!("rejected pat of {player}: {reason}");
+                    beasts.reports.refuse(player, "pat", None, reason);
                 },
             }
         }
@@ -116,10 +115,7 @@ impl Beasts<'_, '_> {
         animal.leash = Some(leash.build());
         animal.idle_ticks = 0;
         tracing::debug!("{who} leads {target}");
-        self.deeds.write(Did {
-            player: who,
-            feat: Feat::Lead,
-        });
+        self.reports.did(who, Feat::Lead);
         true
     }
 
@@ -169,10 +165,7 @@ impl Beasts<'_, '_> {
         let count = animal.own.milk(def, hour);
         tracing::debug!("{who} milked a {}: {count}", def.code);
         self.voices.noise(Noise::Milking, at);
-        self.deeds.write(Did {
-            player: who,
-            feat: Feat::Milk,
-        });
+        self.reports.did(who, Feat::Milk);
         ItemStack::fresh(milk.filled, count, &content).map(Milking::Milk)
     }
 

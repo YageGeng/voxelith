@@ -9,7 +9,7 @@ mod terrain;
 use crate::session::SessionResources;
 use crate::{ClientSet, light::ClientLight};
 use bevy::{
-    asset::{embedded_asset, load_embedded_asset},
+    asset::embedded_asset,
     core_pipeline::{
         Core3d, Core3dSystems,
         core_3d::{main_opaque_pass_3d, main_transparent_pass_3d},
@@ -23,14 +23,14 @@ use bevy::{
         renderer::{RenderContext, ViewQuery},
         view::ViewDepthStencilTexture,
     },
-    shader::Shader,
+    shader::load_shader_library,
 };
 pub(crate) use icons::IconAtlas;
 pub(crate) use origin::RenderOrigin;
 pub(crate) use queue::MeshQueue;
 // The session host owns asset stores, while terrain installation remains internal.
-pub(crate) use terrain::Terrain;
 pub use terrain::TerrainMaterial;
+pub(crate) use terrain::{SharedRows, Terrain, TerrainProjection};
 
 pub(crate) struct RenderPlugin;
 
@@ -58,28 +58,21 @@ impl Plugin for RenderPlugin {
     }
 }
 
-/// Retain the shared modules for the app lifetime and release them at shutdown.
-#[derive(Resource)]
-struct SharedShaders {
-    _handles: [Handle<Shader>; 2],
-}
-
 /// Register the shaders before boot allocates its shared material handles.
 pub struct TerrainPlugin;
 
 impl Plugin for TerrainPlugin {
     /// Keep GPU registration independent of chunk streaming and atlas decoding.
     fn build(&self, app: &mut App) {
-        // Keep the imported libraries loaded before terrain materials are in use.
-        embedded_asset!(app, "lightmap.wesl");
-        embedded_asset!(app, "wind.wesl");
-        let shaders = SharedShaders {
-            _handles: [
-                load_embedded_asset!(app, "lightmap.wesl"),
-                load_embedded_asset!(app, "wind.wesl"),
-            ],
-        };
-        app.insert_resource(shaders);
+        #[expect(
+            clippy::mem_forget,
+            reason = "Bevy intentionally retains the shader handles for the lifetime of the pipelines"
+        )]
+        {
+            load_shader_library!(app, "lightmap.wesl");
+            load_shader_library!(app, "texels.wesl");
+            load_shader_library!(app, "wind.wesl");
+        }
         embedded_asset!(app, "terrain.wesl");
         // The terrain shader handles both glass filters and alpha-blended water.
         app.add_plugins(MaterialPlugin::<TerrainMaterial>::default())

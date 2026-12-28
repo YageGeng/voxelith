@@ -434,18 +434,6 @@ impl BlockRegistry {
         self.defs.iter().map(|def| def.code.clone()).collect()
     }
 
-    /// Keep only the server's blocks, and leave all item IDs as they are.
-    ///
-    /// Use [`Content::reordered`](super::Content::reordered) once there are items.
-    pub fn reordered(
-        &self,
-        server_codes: &[String],
-    ) -> Result<Self, ContentError> {
-        let mut registry = self.select(server_codes)?;
-        registry.remap(self, Some, Arc::clone(&self.satiety));
-        Ok(registry)
-    }
-
     /// Pick the server's blocks in its order, reporting all unavailable codes together.
     ///
     /// The definitions still hold the IDs of this registry until somebody translates them.

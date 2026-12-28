@@ -13,22 +13,20 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, Fauna,
+    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, Fauna, SavedItem,
 };
 use voxelith_protocol::{PlayerName, PlayerPose};
 
 use super::{Journal, Metadata, PlayerSave, WorldSave};
 use crate::{
-    ChunkMap, PlayerInventory, PlayerVitals, ServerError, WorldClock,
+    ChunkMap, ItemBody, PlayerInventory, PlayerVitals, ServerError, WorldClock,
     WorldRules,
     deeds::Record,
-    environment::Environment,
-    fire::Fires,
     items::{ItemSnapshots, LiveItem},
     rooms::ServerRooms,
     sleep::RespawnBed,
     wildlife::{Arms, HerdSnapshots},
-    world::{ChunkCatchUp, Registry},
+    world::Registry,
 };
 
 /// Keep explicit overrides even when they equal the current world default.
@@ -56,6 +54,9 @@ struct Snapshots {
     chunks: HashMap<ChunkPos, Arc<Chunk>>,
     players: HashMap<PathBuf, PlayerSave>,
     fauna: HashMap<IVec2, Arc<Fauna>>,
+    // All drops outside of the layers in memory. Without them, only the backpack that they
+    // came from would reach the disk.
+    strays: Option<Vec<SavedItem>>,
 }
 
 impl Snapshots {
@@ -65,6 +66,7 @@ impl Snapshots {
             && self.chunks.is_empty()
             && self.players.is_empty()
             && self.fauna.is_empty()
+            && self.strays.is_none()
     }
 
     /// Replace every file of this instant, or leave a journal that will.
@@ -92,6 +94,10 @@ impl Snapshots {
             let bytes = serde_json::to_vec(player)
                 .map_err(|e| ServerError::at(path, e))?;
             push(path, bytes);
+        }
+        if let Some(strays) = &self.strays {
+            let bytes = SavedItem::to_saved_bytes(strays, registry);
+            push(&save.dir.join(WorldSave::STRAYS), bytes);
         }
         if let Some(time) = self.time {
             let path = save.dir.join("world.json");
@@ -132,6 +138,9 @@ pub(crate) struct SaveQueue {
     writer: Option<Task<Option<Snapshots>>>,
     #[builder(default, setter(skip))]
     requested: bool,
+    // The drops outside of all layers in memory, as the disk knows them.
+    #[builder(default, setter(skip))]
+    strays: Vec<SavedItem>,
     // Layers outside memory that this tick has read for single cells, so that a row of
     // beds needs each file only once. Nothing stands for a file that is damaged.
     #[builder(default, setter(skip))]
@@ -154,6 +163,17 @@ impl FromWorld for SaveQueue {
 impl SaveQueue {
     const FLUSH_ATTEMPTS: u32 = 3;
     const RETRY_DELAY: Duration = Duration::from_millis(200);
+
+    /// Bring back the drops that lay outside of the loaded land. They wait there for it, like
+    /// they did before the restart.
+    pub(crate) fn restore(world: &mut World, strays: Vec<SavedItem>) {
+        let mut commands = world.commands();
+        for item in &strays {
+            ItemBody::restore(&mut commands, item);
+        }
+        world.flush();
+        world.resource_mut::<Self>().strays = strays;
+    }
 
     /// Freeze one consistent instant even if another batch delays dispatch.
     fn schedule(&mut self, time: GameTime) {
@@ -210,7 +230,7 @@ impl SaveQueue {
         }
     }
 
-    /// Coalesce saves by the sanitized path so aliases cannot race each other.
+    /// Keep only the newest save of each file, however often its player comes and goes.
     pub fn player(
         &mut self,
         (name, pose, player, state, bed, record, overridden, arms): SavedPlayer<
@@ -261,7 +281,7 @@ impl SaveQueue {
             &mut ServerRooms,
             &mut HerdSnapshots<'_, '_>,
         ),
-        snapshots: &mut ItemSnapshots,
+        mut snapshots: ItemSnapshots,
         players: &Query<'_, '_, SavedPlayer<'_>>,
         time: GameTime,
     ) -> Result<(), ServerError> {
@@ -272,6 +292,12 @@ impl SaveQueue {
             snapshots.capture(pos, chunk, None);
             // Use the same dirty gate as eviction, even for resident fires.
             self.enqueue(pos, chunk, time);
+        }
+        // An older list can still be on its way to the disk, where it would bring back what
+        // somebody has picked up since.
+        let strays = snapshots.strays();
+        if self.latest.strays.is_some() || strays != self.strays {
+            self.latest.strays = Some(strays);
         }
         self.latest.fauna.extend(herds.changed());
         let mut result = Ok(());
@@ -300,7 +326,7 @@ impl SaveQueue {
         queue.requested = false;
         if let Err(err) = queue.capture(
             (&mut chunks, &mut rooms, &mut herds),
-            &mut ItemSnapshots::from(&items),
+            ItemSnapshots::from(&items),
             &players,
             clock.time(),
         ) {
@@ -331,6 +357,10 @@ impl SaveQueue {
             if latest.is_some_and(|latest| Arc::ptr_eq(latest, &fauna)) {
                 self.latest.fauna.remove(&column);
             }
+        }
+        if let Some(strays) = saved.strays {
+            self.latest.strays.take_if(|latest| *latest == strays);
+            self.strays = strays;
         }
         for (path, player) in saved.players {
             if self.latest.players.get(&path) == Some(&player) {
@@ -423,12 +453,7 @@ impl SaveQueue {
 
     /// Join the worker before synchronously retrying failures and final edits.
     pub fn flush(
-        mut commands: Commands<'_, '_>,
-        (clock, environment, fires): (
-            Res<'_, WorldClock>,
-            Res<'_, Environment>,
-            Res<'_, Fires>,
-        ),
+        clock: Res<'_, WorldClock>,
         mut queue: ResMut<'_, Self>,
         (mut chunks, mut rooms, mut herds): (
             ResMut<'_, ChunkMap>,
@@ -443,41 +468,12 @@ impl SaveQueue {
         {
             queue.confirm(saved);
         }
-        let mut snapshots = ItemSnapshots::from(&items).last_copy();
-        let mut captured = queue.capture(
+        let captured = queue.capture(
             (&mut chunks, &mut rooms, &mut herds),
-            &mut snapshots,
+            ItemSnapshots::from(&items).last_copy(),
             &players,
             clock.time(),
         );
-        let catch_up = ChunkCatchUp::until(
-            clock.time(),
-            &environment.simulation,
-            fires.blocks,
-        );
-        // Until shutdown these entities wait in the world for the normal loader.
-        // Only after joining the writer is it safe to read and append on disk.
-        for (pos, drops) in snapshots.unloaded() {
-            match queue.unloaded_chunk(pos) {
-                Ok(mut chunk) => {
-                    // Pending drops must not erase elapsed burn time on an unloaded layer.
-                    catch_up.apply(pos, &mut chunk);
-                    for (entity, item) in drops {
-                        chunk.items.push(item);
-                        // The queue owns the group even if the write needs a retry.
-                        commands.entity(entity).despawn();
-                    }
-                    chunk.dirty = true;
-                    queue.enqueue(pos, &mut chunk, clock.time());
-                },
-                Err(err) => {
-                    tracing::error!(
-                        "cannot save pending drops in {pos:?}: {err}"
-                    );
-                    captured = Err(err);
-                },
-            }
-        }
         // Closing a paused or never-admitted session is still a final save.
         queue.latest.time = Some(clock.time());
         queue.batch = None;
@@ -505,9 +501,9 @@ impl SaveQueue {
 mod tests {
     use std::fs;
 
-    use crate::{DropSpawn, ItemBody, tests::Harness};
-    use bevy::ecs::system::RunSystemOnce;
-    use voxelith_core::{ItemStack, SavedItem};
+    use crate::{DropSpawn, ItemBody, fire::Fires, tests::Harness};
+    use bevy::{ecs::system::RunSystemOnce, math::DVec3};
+    use voxelith_core::ItemStack;
 
     use super::*;
 
@@ -588,7 +584,7 @@ mod tests {
         assert!(queue.batch.is_none());
     }
 
-    /// A previously saved drop must update its in-memory age without scheduling I/O.
+    /// Only getting older is no reason to write a drop, until it leaves the memory.
     #[test]
     fn idle_drops_do_not_dirty_chunk() {
         let mut h = Harness::new("idle-drops");
@@ -625,77 +621,99 @@ mod tests {
             .unwrap()
             .age = std::time::Duration::from_secs(60);
         world.run_system_once(SaveQueue::autosave).unwrap();
-        let chunk = &world.resource::<ChunkMap>().0[&pos];
-        assert_eq!(chunk.items[0].age.to_bits(), 60_f32.to_bits());
-        assert!(!chunk.dirty);
+        assert!(!world.resource::<ChunkMap>().0[&pos].dirty);
         assert!(world.resource::<SaveQueue>().batch.is_none());
+        world.run_system_once(SaveQueue::flush).unwrap().unwrap();
+        let content = Arc::clone(&world.resource::<Registry>().0);
+        let save = world.resource::<WorldSave>();
+        let chunk = save.load_chunk(pos, &content).unwrap().unwrap();
+        assert_eq!(chunk.items[0].age.to_bits(), 60_f32.to_bits());
     }
 
-    /// Preserve existing terrain and drops, and handle a layer with no save yet.
+    /// A normal exit keeps drops outside of the loaded land without a look at the disk, so
+    /// that not even a damaged layer there stands in the way of the save.
     #[test]
-    fn drop_into_unloaded_chunk_survives_shutdown() {
+    fn drops_on_missing_land_survive_shutdown() {
         let mut h = Harness::new("unloaded-drops");
+        fs::write(h.dir.join("chunks/0_0_0.bin"), b"scratched").unwrap();
         let world = h.app.world_mut();
-        let saved = ChunkPos(IVec3::ZERO);
-        let fresh = ChunkPos(IVec3::Y);
-        let registry = Arc::clone(&world.resource::<Registry>().0);
+        let content = Arc::clone(&world.resource::<Registry>().0);
         let stack = ItemStack::builder()
-            .item(registry.items.id("base:stone").unwrap())
+            .item(content.items.id("base:stone").unwrap())
             .count(3)
             .build();
-        let mut chunk = Chunk::uniform(BlockId(1));
-        // Appending a drop must first burn an unloaded torch from its old fractional time.
-        let index = saved.origin().local();
-        chunk.set_edited(index, registry.blocks.id("base:torch").unwrap());
-        chunk
-            .fires
-            .insert(index, voxelith_core::FireState::Torch { hours_left: 48. });
-        chunk.saved_time =
-            world.resource::<WorldClock>().time().total_hours - 1.25;
-        // This preexisting drop uses the ordinary lifetime.
-        chunk.items.push(
-            SavedItem::builder()
-                .pos(saved.origin().0.as_dvec3())
-                .stack(stack)
-                .age(10.)
-                .build(),
-        );
-        h.write_chunk(saved, &chunk);
-        let world = h.app.world_mut();
-        for pos in [saved, fresh] {
+        let places = [IVec3::ZERO, IVec3::Y]
+            .map(|layer| (ChunkPos(layer).origin().0 + IVec3::ONE).as_dvec3());
+        for pos in places {
             world.write_message(
                 DropSpawn::builder()
-                    .pos((pos.origin().0 + IVec3::ONE).as_dvec3())
+                    .pos(pos)
                     .stack(stack)
                     .velocity(Vec3::Y)
                     .build(),
             );
         }
         world.run_system_once(ItemBody::spawn).unwrap();
-        world.run_system_once(SaveQueue::autosave).unwrap();
-        assert!(world.resource::<ChunkMap>().0.is_empty());
-        // A repeated flush must not append either group twice.
+        // A repeated flush must not write either of them twice.
         for _ in 0..2 {
             world.run_system_once(SaveQueue::flush).unwrap().unwrap();
         }
         let save = world.resource::<WorldSave>();
-        for pos in [saved, fresh] {
-            let disk = save.load_chunk(pos, &registry).unwrap().unwrap();
-            if pos == saved {
-                assert_eq!(disk.cells, chunk.cells);
-                assert_eq!(
-                    disk.fires[&index],
-                    voxelith_core::FireState::Torch { hours_left: 46.75 }
-                );
-                assert_eq!(disk.items[0], chunk.items[0]);
-                assert_eq!(disk.items.len(), 2);
-            } else {
-                assert_eq!(disk.items.len(), 1);
-            }
-            let added = disk.items.last().unwrap();
-            assert_eq!(added.stack, stack);
-            assert_eq!(added.pos, (pos.origin().0 + IVec3::ONE).as_dvec3());
+        let saved = save.load_strays(&content).unwrap();
+        assert_eq!(saved.len(), 2);
+        for (item, pos) in saved.iter().zip(places) {
+            assert_eq!((item.stack, item.pos), (stack, pos));
         }
+        let layer = fs::read(h.dir.join("chunks/0_0_0.bin")).unwrap();
+        assert_eq!(layer, b"scratched");
+
+        // The next session holds the same ones, and has nothing new to write.
+        let world = h.app.world_mut();
+        let items: Vec<_> = world
+            .query_filtered::<Entity, With<ItemBody>>()
+            .iter(world)
+            .collect();
+        for item in items {
+            world.despawn(item);
+        }
+        SaveQueue::restore(world, saved);
+        world.run_system_once(SaveQueue::autosave).unwrap();
+        assert!(world.resource::<SaveQueue>().batch.is_none());
+        assert_eq!(world.query::<&ItemBody>().iter(world).count(), 2);
+    }
+
+    /// Nobody gets back what was picked up while an older save was still on its way.
+    #[test]
+    fn a_late_save_brings_no_drop_back() {
+        let mut h = Harness::new("late-drops");
+        let world = h.app.world_mut();
+        let content = Arc::clone(&world.resource::<Registry>().0);
+        let stone = content.items.id("base:stone").unwrap();
+        let stray = SavedItem::builder()
+            .pos(DVec3::splat(1.5))
+            .stack(ItemStack::fresh(stone, 3, &content).unwrap())
+            .age(0.)
+            .build();
+        ItemBody::restore(&mut world.commands(), &stray);
+        world.flush();
+        world.run_system_once(SaveQueue::autosave).unwrap();
+        world.run_system_once(SaveQueue::update).unwrap();
+        let item = world.query_filtered::<Entity, With<ItemBody>>();
+        let item = { item }.single(world).unwrap();
+        world.despawn(item);
+        // Nobody has heard of the first write yet, so the disk still seems to be empty.
+        world.run_system_once(SaveQueue::autosave).unwrap();
+        for left in [1, 0] {
+            let mut queue = world.resource_mut::<SaveQueue>();
+            let writer = queue.writer.take().expect("a write");
+            let saved = block_on(writer).expect("successful write");
+            queue.confirm(saved);
+            let strays = queue.save.load_strays(&content).unwrap();
+            assert_eq!(strays.len(), left);
+            world.run_system_once(SaveQueue::update).unwrap();
+        }
+        let queue = world.resource::<SaveQueue>();
+        assert!(queue.latest.is_empty() && queue.strays.is_empty());
     }
 
     /// A tick reads each file once, prefers what still waits for the disk and does not
@@ -770,7 +788,9 @@ mod tests {
         let mut h = Harness::new("time");
         let world = h.app.world_mut();
         let calendar = world.resource::<WorldClock>().calendar();
-        let time = calendar.new_world().advanced(120., &calendar);
+        let time = calendar
+            .new_world_in(Default::default())
+            .advanced(120., &calendar);
         world.insert_resource(
             WorldClock::builder().calendar(calendar).time(time).build(),
         );
@@ -797,14 +817,16 @@ mod tests {
         fs::create_dir(&blocked).expect("block metadata replacement");
         let world = h.app.world_mut();
         let calendar = world.resource::<WorldClock>().calendar();
-        let time = calendar.new_world().advanced(120., &calendar);
+        let time = calendar
+            .new_world_in(Default::default())
+            .advanced(120., &calendar);
         world.insert_resource(
             WorldClock::builder().calendar(calendar).time(time).build(),
         );
         assert!(world.run_system_once(SaveQueue::flush).unwrap().is_err());
         assert_eq!(
             world.resource::<SaveQueue>().saved_time,
-            calendar.new_world()
+            calendar.new_world_in(Default::default())
         );
         fs::remove_dir(blocked).expect("restore writes");
         world.run_system_once(SaveQueue::autosave).unwrap();

@@ -8,19 +8,14 @@ Neighbouring blades differ in tone, and the feet stay light, so a meadow reads a
 import math
 import random
 
+from canvas import blank_canvas, clear_border, paint_pixel, scale_rgb
 from common import Output
 from flora.pack import (
-    clear_border,
-    collect_into,
     flat_card,
     make_card,
-    new_canvas,
-    px,
     ring_place,
     save_tex,
-    scale_rgb,
     upright,
-    write_model,
 )
 
 # ---------------------------------------------------------------------------
@@ -39,7 +34,7 @@ def paint_scattered_blades(
 ):
     """Paint `count` separate curving blades, each in a tone of its own that brightens upwards."""
     rng = random.Random(seed)
-    img = new_canvas()
+    img = blank_canvas()
     # Six neutral tones set neighbouring blades apart
     grey_tones = [142, 162, 182, 200, 220, 238]
     xs = [1.5 + (i + rng.uniform(0.18, 0.82)) * (29.0 / count) for i in range(count)]
@@ -70,10 +65,10 @@ def paint_scattered_blades(
             cy = 31 - s + droop * (max(0.0, t - 0.62) ** 2.0) * 5.0
             lift = 0.84 + 0.18 * (t**0.85) + (0.06 if s >= steps - 3 else 0.0)
             col = scale_rgb(base_col, lift)
-            px(img, cx, cy, col)
+            paint_pixel(img, cx, cy, col)
             if w == 2 and t < 0.62:
                 # Shaded side pixel gives subtle cylindrical blade roundness without heaviness
-                px(img, cx + (1 if bend < 0 else -1), cy, scale_rgb(col, 0.90))
+                paint_pixel(img, cx + (1 if bend < 0 else -1), cy, scale_rgb(col, 0.90))
             last_x, last_y = cx, cy
         if k in tallest and last_y >= 3:
             # Feathered staggered grass seed panicle (never a blocky vertical bar)
@@ -86,7 +81,7 @@ def paint_scattered_blades(
                 (-1, 3, 0.90),
                 (1, 4, 0.96),
             ]:
-                px(img, last_x + dx, last_y + dy, scale_rgb(scol, f))
+                paint_pixel(img, last_x + dx, last_y + dy, scale_rgb(scol, f))
     clear_border(img, left=False, right=False, top=True, bottom=False)
     return img
 
@@ -109,11 +104,13 @@ def draw_tiny_leaf(img, cx, cy, length, angle, pal):
         x = cx + ca * i
         y = cy + sa * i
         c = pal[0] if t < 0.3 else (pal[1] if t < 0.72 else pal[2])
-        px(img, x, y, c)
+        paint_pixel(img, x, y, c)
         if 0.2 <= t <= 0.78 and length >= 3.2:
-            px(img, x + pa * 0.85, y + psa * 0.85, pal[1] if t < 0.55 else pal[2])
+            paint_pixel(
+                img, x + pa * 0.85, y + psa * 0.85, pal[1] if t < 0.55 else pal[2]
+            )
             if length >= 4.4:
-                px(img, x - pa * 0.85, y - psa * 0.85, pal[0])
+                paint_pixel(img, x - pa * 0.85, y - psa * 0.85, pal[0])
 
 
 def draw_small_head(
@@ -127,7 +124,7 @@ def draw_small_head(
             if d > radius + 0.25:
                 continue
             if d <= max(0.7, radius * 0.38):
-                px(img, cx + dx, cy + dy, eye_col)
+                paint_pixel(img, cx + dx, cy + dy, eye_col)
             else:
                 if (
                     notched
@@ -138,7 +135,7 @@ def draw_small_head(
                     continue
                 lit = (-dx - dy) / (radius + 0.5)
                 col = p_hi if lit > 0.28 else (p_dark if lit < -0.28 else p_mid)
-                px(img, cx + dx, cy + dy, col)
+                paint_pixel(img, cx + dx, cy + dy, col)
 
 
 # ---------------------------------------------------------------------------
@@ -168,40 +165,55 @@ BERRY_BRONZE = ((118, 80, 44), (148, 100, 54), (176, 126, 70))
 # ---------------------------------------------------------------------------
 
 
-def make_grass_textures():
+def make_grass_textures(out: Output):
     """Paint the blade sheets of every grass."""
     save_tex(
-        paint_scattered_blades(301, 16, 9, 20, seedheads=0, droop=0.45), "grass_short_a"
+        out,
+        paint_scattered_blades(301, 16, 9, 20, seedheads=0, droop=0.45),
+        "grass_short_a",
     )
     save_tex(
-        paint_scattered_blades(307, 17, 8, 19, seedheads=0, droop=0.50), "grass_short_b"
+        out,
+        paint_scattered_blades(307, 17, 8, 19, seedheads=0, droop=0.50),
+        "grass_short_b",
     )
     save_tex(
+        out,
         paint_scattered_blades(401, 14, 13, 27, seedheads=1, droop=0.55),
         "grass_medium_a",
     )
     save_tex(
+        out,
         paint_scattered_blades(409, 15, 12, 26, seedheads=0, droop=0.65),
         "grass_medium_b",
     )
     save_tex(
-        paint_scattered_blades(501, 13, 18, 30, seedheads=3, droop=0.8), "grass_tall_a"
+        out,
+        paint_scattered_blades(501, 13, 18, 30, seedheads=3, droop=0.8),
+        "grass_tall_a",
     )
     save_tex(
-        paint_scattered_blades(509, 14, 17, 30, seedheads=2, droop=0.7), "grass_tall_b"
+        out,
+        paint_scattered_blades(509, 14, 17, 30, seedheads=2, droop=0.7),
+        "grass_tall_b",
     )
     save_tex(
-        paint_scattered_blades(601, 13, 21, 31, seedheads=3, droop=1.0), "grass_double"
+        out,
+        paint_scattered_blades(601, 13, 21, 31, seedheads=3, droop=1.0),
+        "grass_double",
     )
     # Dry straw keeps its colour in every climate.
     save_tex(
+        out,
         paint_scattered_blades(
             701, 14, 18, 30, seedheads=3, palette=STRAW_PAL, droop=1.1
         ),
         "grass_savanna",
     )
     save_tex(
-        paint_scattered_blades(801, 16, 13, 26, seedheads=1, droop=0.95), "bunchgrass"
+        out,
+        paint_scattered_blades(801, 16, 13, 26, seedheads=1, droop=0.95),
+        "bunchgrass",
     )
 
 
@@ -217,7 +229,7 @@ def paint_fine_frond(img, x_center, y_bot, y_top, max_span, curve=0.0, tone_shif
         t = (y_bot - y) / max(1, height)
         cx = x_center + curve * (t**1.65)
         v = max(148, min(250, 166 + tone_shift + 66 * t))
-        px(img, cx, y, gray(v))
+        paint_pixel(img, cx, y, gray(v))
     y = y_bot - 2
     row = 0
     while y >= y_top + 2:
@@ -230,9 +242,9 @@ def paint_fine_frond(img, x_center, y_bot, y_top, max_span, curve=0.0, tone_shif
             for s in range(1, span + 1):
                 st = s / max(1, span)
                 v = max(148, min(252, 168 + tone_shift + 52 * t + 26 * st))
-                px(img, cx + side * s, y + oy - round(st * 1.2), gray(v))
+                paint_pixel(img, cx + side * s, y + oy - round(st * 1.2), gray(v))
                 if s <= span - 1 and t < 0.65 and row % 2 == 0 and s <= 2:
-                    px(
+                    paint_pixel(
                         img,
                         cx + side * s,
                         y + oy - round(st * 1.2) + 1,
@@ -240,26 +252,26 @@ def paint_fine_frond(img, x_center, y_bot, y_top, max_span, curve=0.0, tone_shif
                     )
         y -= 2 if (row % 2 == 0 or row > 6) else 3
         row += 1
-    px(img, x_center + curve, y_top + 1, gray(248))
+    paint_pixel(img, x_center + curve, y_top + 1, gray(248))
 
 
-def make_fern_textures():
+def make_fern_textures(out: Output):
     """Paint the fronds of both ferns."""
-    img = new_canvas()
+    img = blank_canvas()
     paint_fine_frond(img, 7, 31, 1, 5.8, curve=0.5, tone_shift=8)
     paint_fine_frond(img, 23, 31, 4, 4.8, curve=-0.5, tone_shift=-12)
     for c in (0, 15, 16, 31):
         img[:, c, :] = 0
     img[0, :, :] = 0
-    save_tex(img, "fern")
+    save_tex(out, img, "fern")
 
-    img2 = new_canvas()
+    img2 = blank_canvas()
     paint_fine_frond(img2, 8, 31, 1, 6.4, curve=0.8, tone_shift=10)
     paint_fine_frond(img2, 23, 31, 2, 5.5, curve=-0.7, tone_shift=-14)
     for c in (0, 15, 16, 31):
         img2[:, c, :] = 0
     img2[0, :, :] = 0
-    save_tex(img2, "fern_large")
+    save_tex(out, img2, "fern_large")
 
 
 # ---------------------------------------------------------------------------
@@ -270,10 +282,10 @@ def make_fern_textures():
 def paint_flower_strip_atlas(seed, stems_spec, leaf_pal, head_fn):
     """Paint a row of thin stems with leaves and small heads, from which every card cuts its own slice."""
     rng = random.Random(seed)
-    img = new_canvas()
+    img = blank_canvas()
     for bx, tx, ty, r in stems_spec:
         for i, t, x, y in climb(bx, tx, ty, 1.15):
-            px(
+            paint_pixel(
                 img,
                 x,
                 y,
@@ -293,7 +305,7 @@ def paint_flower_strip_atlas(seed, stems_spec, leaf_pal, head_fn):
     return img
 
 
-def paint_daisy():
+def paint_daisy(out: Output):
     """Paint a spray of daisies and two open heads."""
     daisy_stems = [
         (3, 3, 14, 2.3),
@@ -321,14 +333,15 @@ def paint_daisy():
             notched=False,
             seed=x,
         )
-        px(im, x, y, (228, 178, 52))
+        paint_pixel(im, x, y, (228, 178, 52))
 
     save_tex(
+        out,
         paint_flower_strip_atlas(201, daisy_stems, HERB_OLIVE, daisy_head),
         "daisy_spray",
     )
 
-    dc = new_canvas()
+    dc = blank_canvas()
     draw_small_head(
         dc,
         7.5,
@@ -343,7 +356,9 @@ def paint_daisy():
     )
     for dy in (7, 8):
         for dx in (7, 8):
-            px(dc, dx, dy, (228, 176, 48) if (dx + dy) <= 15 else (196, 138, 30))
+            paint_pixel(
+                dc, dx, dy, (228, 176, 48) if (dx + dy) <= 15 else (196, 138, 30)
+            )
     draw_small_head(
         dc,
         23.5,
@@ -358,12 +373,12 @@ def paint_daisy():
     )
     for dy in (7, 8):
         for dx in (23, 24):
-            px(dc, dx, dy, (224, 168, 44) if dx == 23 else (190, 134, 28))
+            paint_pixel(dc, dx, dy, (224, 168, 44) if dx == 23 else (190, 134, 28))
     clear_border(dc, left=True, right=True, top=True, bottom=True)
-    save_tex(dc, "daisy_cap")
+    save_tex(out, dc, "daisy_cap")
 
 
-def paint_dandelion():
+def paint_dandelion(out: Output):
     """Paint dandelions, a toothed leaf and a blowball."""
     # Dandelion, with a toothed leaf and a blowball on the second sheet
     dand_stems = [
@@ -374,6 +389,7 @@ def paint_dandelion():
         (27, 28, 14, 2.2),
     ]
     save_tex(
+        out,
         paint_flower_strip_atlas(
             211,
             dand_stems,
@@ -393,7 +409,7 @@ def paint_dandelion():
         "dandelion_spray",
     )
 
-    dcap = new_canvas()
+    dcap = blank_canvas()
     draw_small_head(
         dcap,
         7.5,
@@ -427,7 +443,7 @@ def paint_dandelion():
         )
         for x in range(round(7.5 - half), round(7.5 + half) + 1):
             if 1 <= x <= 14:
-                px(
+                paint_pixel(
                     dcap,
                     x,
                     y,
@@ -439,14 +455,14 @@ def paint_dandelion():
                 )
     # Blowball stalk [16,16,32,32]
     for y in range(18, 32):
-        px(dcap, 23, y, HERB_PALE[1])
-    px(dcap, 22, 18, HERB_PALE[0])
-    px(dcap, 24, 18, HERB_PALE[2])
+        paint_pixel(dcap, 23, y, HERB_PALE[1])
+    paint_pixel(dcap, 22, 18, HERB_PALE[0])
+    paint_pixel(dcap, 24, 18, HERB_PALE[2])
     clear_border(dcap, left=True, right=True, top=True, bottom=False)
-    save_tex(dcap, "dandelion_cap")
+    save_tex(out, dcap, "dandelion_cap")
 
 
-def paint_cornflower():
+def paint_cornflower(out: Output):
     """Paint a spray of cornflowers."""
     corn_stems = [
         (3, 3, 13, 2.2),
@@ -459,6 +475,7 @@ def paint_cornflower():
         (14, 14, 19, 1.9),
     ]
     save_tex(
+        out,
         paint_flower_strip_atlas(
             223,
             corn_stems,
@@ -480,7 +497,7 @@ def paint_cornflower():
     )
 
 
-def paint_poppy():
+def paint_poppy(out: Output):
     """Paint a spray of poppies."""
     poppy_stems = [
         (4, 3, 12, 2.4),
@@ -492,6 +509,7 @@ def paint_poppy():
         (24, 25, 19, 1.7),
     ]
     save_tex(
+        out,
         paint_flower_strip_atlas(
             239,
             poppy_stems,
@@ -512,30 +530,30 @@ def paint_poppy():
     )
 
 
-def paint_heather():
+def paint_heather(out: Output):
     """Paint woody stems with small mauve bells."""
     rng = random.Random(251)
-    h = new_canvas()
+    h = blank_canvas()
     mauve = ((126, 78, 122), (162, 108, 152), (196, 144, 184))
     for bx in (4, 8, 12, 16, 20, 24, 28):
         tx = bx + rng.uniform(-2.0, 2.0)
         ty = rng.randint(5, 14)
         for i, t, x, y in climb(bx, tx, ty):
-            px(h, x, y, WOOD_DARK[0] if t < 0.3 else HERB_DARK[1])
+            paint_pixel(h, x, y, WOOD_DARK[0] if t < 0.3 else HERB_DARK[1])
             if t < 0.45 and i % 3 == 0:
                 draw_tiny_leaf(h, x, y, 2.8, rng.uniform(-2.3, -0.8), HERB_DARK)
             elif t >= 0.40 and i % 2 == 0:
-                px(h, x - 1, y, mauve[0] if i % 4 == 0 else mauve[1])
-                px(h, x + 1, y - 0.4, mauve[2] if t > 0.65 else mauve[1])
-                px(h, x, y, mauve[1])
+                paint_pixel(h, x - 1, y, mauve[0] if i % 4 == 0 else mauve[1])
+                paint_pixel(h, x + 1, y - 0.4, mauve[2] if t > 0.65 else mauve[1])
+                paint_pixel(h, x, y, mauve[1])
     clear_border(h, top=True)
-    save_tex(h, "heather")
+    save_tex(out, h, "heather")
 
 
-def paint_orchid():
+def paint_orchid(out: Output):
     """Paint orchids with a few blossoms on each stem."""
     rng = random.Random(263)
-    o = new_canvas()
+    o = blank_canvas()
     pink = ((160, 72, 118), (202, 106, 156), (230, 152, 190))
     for bx in (6, 13, 20, 26):
         draw_tiny_leaf(
@@ -544,7 +562,7 @@ def paint_orchid():
         tx = bx + rng.uniform(-2.5, 2.5)
         ty = rng.randint(4, 10)
         for i, t, x, y in climb(bx, tx, ty, 1.1):
-            px(o, x, y, HERB_OLIVE[1])
+            paint_pixel(o, x, y, HERB_OLIVE[1])
             if t >= 0.42 and i % 4 == 0:
                 draw_small_head(
                     o,
@@ -557,26 +575,26 @@ def paint_orchid():
                     (224, 192, 92),
                 )
     clear_border(o, top=True)
-    save_tex(o, "orchid")
+    save_tex(out, o, "orchid")
 
 
-def paint_lupine():
+def paint_lupine(out: Output):
     """Paint the leaves and the spire of a lupine on separate sheets."""
     # Lupine, with its leaves and its spire on separate sheets
     rng = random.Random(277)
-    leaf = new_canvas()
+    leaf = blank_canvas()
     for cx in (6, 16, 26):
         for ang in (-2.55, -2.15, -1.75, -1.35, -0.95, -0.58):
             draw_tiny_leaf(leaf, cx, 31, rng.uniform(11.5, 16.5), ang, HERB_OLIVE)
     clear_border(leaf, top=True)
-    save_tex(leaf, "lupine_leaf")
+    save_tex(out, leaf, "lupine_leaf")
 
-    sp = new_canvas()
+    sp = blank_canvas()
     ind = ((78, 60, 138), (114, 90, 182), (154, 130, 214))
     lip = (208, 196, 224)
     for y in range(16, 32):
-        px(sp, 15, y, HERB_OLIVE[0] if y > 26 else HERB_OLIVE[1])
-        px(sp, 16, y, HERB_OLIVE[1] if y > 24 else HERB_OLIVE[2])
+        paint_pixel(sp, 15, y, HERB_OLIVE[0] if y > 26 else HERB_OLIVE[1])
+        paint_pixel(sp, 16, y, HERB_OLIVE[1] if y > 24 else HERB_OLIVE[2])
     for y in range(2, 18):
         t = (18 - y) / 16.0
         half = max(1, round(3.8 * (1.0 - t * 0.72)))
@@ -588,22 +606,23 @@ def paint_lupine():
                 if (dx == 0 and y % 3 == 0)
                 else (ind[2] if dx < 0 else (ind[0] if dx > 1 else ind[1]))
             )
-            px(sp, 15.5 + dx, y, col)
+            paint_pixel(sp, 15.5 + dx, y, col)
     clear_border(sp, left=True, right=True, top=True)
-    save_tex(sp, "lupine_spire")
+    save_tex(out, sp, "lupine_spire")
 
 
-def paint_cottongrass():
+def paint_cottongrass(out: Output):
     """Paint the blades and the tufts of cottongrass on separate sheets."""
     # Cottongrass, with its blades and its tufts on separate sheets
     save_tex(
+        out,
         paint_scattered_blades(289, 13, 14, 26, seedheads=0, droop=0.8),
         "cottongrass_blade",
     )
-    ct = new_canvas()
+    ct = blank_canvas()
     for bx, tx, ty in [(5, 4, 10), (13, 12, 5), (20, 21, 9), (27, 28, 12)]:
         for _, _, x, y in climb(bx, tx, ty):
-            px(ct, x, y, (118, 126, 62))
+            paint_pixel(ct, x, y, (118, 126, 62))
         draw_small_head(
             ct,
             tx,
@@ -617,19 +636,19 @@ def paint_cottongrass():
             seed=tx,
         )
     clear_border(ct, top=True)
-    save_tex(ct, "cottongrass_tuft")
+    save_tex(out, ct, "cottongrass_tuft")
 
 
-def make_flower_textures():
+def make_flower_textures(out: Output):
     """Paint the sprays, heads and leaves of every flower."""
-    paint_daisy()
-    paint_dandelion()
-    paint_cornflower()
-    paint_poppy()
-    paint_heather()
-    paint_orchid()
-    paint_lupine()
-    paint_cottongrass()
+    paint_daisy(out)
+    paint_dandelion(out)
+    paint_cornflower(out)
+    paint_poppy(out)
+    paint_heather(out)
+    paint_orchid(out)
+    paint_lupine(out)
+    paint_cottongrass(out)
 
 
 # ---------------------------------------------------------------------------
@@ -637,35 +656,41 @@ def make_flower_textures():
 # ---------------------------------------------------------------------------
 
 
-def paint_wetland_blades():
+def paint_wetland_blades(out: Output):
     """Paint the blades of reeds and cattails."""
     save_tex(
-        paint_scattered_blades(373, 13, 19, 31, seedheads=0, droop=0.9), "reed_blade"
+        out,
+        paint_scattered_blades(373, 13, 19, 31, seedheads=0, droop=0.9),
+        "reed_blade",
     )
     save_tex(
-        paint_scattered_blades(389, 13, 20, 31, seedheads=0, droop=0.7), "cattail_blade"
+        out,
+        paint_scattered_blades(389, 13, 20, 31, seedheads=0, droop=0.7),
+        "cattail_blade",
     )
 
 
-def paint_reed_plume():
+def paint_reed_plume(out: Output):
     """Paint the plumes of reeds."""
-    rp = new_canvas()
+    rp = blank_canvas()
     for bx, tx, ty in [(7, 6, 4), (16, 17, 2), (25, 26, 6)]:
         for i, t, x, y in climb(bx, tx, ty):
-            px(rp, x, y, STRAW_PAL[0] if t < 0.45 else STRAW_PAL[1])
+            paint_pixel(rp, x, y, STRAW_PAL[0] if t < 0.45 else STRAW_PAL[1])
             if t > 0.68:
                 spread = round((1.0 - t) * 7.0 + 1.0)
                 for dx in range(-spread, spread + 1):
                     if (dx + i) % 2 == 0:
-                        px(rp, x + dx, y, STRAW_PAL[3] if t > 0.85 else STRAW_PAL[2])
+                        paint_pixel(
+                            rp, x + dx, y, STRAW_PAL[3] if t > 0.85 else STRAW_PAL[2]
+                        )
     clear_border(rp, top=True)
-    save_tex(rp, "reed_plume")
+    save_tex(out, rp, "reed_plume")
 
 
-def paint_cattail_head():
+def paint_cattail_head(out: Output):
     """Paint the brown heads of cattails below their pale spikes."""
     # Cattail heads below their pale spikes
-    h = new_canvas()
+    h = blank_canvas()
     stem = ((88, 112, 48), (116, 142, 60), (142, 168, 76))
     vel = ((60, 34, 20), (96, 56, 30), (134, 82, 44), (76, 44, 24))
     spk = ((152, 138, 88), (200, 186, 128))
@@ -697,13 +722,13 @@ def paint_cattail_head():
     for col in (0, 15, 16, 31):
         h[:, col, :] = 0
     h[0, :, :] = 0
-    save_tex(h, "cattail_head")
+    save_tex(out, h, "cattail_head")
 
 
-def paint_lichen():
+def paint_lichen(out: Output):
     """Paint overlapping patches of lichen from above."""
     rng = random.Random(307)
-    li = new_canvas()
+    li = blank_canvas()
     pal = ((126, 138, 108), (158, 170, 138), (190, 198, 168))
     for _ in range(9):
         cx, cy, r = rng.uniform(8, 24), rng.uniform(8, 24), rng.uniform(3.2, 5.2)
@@ -711,7 +736,7 @@ def paint_lichen():
             for dx in range(-6, 7):
                 d = math.hypot(dx, dy)
                 if d <= r * (1.0 + 0.22 * math.sin(math.atan2(dy, dx) * 5.0 + cx)):
-                    px(
+                    paint_pixel(
                         li,
                         cx + dx,
                         cy + dy,
@@ -720,19 +745,19 @@ def paint_lichen():
                         else (pal[2] if (-dx - dy) > 1 else pal[1]),
                     )
     clear_border(li, left=True, right=True, top=True, bottom=True)
-    save_tex(li, "lichen")
+    save_tex(out, li, "lichen")
 
 
-def paint_sagebrush():
+def paint_sagebrush(out: Output):
     """Paint crooked stems with silvery leaves."""
     rng = random.Random(317)
-    sb = new_canvas()
+    sb = blank_canvas()
     for bx in (5, 10, 16, 22, 27):
         tx = bx + rng.uniform(-3.0, 3.0)
         ty = rng.randint(5, 12)
         for i, t, x, y in climb(bx, tx, ty):
             x += math.sin(t * 4.5 + bx) * 0.8
-            px(sb, x, y, WOOD_DEAD[0] if t < 0.45 else WOOD_DEAD[1])
+            paint_pixel(sb, x, y, WOOD_DEAD[0] if t < 0.45 else WOOD_DEAD[1])
             if t > 0.25 and i % 2 == 0:
                 draw_tiny_leaf(
                     sb, x, y, rng.uniform(3.4, 5.2), rng.uniform(-2.7, -0.4), SAGE_PAL
@@ -747,18 +772,18 @@ def paint_sagebrush():
             SAGE_PAL,
         )
     clear_border(sb, top=True)
-    save_tex(sb, "sagebrush")
+    save_tex(out, sb, "sagebrush")
 
 
-def paint_dwarf_shrub():
+def paint_dwarf_shrub(out: Output):
     """Paint a low shrub in neutral tones."""
     rng = random.Random(331)
-    sd = new_canvas()
+    sd = blank_canvas()
     for bx in (5, 10, 16, 22, 27):
         tx = bx + rng.uniform(-3.0, 3.0)
         ty = rng.randint(6, 13)
         for i, t, x, y in climb(bx, tx, ty):
-            px(sd, x, y, gray(158))
+            paint_pixel(sd, x, y, gray(158))
             if t > 0.18 and i % 2 == 0:
                 draw_tiny_leaf(
                     sd,
@@ -778,12 +803,12 @@ def paint_dwarf_shrub():
             (gray(176), gray(212), gray(246)),
         )
     clear_border(sd, top=True)
-    save_tex(sd, "shrub_dwarf")
+    save_tex(out, sd, "shrub_dwarf")
 
 
-def paint_dead_bush():
+def paint_dead_bush(out: Output):
     """Paint bare forked twigs."""
-    db = new_canvas()
+    db = blank_canvas()
 
     def draw_twig(x0, y0, x1, y1, c0, c1):
         """Draw a crooked twig that keeps forking."""
@@ -792,7 +817,7 @@ def paint_dead_bush():
             t = i / steps
             x = x0 + (x1 - x0) * t + math.sin(t * 4.5 + x1) * 0.5
             y = y0 + (y1 - y0) * t
-            px(db, x, y, c0 if t < 0.5 else c1)
+            paint_pixel(db, x, y, c0 if t < 0.5 else c1)
 
     # Forked stems
     draw_twig(15, 31, 13, 18, WOOD_DEAD[0], WOOD_DEAD[1])
@@ -806,35 +831,35 @@ def paint_dead_bush():
     draw_twig(14, 24, 6, 19, WOOD_DEAD[0], WOOD_DEAD[2])
     draw_twig(18, 25, 26, 21, WOOD_DEAD[0], WOOD_DEAD[2])
     clear_border(db, top=True)
-    save_tex(db, "dead_bush")
+    save_tex(out, db, "dead_bush")
 
 
-def paint_cactus_spines():
+def paint_cactus_spines(out: Output):
     """Paint a fringe of spines along both edges."""
     # A fringe of cactus spines along both edges
-    sp = new_canvas()
+    sp = blank_canvas()
     sc = ((172, 156, 118), (212, 198, 160), (242, 234, 204))
     for ay in (4, 11, 18, 25, 30):
         for side, ax in ((-1, 1), (1, 30)):
-            px(sp, ax, ay, sc[0])
-            px(sp, ax - side, ay - 1, sc[1])
-            px(sp, ax - side * 2, ay - 2, sc[2])
-            px(sp, ax - side, ay + 1, sc[1])
-            px(sp, ax - side * 2, ay + 2, sc[2])
-            px(sp, ax - side, ay, sc[2])
-            px(sp, ax + side, ay, sc[2])
+            paint_pixel(sp, ax, ay, sc[0])
+            paint_pixel(sp, ax - side, ay - 1, sc[1])
+            paint_pixel(sp, ax - side * 2, ay - 2, sc[2])
+            paint_pixel(sp, ax - side, ay + 1, sc[1])
+            paint_pixel(sp, ax - side * 2, ay + 2, sc[2])
+            paint_pixel(sp, ax - side, ay, sc[2])
+            paint_pixel(sp, ax + side, ay, sc[2])
     for ay in (8, 15, 22, 28):
-        px(sp, 15, ay, sc[0])
-        px(sp, 16, ay - 1, sc[2])
-        px(sp, 14, ay - 1, sc[1])
-        px(sp, 17, ay + 1, sc[2])
-    save_tex(sp, "cactus_spine")
+        paint_pixel(sp, 15, ay, sc[0])
+        paint_pixel(sp, 16, ay - 1, sc[2])
+        paint_pixel(sp, 14, ay - 1, sc[1])
+        paint_pixel(sp, 17, ay + 1, sc[2])
+    save_tex(out, sp, "cactus_spine")
 
 
-def paint_lily_pad():
+def paint_lily_pad(out: Output):
     """Paint a pad from above and its bud."""
     # Lily pad and its bud
-    lp = new_canvas()
+    lp = blank_canvas()
     for y in range(1, 31):
         for x in range(1, 31):
             dx, dy = x - 15.5, y - 15.5
@@ -845,7 +870,7 @@ def paint_lily_pad():
             r = 12.8 + 0.55 * math.sin(ang * 7.0)
             if d <= r:
                 vein = abs(math.sin(ang * 4.5)) < 0.1 and 2.0 < d < r - 1.5
-                px(
+                paint_pixel(
                     lp,
                     x,
                     y,
@@ -856,9 +881,9 @@ def paint_lily_pad():
                     ),
                 )
     clear_border(lp, left=True, right=True, top=True, bottom=True)
-    save_tex(lp, "lily_pad")
+    save_tex(out, lp, "lily_pad")
 
-    lb = new_canvas()
+    lb = blank_canvas()
     draw_small_head(
         lb,
         15.5,
@@ -872,16 +897,16 @@ def paint_lily_pad():
         seed=3,
     )
     clear_border(lb, left=True, right=True, top=True, bottom=True)
-    save_tex(lb, "lily_bud")
+    save_tex(out, lb, "lily_bud")
 
 
-def paint_blueberry():
+def paint_blueberry(out: Output):
     """Paint the leaves of a blueberry bush, with and without berries."""
     rng = random.Random(401)
-    bl = new_canvas()
+    bl = blank_canvas()
     for bx, tx, ty in [(7, 5, 11), (13, 12, 6), (19, 20, 6), (25, 27, 11)]:
         for _, t, x, y in climb(bx, tx, ty):
-            px(bl, x, y, WOOD_DARK[0] if t < 0.5 else WOOD_DARK[1])
+            paint_pixel(bl, x, y, WOOD_DARK[0] if t < 0.5 else WOOD_DARK[1])
     for _ in range(96):
         cx = rng.uniform(3, 29)
         cy = rng.uniform(3, 29)
@@ -892,7 +917,7 @@ def paint_blueberry():
             bl, cx, cy, rng.uniform(3.2, 4.8), rng.uniform(-math.pi, math.pi), pal
         )
     clear_border(bl, top=True)
-    save_tex(bl, "blueberry_leaf")
+    save_tex(out, bl, "blueberry_leaf")
 
     # The ripe bush shows the same leaves with berries on them.
     bl_ripe = bl.copy()
@@ -910,26 +935,26 @@ def paint_blueberry():
     ]:
         for ox, oy in ((0, 0), (2, 1), (-1, 2)):
             x, y = sx + ox, sy + oy
-            px(bl_ripe, x, y, bd)
-            px(bl_ripe, x + 1, y, bm)
-            px(bl_ripe, x, y - 1, bm)
-            px(bl_ripe, x + 1, y - 1, bh)
+            paint_pixel(bl_ripe, x, y, bd)
+            paint_pixel(bl_ripe, x + 1, y, bm)
+            paint_pixel(bl_ripe, x, y - 1, bm)
+            paint_pixel(bl_ripe, x + 1, y - 1, bh)
     clear_border(bl_ripe, top=True)
-    save_tex(bl_ripe, "blueberry_leaf_ripe")
+    save_tex(out, bl_ripe, "blueberry_leaf_ripe")
 
 
-def make_wetland_and_shrub_textures():
+def make_wetland_and_shrub_textures(out: Output):
     """Paint reeds, bushes, water plants and lichen."""
-    paint_wetland_blades()
-    paint_reed_plume()
-    paint_cattail_head()
-    paint_lichen()
-    paint_sagebrush()
-    paint_dwarf_shrub()
-    paint_dead_bush()
-    paint_cactus_spines()
-    paint_lily_pad()
-    paint_blueberry()
+    paint_wetland_blades(out)
+    paint_reed_plume(out)
+    paint_cattail_head(out)
+    paint_lichen(out)
+    paint_sagebrush(out)
+    paint_dwarf_shrub(out)
+    paint_dead_bush(out)
+    paint_cactus_spines(out)
+    paint_lily_pad(out)
+    paint_blueberry(out)
 
 
 # ---------------------------------------------------------------------------
@@ -1150,13 +1175,13 @@ RINGS = {
 }
 
 
-def build_models():
+def build_models(out: Output):
     """Arrange the cards of every variant."""
     sheet = (0, 0, 32, 32)
     for name, (textures, variants, seed, options) in RINGS.items():
         for v in range(1, variants + 1):
             texture = textures[(v - 1) % len(textures)]
-            write_model(
+            out.model(
                 f"{name}-{v}",
                 {"sheet": f"plant/{texture}"},
                 scatter("sheet", seed=seed + v * 17, **options),
@@ -1165,7 +1190,7 @@ def build_models():
     # Ferns cover forest floors, so a few outer and inner fronds have to do.
     outer, inner = (0, 0, 16, 32), (16, 0, 32, 32)
     for v in range(1, 4):
-        write_model(
+        out.model(
             f"fern-{v}",
             {"fronds": "plant/fern"},
             scatter_fronds(
@@ -1176,7 +1201,7 @@ def build_models():
             ),
         )
     for v in range(1, 3):
-        write_model(
+        out.model(
             f"fern-large-{v}",
             {"fronds": "plant/fern_large"},
             scatter_fronds(
@@ -1210,7 +1235,7 @@ def build_models():
                     (rng.uniform(10, 26), rng.uniform(0, 360), 0),
                 )
             )
-        write_model(
+        out.model(
             f"daisy-{v}",
             {"stems": "plant/daisy_spray", "caps": "plant/daisy_cap"},
             cards,
@@ -1256,7 +1281,7 @@ def build_models():
                 shade=(0.95, 1.0),
             )
         )
-        write_model(
+        out.model(
             f"dandelion-{v}",
             {"stems": "plant/dandelion_spray", "caps": "plant/dandelion_cap"},
             cards,
@@ -1273,7 +1298,7 @@ def build_models():
             cards += stalk(
                 "spires", x, z, 7.2, height, (8, 0, 24, 32), lean, yaw, (0.86, 1.0)
             )
-        write_model(
+        out.model(
             f"lupine-{v}",
             {"leaves": "plant/lupine_leaf", "spires": "plant/lupine_spire"},
             cards,
@@ -1283,7 +1308,7 @@ def build_models():
         cards += scatter(
             "tufts", 4, 9.5, 18.0, 1650 + v * 17, (2.0, 4.6), 12, pixels=20
         )
-        write_model(
+        out.model(
             f"cottongrass-{v}",
             {"blades": "plant/cottongrass_blade", "tufts": "plant/cottongrass_tuft"},
             cards,
@@ -1291,7 +1316,7 @@ def build_models():
 
     # Lichen lies on the ground in thin layers.
     for v in range(1, 3):
-        write_model(
+        out.model(
             f"lichen-{v}",
             {"mat": "plant/lichen"},
             [
@@ -1320,7 +1345,7 @@ def build_models():
         )
 
     # Fringes of spines float closely in front of the four sides of the cactus.
-    write_model(
+    out.model(
         "cactus-1",
         {"spines": "plant/cactus_spine"},
         [
@@ -1345,7 +1370,7 @@ def build_models():
         cards += scatter(
             "plumes", 3, 10.0, 33.0, 2050 + v * 17, (2.0, 4.4), 10, pixels=20
         )
-        write_model(
+        out.model(
             f"reed-{v}",
             {"blades": "plant/reed_blade", "plumes": "plant/reed_plume"},
             cards,
@@ -1358,17 +1383,17 @@ def build_models():
             (8.6, 10.4, 27.5, (0, 0, 16, 32), 7, 250 + v * 20),
         ):
             cards += stalk("heads", x, z, 7.6, height, uv, lean, yaw, (0.88, 1.0))
-        write_model(
+        out.model(
             f"cattail-{v}",
             {"blades": "plant/cattail_blade", "heads": "plant/cattail_head"},
             cards,
         )
-    write_model(
+    out.model(
         "lily-pad-1",
         {"pad": "plant/lily_pad"},
         [flat_card("pad", 8, 1.0, 8, 14.0, sheet, (0, 0, 0), True)],
     )
-    write_model(
+    out.model(
         "lily-pad-2",
         {"pad": "plant/lily_pad", "bud": "plant/lily_bud"},
         [
@@ -1408,10 +1433,10 @@ def build_models():
                 shade=(0.90, 1.0),
             )
         )
-        write_model(
+        out.model(
             f"berry-bush-blueberry-{v}", {"leaves": "plant/blueberry_leaf"}, cards
         )
-        write_model(
+        out.model(
             f"berry-bush-blueberry-ripe-{v}",
             {"leaves": "plant/blueberry_leaf_ripe"},
             cards,
@@ -1420,9 +1445,8 @@ def build_models():
 
 def build(out: Output) -> None:
     """Rebuild every plant texture and model in place."""
-    collect_into(out)
-    make_grass_textures()
-    make_fern_textures()
-    make_flower_textures()
-    make_wetland_and_shrub_textures()
-    build_models()
+    make_grass_textures(out)
+    make_fern_textures(out)
+    make_flower_textures(out)
+    make_wetland_and_shrub_textures(out)
+    build_models(out)

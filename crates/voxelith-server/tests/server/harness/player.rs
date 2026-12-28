@@ -1,10 +1,13 @@
 //! What the players hold, do and leave behind.
 use bevy::{math::DVec3, prelude::*};
-use voxelith_core::{BlockId, BlockPos, HeldSlot, ItemId, ItemStack};
-use voxelith_protocol::{
-    Interact, MiningTarget, PlaceBlock, PlayerMove, PlayerName, PlayerPose,
+use voxelith_core::{
+    BlockId, BlockPos, HeldSlot, Inventory, ItemId, ItemStack,
 };
-use voxelith_server::{DropSpawn, PlayerInventory, PlayerVitals};
+use voxelith_protocol::{
+    DroppedItem, Interact, ItemPosition, MiningTarget, PlaceBlock, PlayerMove,
+    PlayerName, PlayerPose,
+};
+use voxelith_server::{DropSpawn, ItemBody, PlayerInventory, PlayerVitals};
 
 use super::{Harness, Inbox};
 
@@ -174,5 +177,31 @@ impl Harness {
                 (code, drop.stack.count)
             })
             .collect()
+    }
+}
+
+impl Harness {
+    /// Inspect live entities including the server-only clock.
+    pub fn ground_items(&mut self) -> Vec<(DVec3, ItemStack, f32)> {
+        let world = self.server.world_mut();
+        world
+            .query::<(&ItemPosition, &DroppedItem, &ItemBody)>()
+            .iter(world)
+            .map(|(p, item, body)| (p.0, item.stack, body.age.as_secs_f32()))
+            .collect()
+    }
+
+    /// Put a basket with worn tools and old food in it onto a player's back.
+    pub fn pack_basket(&mut self, client: usize) -> Inventory {
+        let mut axe = self.stack("base:stone-axe", 1);
+        axe.durability = Some(3);
+        let mut food = self.stack("base:bolete", 4);
+        food.spoil = Some(77);
+        let basket = self.stack("base:basket", 1);
+        let mut player = self.player(client);
+        player.inventory.basket = Some(basket);
+        player.inventory.bag[0] = Some(axe);
+        player.inventory.bag[11] = Some(food);
+        player.inventory.clone()
     }
 }

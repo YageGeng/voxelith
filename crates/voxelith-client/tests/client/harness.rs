@@ -12,6 +12,7 @@ use bevy::{
 };
 use std::{
     path::Path,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 use voxelith_client::{
@@ -52,21 +53,27 @@ impl Harness {
 
     /// Keep the wire order different from the local pack to exercise negotiation.
     pub(crate) fn layers() -> BlockRegistry {
-        Self::layer_content()
-            .blocks
-            .reordered(&[
-                "core:air".into(),
-                "test:rock".into(),
-                "test:leaves".into(),
-                "test:water".into(),
-                "test:glass".into(),
-                // Append required fire IDs without changing the layer fixture prefix.
-                "base:fire-pit".into(),
-                "base:fire-pit-lit".into(),
-                "base:torch".into(),
-                "base:torch-out".into(),
-            ])
+        let content = Self::layer_content();
+        let codes = [
+            "core:air",
+            "test:rock",
+            "test:leaves",
+            "test:water",
+            "test:glass",
+            // Append required fire IDs without changing the layer fixture prefix.
+            "base:fire-pit",
+            "base:fire-pit-lit",
+            "base:torch",
+            "base:torch-out",
+        ]
+        .map(String::from);
+        // The server has no items besides those of its blocks.
+        let items = codes.iter().filter(|it| content.items.id(it).is_some());
+        let items: Vec<_> = items.cloned().collect();
+        content
+            .reordered(&codes, &items)
             .expect("resolve layer fixture IDs")
+            .blocks
     }
 
     /// Share the frame ordering and deterministic clock even without a renderer.
@@ -132,11 +139,11 @@ impl Harness {
 
     /// Attach a controlled protocol peer in place of the integrated server.
     pub(crate) fn connect(local: Content) -> Self {
-        Self::connect_in(Self::stores(), local)
+        Self::connect_in(Self::stores(), local.into())
     }
 
     /// Allow fixtures to install UI and picking plugins before the app is finalized.
-    fn connect_in(mut app: App, local: Content) -> Self {
+    pub(crate) fn connect_in(mut app: App, local: Arc<Content>) -> Self {
         app.add_plugins(SessionPlugin);
         let (server, client) = LocalTransport::pair();
         ClientSession::new(
@@ -163,6 +170,16 @@ impl Harness {
         self
     }
 
+    /// Share the bundled pack, which no test changes. It is loaded only once.
+    pub(crate) fn pack() -> Arc<Content> {
+        static PACK: LazyLock<Arc<Content>> = LazyLock::new(|| {
+            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .expect("load bundled content")
+                .into()
+        });
+        Arc::clone(&PACK)
+    }
+
     /// Apply the real handshake and leave the first gameplay frame to the caller.
     pub(crate) fn bundled(codes: Option<Vec<String>>) -> Self {
         Self::bundled_in(Self::stores(), codes)
@@ -170,8 +187,7 @@ impl Harness {
 
     /// Use the same content negotiation for layout tests and renderer-free sessions.
     pub(crate) fn bundled_in(app: App, codes: Option<Vec<String>>) -> Self {
-        let local = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-            .expect("load bundled content");
+        let local = Self::pack();
         // State-only blocks are absent from the negotiated item prefix.
         let mut blocks = codes.unwrap_or_else(|| local.blocks.codes());
         // Reduced test tables must still support the full fire interaction contract.
@@ -198,6 +214,7 @@ impl Harness {
             )
             .collect();
         let welcome = Welcome::builder()
+            .fingerprint(local.fingerprint)
             .item_codes(items)
             .game_mode(default())
             .block_codes(blocks)
@@ -224,6 +241,7 @@ impl Harness {
             .chain(["base:stick".into()])
             .collect();
         Welcome::builder()
+            .fingerprint(Self::layer_content().fingerprint)
             .item_codes(items)
             .game_mode(default())
             .block_codes(local.codes())
@@ -255,14 +273,7 @@ impl Harness {
         cells: impl Into<ChunkCells>,
     ) -> TerrainEvent {
         let cells = cells.into();
-        TerrainEvent::Data(ChunkData {
-            pos,
-            cells,
-            blanks: default(),
-            signs: default(),
-            tended: default(),
-            farms: default(),
-        })
+        TerrainEvent::Data(ChunkData::builder().pos(pos).cells(cells).build())
     }
 
     /// Build the event of one changed cell.

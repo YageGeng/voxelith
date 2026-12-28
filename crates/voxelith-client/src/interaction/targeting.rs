@@ -13,7 +13,7 @@ use crate::{
     animals::{Quarry, Sighted},
     blanks::{Blanks, LiveBlank},
     chunks::TerrainQuery,
-    fires::{ClientFire, PitIndex},
+    fires::{ClientFire, Pits},
     render::RenderOrigin,
 };
 
@@ -186,8 +186,7 @@ pub(super) struct Targeting<'w, 's> {
     pub(super) content: Res<'w, ClientContent>,
     fire: Res<'w, ClientFire>,
     pub(super) aim: ResMut<'w, Aim>,
-    index: Res<'w, PitIndex>,
-    pits: Query<'w, 's, &'static FirePit>,
+    pits: Pits<'w, 's>,
     pub(super) blanks: Res<'w, Blanks>,
     pub(super) quarry: Quarry<'w, 's>,
 }
@@ -225,7 +224,7 @@ impl Pointer<'_, '_> {
 impl Targeting<'_, '_> {
     /// Ask what a block is there for, as the server does.
     pub(super) fn role(&self, block: BlockId) -> BlockRole {
-        self.content.0.role(block, &self.fire.content)
+        self.content.0.role(block)
     }
 
     /// Resolve the ray once for both held-use validation and the selection label.
@@ -267,22 +266,20 @@ impl Targeting<'_, '_> {
                     Some(Aim::Workable { pos, block, above })
                 },
                 BlockRole::Blank => {
-                    let live = self.blanks.get(pos)?;
+                    let live = *self.blanks.get(pos)?;
                     Some(Aim::Blank { pos, live })
                 },
                 BlockRole::Hearth(kind, lit) => {
-                    // Terrain and entity replication can arrive in different frames.
-                    let pit = self.index.0.get(&pos);
-                    let pit = pit.and_then(|&pit| self.pits.get(pit).ok());
+                    let replica = self.pits.at(pos);
                     Some(Aim::Pit {
                         pos,
                         kind,
                         lit,
-                        replica: pit.copied(),
+                        replica,
                     })
                 },
                 BlockRole::Kiln => {
-                    let Content { kiln, blocks, .. } = &self.content.0;
+                    let Content { kiln, blocks, .. } = &*self.content.0;
                     let kiln = kiln.as_ref()?;
                     let step = kiln.step(pos, blocks, |at| terrain.cell(at))?;
                     Some(Aim::Kiln { pos, block, step })
@@ -422,7 +419,7 @@ impl Targeting<'_, '_> {
         };
         let Content {
             processing, items, ..
-        } = &self.content.0;
+        } = &*self.content.0;
         Some((pos, processing.find(block, stack, items)?))
     }
 
@@ -453,6 +450,8 @@ impl Targeting<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use voxelith_core::{HeldSlot::Hotbar, ShapeBox};
     use voxelith_protocol::{MiningTarget, PlaceBlock};
@@ -510,7 +509,7 @@ mod tests {
         use voxelith_core::Face;
         let mut session = crate::tests::Harness::click_scene();
         let world = session.0.world_mut();
-        let content = world.resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&world.resource::<ClientContent>().0);
         let kiln = content.kiln.clone().unwrap();
         let [grass, sticks, logs] = kiln.stages[..] else {
             panic!("three stages");
@@ -545,7 +544,8 @@ mod tests {
         use bevy::ecs::system::SystemState;
         use voxelith_core::{CellState, Face, WORLD_HEIGHT};
         let mut session = Harness::click_scene();
-        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let content =
+            Arc::clone(&session.0.world().resource::<ClientContent>().0);
         let block = content.blocks.id("base:soil-low").unwrap();
         let pos = BlockPos(IVec3::new(7, WORLD_HEIGHT - 1, 9));
         session.block(pos.chunk(), BlockId::AIR);
@@ -569,7 +569,8 @@ mod tests {
         use bevy::ecs::system::SystemState;
         use voxelith_core::{CellState, Face};
         let mut session = Harness::click_scene();
-        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let content =
+            Arc::clone(&session.0.world().resource::<ClientContent>().0);
         let pos = BlockPos(IVec3::new(7, 7, 9));
         let mut bushes = 0;
         for (id, def) in content.blocks.iter() {

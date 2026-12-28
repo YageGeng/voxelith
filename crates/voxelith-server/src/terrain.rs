@@ -272,7 +272,6 @@ impl TerrainWriter<'_, '_> {
                 );
                 self.lost.0.push(pos);
             }
-            chunk.cellars.remove(&pos.local());
             // A changed pack can also leave contents in what is no container any more.
             if let Some(slots) = chunk.chests.remove(&pos.local()) {
                 for stack in slots.0.into_iter().flatten() {

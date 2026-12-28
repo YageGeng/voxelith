@@ -15,28 +15,28 @@ from functools import partial
 from typing import Any, NamedTuple
 
 import numpy as np
+from canvas import (
+    blank_canvas,
+    blend_rgb,
+    clear_border,
+    draw_line,
+    scale_rgb,
+    value_noise,
+)
 from common import Output
 from flora.pack import (
     SHEET,
     angles,
     around,
-    blend,
     box,
-    clear_border,
-    collect_into,
-    draw_line,
     flat_card,
     make_card,
-    new_canvas,
     ring_place,
     rotate_point,
     rotation_matrix,
     save_tex,
-    scale_rgb,
     upright,
-    value_noise,
     window,
-    write_model,
 )
 from PIL import Image, ImageDraw
 
@@ -69,16 +69,20 @@ def tone(colours: Palette, value: float) -> RGB:
     return colours[tone_index(value, len(colours))]
 
 
-def save_skin(colours: np.ndarray, name: str, folder: str = "plant") -> None:
+def save_skin(
+    out: Output, colours: np.ndarray, name: str, folder: str = "plant"
+) -> None:
     """Save a sheet without any holes."""
     alpha = np.full((32, 32), 255, dtype=np.uint8)
-    save_tex(np.dstack([colours, alpha]), name, folder=folder)
+    save_tex(out, np.dstack([colours, alpha]), name, folder=folder)
 
 
-def save_cutout(image: np.ndarray, name: str, *, rooted: bool = False) -> None:
+def save_cutout(
+    out: Output, image: np.ndarray, name: str, *, rooted: bool = False
+) -> None:
     """Save a shape with a transparent rim, which stays open below whatever has roots."""
     clear_border(image, left=True, right=True, bottom=not rooted)
-    save_tex(image, name)
+    save_tex(out, image, name)
 
 
 def fractal_noise(rng: random.Random, *octaves: tuple[int, float]) -> np.ndarray:
@@ -175,7 +179,7 @@ def prism(
 LID_PIXELS = 3
 
 
-def save_lid(colours: np.ndarray, name: str, corners: list[Point]) -> None:
+def save_lid(out: Output, colours: np.ndarray, name: str, corners: list[Point]) -> None:
     """Save a sheet that is cut along a polygon around the middle of the block.
 
     It keeps every pixel that the polygon touches, so no gap opens above its walls.
@@ -188,7 +192,7 @@ def save_lid(colours: np.ndarray, name: str, corners: list[Point]) -> None:
     ImageDraw.Draw(fine).polygon(outline, fill=1)
     covered = np.asarray(fine).reshape(32, 8, 32, 8).sum(axis=(1, 3))
     mask = np.where(covered > 8, 255, 0).astype(np.uint8)
-    save_tex(np.dstack([colours, mask]), name)
+    save_tex(out, np.dstack([colours, mask]), name)
 
 
 def lid(texture: str, y: float, shade: Shade) -> Card:
@@ -243,7 +247,7 @@ SAND_FLECKS = palette("#d7cebb #dcd2c1 #e5d4ca")
 NEIGHBOURS = ((1, 0), (-1, 0), (0, 1), (0, -1))
 
 
-def paint_reef_rock(tone_name: str) -> None:
+def paint_reef_rock(out: Output, tone_name: str) -> None:
     """Paint rough limestone with pits, and crusts of algae that spread over it."""
     colours, seed = REEF_ROCKS[tone_name]
     rng = random.Random(seed)
@@ -258,7 +262,7 @@ def paint_reef_rock(tone_name: str) -> None:
     edges = np.roll(pits, 1, 0) & ~pits & (lumps > 0.42) & ~depths
     low, high = (float(np.percentile(height, share)) for share in (5, 95))
     height = np.clip((height - low) / (high - low), 0, 1)
-    image = new_canvas(3)
+    image = blank_canvas(channels=3)
     for y, x in np.ndindex(32, 32):
         index = tone_index(0.24 + float(height[y, x]) * 0.68, len(colours))
         if depths[y, x]:
@@ -294,24 +298,24 @@ def paint_reef_rock(tone_name: str) -> None:
                 continue
             red, green, blue = (int(channel) for channel in image[y, x])
             colour = light if rng.random() < 0.42 else dark
-            image[y, x] = blend((red, green, blue), colour, 0.78)
+            image[y, x] = blend_rgb((red, green, blue), colour, 0.78)
             taken.add((x, y))
-    save_skin(image, f"reef_rock_{tone_name}", folder="block")
+    save_skin(out, image, f"reef_rock_{tone_name}", folder="block")
 
 
-def paint_coral_sand() -> None:
+def paint_coral_sand(out: Output) -> None:
     """Paint pale sand of ground shells and corals with a few darker flecks."""
     rng = random.Random(293)
     waves = fractal_noise(rng, (4, 0.45), (8, 0.55))
     grains = fractal_noise(rng, (8, 0.25), (16, 0.75))
-    image = new_canvas(3)
+    image = blank_canvas(channels=3)
     for y, x in np.ndindex(32, 32):
         mixed = 0.52 * waves[y, x] + 0.48 * grains[y, x]
         image[y, x] = tone(SAND, 0.16 + mixed * 0.74)
     for _ in range(36):
         fleck = SAND_FLECKS[rng.randrange(len(SAND_FLECKS))]
         image[rng.randrange(32), rng.randrange(32)] = fleck
-    save_skin(image, "sand_coral", folder="block")
+    save_skin(out, image, "sand_coral", folder="block")
 
 
 # Thin corals that grow out of the sides of a pedestal: palette and seed
@@ -337,11 +341,11 @@ SHELF_SITES = (
 )
 
 
-def paint_shelf(name: str) -> None:
+def paint_shelf(out: Output, name: str) -> None:
     """Paint half a disc with growth rings and a pale scalloped edge."""
     colours, seed = SHELVES[name]
     rng = random.Random(seed)
-    image = new_canvas()
+    image = blank_canvas()
     phase = rng.random() * math.tau
     for y, x in np.ndindex(32, 32):
         dx, dy = (x - 15.5) / 14.5, (31 - y) / 17.5
@@ -354,27 +358,27 @@ def paint_shelf(name: str) -> None:
         ring = math.sin(share * 13 + rng.uniform(-0.15, 0.15)) * 0.5 + 0.5
         inner = tone_index(0.18 + share * 0.55 + ring * 0.22, len(colours) - 1)
         image[y, x] = (*colours[-1 if share > 0.86 else inner], 255)
-    save_cutout(image, f"reef_shelf_{name}", rooted=True)
+    save_cutout(out, image, f"reef_shelf_{name}", rooted=True)
 
 
-def paint_tuft(name: str) -> None:
+def paint_tuft(out: Output, name: str) -> None:
     """Paint six short stalks that spread from one place and grow paler to their tips."""
     colours, seed = TUFTS[name]
     rng = random.Random(seed)
-    image = new_canvas()
+    image = blank_canvas()
     for stalk in range(6):
         x = 10.5 + stalk * 2.2 + rng.uniform(-0.4, 0.4)
         end = (x + (x - 16) * 0.34, 31 - rng.uniform(7, 13))
         draw_line(image, (x, 31), end, lambda share: tone(colours, share * 0.95), 1.1)
-    save_cutout(image, name, rooted=True)
+    save_cutout(out, image, name, rooted=True)
 
 
-def build_pedestals() -> None:
+def build_pedestals(out: Output) -> None:
     """Dress the boxes of the pedestal with five or six shelves and one or two tufts."""
     for name in SHELVES:
-        paint_shelf(name)
+        paint_shelf(out, name)
     for name in TUFTS:
-        paint_tuft(name)
+        paint_tuft(out, name)
     textures = {
         "t": "plant/reef_shelf_tan",
         "r": "plant/reef_shelf_rust",
@@ -415,7 +419,7 @@ def build_pedestals() -> None:
             cards.append(
                 make_card(kind, low, high, SHEET, (x, y, z), rotate, False, (0.84, 1.0))
             )
-        write_model(f"reef-pedestal-{variant}", textures, cards)
+        out.model(f"reef-pedestal-{variant}", textures, cards)
 
 
 # ---------------------------------------------------------------------------
@@ -437,18 +441,18 @@ STAGHORN_FORKS = (
 )
 
 
-def paint_staghorn(name: str) -> None:
+def paint_staghorn(out: Output, name: str) -> None:
     """Paint a branch with small polyps and a pale upper end, and a triangle as its tip."""
     colours, seed = STAGHORNS[name]
     *body, tip = colours
     polyps = value_noise(random.Random(seed), 16)
-    image, cap = new_canvas(3), new_canvas()
+    image, cap = blank_canvas(channels=3), blank_canvas()
     for y, x in np.ndindex(32, 32):
         polyp = polyps[y, x]
         if y == 0:
-            image[y, x] = blend(tip, body[-1], 0.15 if polyp < 0.25 else 0.0)
+            image[y, x] = blend_rgb(tip, body[-1], 0.15 if polyp < 0.25 else 0.0)
         elif y == 1:
-            image[y, x] = blend(tip, body[-2], 0.45 if polyp > 0.35 else 0.78)
+            image[y, x] = blend_rgb(tip, body[-2], 0.45 if polyp > 0.35 else 0.78)
         elif (x + y * 3) % 19 == 0 and polyp < 0.40:
             image[y, x] = body[0]
         elif (x * 2 + y) % 17 == 0 and polyp > 0.68:
@@ -459,13 +463,13 @@ def paint_staghorn(name: str) -> None:
         dx, dy = (x - 15.5) / 15.5, (y - 15.5) / 15.5
         if 1.732 * abs(dx) - 1.02 <= dy <= 0.52:
             cap[y, x] = (*tip, 255)
-    save_skin(image, f"coral_staghorn_{name}")
-    save_tex(cap, f"coral_staghorn_{name}_tip")
+    save_skin(out, image, f"coral_staghorn_{name}")
+    save_tex(out, cap, f"coral_staghorn_{name}_tip")
 
 
-def build_staghorn(name: str) -> None:
+def build_staghorn(out: Output, name: str) -> None:
     """Build a thicket of two stems with five forks, which spread to all sides."""
-    paint_staghorn(name)
+    paint_staghorn(out, name)
     seed = STAGHORNS[name][1]
     sheet = f"plant/coral_staghorn_{name}"
     textures = {"s": sheet, "t": f"{sheet}_tip"}
@@ -507,7 +511,7 @@ def build_staghorn(name: str) -> None:
             rotate = (pitch + rng.uniform(-5, 5), yaw, rng.uniform(-6, 6))
             cut = partial(window, rng, top=True)
             cards += prism("s", foot, width, length, rotate, cut, tip="t")
-        write_model(f"coral-staghorn-{name}-{variant}", textures, cards)
+        out.model(f"coral-staghorn-{name}-{variant}", textures, cards)
 
 
 FANS = {
@@ -518,7 +522,7 @@ FANS = {
 FAN_RIBS = (-0.98, -0.49, 0.0, 0.49, 0.98)
 
 
-def paint_fan(name: str) -> None:
+def paint_fan(out: Output, name: str) -> None:
     """Paint a sea fan over two sheets, which keeps two pixels per unit on a wide card.
 
     Fine shoots leave five ribs at a slant and fill a round outline with lace.
@@ -585,12 +589,12 @@ def paint_fan(name: str) -> None:
     draw_line(image, (foot_x, 31), (foot_x, 26.5), colours[0], 1.25)
     clear_border(image)
     for part, sheet in zip("lr", np.hsplit(image, 2)):
-        save_tex(sheet.copy(), f"coral_fan_{name}_{part}")
+        save_tex(out, sheet.copy(), f"coral_fan_{name}_{part}")
 
 
-def build_fan(name: str) -> None:
+def build_fan(out: Output, name: str) -> None:
     """Build one large fan with one or two smaller ones across it."""
-    paint_fan(name)
+    paint_fan(out, name)
     seed = FANS[name][1]
     textures = {part: f"plant/coral_fan_{name}_{part}" for part in "lr"}
     for variant in range(1, 4):
@@ -614,16 +618,16 @@ def build_fan(name: str) -> None:
                         part, low, high, SHEET, (x, 0, z), rotate, False, (0.72, 1)
                     )
                 )
-        write_model(f"coral-fan-{name}-{variant}", textures, cards)
+        out.model(f"coral-fan-{name}-{variant}", textures, cards)
 
 
 WHIP = palette("#76261a #a23a22 #c65630 #e2804c #f2b686")
 
 
-def paint_sea_whip(name: str, seed: int, *, forked: bool) -> None:
+def paint_sea_whip(out: Output, name: str, seed: int, *, forked: bool) -> None:
     """Paint one winding stalk that glows towards its end, on request with a side branch."""
     rng = random.Random(seed)
-    image = new_canvas()
+    image = blank_canvas()
     before = (15.5, 31.0)
     sway = rng.uniform(-3.6, 3.6)
     for step in range(1, 18):
@@ -641,13 +645,13 @@ def paint_sea_whip(name: str, seed: int, *, forked: bool) -> None:
                 draw_line(image, start, end, tone(WHIP, 0.45 + share * 0.52))
                 start = end
         before = place
-    save_cutout(image, f"sea_whip_{name}", rooted=True)
+    save_cutout(out, image, f"sea_whip_{name}", rooted=True)
 
 
-def build_sea_whips() -> None:
+def build_sea_whips(out: Output) -> None:
     """Build bundles of five or six long stalks, each crossed from two sheets."""
-    paint_sea_whip("a", 1021, forked=True)
-    paint_sea_whip("b", 1049, forked=False)
+    paint_sea_whip(out, "a", 1021, forked=True)
+    paint_sea_whip(out, "b", 1049, forked=False)
     textures = {"a": "plant/sea_whip_a", "b": "plant/sea_whip_b"}
     for variant, count in enumerate((6, 5, 6), 1):
         rng = random.Random(1060 + variant * 31)
@@ -672,7 +676,7 @@ def build_sea_whips() -> None:
                         shade=(0.70, 1),
                     )
                 )
-        write_model(f"sea-whip-{variant}", textures, cards)
+        out.model(f"sea-whip-{variant}", textures, cards)
 
 
 # ---------------------------------------------------------------------------
@@ -695,11 +699,11 @@ TUBES = {
 
 
 def paint_mouth(
-    name: str, rim: Palette, inside: Palette, seed: int, radius: float
+    out: Output, name: str, rim: Palette, inside: Palette, seed: int, radius: float
 ) -> None:
     """Paint the upper end of a sponge: a pale rim around a dark hole."""
     noise = value_noise(random.Random(seed), 16)
-    image = new_canvas(3)
+    image = blank_canvas(channels=3)
     for y, x in np.ndindex(32, 32):
         distance = math.hypot((x - 15.5) / 14.8, (y - 15.5) / 14.8)
         distance += (noise[y, x] - 0.5) * 0.10
@@ -709,33 +713,33 @@ def paint_mouth(
             share = (distance - radius) / (1.05 - radius)
             light = 1 - abs(share - 0.35) * 1.1 + (noise[y, x] - 0.5) * 0.28
             image[y, x] = tone(rim, light)
-    save_skin(image, name)
+    save_skin(out, image, name)
 
 
-def paint_knobbly_skin(name: str, colours: Palette, seed: int) -> None:
+def paint_knobbly_skin(out: Output, name: str, colours: Palette, seed: int) -> None:
     """Paint the skin of a sponge with soft knobs, dark pores and a pale upper edge."""
     rng = random.Random(seed)
     holes, _ = cell_noise(rng, 5, 0.90)
     noise = value_noise(rng, 16)
-    image = new_canvas(3)
+    image = blank_canvas(channels=3)
     for y, x in np.ndindex(32, 32):
         knob = 1 - holes[y, x]
         grain = noise[y, x]
         if y == 0 or (y == 1 and grain > 0.42):
-            image[y, x] = blend(colours[-1], colours[-2], 0.28 if y == 1 else 0.08)
+            image[y, x] = blend_rgb(colours[-1], colours[-2], 0.28 if y == 1 else 0.08)
             continue
         light = 0.18 + knob * 0.56 + (grain - 0.5) * 0.22
         pore = knob < 0.22 and grain < 0.45
         image[y, x] = tone(colours, light * (0.58 if pore else 1.0))
-    save_skin(image, name)
+    save_skin(out, image, name)
 
 
-def build_tube_sponge(name: str) -> None:
+def build_tube_sponge(out: Output, name: str) -> None:
     """Build three or four tubes of different heights that lean away from each other."""
     skin, inside, seed = TUBES[name]
     sheet = f"sponge_tube_{name}"
-    paint_knobbly_skin(sheet, skin, seed)
-    paint_mouth(f"{sheet}_top", skin[-3:], inside, seed + 13, 0.60)
+    paint_knobbly_skin(out, sheet, skin, seed)
+    paint_mouth(out, f"{sheet}_top", skin[-3:], inside, seed + 13, 0.60)
     textures = {"s": f"plant/{sheet}", "c": f"plant/{sheet}_top"}
     for variant, count in enumerate((4, 4, 3), 1):
         rng = random.Random(seed + variant * 47)
@@ -758,7 +762,7 @@ def build_tube_sponge(name: str) -> None:
                 lid=("c", SHEET),
                 shade=(0.66, 0.96),
             )
-        write_model(f"sponge-tube-{name}-{variant}", textures, cards)
+        out.model(f"sponge-tube-{name}-{variant}", textures, cards)
 
 
 BARREL = palette("#4e241c #723426 #924630 #b05c3e #ca7a54")
@@ -771,24 +775,24 @@ BARREL_TIERS = (
 )
 
 
-def paint_barrel() -> None:
+def paint_barrel(out: Output) -> None:
     """Paint the skin of a barrel sponge with upright ridges and a pale upper edge."""
     rng = random.Random(1201)
     holes, _ = cell_noise(rng, 5, 0.90)
     noise = value_noise(rng, 16)
-    image = new_canvas(3)
+    image = blank_canvas(channels=3)
     for y, x in np.ndindex(32, 32):
         ridge = math.sin(x * math.tau / 8 + noise[y, x] * 0.9) * 0.5 + 0.5
         light = 0.22 + ridge * 0.42 + (1 - holes[y, x]) * 0.2
         light += (noise[y, x] - 0.5) * 0.16
         image[y, x] = tone(BARREL, light + 0.22 if y < 2 else light)
-    save_skin(image, "sponge_barrel")
-    paint_mouth("sponge_barrel_top", BARREL[-3:], BARREL_INSIDE, 1217, 0.60)
+    save_skin(out, image, "sponge_barrel")
+    paint_mouth(out, "sponge_barrel_top", BARREL[-3:], BARREL_INSIDE, 1217, 0.60)
 
 
-def build_barrels() -> None:
+def build_barrels(out: Output) -> None:
     """Build barrels of three tiers, whose wide middle is closed above and below."""
-    paint_barrel()
+    paint_barrel(out)
     textures = {"s": "plant/sponge_barrel", "c": "plant/sponge_barrel_top"}
     for variant, tiers in enumerate(BARREL_TIERS, 1):
         rng = random.Random(1230 + variant * 37)
@@ -811,7 +815,7 @@ def build_barrels() -> None:
             if tier == 0:
                 # The next tier hides this lid and would flicker with it.
                 cards.pop()
-        write_model(f"sponge-barrel-{variant}", textures, cards)
+        out.model(f"sponge-barrel-{variant}", textures, cards)
 
 
 # ---------------------------------------------------------------------------
@@ -834,12 +838,12 @@ TABLES = (
 )
 
 
-def paint_table_stem() -> None:
+def paint_table_stem(out: Output) -> None:
     """Paint the porous stem of a table and the edge of its plates."""
     rng = random.Random(501)
     pores, grain = value_noise(rng, 16), fractal_noise(rng, (4, 0.4), (8, 0.6))
     *body, pale = TABLE_PLATES["a"][0]
-    stem, edge = new_canvas(3), new_canvas(3)
+    stem, edge = blank_canvas(channels=3), blank_canvas(channels=3)
     for y, x in np.ndindex(32, 32):
         light = 0.20 + 0.55 * grain[y, x] + 0.25 * (1 - y / 32)
         index = tone_index(light, len(TABLE_TRUNK))
@@ -849,12 +853,12 @@ def paint_table_stem() -> None:
             index = min(len(TABLE_TRUNK) - 1, index + 1)
         stem[y, x] = TABLE_TRUNK[index]
         rib = math.sin(x * 0.9 + pores[y, x] * 1.4) > 0
-        edge[y, x] = body[2 if rib else 1] if y else blend(body[-1], pale, 0.5)
-    save_skin(stem, "coral_table_stem")
-    save_skin(edge, "coral_table_edge")
+        edge[y, x] = body[2 if rib else 1] if y else blend_rgb(body[-1], pale, 0.5)
+    save_skin(out, stem, "coral_table_stem")
+    save_skin(out, edge, "coral_table_edge")
 
 
-def paint_plate(name: str) -> list[Point]:
+def paint_plate(out: Output, name: str) -> list[Point]:
     """Paint a plate from above and from below, with rings of growth and a wavy outline.
 
     Return a polygon that stays inside the outline, in pixels from the middle of the sheet.
@@ -874,7 +878,7 @@ def paint_plate(name: str) -> list[Point]:
             for (count, depth), phase in zip(waves, phases)
         )
 
-    top, bottom = new_canvas(), new_canvas()
+    top, bottom = blank_canvas(), blank_canvas()
     for y, x in np.ndindex(32, 32):
         dx, dy = (x - 15.5 - middle_x) / 14.5, (y - 15.5 - middle_y) / 14.5
         angle = math.atan2(dy, dx)
@@ -892,8 +896,8 @@ def paint_plate(name: str) -> list[Point]:
             light = 0.12 + share * 0.40 + ray * 0.18 + ring * 0.15
             below = scale_rgb(tone(tuple(body[:-1]), light), 0.60)
         top[y, x], bottom[y, x] = (*above, 255), (*below, 255)
-    save_cutout(top, f"coral_table_top_{name}")
-    save_cutout(bottom, f"coral_table_bottom_{name}")
+    save_cutout(out, top, f"coral_table_top_{name}")
+    save_cutout(out, bottom, f"coral_table_bottom_{name}")
     corners = []
     for corner in range(8):
         angle = math.tau * corner / 8
@@ -925,10 +929,10 @@ def plate(
     ]
 
 
-def build_tables() -> None:
+def build_tables(out: Output) -> None:
     """Build thick plates on a short stem. A second plate stands in the first one."""
-    paint_table_stem()
-    outlines = {name: paint_plate(name) for name in TABLE_PLATES}
+    paint_table_stem(out)
+    outlines = {name: paint_plate(out, name) for name in TABLE_PLATES}
     textures = {
         "s": "plant/coral_table_stem",
         "e": "plant/coral_table_edge",
@@ -947,7 +951,7 @@ def build_tables() -> None:
             middle = (x + dx, y, z + dz)
             cards += plate(name, outlines[name], middle, size, yaw)
             y += TABLE_THICKNESS - 0.1
-        write_model(f"coral-table-{variant}", textures, cards)
+        out.model(f"coral-table-{variant}", textures, cards)
 
 
 BRAINS = {
@@ -958,7 +962,7 @@ BRAINS = {
 BRAIN_TIERS = ((10.6, 4.8, 8.2, 8.4), (11.2, 3.8, 8.4, 7.2), (10.4, 5.4, 8.0, 9.8))
 
 
-def paint_brain(name: str) -> None:
+def paint_brain(out: Output, name: str) -> None:
     """Paint a maze of even grooves and ridges.
 
     A second sheet is cut to the outline of two squares that are turned against each other,
@@ -973,7 +977,7 @@ def paint_brain(name: str) -> None:
     band = np.exp(-0.5 * ((distance - 8.6) / 1.15) ** 2)
     maze = np.fft.ifft2(np.fft.fft2(noise) * band).real
     maze = (maze - maze.mean()) / maze.std()
-    skin, top = new_canvas(3), new_canvas()
+    skin, top = blank_canvas(channels=3), blank_canvas()
     for y, x in np.ndindex(32, 32):
         height = maze[y, x]
         colour = colours[0 if height < -0.58 else 1 if height < 0.28 else 2]
@@ -981,13 +985,13 @@ def paint_brain(name: str) -> None:
         dx, dy = abs(x - 15.5), abs(y - 15.5)
         if max(dx, dy) <= 10.6 or dx + dy <= 14.85:
             top[y, x] = (*colour, 255)
-    save_skin(skin, f"coral_brain_{name}")
-    save_cutout(top, f"coral_brain_{name}_lid")
+    save_skin(out, skin, f"coral_brain_{name}")
+    save_cutout(out, top, f"coral_brain_{name}_lid")
 
 
-def build_brain(name: str) -> None:
+def build_brain(out: Output, name: str) -> None:
     """Build a dome of three boxes, the lower two turned against each other."""
-    paint_brain(name)
+    paint_brain(out, name)
     seed = BRAINS[name][1]
     sheet = f"plant/coral_brain_{name}"
     for variant, (width, height, dome, top) in enumerate(BRAIN_TIERS, 1):
@@ -1011,16 +1015,16 @@ def build_brain(name: str) -> None:
             shade=(0.72, 0.92),
         )
         textures = {"s": sheet, "l": f"{sheet}_lid"}
-        write_model(f"coral-brain-{name}-{variant}", textures, cards)
+        out.model(f"coral-brain-{name}-{variant}", textures, cards)
 
 
 LETTUCE = palette("#60301c #8a4826 #ae6234 #ce864c #deb282")
 
 
-def paint_lettuce(name: str, seed: int) -> None:
+def paint_lettuce(out: Output, name: str, seed: int) -> None:
     """Paint one upright leaf with folds and a pale ruffled edge."""
     rng = random.Random(seed)
-    image = new_canvas()
+    image = blank_canvas()
     phase, ruffle = rng.random() * math.tau, rng.random() * math.tau
     # Two empty pixels on all sides make every neighbour of a leaf exist.
     leaf = np.zeros((36, 36), dtype=bool)
@@ -1050,13 +1054,13 @@ def paint_lettuce(name: str, seed: int) -> None:
         else:
             colour = tone(LETTUCE[:-1], 0.08 + height * 0.5 + fold * 0.32)
         image[y, x] = (*colour, 255)
-    save_cutout(image, f"coral_lettuce_{name}", rooted=True)
+    save_cutout(out, image, f"coral_lettuce_{name}", rooted=True)
 
 
-def build_lettuces() -> None:
+def build_lettuces(out: Output) -> None:
     """Build two rings of leaves around each other. The outer ones lean outwards more."""
-    paint_lettuce("a", 901)
-    paint_lettuce("b", 919)
+    paint_lettuce(out, "a", 901)
+    paint_lettuce(out, "b", 919)
     textures = {"a": "plant/coral_lettuce_a", "b": "plant/coral_lettuce_b"}
     for variant, inner in enumerate((5, 4, 5), 1):
         rng = random.Random(930 + variant * 29)
@@ -1078,7 +1082,7 @@ def build_lettuces() -> None:
                 cards.append(
                     upright(texture, x, z, size, size, SHEET, rotate, shade=shade)
                 )
-        write_model(f"coral-lettuce-{variant}", textures, cards)
+        out.model(f"coral-lettuce-{variant}", textures, cards)
 
 
 LEATHER = palette("#846c4a #a88e62 #c6ae7e #decc9e #f2e6c2")
@@ -1086,11 +1090,11 @@ LEATHER_STALK = palette("#9a8668 #b8a684 #d2c2a0 #e6d8bc")
 LEATHER_THICKNESS = 2.0
 
 
-def paint_leather_sides() -> None:
+def paint_leather_sides(out: Output) -> None:
     """Paint one side of the smooth stalk, wider at its foot, and the folded edge of the cap."""
-    stalk = new_canvas()
+    stalk = blank_canvas()
     noise = value_noise(random.Random(961), 16)
-    edge = new_canvas(3)
+    edge = blank_canvas(channels=3)
     for y, x in np.ndindex(32, 32):
         dx = x - 15.5
         height = 1.0 - y / 31.0
@@ -1105,14 +1109,16 @@ def paint_leather_sides() -> None:
         fold = math.sin(x * 1.3 + noise[y, x] * 0.8) * 0.5 + 0.5
         light = 0.64 - 0.105 * min(y, 4) + bulge * 0.20 + fold * 0.16
         edge[y, x] = scale_rgb(tone(LEATHER, light), 0.78 + bulge * 0.22)
-    save_tex(stalk, "coral_leather_stalk")
-    save_skin(edge, "coral_leather_edge")
+    save_tex(out, stalk, "coral_leather_stalk")
+    save_skin(out, edge, "coral_leather_edge")
 
 
-def paint_leather_cap(variant: int, corners: list[Point], radius: float) -> None:
+def paint_leather_cap(
+    out: Output, variant: int, corners: list[Point], radius: float
+) -> None:
     """Paint a cap with soft folds, with pale polyps above and shade below."""
     noise = value_noise(random.Random(977), 16)
-    top, bottom = new_canvas(3), new_canvas(3)
+    top, bottom = blank_canvas(channels=3), blank_canvas(channels=3)
     for y, x in np.ndindex(32, 32):
         dx, dz = (x - 15.5) / LID_PIXELS, (y - 15.5) / LID_PIXELS
         share = math.hypot(dx, dz) / radius
@@ -1123,13 +1129,13 @@ def paint_leather_cap(variant: int, corners: list[Point], radius: float) -> None
         bottom[y, x] = scale_rgb(
             tone(LEATHER[:-1], 0.2 + share * 0.3 + fold * 0.2), 0.7
         )
-    save_lid(top, f"coral_leather_top_{variant}", corners)
-    save_lid(bottom, f"coral_leather_bottom_{variant}", corners)
+    save_lid(out, top, f"coral_leather_top_{variant}", corners)
+    save_lid(out, bottom, f"coral_leather_bottom_{variant}", corners)
 
 
-def build_leathers() -> None:
+def build_leathers(out: Output) -> None:
     """Build fleshy mushrooms: a stalk of four leaning sides and a thick folded cap."""
-    paint_leather_sides()
+    paint_leather_sides(out)
     # Half of the width at the foot, and how much less of it is left below the cap
     half = 2.15
     lean_in = 0.55
@@ -1155,7 +1161,7 @@ def build_leathers() -> None:
             angle = math.radians(corner * 36 + yaw)
             reach = radius * (1.0 + 0.12 * math.sin(angle * 4 + variant * 2))
             corners.append(around(angle, reach))
-        paint_leather_cap(variant, corners, radius)
+        paint_leather_cap(out, variant, corners, radius)
         y = height - 0.55
         cards.append(lid("b", y, (0.66, 0.72)))
         cards.append(lid("t", y + LEATHER_THICKNESS, (0.96, 1.0)))
@@ -1166,7 +1172,7 @@ def build_leathers() -> None:
             "t": f"plant/coral_leather_top_{variant}",
             "b": f"plant/coral_leather_bottom_{variant}",
         }
-        write_model(f"coral-leather-{variant}", textures, cards)
+        out.model(f"coral-leather-{variant}", textures, cards)
 
 
 # ---------------------------------------------------------------------------
@@ -1179,19 +1185,19 @@ ANEMONE_ARM = palette("#3e522c #5c783a #7c9a4a #9eb860")
 ANEMONE_TIP = palette("#de6e8e #f69ebc")
 
 
-def paint_anemone() -> None:
+def paint_anemone(out: Output) -> None:
     """Paint the ribbed column with its mouth, and two sheets with a fan of tentacles."""
     noise = value_noise(random.Random(1301), 16)
-    image = new_canvas(3)
+    image = blank_canvas(channels=3)
     for y, x in np.ndindex(32, 32):
         rib = (math.sin(x * 0.9 + noise[y, x] * 0.6) * 0.5 + 0.5) * 0.28
         light = 0.18 + (1 - y / 31) * 0.42 + rib + (noise[y, x] - 0.5) * 0.12
         image[y, x] = tone(ANEMONE_FOOT, light)
-    save_skin(image, "anemone_foot")
-    paint_mouth("anemone_mouth", ANEMONE_FOOT[-3:], ANEMONE_MOUTH, 1313, 0.45)
+    save_skin(out, image, "anemone_foot")
+    paint_mouth(out, "anemone_mouth", ANEMONE_FOOT[-3:], ANEMONE_MOUTH, 1313, 0.45)
     for name, seed in (("a", 1327), ("b", 1349)):
         rng = random.Random(seed)
-        arms = new_canvas()
+        arms = blank_canvas()
         for arm in range(5):
             x = 6.5 + arm * 4.5 + rng.uniform(-0.6, 0.6)
             spread = (arm - 2) * 5.2 + rng.uniform(-0.8, 0.8)
@@ -1207,12 +1213,12 @@ def paint_anemone() -> None:
                     colour, radius = tone(ANEMONE_ARM, share * 0.95), 1.3
                 draw_line(arms, before, place, colour, radius)
                 before = place
-        save_cutout(arms, f"anemone_arms_{name}", rooted=True)
+        save_cutout(out, arms, f"anemone_arms_{name}", rooted=True)
 
 
-def build_anemones() -> None:
+def build_anemones(out: Output) -> None:
     """Build a low column with arms in its middle and more that hang over its rim."""
-    paint_anemone()
+    paint_anemone(out)
     textures = {
         "f": "plant/anemone_foot",
         "m": "plant/anemone_mouth",
@@ -1246,7 +1252,7 @@ def build_anemones() -> None:
                 cards.append(
                     upright(texture, x, z, size, size, SHEET, rotate, shade=shade, y=y)
                 )
-        write_model(f"anemone-{variant}", textures, cards)
+        out.model(f"anemone-{variant}", textures, cards)
 
 
 # ---------------------------------------------------------------------------
@@ -1315,10 +1321,10 @@ def shell_corners(shell: Shell, tier: int) -> list[Point]:
     ]
 
 
-def paint_shell(name: str) -> None:
+def paint_shell(out: Output, name: str) -> None:
     """Paint ribs that spread from the hinge, crossed by bands of growth."""
     shell = SHELLS[name]
-    top, side = new_canvas(3), new_canvas(3)
+    top, side = blank_canvas(channels=3), blank_canvas(channels=3)
     for y, x in np.ndindex(32, 32):
         dx, dz = (x - 15.5) / LID_PIXELS, shell.length - (y - 15.5) / LID_PIXELS
         distance = math.hypot(dx, dz) / (2 * shell.length)
@@ -1328,13 +1334,13 @@ def paint_shell(name: str) -> None:
         top[y, x] = tone(shell.colours, light)
         side[y, x] = tone(shell.colours, (0.66 if x % 2 else 0.36) - (y > 0) * 0.10)
     for tier in range(len(shell.tiers)):
-        save_lid(top, f"shell_{name}_{tier}", shell_corners(shell, tier))
-    save_skin(side, f"shell_{name}_side")
+        save_lid(out, top, f"shell_{name}_{tier}", shell_corners(shell, tier))
+    save_skin(out, side, f"shell_{name}_side")
 
 
-def build_shell(name: str) -> None:
+def build_shell(out: Output, name: str) -> None:
     """Build a closed shell of two or three tiers that lies on its flat side."""
-    paint_shell(name)
+    paint_shell(out, name)
     shell = SHELLS[name]
     sheet = f"plant/shell_{name}"
     cards = []
@@ -1348,7 +1354,7 @@ def build_shell(name: str) -> None:
         cards.append(lid(str(tier), foot + height, (0.95, 1.0)))
         textures[str(tier)] = f"{sheet}_{tier}"
     kind, variant = name.split("_")
-    write_model(f"seashell-{kind}-{variant}", textures, cards)
+    out.model(f"seashell-{kind}-{variant}", textures, cards)
 
 
 CONCH = palette("#72543a #997654 #be9a70 #dabf96 #ecd9b8")
@@ -1365,10 +1371,10 @@ CONCH_PARTS = (
 )
 
 
-def paint_conch() -> None:
+def paint_conch(out: Output) -> None:
     """Paint the spiral bands of the shell and its rosy lip."""
     noise = value_noise(random.Random(1451), 16)
-    image, lip = new_canvas(3), new_canvas()
+    image, lip = blank_canvas(channels=3), blank_canvas()
     for y, x in np.ndindex(32, 32):
         band = (math.sin((y + x * 0.45) * 0.62) * 0.5 + 0.5) * 0.48
         rib = (math.sin(x * math.tau / 5 + noise[y, x] * 0.5) * 0.5 + 0.5) * 0.22
@@ -1377,13 +1383,13 @@ def paint_conch() -> None:
         if distance <= 1.04:
             light = 0.06 + (1 - min(1.0, distance)) * 0.92
             lip[y, x] = (*tone(CONCH_LIP, light), 255)
-    save_skin(image, "shell_conch")
-    save_tex(lip, "shell_conch_lip")
+    save_skin(out, image, "shell_conch")
+    save_tex(out, lip, "shell_conch_lip")
 
 
-def build_conches() -> None:
+def build_conches(out: Output) -> None:
     """Build whorls that overlap each other, with a canal and a flared lip."""
-    paint_conch()
+    paint_conch(out)
     textures = {"s": "plant/shell_conch", "l": "plant/shell_conch_lip"}
     for variant in (1, 2):
         rng = random.Random(1480 + variant * 23)
@@ -1406,7 +1412,7 @@ def build_conches() -> None:
         middle, lean = (9.95, 0, 9.6), (0, 10, -24)
         lip = (10, 12, 22, 19)
         cards.append(make_card("l", low, high, lip, middle, lean, False, (0.9, 1)))
-        write_model(f"seashell-conch-{variant}", textures, cards)
+        out.model(f"seashell-conch-{variant}", textures, cards)
 
 
 # Palette with the spines last, radius of the arms and of the bays between them, height
@@ -1416,11 +1422,13 @@ STARFISH = (
 )
 
 
-def paint_starfish(variant: int, star: list[Point], disc: list[Point]) -> None:
+def paint_starfish(
+    out: Output, variant: int, star: list[Point], disc: list[Point]
+) -> None:
     """Paint a star with a row of pale spines on each arm, its raised middle and its sides."""
     (*body, spine), arm, _, _ = STARFISH[variant - 1]
     rng = random.Random(1560 + variant * 29)
-    top, side = new_canvas(3), new_canvas(3)
+    top, side = blank_canvas(channels=3), blank_canvas(channels=3)
     first = math.atan2(star[0][1] - 8, star[0][0] - 8)
     for y, x in np.ndindex(32, 32):
         dx, dz = (x - 15.5) / LID_PIXELS, (y - 15.5) / LID_PIXELS
@@ -1434,12 +1442,12 @@ def paint_starfish(variant: int, star: list[Point], disc: list[Point]) -> None:
         else:
             top[y, x] = tone(tuple(body), 0.22 + (1 - distance / arm) * 0.68)
         side[y, x] = body[1 if y else 2]
-    save_lid(top, f"starfish_{variant}", star)
-    save_lid(top, f"starfish_{variant}_disc", disc)
-    save_skin(side, f"starfish_{variant}_side")
+    save_lid(out, top, f"starfish_{variant}", star)
+    save_lid(out, top, f"starfish_{variant}_disc", disc)
+    save_skin(out, side, f"starfish_{variant}_side")
 
 
-def build_starfish() -> None:
+def build_starfish(out: Output) -> None:
     """Build flat stars with ten walls and a raised disc in the middle."""
     for variant, (_, arm, bay, height) in enumerate(STARFISH, 1):
         first = random.Random(1590 + variant).uniform(0, math.tau)
@@ -1448,38 +1456,37 @@ def build_starfish() -> None:
             for corner in range(10)
         ]
         disc = [around(first + corner * math.tau / 5, 1.5) for corner in range(5)]
-        paint_starfish(variant, star, disc)
+        paint_starfish(out, variant, star, disc)
         cards = walls("s", star, 0, height, 2, (0.72, 0.92))
         cards.append(lid("t", height, (0.95, 1)))
         cards += walls("s", disc, height - 0.1, 0.6, 2, (0.8, 0.96))
         cards.append(lid("d", height + 0.5, (1, 1)))
         sheet = f"plant/starfish_{variant}"
         textures = {"t": sheet, "d": f"{sheet}_disc", "s": f"{sheet}_side"}
-        write_model(f"starfish-{variant}", textures, cards)
+        out.model(f"starfish-{variant}", textures, cards)
 
 
 def build(out: Output) -> None:
     """Paint every sheet and write every model of the reefs and beaches."""
-    collect_into(out)
     for name in REEF_ROCKS:
-        paint_reef_rock(name)
-    paint_coral_sand()
-    build_pedestals()
+        paint_reef_rock(out, name)
+    paint_coral_sand(out)
+    build_pedestals(out)
     for name in STAGHORNS:
-        build_staghorn(name)
+        build_staghorn(out, name)
     for name in FANS:
-        build_fan(name)
-    build_sea_whips()
+        build_fan(out, name)
+    build_sea_whips(out)
     for name in TUBES:
-        build_tube_sponge(name)
-    build_barrels()
-    build_tables()
+        build_tube_sponge(out, name)
+    build_barrels(out)
+    build_tables(out)
     for name in BRAINS:
-        build_brain(name)
-    build_lettuces()
-    build_leathers()
-    build_anemones()
+        build_brain(out, name)
+    build_lettuces(out)
+    build_leathers(out)
+    build_anemones(out)
     for name in SHELLS:
-        build_shell(name)
-    build_conches()
-    build_starfish()
+        build_shell(out, name)
+    build_conches(out)
+    build_starfish(out)

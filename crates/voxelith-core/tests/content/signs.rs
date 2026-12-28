@@ -110,10 +110,11 @@ fn saved_text_meets_the_same_limits() {
     let bytes = chunk.to_saved_bytes(&content);
     // Only the empty table of the farms follows the text, so one byte of it can change in
     // place.
-    let (rest, saved) = bytes.split_at(bytes.len() - 49);
-    let (saved, farms) = saved.split_at(48);
-    assert_eq!(saved, written.as_bytes());
-    let forged = [rest, &saved[1..], b"\t", farms].concat();
+    let forged = Fixtures::forged(&bytes, |body| {
+        let end = body.len() - 1;
+        assert_eq!(body[end - 48..end], *written.as_bytes());
+        body[end - 1] = b'\t';
+    });
     assert!(matches!(
         Chunk::from_saved_bytes(&forged, &content),
         Err(CodecError::Decode(_))

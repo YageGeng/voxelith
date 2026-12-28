@@ -4,13 +4,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bevy::{asset::RenderAssetUsages, image::ImageSampler, prelude::*};
+use bevy::prelude::*;
 use image::RgbaImage;
 use typed_builder::TypedBuilder;
 use voxelith_core::Content;
 
 use super::AvatarPart;
-use crate::{ClientContent, ClientInventory, TerrainMaterial};
+use crate::{
+    ClientContent, ClientInventory, TerrainMaterial,
+    atlas::PixelArt,
+    render::{Terrain, TerrainProjection},
+};
 
 /// The skin of the bare traveller and the sheet of every garment, all of one layout.
 #[derive(Default)]
@@ -50,13 +54,7 @@ impl Wardrobe {
                 }
             }
         }
-        let mut image = Image::from_dynamic(
-            look.into(),
-            true,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        image.sampler = ImageSampler::nearest();
-        image
+        PixelArt(look).into()
     }
 }
 
@@ -81,6 +79,29 @@ impl Default for AvatarSkin {
 }
 
 impl AvatarSkin {
+    /// Dress the traveller once, after the terrain has published its materials.
+    pub(crate) fn install(app: &mut App, wardrobe: Wardrobe) {
+        let world = app.world_mut();
+        let texture = world
+            .resource_mut::<Assets<Image>>()
+            .add(wardrobe.dressed([]));
+        let [body, hand] = world.resource_scope(
+            |world, mut materials: Mut<'_, Assets<TerrainMaterial>>| {
+                let terrain = world.resource::<Terrain>();
+                let sleeve = TerrainProjection::Sleeve;
+                terrain.cutout(&mut materials, texture.clone(), sleeve)
+            },
+        );
+        world.insert_resource(
+            Self::builder()
+                .body(body)
+                .hand(hand)
+                .texture(texture)
+                .wardrobe(wardrobe)
+                .build(),
+        );
+    }
+
     /// Paint the skin anew whenever the player puts something else on.
     pub(super) fn dress(
         skin: Res<'_, Self>,
@@ -121,7 +142,7 @@ mod tests {
     #[test]
     fn garments_cover_the_skin() {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let content = Content::load(root).unwrap();
+        let content = crate::tests::Harness::pack();
         let wardrobe = Wardrobe::load(root, &content).unwrap();
         assert_eq!(wardrobe.garments.len(), 6);
         let bare = wardrobe.dressed([]);

@@ -1,0 +1,362 @@
+//! Reject the first field of a block file that contradicts another one.
+use super::{
+    Block, CraftFile, PartnerSide, PlantFile, RegrowthFile, StateFile,
+};
+use crate::{
+    BlockShape, Container, ContentError, Facing, Furniture, RenderLayer,
+    ToolKind, WaterUse, Work, content::pack::PackFile,
+};
+
+impl Block {
+    /// Reject the first field that contradicts another one.
+    pub(super) fn check(
+        &self,
+        code: &str,
+        file: &PackFile<'_>,
+    ) -> Result<(), ContentError> {
+        if let Some(plant) = &self.plant {
+            plant.check(file)?;
+        }
+        if let Some(container) = &self.container {
+            Container::from(container).check(file)?;
+        }
+        if let Some(state) = &self.state {
+            state.check(file)?;
+        }
+        if let Some(craft) = &self.craft {
+            craft.check(file)?;
+        }
+        self.check_flat(file)?;
+        // Every group can blame the others, so their order decides who gets named.
+        self.check_craft(file)?;
+        self.check_looks(code, file)?;
+        self.check_cell(file)
+    }
+
+    /// Check the fields that every block has.
+    fn check_flat(&self, file: &PackFile<'_>) -> Result<(), ContentError> {
+        let shape = self.shape.as_ref().map(|file| &file.shape);
+        let becomes = self.becomes.as_ref();
+        file.check([
+            // Undeclared variants and escaped markers survive the text substitution.
+            (
+                !self.code.contains(Self::VARIANT),
+                "code",
+                "unexpanded {variant}: declare variants and write the placeholder literally",
+            ),
+            // The box of a plant is only for picking.
+            (
+                !(self.solid && shape.is_some_and(BlockShape::is_plant)),
+                "solid",
+                "a plant cannot be solid",
+            ),
+            (
+                !(self.climbable && self.solid),
+                "climbable",
+                "nobody can get into a solid block",
+            ),
+            (
+                (0.0..=1.0).contains(&self.insulation),
+                "insulation",
+                "expected 0 to 1",
+            ),
+            // Ignition tools and weapons must never become valid mining tools.
+            (
+                self.tool.is_none_or(ToolKind::mines),
+                "tool",
+                "this kind of tool cannot mine blocks",
+            ),
+            // A required tier must identify the tool that unlocks this block.
+            (
+                self.tier == 0 || self.tool.is_some(),
+                "tier",
+                "a positive tier requires a tool",
+            ),
+            (
+                self.hardness.is_finite(),
+                "hardness",
+                "expected finite seconds",
+            ),
+            (
+                self.fog.is_none() || self.fluid,
+                "fog",
+                "only a fluid can surround the eyes",
+            ),
+            (
+                becomes.is_none_or(RegrowthFile::lasts),
+                "becomes.days",
+                RegrowthFile::DAYS,
+            ),
+            (
+                becomes.is_none_or(|it| it.withers_into.is_none()),
+                "becomes.withers_into",
+                "only a cutting depends on the climate",
+            ),
+            // A cell remembers only one time.
+            (
+                becomes.is_none()
+                    || self.plant.is_none()
+                        && !shape.is_some_and(BlockShape::is_plant),
+                "becomes",
+                "a plant regrows instead",
+            ),
+        ])
+    }
+
+    /// Tell whether players shape the block out of a lump.
+    fn is_blank(&self) -> bool {
+        self.craft
+            .as_ref()
+            .is_some_and(|craft| craft.work.is_some())
+    }
+
+    /// Tell how high the soil of the block is.
+    fn soil(&self) -> Option<u8> {
+        self.craft.as_ref()?.soil
+    }
+
+    /// Tell what the file says about the shape. An omitted one is a cube, but for a blank
+    /// of stone.
+    fn declared(&self) -> Option<&BlockShape> {
+        self.shape.as_ref().map(|file| &file.shape)
+    }
+
+    /// Check what players make of the block, or on it, against its shape and its looks.
+    fn check_craft(&self, file: &PackFile<'_>) -> Result<(), ContentError> {
+        let craft = self.craft.as_ref();
+        let work = craft.and_then(|craft| craft.work);
+        let state = self.state.as_ref();
+        let (blank, shape) = (self.is_blank(), self.declared());
+        file.check([
+            (
+                work != Some(Work::Knapping) || shape.is_none(),
+                "shape",
+                "a stone blank is always a flat plate",
+            ),
+            // They show the lump until a player chooses what to make of it.
+            (
+                work != Some(Work::Clay)
+                    || shape.is_some_and(|shape| {
+                        matches!(shape, BlockShape::Boxes(_))
+                            && !shape.is_full()
+                            && shape.collision_boxes().next().is_some()
+                    }),
+                "shape",
+                "a clay blank needs boxes to aim at that do not fill its cell",
+            ),
+            // The client draws the voxels of a blank itself, in the world and opaque.
+            (
+                !blank || self.no_item,
+                "no_item",
+                "a blank cannot be an item",
+            ),
+            (
+                !blank || self.render == RenderLayer::Opaque && !self.fluid,
+                "render",
+                "a blank is always opaque",
+            ),
+            // Crops stand on this block and take from it.
+            (
+                craft.and_then(|craft| craft.fertility).is_none()
+                    || self.solid
+                        && !self.fluid
+                        && !self.hangs()
+                        && !blank
+                        && self.soil().is_none()
+                        && self.container.is_none()
+                        && state.and_then(|it| it.furniture).is_none(),
+                "craft.fertility",
+                "only solid ground can be farmland",
+            ),
+        ])
+    }
+
+    /// Check the directions, arms and tops of the block against its shape and its models.
+    fn check_looks(
+        &self,
+        code: &str,
+        file: &PackFile<'_>,
+    ) -> Result<(), ContentError> {
+        let tips = self.plant.as_ref().map_or(0, |plant| plant.tips.len());
+        let state = self.state.as_ref();
+        let arms = state.and_then(|state| state.arms.as_ref());
+        let shape = self.declared();
+        file.check([
+            (
+                tips == 0 || self.stacks(code),
+                "plant.tips",
+                "only a plant that supports itself has a top",
+            ),
+            (
+                tips == 0 || tips == self.models.len(),
+                "plant.tips",
+                "expected one top for each model",
+            ),
+            // Nothing else about a block follows its direction.
+            (
+                !state.is_some_and(|state| state.facing)
+                    || shape.is_none_or(|shape| {
+                        matches!(shape, BlockShape::Cube | BlockShape::Boxes(_))
+                    }) && arms.is_none()
+                        && !self.random_rotation
+                        && self.overlay.is_none()
+                        && self.particles.is_empty()
+                        && !self.fluid
+                        && self.soil().is_none()
+                        && !self.is_blank(),
+                "state.facing",
+                "only plain boxes and models can turn",
+            ),
+            (
+                arms.is_none_or(|arms| {
+                    let boxes = |shape: &BlockShape| match shape {
+                        BlockShape::Boxes(_) => Some(shape.boxes().len()),
+                        _ => None,
+                    };
+                    state.is_some_and(|state| state.connects.is_some())
+                        && shape
+                            .and_then(boxes)
+                            .zip(boxes(&arms.shape))
+                            .is_some_and(|(post, arm)| {
+                                post + Facing::ALL.len() * arm
+                                    <= BlockShape::MAX_BOXES
+                            })
+                }),
+                "state.arms",
+                "expected boxes for a block with connects, at most 16 with all four arms",
+            ),
+        ])
+    }
+
+    /// Check what else has room in the cell of the block: items, soil, a plant or water.
+    fn check_cell(&self, file: &PackFile<'_>) -> Result<(), ContentError> {
+        let shape = self.declared();
+        let plant = shape.is_some_and(BlockShape::is_plant);
+        let full = shape.is_none_or(BlockShape::is_full);
+        let partner = self.state.as_ref().and_then(|it| it.partner.as_ref());
+        file.check([
+            (
+                !self.no_item
+                    || !self
+                        .container
+                        .as_ref()
+                        .is_some_and(|it| Container::from(it).carried),
+                "no_item",
+                "a player can only carry an item",
+            ),
+            // Thaw and snowfall replace these blocks without looking for contents.
+            (
+                !self.buries || self.container.is_none(),
+                "container",
+                "snow and ice come and go, so they cannot store items",
+            ),
+            // The plant takes the second place in the cell, which water needs as well.
+            (
+                self.soil().is_none()
+                    || !plant
+                        && !self.fluid
+                        && self.water == WaterUse::Displaces
+                        && self.container.is_none()
+                        && !self.buries,
+                "craft.soil",
+                CraftFile::SOIL,
+            ),
+            // Nothing else fits on the soil, stays there or can be put there.
+            (
+                !self.potted()
+                    || plant
+                        && !self.models.is_empty()
+                        && partner.is_none()
+                        && !self.no_item
+                        && !self.hangs()
+                        && self.water != WaterUse::Needs
+                        && self.light_emission.0 == 0,
+                "tags",
+                "only the item of a low, dark land plant can be potted",
+            ),
+            // A full block leaves no room for water, plants hang only in the air, and
+            // neither light nor the drawing of blanks sees what stands in the water.
+            (
+                self.water == WaterUse::Displaces
+                    || !full
+                        && !self.fluid
+                        && !self.hangs()
+                        && self.light_emission.0 == 0
+                        && !self.is_blank(),
+                "water",
+                "the block cannot share its cell with water",
+            ),
+        ])
+    }
+}
+
+impl RegrowthFile {
+    /// Why the days of a change are wrong, whatever changes.
+    const DAYS: &str =
+        "expected two positive finite numbers, the smaller one first";
+
+    /// Check that the change takes some time and comes to an end.
+    fn lasts(&self) -> bool {
+        let [min, max] = self.days;
+        0. < min && min <= max && max.is_finite()
+    }
+}
+
+impl PlantFile {
+    /// Reject impossible values.
+    ///
+    /// The fruit is checked along with its references in [`BerryFile::resolve`](crate::content::berries::BerryFile::resolve).
+    fn check(&self, file: &PackFile<'_>) -> Result<(), ContentError> {
+        let growth = self.regrows.as_ref();
+        file.check([(
+            growth.is_none_or(RegrowthFile::lasts),
+            "plant.regrows.days",
+            RegrowthFile::DAYS,
+        )])
+    }
+}
+
+impl StateFile {
+    /// Reject the first field that contradicts another one.
+    fn check(&self, file: &PackFile<'_>) -> Result<(), ContentError> {
+        let ahead = self
+            .partner
+            .as_ref()
+            .is_some_and(|half| half.at == PartnerSide::Front);
+        file.check([
+            (
+                !ahead || self.facing,
+                "state.partner.at",
+                "only a block with a facing has a front",
+            ),
+            (
+                self.furniture != Some(Furniture::Bed) || ahead,
+                "state.furniture",
+                "a bed needs its head in front of it",
+            ),
+            (
+                self.furniture != Some(Furniture::Sign) || self.facing,
+                "state.furniture",
+                "only a block with a facing has a front to write on",
+            ),
+        ])
+    }
+}
+
+impl CraftFile {
+    /// Why a block cannot have soil, whatever else it has instead.
+    const SOIL: &str = "expected a height in 1..=15 inside an ordinary block";
+
+    /// Reject the first field that contradicts another one.
+    fn check(&self, file: &PackFile<'_>) -> Result<(), ContentError> {
+        file.check([(
+            self.soil.is_none_or(|height| {
+                (1..16).contains(&height)
+                    && self.work.is_none()
+                    && self.fires_into.is_none()
+            }),
+            "craft.soil",
+            Self::SOIL,
+        )])
+    }
+}

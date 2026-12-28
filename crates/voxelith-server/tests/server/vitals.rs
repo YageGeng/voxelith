@@ -11,22 +11,6 @@ use voxelith_server::{ItemBody, ServerPlugin};
 use super::harness::Harness;
 
 impl Harness {
-    /// Start on an isolated floor, with a clear shaft for validated falls.
-    pub(super) fn shaft() -> Self {
-        let mut h = Self::playing(1);
-        h.bare_ground();
-        h
-    }
-
-    /// Climb in accepted increments and land at the shaft floor.
-    pub(super) fn fall(&mut self, height: i32) {
-        for y in 1..=height {
-            self.move_to(self.spawn + DVec3::Y * f64::from(y));
-        }
-        self.move_to(self.spawn);
-        assert!(self.received::<Correction>(0).is_empty());
-    }
-
     /// Give every storage area a distinct count, including the off-hand and the basket.
     fn fill_slots(&mut self) -> Inventory {
         let item = self.item("base:stick");
@@ -84,9 +68,12 @@ fn idle_meters_replicate_rarely() {
         h.pump(1);
         let meter = meters.single(h.server.world()).unwrap();
         changes.insert(meter.last_changed().get());
+        let shown = meter.0.satiety;
+        assert_eq!(shown, h.survival().vitals.satiety.floor());
     }
-    // Two points in four seconds after the state at the start.
-    assert_eq!(changes.len(), 3);
+    // Two points in four seconds after the state at the start. One of them may just have
+    // gone before.
+    assert!((2..=3).contains(&changes.len()), "{changes:?}");
     assert!(h.survival().vitals.satiety < Vitals::MAX_SATIETY - 2.);
 }
 

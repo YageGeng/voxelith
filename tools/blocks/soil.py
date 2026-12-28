@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+from functools import partial
 
 from canvas import (
     RGB,
@@ -11,6 +12,7 @@ from canvas import (
     Grid,
     blank_canvas,
     blend_rgb,
+    color_at,
     paint_pixel,
     paint_wrap,
     periodic_field,
@@ -105,8 +107,7 @@ def grass_side_poor(rng: random.Random) -> Grid:
             paint_pixel(soil, x, y, col)
         if depth < SIZE:
             # Soft contact shadow just beneath the sparse turf overhang.
-            r, g, b, _ = soil[depth][x]
-            paint_pixel(soil, x, depth, shift((r, g, b), -14))
+            paint_pixel(soil, x, depth, shift(color_at(soil, x, depth), -14))
     return soil
 
 
@@ -175,6 +176,88 @@ def farmland_poor(rng: random.Random) -> Grid:
     return canvas
 
 
+# Farmland tops: darker than matching soil_* with organic cloddy X-aligned furrows.
+FARMLAND_SPECS: dict[str, tuple[RGB, RGB, RGB, RGB]] = {
+    # (crest, ridge, trough, fleck)
+    "farmland_low": (
+        (158, 131, 96),
+        (140, 114, 82),
+        (109, 88, 62),
+        (178, 152, 116),
+    ),
+    "farmland_medium": (
+        (120, 78, 50),
+        (99, 63, 39),
+        (68, 42, 26),
+        (138, 95, 62),
+    ),
+    "farmland_high": (
+        (76, 50, 34),
+        (58, 36, 23),
+        (36, 22, 14),
+        (96, 66, 46),
+    ),
+}
+
+
+def farmland_top(name: str, rng: random.Random) -> Grid:
+    """Paint organic X-aligned plowed furrows darker than the matching soil block."""
+    crest, ridge, trough, fleck = FARMLAND_SPECS[name]
+    canvas = blank_canvas()
+    # Gentle multi-frequency variation keeps furrows straight enough to read yet handmade.
+    phases = [rng.uniform(0.0, math.tau) for _ in range(4)]
+    row_offsets = [rng.uniform(-0.35, 0.35) for _ in range(4)]
+    for y in range(SIZE):
+        for x in range(SIZE):
+            u = x * math.tau / SIZE
+            furrow_idx = (y // 8) % 4
+            # Very soft drift (<=0.4 px) avoids wavy corrugated-cardboard stripes.
+            drift = (
+                0.28 * math.sin(u + phases[0])
+                + 0.14 * math.sin(u * 2.0 + phases[1] + furrow_idx * 1.7)
+                + row_offsets[furrow_idx]
+            )
+            local = (y + drift) % 8.0
+            # Profile: soft trough (0..2.2), rising clod slope, broad ridge (4..6.5), fall.
+            if local < 2.0:
+                color = trough
+            elif local < 3.5:
+                color = blend_rgb(trough, ridge, (local - 2.0) / 1.5)
+            elif local < 5.0:
+                color = blend_rgb(ridge, crest, (local - 3.5) / 1.5)
+            elif local < 6.4:
+                color = crest
+            else:
+                color = blend_rgb(crest, trough, (local - 6.4) / 1.6)
+
+            # Break up horizontal banding with subtle organic patch shading along X.
+            patch = int(
+                (
+                    math.sin(u * 3.0 + y * 0.45 + phases[2])
+                    + math.cos(u * 5.0 - y * 0.7 + phases[3])
+                )
+                * 4.5
+            )
+            paint_pixel(canvas, x, y, shift(color, patch + rng.randint(-7, 7)))
+
+    # Add chunky 1x2 and 2x1 tilled soil clods instead of uniform isolated dots.
+    for _ in range(28):
+        px = rng.randrange(SIZE)
+        py = rng.randrange(SIZE)
+        tone = shift(fleck if rng.random() < 0.55 else crest, rng.randint(-9, 7))
+        paint_wrap(canvas, px, py, tone)
+        if rng.random() < 0.65:
+            paint_wrap(canvas, px + 1, py, shift(tone, rng.randint(-6, 4)))
+    for _ in range(24):
+        px = rng.randrange(SIZE)
+        py = rng.randrange(SIZE)
+        shade = shift(trough, rng.randint(-7, 3))
+        paint_wrap(canvas, px, py, shade)
+        if rng.random() < 0.55:
+            paint_wrap(canvas, px + 1, py, shift(shade, rng.randint(-4, 4)))
+    return canvas
+
+
 def build(out: Output) -> None:
     """Collect the poor soil."""
     out.paint(
@@ -185,4 +268,9 @@ def build(out: Output) -> None:
             "grass_side_poor": grass_side_poor,
             "farmland_poor": farmland_poor,
         },
+    )
+    out.paint(
+        f"{TEXTURES}/block",
+        "era_one",
+        {name: partial(farmland_top, name) for name in FARMLAND_SPECS},
     )

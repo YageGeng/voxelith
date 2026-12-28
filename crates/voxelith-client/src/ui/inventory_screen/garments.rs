@@ -34,20 +34,15 @@ impl GarmentPanel {
         parent
             .spawn((
                 Self,
-                Frame,
                 // It comes and goes with the slots of the player.
                 Section::Storage,
-                Node {
-                    flex_direction: FlexDirection::Column,
+                Frame::side(Node {
                     width: px(172),
                     margin: UiRect::right(px(12)),
                     padding: UiRect::all(px(14)),
-                    border: UiRect::all(px(2)),
                     row_gap: px(8),
                     ..default()
-                },
-                BorderColor::all(palette::EDGE),
-                BackgroundColor(palette::PANEL.with_alpha(0.95)),
+                }),
             ))
             .with_children(|panel| {
                 panel.spawn((
@@ -103,13 +98,7 @@ impl GarmentPanel {
                     });
                 }
                     });
-                panel.spawn((
-                    Node {
-                        height: px(1),
-                        ..default()
-                    },
-                    BackgroundColor(palette::EDGE.with_alpha(0.6)),
-                ));
+                panel.spawn(Frame::rule());
                 for (label, part) in [
                     ("garment.felt", GarmentPart::Felt),
                     ("garment.warmth", GarmentPart::Warmth),
@@ -183,6 +172,8 @@ impl GarmentPanel {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use voxelith_core::{ItemStack, Vitals};
 
     use super::*;
@@ -192,7 +183,8 @@ mod tests {
     #[test]
     fn clothes_add_up() {
         let mut session = Harness::with_inventory();
-        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let content =
+            Arc::clone(&session.0.world().resource::<ClientContent>().0);
         let garment = |code: &str, hours| {
             let item = content.items.id(code).unwrap();
             let stack = ItemStack::builder().item(item).count(1);

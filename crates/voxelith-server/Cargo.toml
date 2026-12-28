@@ -20,11 +20,12 @@ bevy = { workspace = true, features = ["multi_threaded"] }
 bevy_replicon = { workspace = true }
 
 # Serialization
-serde = { workspace = true }
 postcard = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 # Infrastructure
+crc32fast = { workspace = true }
 fastrand = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

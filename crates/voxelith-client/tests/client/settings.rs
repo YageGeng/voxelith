@@ -51,7 +51,112 @@ fn settings_missing_file_defaults() {
     assert!(!path.exists());
     fs::write(&path, "{").unwrap();
     assert_eq!(Settings::load(&path), Settings::default());
-    assert_eq!(fs::read_to_string(path).unwrap(), "{");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+    // The next change replaces the file, but not the copy of what was in there.
+    Settings::default().save(&path).unwrap();
+    let copy = root.path().join("settings.json.damaged");
+    assert_eq!(fs::read_to_string(copy).unwrap(), "{");
+}
+
+/// Nobody writes through a link that has taken the place of the copy, not even in a directory
+/// where the link has to stay.
+#[cfg(unix)]
+#[test]
+fn a_copy_of_damaged_settings_follows_no_link() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    for mode in [0o755, 0o555] {
+        let root = tempdir().unwrap();
+        let other = root.path().join("other.txt");
+        fs::write(&other, "mine").unwrap();
+        let data = root.path().join("data");
+        fs::create_dir(&data).unwrap();
+        let path = data.join("settings.json");
+        fs::write(&path, "{").unwrap();
+        let copy = data.join("settings.json.damaged");
+        symlink(&other, &copy).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+        // The directory has to be empty before it can go away.
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(fs::read_to_string(&other).unwrap(), "mine", "{mode:o}");
+        assert_eq!(copy.is_symlink(), mode == 0o555);
+    }
+}
+
+/// A number that no setting can hold costs only that setting.
+#[test]
+fn an_infinite_setting_leaves_the_others_alone() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    let text = r#"{"brightness":1e100,"learned":["hint.knap"],"volume":0.35}"#;
+    fs::write(&path, text).unwrap();
+    let read = Settings::load(&path);
+    assert_eq!(read.brightness, Settings::default().brightness);
+    assert_eq!(read.volume, 0.35);
+    assert_eq!(read, Settings::load(&path));
+    read.save(&path).unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("hint.knap"), "{saved}");
+}
+
+/// Whatever stops a write, the last complete file is still there.
+#[test]
+fn a_failed_write_keeps_the_old_settings() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    let old = Settings::builder().fov(84.).build();
+    old.save(&path).unwrap();
+    let blocked = format!("settings.json.{}.tmp", std::process::id());
+    let blocked = root.path().join(blocked);
+    fs::create_dir(&blocked).unwrap();
+    let new = Settings::builder().fov(95.).build();
+    new.save(&path).unwrap_err();
+    assert_eq!(Settings::load(&path), old);
+    fs::remove_dir(&blocked).unwrap();
+    new.save(&path).unwrap();
+    assert_eq!(Settings::load(&path), new);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
+/// Every field that a file can hold also comes back from there, without a list of them.
+#[test]
+fn each_field_is_read_on_its_own() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    let changed = Settings::builder()
+        .view_distance(12)
+        .fov(84.)
+        .brightness(0.2)
+        .fullscreen(true)
+        .vsync(true)
+        .ui_scale(1.25)
+        .sensitivity(1.7)
+        .invert_y(true)
+        .volume(0.35)
+        .language("zh_cn")
+        .hints(false)
+        .learned(["hint.knap".into()].into())
+        .build();
+    let changed = serde_json::to_value(changed).unwrap();
+    let default = serde_json::to_value(Settings::default()).unwrap();
+    for (name, value) in changed.as_object().unwrap() {
+        assert_ne!(value, &default[name], "{name}");
+        let mut one = serde_json::Map::new();
+        one.insert(name.clone(), value.clone());
+        fs::write(&path, serde_json::to_vec(&one).unwrap()).unwrap();
+        let loaded = serde_json::to_value(Settings::load(&path)).unwrap();
+        let mut expected = default.clone();
+        expected[name] = value.clone();
+        assert_eq!(loaded, expected, "{name}");
+    }
+    // A file of another version is not a damaged one.
+    assert!(!root.path().join("settings.json.damaged").exists());
+    fs::write(&path, r#"{"fov": "wide", "volume": 0.5, "later": 1}"#).unwrap();
+    assert_eq!(
+        Settings::load(&path),
+        Settings::builder().volume(0.5).build()
+    );
+    assert!(root.path().join("settings.json.damaged").exists());
 }
 
 /// Preserve valid siblings even if a different value fails deserialization.

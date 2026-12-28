@@ -355,19 +355,16 @@ impl LocalWeather {
 mod tests {
     use super::*;
     use crate::{ClientContent, tests::Harness};
-    use std::path::Path;
+
     use voxelith_climate::CalendarConfig;
-    use voxelith_core::Content;
+
     use voxelith_core::{ChunkStorage, LocalIndex};
     use voxelith_protocol::TerrainEvent;
 
     /// A meadow beneath snow needs one grass grid regardless of plant count.
     #[test]
     fn buried_meadow_keeps_only_distinct_maps() {
-        let registry =
-            &Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .unwrap()
-                .blocks;
+        let registry = &crate::tests::Harness::pack().blocks;
         let grass = registry.id("base:grass-medium").unwrap();
         let snow = registry.id("base:snow-layer-1").unwrap();
         let mut climate = ClientClimate::builder()
@@ -390,10 +387,7 @@ mod tests {
     fn column_tints_cached_per_bucket() {
         // Sampling the private cache requires no ECS schedule or presentation assets.
         // Sample tint from the same resolved block faces as the client.
-        let registry =
-            &Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .unwrap()
-                .blocks;
+        let registry = &crate::tests::Harness::pack().blocks;
         let oak = registry.id("base:leaves-oak").unwrap();
         let birch = registry.id("base:leaves-birch").unwrap();
         // Exercise annual water colors alongside both seasonal targets.

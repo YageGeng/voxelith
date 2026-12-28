@@ -52,8 +52,9 @@ impl WorldRules {
 
     /// Check the rules before anything trusts them, whether they are new or come from a file.
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.border < 0 {
-            return Err("negative world border");
+        // Nothing would ever load around a player in there.
+        if self.border <= 0 {
+            return Err("the world border leaves no room");
         }
         // A day of any length could stop the clock, or turn it by years in a single step.
         if !Self::MINUTES_PER_DAY.contains(&self.calendar.minutes_per_day) {

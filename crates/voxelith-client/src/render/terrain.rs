@@ -1,7 +1,7 @@
 use super::origin::RenderOrigin;
 use crate::{
     atlas::{AtlasLayout, PackedAtlas},
-    avatar::{AvatarSkin, HeldLight, Wardrobe},
+    avatar::HeldLight,
     sky::{Atmosphere, Lightmap},
     wind::LocalWind,
 };
@@ -28,6 +28,7 @@ use bevy::{
     shader::ShaderRef,
     shape::Aabb3d,
 };
+use bytemuck::{AnyBitPattern, NoUninit};
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockPos, RenderLayer, TextureRef};
 use voxelith_mesh::{ChunkMeshData, Sway, UvRect};
@@ -55,6 +56,42 @@ pub struct TerrainLight {
     // Only plants and leaves read it, but all layers share one layout.
     #[storage(104, read_only)]
     wind: Handle<ShaderBuffer>,
+    // Only the sampler of this image counts, but a binding needs both. The interface crops
+    // icons out of the same atlas, which therefore keeps a sampler of its own.
+    #[sampler(105)]
+    #[texture(106)]
+    filtering: Handle<Image>,
+}
+
+/// The rows that the CPU works out and many materials read.
+pub(crate) trait SharedRows {
+    /// Replace all rows, but notify the renderer only if one of them has changed.
+    ///
+    /// The allocation and all bind groups that hold it stay the same.
+    fn rewrite<T: NoUninit + AnyBitPattern + PartialEq>(
+        &self,
+        buffers: ResMut<'_, Assets<ShaderBuffer>>,
+        rows: &[T],
+    );
+}
+
+impl SharedRows for Handle<ShaderBuffer> {
+    /// Compare the rows before asking for a tracked mutable asset.
+    fn rewrite<T: NoUninit + AnyBitPattern + PartialEq>(
+        &self,
+        mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
+        rows: &[T],
+    ) {
+        let current = buffers.get(self).expect("installed rows");
+        if current.cast_slice::<T>() != Some(rows) {
+            buffers
+                .get_mut(self)
+                .expect("installed rows")
+                .cast_slice_mut::<T>()
+                .expect("CPU rows")
+                .copy_from_slice(rows);
+        }
+    }
 }
 
 /// Select a variant of the shader without adding any GPU bindings.
@@ -169,7 +206,8 @@ impl Terrain {
         let lightmap = buffers.add(ShaderBuffer::from(table));
         // Install one dark row before cloning any hand or traveller materials.
         let held_light = buffers.add(ShaderBuffer::from(vec![Vec4::ZERO]));
-        let wind = buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 3]));
+        let wind = [Vec4::ZERO; LocalWind::ROWS].to_vec();
+        let wind = buffers.add(ShaderBuffer::from(wind));
         app.insert_resource(HeldLight(held_light.clone()));
         // CPU-only sessions can install terrain without the sky presentation plugin.
         let atmosphere = app
@@ -178,6 +216,7 @@ impl Terrain {
             .0
             .clone();
         let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        let filtering = images.add(AtlasLayout::filtering());
         let atlases = [terrain, translucent].map(|image| {
             let size = image.size().as_vec2();
             (images.add(image), size)
@@ -200,6 +239,7 @@ impl Terrain {
                     .atmosphere(atmosphere.clone())
                     .held_light(held_light.clone())
                     .wind(wind.clone())
+                    .filtering(filtering.clone())
                     .animation(Vec2::new(
                         layout.stride(layer),
                         TextureRef::FRAME_SECONDS.recip(),
@@ -241,52 +281,27 @@ impl Terrain {
         materials.add(hand)
     }
 
-    /// Reuse the terrain lightmap and fog with a separate static cutout texture.
-    pub(crate) fn cutout(app: &mut App, wardrobe: Wardrobe) -> AvatarSkin {
-        let texture = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .add(wardrobe.dressed([]));
-        let source = app
-            .world()
-            .resource::<Self>()
-            .items
-            .get(RenderLayer::Cutout as usize)
-            .expect("cutout layer")
-            .clone();
-        let mut materials =
-            app.world_mut().resource_mut::<Assets<TerrainMaterial>>();
-        let mut material =
-            materials.get(&source).expect("installed terrain").clone();
-        material.base.base_color_texture = Some(texture.clone());
-        let body = materials.add(material);
-        let hand =
-            Self::hand_copy(&mut materials, &body, TerrainProjection::Sleeve);
-        AvatarSkin::builder()
-            .body(body)
-            .hand(hand)
-            .texture(texture)
-            .wardrobe(wardrobe)
-            .build()
-    }
-
-    /// Dress animals in a sheet of their own, once for the world and once for two arms.
+    /// Dress the body of a traveller or an animal in a sheet of its own, once for the world
+    /// and once in a first-person projection.
     ///
     /// Every mesh in these materials needs a `MeshTag` with its packed light level.
-    pub(crate) fn hide(
+    pub(crate) fn cutout(
         &self,
         materials: &mut Assets<TerrainMaterial>,
         texture: Handle<Image>,
+        projection: TerrainProjection,
     ) -> [Handle<TerrainMaterial>; 2] {
         let cutout = self
             .items
             .get(RenderLayer::Cutout as usize)
             .and_then(|cutout| materials.get(cutout));
-        let mut hide = cutout.expect("installed terrain").clone();
-        hide.base.base_color_texture = Some(texture);
-        let hide = materials.add(hide);
-        let hand = Self::hand_copy(materials, &hide, TerrainProjection::Hand);
-        [hide, hand]
+        let mut body = cutout.expect("installed terrain").clone();
+        // The parts of a body lie side by side in its sheet, so none may mix with another.
+        body.extension.filtering = texture.clone();
+        body.base.base_color_texture = Some(texture);
+        let body = materials.add(body);
+        let hand = Self::hand_copy(materials, &body, projection);
+        [body, hand]
     }
 
     /// Darken the surface right behind a face with a texture of its own.
@@ -331,36 +346,21 @@ impl Terrain {
     pub(super) fn apply_sky(
         terrain: Res<'_, Self>,
         lightmap: Res<'_, Lightmap>,
-        mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
+        buffers: ResMut<'_, Assets<ShaderBuffer>>,
     ) {
         if lightmap.is_changed() {
-            let mut buffer = buffers
-                .get_mut(&terrain.lightmap)
-                .expect("installed lightmap");
-            buffer
-                .cast_slice_mut::<Vec4>()
-                .expect("CPU lightmap")
-                .copy_from_slice(&lightmap.0);
+            terrain.lightmap.rewrite(buffers, &lightmap.0);
         }
     }
 
-    /// Upload the wind of this frame, counted from the current render origin.
+    /// Upload the wind of this frame, counted from the current render origin. It stands still
+    /// while the world is paused.
     pub(super) fn apply_wind(
         terrain: Res<'_, Self>,
         (wind, origin): (Res<'_, LocalWind>, Res<'_, RenderOrigin>),
-        mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
+        buffers: ResMut<'_, Assets<ShaderBuffer>>,
     ) {
-        let next = wind.rows(&origin);
-        let current = buffers.get(&terrain.wind).expect("installed wind");
-        // The wind stands still while the world is paused.
-        if current.cast_slice::<Vec4>() != Some(&next) {
-            buffers
-                .get_mut(&terrain.wind)
-                .expect("installed wind")
-                .cast_slice_mut::<Vec4>()
-                .expect("CPU wind")
-                .copy_from_slice(&next);
-        }
+        terrain.wind.rewrite(buffers, &wind.rows(&origin));
     }
 
     /// Filter once per glass block and keep the underside of water visible.
@@ -574,13 +574,15 @@ impl Terrain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{atlas::Atlas, tests::Harness};
+    use crate::{
+        atlas::Atlas,
+        avatar::AvatarSkin,
+        tests::{Harness, ShaderCode},
+    };
     use bevy::mesh::VertexAttributeValues::Uint32x4;
     use bevy::render::render_resource::{DepthStencilState, TextureFormat};
-    use std::{collections::BTreeSet, path::Path};
-    use voxelith_core::{
-        BlockId, BlockRegistry, ChunkPos, ChunkStorage, Content, LocalIndex,
-    };
+    use std::collections::BTreeSet;
+    use voxelith_core::{BlockId, ChunkPos, ChunkStorage, LocalIndex};
     use voxelith_light::ChunkLight;
     use voxelith_mesh::{ChunkMeshes, ColumnTints, MeshInput, PackedTint};
 
@@ -640,9 +642,8 @@ mod tests {
     /// Every bundled block and item must survive packing, including all frames of water.
     #[test]
     fn packed_vertices_round_trip() {
-        let content =
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
-        let layout = Atlas::from(&content).pack().unwrap().layout;
+        let content = crate::tests::Harness::pack();
+        let layout = Atlas::from(&*content).pack().unwrap().layout;
         let tables = layout.tables(&content.blocks);
         let tints = ColumnTints::neutral(content.blocks.colormaps());
         let near = |a: &[f32], b: &[f32], error: f32| {
@@ -711,10 +712,9 @@ mod tests {
     /// bounds leave room for the wind.
     #[test]
     fn packed_plants_keep_their_motion() {
-        let content =
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let content = crate::tests::Harness::pack();
         let blocks = &content.blocks;
-        let layout = Atlas::from(&content).pack().unwrap().layout;
+        let layout = Atlas::from(&*content).pack().unwrap().layout;
         let tables = layout.tables(blocks);
         let mut cells = ChunkStorage::Uniform(BlockId::AIR);
         let codes = ["grass-medium", "reed-lower", "leaves-oak", "lichen"];
@@ -815,13 +815,75 @@ mod tests {
         }
     }
 
+    /// Near texels have one color and an edge as wide as a pixel. Far ones stay untouched.
+    #[test]
+    fn near_texels_stay_sharp_with_smooth_edges() {
+        let code = ShaderCode::new(include_str!("texels.wesl"));
+        let crisp = |texel: f32, width: f32| {
+            let call = format!(
+                "crisp(vec2f({texel:?}, 7.5), vec2f({width:?}, {width:?}))"
+            );
+            let place = code.call(&call, None);
+            assert_eq!(place[1], 7.5);
+            place[0]
+        };
+        // A pixel covers an eighth of a texel, so the edge begins half of that before it.
+        for (texel, place) in [
+            (40., 40.),
+            (40.03125, 40.25),
+            (40.0625, 40.5),
+            (40.3, 40.5),
+            (40.9, 40.5),
+            (40.96875, 40.75),
+            (41., 41.),
+        ] {
+            assert!((crisp(texel, 0.125) - place).abs() < 1e-4, "{texel}");
+        }
+        for texel in [40., 40.2, 40.5, 40.8] {
+            for width in [1., 3., 60.] {
+                assert!((crisp(texel, width) - texel).abs() < 1e-4, "{texel}");
+            }
+            // A constant coordinate has no width at all.
+            assert!((crisp(texel, 0.) - 40.5).abs() < 0.51, "{texel}");
+        }
+        // Nothing jumps on the way from near to far.
+        let ways = (1..=40).map(|n| crisp(40.2, n as f32 / 40.));
+        let ways: Vec<_> = ways.collect();
+        assert!(ways.windows(2).all(|it| (it[0] - it[1]).abs() < 0.07));
+    }
+
+    /// The terrain blends texels, but bodies and the interface keep the sampler of their
+    /// own sheets.
+    #[test]
+    fn only_the_terrain_filters_between_texels() {
+        use bevy::image::ImageSampler;
+        let Harness(mut app, _peer) = Harness::bundled(None);
+        AvatarSkin::install(&mut app, default());
+        let world = app.world();
+        let terrain = world.resource::<Terrain>();
+        let materials = world.resource::<Assets<TerrainMaterial>>();
+        let images = world.resource::<Assets<Image>>();
+        let filtering = |handle: &Handle<TerrainMaterial>| {
+            let material = materials.get(handle).unwrap();
+            images.get(&material.extension.filtering).unwrap()
+        };
+        let all = terrain.materials.iter().chain(&terrain.items);
+        for handle in all.chain(&terrain.hands) {
+            assert_eq!(filtering(handle).sampler, ImageSampler::linear());
+        }
+        let skin = world.resource::<AvatarSkin>();
+        for handle in [&skin.body, &skin.hand] {
+            assert_eq!(filtering(handle).sampler, ImageSampler::nearest());
+        }
+    }
+
     /// Hands have separate shader variants without duplicating any texture or light storage.
     #[test]
     fn hand_materials_reuse_terrain_bindings() {
         let Harness(mut app, _peer) = Harness::bundled(None);
-        let skin = Terrain::cutout(&mut app, default());
-        let body = skin.body.clone();
-        app.insert_resource(skin).update();
+        AvatarSkin::install(&mut app, default());
+        let body = app.world().resource::<AvatarSkin>().body.clone();
+        app.update();
         let world = app.world_mut();
         let mut sleeves = world.query_filtered::<
             &MeshMaterial3d<TerrainMaterial>,
@@ -874,8 +936,9 @@ mod tests {
     #[test]
     fn held_items_win_depth_ties_with_the_sleeve() {
         let Harness(mut app, _peer) = Harness::bundled(None);
-        let skin = Terrain::cutout(&mut app, default());
+        AvatarSkin::install(&mut app, default());
         let world = app.world();
+        let skin = world.resource::<AvatarSkin>();
         let terrain = world.resource::<Terrain>();
         let materials = world.resource::<Assets<TerrainMaterial>>();
         let key = |handle: &Handle<TerrainMaterial>| {

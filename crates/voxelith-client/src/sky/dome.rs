@@ -9,7 +9,7 @@ use bytemuck::{Pod, Zeroable};
 use typed_builder::TypedBuilder;
 
 use super::{SkyView, celestial::Celestial, fog::FogRange};
-use crate::WorldCamera;
+use crate::{WorldCamera, render::SharedRows};
 
 struct SunriseGlow {
     color: Vec3,
@@ -130,7 +130,7 @@ impl SkyMaterial {
             &mut Transform,
             (With<MeshMaterial3d<Self>>, Without<WorldCamera>),
         >,
-        (atmosphere, mut buffers): (
+        (atmosphere, buffers): (
             Res<'_, Atmosphere>,
             ResMut<'_, Assets<ShaderBuffer>>,
         ),
@@ -165,17 +165,8 @@ impl SkyMaterial {
                 range.end,
             ))
             .build();
-        let handle = &atmosphere.0;
-        let current = buffers.get(handle).expect("installed atmosphere");
-        if current.cast_slice::<AtmosphereData>() != Some(&[next]) {
-            // Only notify the renderer when a color bucket or the continuous range changes.
-            buffers
-                .get_mut(handle)
-                .expect("installed atmosphere")
-                .cast_slice_mut::<AtmosphereData>()
-                .expect("CPU atmosphere")
-                .copy_from_slice(&[next]);
-        }
+        // Colors come in buckets, so this uploads only a new one or another range.
+        atmosphere.0.rewrite(buffers, &[next]);
     }
 }
 
@@ -265,7 +256,7 @@ mod tests {
         let mut view = Harness::view();
         view.frame(2., 0);
         // Install the real terrain passes alongside the fixture's fixed sun.
-        let atlas = Atlas::from(&view.0.world().resource::<ClientContent>().0)
+        let atlas = Atlas::from(&*view.0.world().resource::<ClientContent>().0)
             .pack()
             .unwrap();
         view.0.init_resource::<Assets<TerrainMaterial>>();

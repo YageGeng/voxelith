@@ -4302,6 +4302,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "proc-macro-error-attr3"
+version = "3.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f282be9146e0c1dc515b4034d9d52b0f8907c8f5ef8507399d32798fefbb7d6"
+dependencies = [
+ "proc-macro2",
+ "quote",
+]
+
+[[package]]
+name = "proc-macro-error3"
+version = "3.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df42a8ab18a7aeae99b7a536e90d0767c78bf782b2763412531613f7fee23310"
+dependencies = [
+ "proc-macro-error-attr3",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5090,12 +5112,44 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
+name = "token_stream_flatten"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a84dee1c47b2bb20c681c923f68d1700bf04a83a6b316151634bb1915c5ddd7"
+dependencies = [
+ "proc-macro2",
+]
+
+[[package]]
 name = "tokio"
 version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
 dependencies = [
  "pin-project-lite",
+]
+
+[[package]]
+name = "tokrepr"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e45a78afc8866f3b814539399590346083be88990c642bf9d95aa9ee0d93627e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "tokrepr-derive",
+]
+
+[[package]]
+name = "tokrepr-derive"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc2d9fffd3c8ace307ee6735c35ee6fe87d8d4ef64b6a23dc54a15e076692f1b"
+dependencies = [
+ "itertools 0.14.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -5396,6 +5450,7 @@ dependencies = [
  "voxelith-mesh",
  "voxelith-protocol",
  "voxelith-server",
+ "wesl",
 ]
 
 [[package]]
@@ -5414,6 +5469,7 @@ dependencies = [
 name = "voxelith-core"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "criterion",
  "fastrand",
  "glam",
@@ -5478,6 +5534,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "bevy_replicon",
+ "crc32fast",
  "criterion",
  "fastrand",
  "postcard",
@@ -5744,6 +5801,7 @@ dependencies = [
  "toml",
  "wesl-core",
  "wesl-macros",
+ "wesl-quote",
  "wgsl-parse",
  "wgsl-types",
 ]
@@ -5764,6 +5822,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "wesl-quote"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56ff92e017fff5ea796feab5e58bcc0230d153e1cb45c1642e444ba16dc2daeb"
+dependencies = [
+ "itertools 0.15.0",
+ "proc-macro-error3",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+ "token_stream_flatten",
+ "wgsl-parse",
 ]
 
 [[package]]
@@ -5928,6 +6001,7 @@ dependencies = [
  "lexical",
  "logos",
  "thiserror 2.0.21",
+ "tokrepr",
  "wgsl-types",
 ]
 
@@ -5940,6 +6014,7 @@ dependencies = [
  "half",
  "itertools 0.15.0",
  "num-traits",
+ "tokrepr",
 ]
 
 [[package]]

@@ -2,7 +2,7 @@ mod basket;
 mod keeping;
 mod menu;
 
-use std::path::Path;
+use std::{path::Path, sync::LazyLock};
 
 use voxelith_core::{
     BlockDef, BlockRegistry,
@@ -78,10 +78,11 @@ struct Pack(Content);
 impl Pack {
     /// Load the shipped recipes and block tables.
     fn load() -> Self {
-        Self(
+        static PACK: LazyLock<Content> = LazyLock::new(|| {
             Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .expect("base content"),
-        )
+                .expect("base pack")
+        });
+        Self(PACK.clone())
     }
 
     /// Use gameplay initialization so fixtures also carry fresh food ages.

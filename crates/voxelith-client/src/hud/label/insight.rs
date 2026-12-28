@@ -10,7 +10,7 @@ use crate::{
     ClientContent,
     chunks::{Farms, Tended, TerrainQuery},
     climate::{ClientClimate, ClientClock},
-    fires::PitIndex,
+    fires::Pits,
     interaction::Aim,
     rooms::{Keeping, Larder},
 };
@@ -55,8 +55,7 @@ pub(in crate::hud) struct Surroundings<'w, 's> {
     farms: Res<'w, Farms>,
     larder: Larder<'w>,
     terrain: TerrainQuery<'w>,
-    index: Res<'w, PitIndex>,
-    pits: Query<'w, 's, &'static FirePit>,
+    pits: Pits<'w, 's>,
     time: Res<'w, Time>,
     lookout: Local<'s, Option<Lookout>>,
 }
@@ -67,7 +66,7 @@ impl Surroundings<'_, '_> {
 
     /// Count the days until a plant or a filled bin is due.
     fn days_left(&self, pos: BlockPos, growth: Regrowth) -> Option<u32> {
-        let planted = self.tended.at(pos)?;
+        let planted = *self.tended.get(pos)?;
         let left = growth.due(pos, planted) - self.clock.now().total_hours;
         // The server looks after plants once an hour, so the last day never ends early.
         #[expect(clippy::cast_sign_loss, reason = "at least one day is left")]
@@ -124,12 +123,10 @@ impl Surroundings<'_, '_> {
                 let factor = container.spoilage;
                 self.larder.keeping(pos, factor).map(Insight::Keeping)
             },
-            Aim::Kiln { pos, .. } => {
-                // Terrain and entity replication can arrive in different frames.
-                let kiln = *self.index.0.get(&pos)?;
-                self.pits.get(kiln).ok().copied().map(Insight::Fire)
+            Aim::Kiln { pos, .. } => self.pits.at(pos).map(Insight::Fire),
+            Aim::Field { soil, .. } => {
+                self.farms.get(soil).copied().map(Insight::Farm)
             },
-            Aim::Field { soil, .. } => self.farms.at(soil).map(Insight::Farm),
             _ => None,
         }
     }
@@ -148,6 +145,8 @@ impl Insight {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use voxelith_core::{CellState, ChunkPos};
     use voxelith_protocol::{BlockBatch, PlantTended, TerrainEvent};
 
@@ -159,7 +158,8 @@ mod tests {
     fn stations_count_their_days() {
         let mut session = Harness::bundled(None);
         session.block(ChunkPos(IVec3::ZERO), BlockId::AIR);
-        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let content =
+            Arc::clone(&session.0.world().resource::<ClientContent>().0);
         let pos = BlockPos(IVec3::new(7, 7, 9));
         for (block, about) in content.blocks.iter() {
             let Some(growth) = about.becomes else {
@@ -185,7 +185,8 @@ mod tests {
     fn cuttings_foretell_their_end() {
         let mut session = Harness::bundled(None);
         session.block(ChunkPos(IVec3::ZERO), BlockId::AIR);
-        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let content =
+            Arc::clone(&session.0.world().resource::<ClientContent>().0);
         let block = content.blocks.id("base:strawberry-cutting").unwrap();
         let growth = content.blocks.def(block).unwrap().regrows().unwrap();
         let pos = BlockPos(IVec3::new(7, 7, 9));
@@ -203,7 +204,7 @@ mod tests {
             world.write_message(Harness::edit(pos, CellState::from(block)));
             session.0.update();
             let world = session.0.world();
-            if world.resource::<Tended>().at(pos).is_none() {
+            if world.resource::<Tended>().get(pos).is_none() {
                 // Without its hour nobody can tell the day.
                 assert_eq!(*world.resource::<Insight>(), Insight::None);
             }
@@ -238,9 +239,9 @@ mod tests {
             session.0.world_mut().write_message(Harness::edit(at, cell));
             session.0.update();
             let tended = session.0.world().resource::<Tended>();
-            assert_eq!(tended.at(pos).is_some(), kept, "{cell:?}");
+            assert_eq!(tended.get(pos).is_some(), kept, "{cell:?}");
             // A layer without any cutting takes up no room.
-            assert_eq!(tended.0.is_empty(), !kept, "{cell:?}");
+            assert_eq!(tended.iter().next().is_none(), !kept, "{cell:?}");
         }
     }
 
@@ -259,7 +260,8 @@ mod tests {
         session.0.insert_resource(
             bevy::time::TimeUpdateStrategy::ManualDuration(millis),
         );
-        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let content =
+            Arc::clone(&session.0.world().resource::<ClientContent>().0);
         let id = |code: &str| content.blocks.id(code).unwrap();
         let (skep, wild) = (id("base:skep"), id("base:wild-beehive"));
         let poppy = CellState::from(id("base:flower-poppy"));

@@ -142,11 +142,10 @@ mod tests {
     use super::*;
     use crate::{
         ClientContent, ClientState, Motion,
-        boot::Environment,
         chunks::{ClientChunks, WorldBounds},
         climate::{ClientClimate, ClientClock},
         render::RenderOrigin,
-        sky::{CelestialMaterial, SkyMaterial, SkyViewPlugin},
+        sky::{CelestialMaterial, Environment, SkyMaterial, SkyViewPlugin},
         tests::Harness,
         view::Perspective,
     };
@@ -154,7 +153,7 @@ mod tests {
     use std::{path::Path, time::Duration};
     use voxelith_climate::{CalendarConfig, SunPosition};
     use voxelith_core::{
-        BlockId, BlockRegistry, ChunkStorage, Content, TintSample, WorldBorder,
+        BlockId, BlockRegistry, ChunkStorage, TintSample, WorldBorder,
     };
     use voxelith_protocol::PlayerPose;
 
@@ -163,9 +162,7 @@ mod tests {
         /// Put two stacked water cells in a negative column with air above them.
         pub(in crate::sky) fn view() -> Self {
             // Resolve water from the same pack as the client.
-            let content =
-                Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                    .unwrap();
+            let content = crate::tests::Harness::pack();
             let water = content.blocks.id("base:water-fresh").unwrap();
             let cell = BlockPos(IVec3::new(-1, 1, 0));
             let mut storage = ChunkStorage::Uniform(BlockId::AIR);
@@ -177,7 +174,8 @@ mod tests {
             welcome.pose.position = DVec3::new(-0.5, 2., 0.5);
             welcome.view_radius = 6;
             welcome.border = 100;
-            welcome.time = CalendarConfig::default().new_world();
+            welcome.time =
+                CalendarConfig::default().new_world_in(Default::default());
             let mut session = Self::base();
             let app = &mut session.0;
             // Match VisibilityPlugin's required component without a renderer.

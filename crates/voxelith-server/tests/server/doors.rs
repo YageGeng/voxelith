@@ -10,65 +10,11 @@ use voxelith_protocol::{
 };
 use voxelith_server::{ChunkMap, DropSpawn, ItemBody, ServerConfig};
 
-use super::harness::{Harness, TestWorld};
+use super::harness::Harness;
 
 const HAND: HeldSlot = HeldSlot::Hotbar(0);
 
 impl Harness {
-    /// Let the players stand in the open on a floor of granite, with nothing else around.
-    pub(super) fn yard(players: usize) -> Self {
-        Self::yard_in(TestWorld::new(), players)
-    }
-
-    /// Prepare the same floor in a world with rules of its own.
-    pub(super) fn yard_in(save: TestWorld, players: usize) -> Self {
-        let mut h = Self::enter(save, players);
-        h.bare_ground();
-        let floor = h.id("base:granite");
-        let feet = h.spawn.floor().as_ivec3();
-        for x in -6..=6 {
-            for z in -6..=6 {
-                h.stamp(BlockPos(feet + IVec3::new(x, -1, z)), floor);
-            }
-        }
-        for player in 0..players {
-            h.player(player).mode = GameMode::Survival;
-        }
-        h
-    }
-
-    /// Read the code of a cell without the name of the pack.
-    pub(super) fn code(&self, pos: BlockPos) -> &str {
-        let def = self.content.blocks.def(self.cell(pos).occupant());
-        let code = def.expect("known block").code.as_str();
-        code.split_once(':').expect("full code").1
-    }
-
-    /// Put one block down in front of the first player, who looks in this direction.
-    ///
-    /// Returns whether it arrived, and checks that the item was charged only then.
-    pub(super) fn put_down(
-        &mut self,
-        code: &str,
-        pos: BlockPos,
-        facing: Facing,
-    ) -> bool {
-        let back = Face::from(facing).normal() * -2;
-        let feet = pos.0.with_y(self.spawn.floor().as_ivec3().y) + back;
-        let position = feet.as_dvec3() + DVec3::new(0.5, 0., 0.5);
-        self.face(0, position, -f32::from(facing as u8) * FRAC_PI_2);
-        // An older drop could end up in the hand and spoil the count.
-        self.clear_ground();
-        self.in_hand(0, code, 2);
-        let before = self.cell(pos);
-        self.place(0, pos, HAND);
-        self.pump(2);
-        let left = self.player(0).inventory.held(HAND).expect("rest").count;
-        let placed = self.cell(pos) != before;
-        assert_eq!(left, 2 - u16::from(placed), "{code} at {pos:?}");
-        placed
-    }
-
     /// Require that no half anywhere around the spawn lacks the other one.
     #[track_caller]
     fn assert_whole_pairs(&self) {
@@ -88,16 +34,6 @@ impl Harness {
                 }
             }
         }
-    }
-
-    /// Count the items of one kind that lie on the ground.
-    pub(super) fn lying(&mut self, code: &str) -> u16 {
-        let item = self.item(code);
-        self.ground_items()
-            .iter()
-            .filter(|(_, stack, _)| stack.item == item)
-            .map(|(_, stack, _)| stack.count)
-            .sum()
     }
 
     /// Leave a stone at rest in the air of an open doorway.

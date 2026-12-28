@@ -21,15 +21,12 @@ use voxelith_core::{
 use voxelith_protocol::{AnimalAct, AnimalPose, PlayerPose};
 
 use super::{
-    Animal, Chore, Chores, Hunter, Land, Leash, Locale, Pace, Pack, Stray,
-    Voices, Wildlife, body::Ground,
+    Animal, Chore, Chores, Hunter, Land, Leash, Pace, Pack, Stray, Voices,
+    Wildlife, body::Ground,
 };
 use crate::{
-    PlayerInventory, PlayerVitals, ServerPlugin, WorldClock,
-    fire::Fires,
-    movement::{Gait, Movement},
-    vitals::Assault,
-    world::Registry,
+    PlayerInventory, PlayerVitals, ServerPlugin, WorldClock, fire::Fires,
+    movement::Gait, views::Locale, vitals::Assault, world::Terrain,
 };
 
 /// Everything that awake animals see and change.
@@ -58,10 +55,9 @@ pub(crate) struct Minds<'w, 's> {
             &'static Gait,
         ),
     >,
-    world: Movement<'w>,
+    world: Terrain<'w>,
     clock: Res<'w, WorldClock>,
     fires: Res<'w, Fires>,
-    registry: Res<'w, Registry>,
     voices: Voices<'w, 's>,
 }
 
@@ -80,7 +76,7 @@ struct Aftermath {
 #[derive(TypedBuilder)]
 struct Thought<'a, 'w, 's> {
     content: &'a Content,
-    world: &'a Movement<'w>,
+    world: &'a Terrain<'w>,
     ground: Ground<'a>,
     fires: &'a Fires,
     hunters: &'a [Hunter],
@@ -107,7 +103,7 @@ impl Minds<'_, '_> {
     /// Let every awake animal think and move, each at the pace of its distance.
     pub(crate) fn live(mut minds: Minds<'_, '_>, mut tick: Local<'_, u32>) {
         *tick = tick.wrapping_add(1);
-        let content = Arc::clone(&minds.registry.0);
+        let content = Arc::clone(minds.world.shared());
         let aftermath = minds.pass(*tick, &content);
         minds.settle(aftermath, &content);
     }
@@ -216,7 +212,7 @@ impl Minds<'_, '_> {
                     position: animal.own.pos,
                     yaw: animal.own.yaw,
                 });
-                let new = Locale(BlockPos::from(animal.own.pos).column());
+                let new = Locale::of(animal.own.pos);
                 if *locale != new {
                     self.commands.entity(entity).insert(new);
                 }
@@ -247,16 +243,11 @@ impl Minds<'_, '_> {
             }
         }
         for stray in aftermath.caught {
-            let at = stray.own.pos;
             let land = Land {
                 content,
                 clock: &self.clock,
             };
-            if !self.wildlife.adopt(stray, land) {
-                tracing::error!(
-                    "a trap at {at} is in no column, its prey is lost"
-                );
-            }
+            self.wildlife.lock_up(stray, land);
         }
     }
 }
@@ -584,8 +575,7 @@ impl Thought<'_, '_, '_> {
         // Somebody may have lit a fire right here.
         let out = flames.way_out(at);
         let way = out.map_or(way, |out| out.normalize_or(way));
-        let [_, height] = def.body(animal.grown);
-        let tall = height.ceil().max(1.) as i32;
+        let tall = Ground::headroom(def, animal.grown);
         let blind =
             f64::from(animal.pace.think) * ServerPlugin::TICK.as_secs_f64();
         let ahead = (speed * blind).clamp(1., 4.);

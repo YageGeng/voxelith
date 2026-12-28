@@ -273,11 +273,10 @@ pub(super) enum Prop {
 impl Line {
     const COLOR: Vec3 = Vec3::new(0.62, 0.6, 0.52);
 
-    /// Follow the news about the own line, and draw the cord.
+    /// Follow the news about the own line, and move the cord.
     // shortcut: nobody else is visible yet, so no line of theirs is either.
     pub(super) fn follow(
         mut line: ResMut<'_, Self>,
-        mut gizmos: Gizmos<'_, '_, Tackle>,
         (own, player, content): (
             Res<'_, OwnLine>,
             Res<'_, ClientInventory>,
@@ -323,9 +322,19 @@ impl Line {
             rod != Some(it.rod)
                 || tip.is_some_and(|tip| !it.advance(tip, seconds, spray))
         });
-        spray.draw(&mut gizmos, &cords);
+    }
+
+    /// Draw the cord and the drops where they are. Lines last for one frame only, so this
+    /// goes on while the world is paused.
+    pub(super) fn draw(
+        line: Res<'_, Self>,
+        mut gizmos: Gizmos<'_, '_, Tackle>,
+        cords: Cords<'_, '_>,
+    ) {
+        line.spray.draw(&mut gizmos, &cords);
         // Nobody sees where the cord begins from inside the head.
-        if let Some(thrown) = thrown.as_ref().filter(|_| tip.is_some()) {
+        let seen = |it: &&Thrown| cords.start(Side::Right, it.rod).is_some();
+        if let Some(thrown) = line.thrown.as_ref().filter(seen) {
             // The cell of the water itself lies in the shade of its surface.
             let lit = thrown.angler.float + DVec3::Y;
             let points = thrown.cord.points().map(|at| cords.relative(at));
@@ -428,6 +437,53 @@ mod tests {
             let drops = points.iter().enumerate();
             drops.map(|(i, at)| straight(i).y - at.y).fold(0., f64::max)
         }
+    }
+
+    /// A pause stops the line in the air, but nobody loses sight of it.
+    #[test]
+    fn pauses_hold_the_line_in_sight() {
+        use crate::{Paused, avatar::AvatarSkin, tests::Harness};
+        use bevy::{gizmos::gizmos::GizmoStorage, time::TimeUpdateStrategy};
+        use std::time::Duration;
+        use voxelith_protocol::PlayerName;
+        let mut app = Harness::stores();
+        app.init_resource::<GizmoStorage<Tackle, ()>>();
+        let mut store = GizmoConfigStore::default();
+        store.insert(GizmoConfig::default(), Tackle);
+        app.insert_resource(store);
+        let mut session = Harness::bundled_in(app, None);
+        session.equip("base:fishing-rod");
+        let angler = Angler::builder()
+            .float(Harness::pose().position + DVec3::new(0., -1., -5.))
+            .plenty(Plenty::Many)
+            .hook(Hook::Bare)
+            .build();
+        let app = &mut session.0;
+        app.insert_resource(AvatarSkin::default()).insert_resource(
+            TimeUpdateStrategy::ManualDuration(Duration::from_millis(20)),
+        );
+        app.world_mut().spawn((PlayerName("Player".into()), angler));
+        for _ in 0..4 {
+            app.update();
+        }
+        // Only the drawing system touches this storage, in every frame that it runs in.
+        let show = |app: &mut App| {
+            let world = app.world();
+            let drawn = world.resource_ref::<GizmoStorage<Tackle, ()>>();
+            let before = drawn.last_changed();
+            app.update();
+            let world = app.world();
+            let drawn = world.resource_ref::<GizmoStorage<Tackle, ()>>();
+            let thrown = world.resource::<Line>().thrown.as_ref();
+            let flown = thrown.expect("thrown line").flown;
+            (drawn.last_changed() != before, flown)
+        };
+        let (drawn, flown) = show(app);
+        assert!(drawn && flown > 0., "{flown}");
+        app.world_mut().resource_mut::<Paused>().0 = true;
+        let held = show(app);
+        assert!(held.0, "a pause hides the line");
+        assert_eq!(show(app), held);
     }
 
     /// A long cord hangs down and comes to rest, a short one is straight, and none of them

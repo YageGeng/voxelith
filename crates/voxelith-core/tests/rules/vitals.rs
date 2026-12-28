@@ -18,6 +18,56 @@ impl Bite for Nourishment {
     }
 }
 
+/// Every state that a living or dead player gets into is fine on the disk, and no other. A
+/// frost of `1e300` seconds would keep the server busy for good.
+#[test]
+fn damaged_meters_are_refused() {
+    let read = |field: &str, value: serde_json::Value| {
+        let mut saved = serde_json::to_value(Vitals::fresh()).expect("save");
+        *saved.pointer_mut(field).expect(field) = value;
+        serde_json::from_value::<Vitals>(saved)
+            .expect("load")
+            .is_valid()
+    };
+    assert!(read("/health", 15.into()));
+    for (field, value) in [
+        ("/health", 0.),
+        ("/health", -1.),
+        ("/health", 1e9),
+        ("/satiety", -1.),
+        ("/satiety", 1501.),
+        ("/air", 21.),
+        ("/nutrition/2", 101.),
+        ("/sated_hours", 1e300),
+        ("/wetness", 1.5),
+        ("/chill_hours", 1e300),
+        ("/sick_hours", 1e300),
+        ("/frost", 1e300),
+        ("/frost", -1e300),
+    ] {
+        assert!(!read(field, value.into()), "{field} = {value}");
+    }
+    assert!(!read("/dead", "Fall".into()));
+
+    // Go through everything at once, up to the end and beyond it.
+    let mut player = Vitals::fresh();
+    let storm = Exposure::builder().air(-30.).soaking(2.).build();
+    let mut input = VitalsInput::builder()
+        .dt(0.05)
+        .now(0.)
+        .hours(0.01)
+        .eye_underwater(true)
+        .exposure(Some(storm))
+        .build();
+    player.sicken(9.);
+    while player.dead.is_none() {
+        input.now += 0.05;
+        player.tick(&input);
+        assert!(player.is_valid(), "{player:?}");
+    }
+    assert!(player.respawned().is_valid());
+}
+
 /// Walking and sprinting drain at different rates even at full health.
 #[test]
 fn satiety_drain_and_sprint_multiplier() {

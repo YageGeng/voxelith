@@ -11,6 +11,7 @@ from canvas import (
     Grid,
     blank_canvas,
     blend_rgb,
+    color_at,
     paint_pixel,
     paint_wrap,
     periodic_field,
@@ -61,7 +62,7 @@ def crock_fired(rng: random.Random) -> Grid:
     rows = clay_fired(rng, CLAY_FIRED_BASE)
     for y in range(SIZE):
         for x in range(SIZE):
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             if y >= CROCK_FOOT_ROW:
                 t = min(1.0, (y - CROCK_FOOT_ROW + 1) / 3.0) * 0.38
                 col = blend_rgb(col, CLAY_FIRED_SOOT, t)
@@ -86,7 +87,7 @@ def crock_top(rng: random.Random) -> Grid:
     rows = clay_fired(rng, CLAY_FIRED_BASE)
     for y in range(SIZE):
         for x in range(SIZE):
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             dist = math.hypot(x - 15.5, y - 15.5)
             if dist < 5.6:
                 depth = max(0.0, 1.0 - dist / 5.6)

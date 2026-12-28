@@ -72,7 +72,7 @@ fn kiln_files_are_checked() {
         (stage(1, json!({"item": "clay"})), "stages[1]"),
         // Nothing would remember which log it was, once more comes on top.
         (stage(0, json!({"item": null, "tag": "logs"})), "stages[0]"),
-        (stage(0, json!({"item": "nothing"})), "stages[0].item"),
+        (stage(0, json!({"item": "nothing"})), "stages[0]"),
         (stage(1, json!({"tag": "nothing"})), "stages[1].tag"),
         (stage(0, json!({"count": 0})), "stages[0].count"),
         (stage(0, json!({"count": 65})), "stages[0].count"),

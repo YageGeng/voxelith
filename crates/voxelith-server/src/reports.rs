@@ -41,31 +41,16 @@ impl Reports<'_> {
         self.note(player, News::Refused(action, reason));
     }
 
-    /// Drop what a player had no room for, see [`DropSpawn::overflow`].
+    /// Drop what a player had no room for. It counts once, however long it lies there.
     pub(crate) fn overflow(
         &mut self,
         drops: &mut MessageWriter<'_, DropSpawn>,
         player: Entity,
-        drop: DropSpawn,
+        mut drop: DropSpawn,
     ) {
-        drop.overflow(player, drops, &mut self.notes);
-    }
-}
-
-impl DropSpawn {
-    /// Drop what a player had no room for. It counts once, however long it lies there.
-    pub(crate) fn overflow(
-        mut self,
-        player: Entity,
-        drops: &mut MessageWriter<'_, Self>,
-        notes: &mut MessageWriter<'_, Note>,
-    ) {
-        tracing::debug!("{player} had no room for {:?}", self.stack);
-        self.overflow = true;
-        drops.write(self);
-        notes.write(Note {
-            player,
-            news: News::Full,
-        });
+        tracing::debug!("{player} had no room for {:?}", drop.stack);
+        drop.overflow = true;
+        drops.write(drop);
+        self.note(player, News::Full);
     }
 }

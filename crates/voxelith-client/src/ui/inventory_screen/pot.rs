@@ -11,7 +11,7 @@ use super::{InventoryScreen, nutrition::GroupIcons};
 use crate::{
     ClientInventory,
     chunks::TerrainQuery,
-    fires::{ClientFire, PitIndex, PotNews},
+    fires::{ClientFire, Pits, PotNews},
     i18n::{ItemNames, Locale, LocalizedText},
     ui::{Shown, Slot, UiFont, palette},
 };
@@ -137,7 +137,7 @@ impl PotState {
                 cooked_hours: None,
             },
         };
-        let news = PotNews::from((&pot, &content.0));
+        let news = PotNews::from((&pot, &*content.0));
         let hint = news.hint(self.lit, locale).map(str::to_owned);
         match news {
             PotNews::Ready { stack, .. } => {
@@ -174,8 +174,7 @@ impl PotState {
 #[derive(SystemParam)]
 pub(super) struct OpenPit<'w, 's> {
     player: Res<'w, ClientInventory>,
-    index: Res<'w, PitIndex>,
-    pits: Query<'w, 's, &'static FirePit>,
+    pits: Pits<'w, 's>,
     terrain: TerrainQuery<'w>,
     fire: Res<'w, ClientFire>,
 }
@@ -184,11 +183,10 @@ impl OpenPit<'_, '_> {
     /// Gather what the server and the last click say about the pot, while one is open.
     fn state(&self) -> Option<PotState> {
         let view = self.player.chest.filter(|chest| chest.pot.is_some())?;
-        let pit = self.index.0.get(&view.pos);
         let cell = self.terrain.cell(view.pos);
         Some(PotState {
             view,
-            pit: pit.and_then(|&pit| self.pits.get(pit).ok()).copied(),
+            pit: self.pits.at(view.pos),
             lit: cell
                 .is_some_and(|cell| cell.block == self.fire.content.pit.lit),
         })
@@ -436,6 +434,8 @@ const _: () = assert!(Pot::SLOTS <= ChestSlots::LEN);
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::{ClientContent, tests::Harness};
     use voxelith_core::{BlockPos, ChunkPos, ChunkStorage, InventoryAction};
@@ -483,7 +483,8 @@ mod tests {
     fn a_pot_describes_its_meal() {
         let mut session = Harness::bundled(None);
         session.focus();
-        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let content =
+            Arc::clone(&session.0.world().resource::<ClientContent>().0);
         let pos = BlockPos(IVec3::X);
         let id = |code: &str| content.blocks.id(code).unwrap();
         let lit = ChunkStorage::Uniform(id("base:fire-pit-lit"));
@@ -639,7 +640,8 @@ mod tests {
     #[test]
     fn a_pot_predicts_its_slots() {
         let mut session = Harness::with_ui(Harness::stores());
-        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let content =
+            Arc::clone(&session.0.world().resource::<ClientContent>().0);
         let carrots = session.stack("base:carrot", 9);
         let roasted = session.stack("base:roasted-bolete", 2);
         let mut view = session.chest_view("base:fire-pit", 1).unwrap();

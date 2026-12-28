@@ -298,3 +298,33 @@ fn ears_age_like_grain() {
     let made = inventory.craft_output(&content).unwrap();
     assert_eq!((made.item, made.spoil), (grain, Some(400 * 60)));
 }
+
+/// The books find all entries about a block and nothing else, also under other IDs.
+#[test]
+fn books_find_every_entry_of_a_block() {
+    let local = Fixtures::bundled();
+    let mut blocks = local.blocks.codes();
+    blocks[1..].reverse();
+    // The items of blocks follow the order of their blocks.
+    let is_block = |code: &String| local.blocks.id(code).is_some();
+    let items = local.items.codes().into_iter();
+    let (mut items, loose): (Vec<_>, Vec<_>) = items.partition(is_block);
+    items.reverse();
+    items.extend(loose);
+    let remote = local.reordered(&blocks, &items).unwrap();
+    let mut found = [0; 2];
+    for (id, def) in local.blocks.iter() {
+        let other = remote.blocks.id(&def.code).unwrap();
+        for (content, id) in [(&local, id), (&remote, other)] {
+            let all = content.processing.all().iter();
+            let all = all.filter(|it| it.station == id).map(|it| it.id);
+            let at = content.processing.at(id).map(|it| it.id);
+            found[0] += all.clone().count();
+            assert!(at.eq(all), "{}", def.code);
+        }
+        let stores: Vec<_> = local.stables.at(id).collect();
+        assert!(remote.stables.at(other).eq(stores.iter().copied()));
+        found[1] += stores.len();
+    }
+    assert!(found[0] > 60 && found[1] > 20, "{found:?}");
+}

@@ -1,11 +1,18 @@
 //! The server with its clients over the local transport, one tick at a time.
+mod angling;
 mod cells;
+mod craft;
 mod disk;
+mod fires;
 mod meadow;
+mod news;
 mod player;
+mod rest;
+mod scenes;
 mod shore;
+mod threaded;
 
-use std::{cell::OnceCell, sync::Arc, time::Duration};
+use std::{cell::OnceCell, fs, sync::Arc, time::Duration};
 
 use bevy::{
     ecs::{
@@ -19,7 +26,9 @@ use bevy::{
 };
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{CHUNK_LAYERS, CHUNK_SIZE, Content, WorldBorder};
+use voxelith_core::{
+    CHUNK_LAYERS, CHUNK_SIZE, ChunkPos, Content, HeldSlot, WorldBorder,
+};
 use voxelith_protocol::*;
 use voxelith_server::{
     ChunkMap, DropSpawn, ServerConfig, ServerPlugin, WorldClock, WorldRules,
@@ -29,6 +38,9 @@ use voxelith_worldgen::{Generator, WorldGenConfig};
 
 pub use disk::TestWorld;
 pub use meadow::{NOON, Seen};
+
+/// The slot that is selected from the beginning.
+const HAND: HeldSlot = HeldSlot::Hotbar(0);
 
 /// Retain the complete message history across Bevy's message cleanup.
 #[derive(Resource)]
@@ -50,11 +62,16 @@ impl<T: Message + Clone> Inbox<T> {
     }
 }
 
+/// A layer that the server could not read.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Damaged(pub ChunkPos);
+
 /// Every terrain change by kind, for tests that do not check the order.
 #[derive(SystemParam)]
 struct TerrainInboxes<'w> {
     climates: ResMut<'w, Inbox<ColumnClimate>>,
     data: ResMut<'w, Inbox<ChunkData>>,
+    damaged: ResMut<'w, Inbox<Damaged>>,
     unloads: ResMut<'w, Inbox<ColumnUnload>>,
     batches: ResMut<'w, Inbox<BlockBatch>>,
     edits: ResMut<'w, Inbox<BlockChanged>>,
@@ -71,6 +88,7 @@ impl TerrainInboxes<'_> {
         Inbox::<TerrainEvent>::install(app);
         app.insert_resource(Inbox::<ColumnClimate>(Vec::new()))
             .insert_resource(Inbox::<ChunkData>(Vec::new()))
+            .insert_resource(Inbox::<Damaged>(Vec::new()))
             .insert_resource(Inbox::<ColumnUnload>(Vec::new()))
             .insert_resource(Inbox::<BlockBatch>(Vec::new()))
             .insert_resource(Inbox::<BlockChanged>(Vec::new()))
@@ -91,6 +109,7 @@ impl TerrainInboxes<'_> {
             match event {
                 TerrainEvent::Climate(m) => inboxes.climates.0.push(m),
                 TerrainEvent::Data(m) => inboxes.data.0.push(m),
+                TerrainEvent::Damaged(m) => inboxes.damaged.0.push(Damaged(m)),
                 TerrainEvent::Unload(m) => inboxes.unloads.0.push(m),
                 TerrainEvent::Batch(m) => inboxes.batches.0.push(m),
                 TerrainEvent::Edit(m) => inboxes.edits.0.push(m),
@@ -218,9 +237,12 @@ impl Harness {
 
     /// Build fresh apps against a new or previously saved directory.
     pub fn open(save: TestWorld, count: usize) -> Self {
-        let config = save.0.clone();
-        // Keep harness and server IDs in sync through the shared loader.
+        // A program that another test starts can hold on to the lock for a moment.
+        save.wait_for_writer();
+        let mut config = save.0.clone();
+        // Keep harness and server IDs in sync, and read the pack only once for all tests.
         let content = save.content();
+        config.content = Some(Arc::clone(&content));
         let (end, first) = LocalTransport::pair();
         let mut server = config.build_app(end).expect("headless server");
         // Read the actual world spawn even before a greeting or a saved pose.
@@ -352,12 +374,18 @@ impl Harness {
         }
     }
 
+    /// So many of the last ticks before a test gives up take this long, since a busy disk
+    /// needs time and not ticks. The first ones never do.
+    const PATIENCE: (usize, Duration) = (40, Duration::from_millis(250));
+
     /// Yield to workers while keeping the simulated tick count bounded.
     pub fn pump_until(
         &mut self,
         mut done: impl FnMut(&Self) -> bool,
         max: usize,
     ) {
+        let (patient, long) = Self::PATIENCE;
+        let patient = max.saturating_sub(patient).max(patient);
         for tick in 0..max {
             self.pump(1);
             if done(self) {
@@ -365,8 +393,8 @@ impl Harness {
             }
             // Back off under parallel test load so generation can finish before
             // the manual clock crosses a save boundary on slow machines.
-            let delay = (tick + 1).min(20) as u64;
-            std::thread::sleep(Duration::from_millis(delay));
+            let short = Duration::from_millis((tick + 1).min(20) as u64);
+            std::thread::sleep(if tick < patient { short } else { long });
         }
         assert!(done(self), "condition not reached after {max} ticks");
     }
@@ -374,16 +402,25 @@ impl Harness {
     /// Disconnect the last player, discard memory and join the same world.
     pub fn restart(mut self) -> Self {
         let edited = !self.received::<BlockChanged>(0).is_empty();
+        // Every save after this moment knows all that the test has done.
+        let hour = self.hours();
+        self.pump(1);
+        if self.hours() <= hour {
+            // The clock stands still in a pause, also after everybody has left.
+            self.send(0, Pause(false));
+            self.pump(2);
+        }
         self.clients.clear();
         // The manual harness has no ServerHandle to join the departure batch.
         let player = self.save.player_path("Player0");
         let chunk = self.save.chunk_path(Self::target(self.spawn).chunk());
-        let journal = self.save.journal();
+        // The file may be there since the player came.
+        let _ = fs::remove_file(&player);
         self.pump_until(
-            |_| {
+            |h| {
                 player.is_file()
                     && (!edited || chunk.is_file())
-                    && !journal.exists()
+                    && h.save.is_younger(hour)
             },
             300,
         );

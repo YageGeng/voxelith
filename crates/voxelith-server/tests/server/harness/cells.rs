@@ -141,7 +141,9 @@ impl Harness {
     pub fn pit_scene(lit: bool, fuel: f32, food: bool) -> (Self, BlockPos) {
         let mut h = Self::connected(1);
         let pos = h.plot();
-        let now = CalendarConfig::default().new_world().total_hours;
+        let now = CalendarConfig::default()
+            .new_world_in(Default::default())
+            .total_hours;
         let fire = if food {
             h.raw_pit(fuel)
         } else {

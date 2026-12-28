@@ -4,6 +4,7 @@ use serde::Deserialize;
 use super::{
     BlockRegistry, ContentError,
     def::Remap,
+    index::BlockIndex,
     pack::{Known, PackBook, PackFile},
 };
 use crate::{BlockId, Store};
@@ -46,7 +47,11 @@ struct Stable {
 
 /// Every store of all packs. An empty trough can be the first level of several.
 #[derive(Debug, Clone, Default)]
-pub struct StableBook(Vec<Stable>);
+pub struct StableBook {
+    stables: Vec<Stable>,
+    /// Finds the stores by each of their levels.
+    index: BlockIndex,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,13 +119,14 @@ impl PackBook for StableBook {
             let reason = "another store has one of these levels";
             return Err(file.invalid("levels", reason));
         }
-        self.0.push(stable);
+        self.push(stable);
         Ok(())
     }
 
     /// Leave out a store without one of its levels.
     fn remapped(&self, ids: &Remap<'_>) -> Self {
-        let known = self.0.iter().filter_map(
+        let mut book = Self::default();
+        let known = self.stables.iter().filter_map(
             |Stable {
                  holds,
                  portions,
@@ -134,20 +140,36 @@ impl PackBook for StableBook {
                 })
             },
         );
-        Self(known.collect())
+        known.for_each(|stable| book.push(stable));
+        book
     }
 }
 
 impl StableBook {
+    /// Add a store along with all of its levels.
+    fn push(&mut self, stable: Stable) {
+        for &level in &stable.levels {
+            self.index.add(level, self.stables.len());
+        }
+        self.stables.push(stable);
+    }
+
+    /// List every store that this block is a level of, and which one.
+    fn forms(&self, block: BlockId) -> impl Iterator<Item = (&Stable, usize)> {
+        let places = self.index.places(block);
+        places.filter_map(move |place| {
+            let stable = self.stables.get(place)?;
+            let level = stable.levels.iter().position(|&id| id == block)?;
+            Some((stable, level))
+        })
+    }
+
     /// Tell what a block holds or could hold, and how much of it.
     pub fn at(
         &self,
         block: BlockId,
     ) -> impl Iterator<Item = (StoreKind, u8)> + '_ {
-        self.0.iter().filter_map(move |it| {
-            let level = it.levels.iter().position(|&id| id == block)?;
-            Some((it.holds, level as u8))
-        })
+        self.forms(block).map(|(it, level)| (it.holds, level as u8))
     }
 
     /// Tell what is in a block, and how much. An empty one holds nothing yet.
@@ -158,15 +180,14 @@ impl StableBook {
     /// Describe what animals get out of a block or put into it, below the open sky. An empty
     /// trough for food is of no use to them, but rain and eggs can come into the others.
     pub fn stock(&self, block: BlockId) -> Option<Store> {
-        let forms = self.0.iter().filter_map(|it| {
-            let level = it.levels.iter().position(|&id| id == block)?;
-            let store = Store::builder()
+        let forms = self.forms(block).map(|(it, level)| {
+            Store::builder()
                 .kind(it.holds)
                 .level(level as u8)
                 .most(it.levels.len() as u8 - 1)
                 .portions(it.portions)
-                .open(it.holds == StoreKind::Water);
-            Some(store.build())
+                .open(it.holds == StoreKind::Water)
+                .build()
         });
         let mut useful = forms.filter(|it| {
             it.level > 0
@@ -177,7 +198,7 @@ impl StableBook {
 
     /// Tell what one level of a kind is worth in the first of its stores.
     pub fn portions(&self, kind: StoreKind) -> Option<f32> {
-        let store = self.0.iter().find(|it| it.holds == kind)?;
+        let store = self.stables.iter().find(|it| it.holds == kind)?;
         Some(store.portions)
     }
 
@@ -188,8 +209,8 @@ impl StableBook {
         kind: StoreKind,
         by: i8,
     ) -> Option<BlockId> {
-        self.0.iter().filter(|it| it.holds == kind).find_map(|it| {
-            let level = it.levels.iter().position(|&id| id == block)?;
+        let mut forms = self.forms(block).filter(|(it, _)| it.holds == kind);
+        forms.find_map(|(it, level)| {
             let next = level.checked_add_signed(by.into())?;
             it.levels.get(next).copied()
         })
@@ -197,7 +218,8 @@ impl StableBook {
 
     /// Find the only form of what animals leave behind.
     pub fn dung(&self) -> Option<BlockId> {
-        let dung = self.0.iter().find(|it| it.holds == StoreKind::Dung)?;
+        let dung =
+            self.stables.iter().find(|it| it.holds == StoreKind::Dung)?;
         dung.levels.first().copied()
     }
 

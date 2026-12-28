@@ -562,9 +562,6 @@ impl<'a> Scribe<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
-    use voxelith_core::BlockRegistry;
 
     use super::*;
     use crate::i18n::Lang;
@@ -573,8 +570,7 @@ mod tests {
     #[test]
     fn meals_count_their_base() {
         use FoodCategory::{Grain, Protein, Vegetable};
-        let content =
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let content = crate::tests::Harness::pack();
         let lang = Lang::bundled();
         for (locale, base, action, extras) in [
             (
@@ -619,8 +615,7 @@ mod tests {
     /// The page of a food tells how long it really keeps, as the table of the guide does.
     #[test]
     fn sealed_food_keeps_ten_times_as_long() {
-        let content =
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let content = crate::tests::Harness::pack();
         let lang = Lang::bundled();
         let scribe = Scribe {
             content: &content,
@@ -642,8 +637,7 @@ mod tests {
     /// A fish names every bait that it likes, junk its chance, and a bait its numbers.
     #[test]
     fn fishing_tells_what_bites_on_what() {
-        let content =
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let content = crate::tests::Harness::pack();
         let lang = Lang::bundled();
         let scribe = Scribe {
             content: &content,
@@ -652,7 +646,7 @@ mod tests {
                 code: "zh_cn",
             },
         };
-        let ways = voxelith_core::Ways::from(&content);
+        let ways = voxelith_core::Ways::from(&*content);
         for (code, expected) in [
             ("minnow", "用得上的饵：面团、谷粒、空钩"),
             ("raw-fish", "用得上的饵：面团、谷粒、小鱼、生肉、空钩"),
@@ -677,8 +671,7 @@ mod tests {
     /// Things that no recipe takes still tell what they are good for.
     #[test]
     fn ends_of_a_chain_have_a_use() {
-        let content =
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let content = crate::tests::Harness::pack();
         let lang = Lang::bundled();
         let scribe = Scribe {
             content: &content,
@@ -698,7 +691,7 @@ mod tests {
             assert_eq!(scribe.idle(id), use_, "{code}");
         }
         // Nothing in the pack is without any use.
-        let ways = voxelith_core::Ways::from(&content);
+        let ways = voxelith_core::Ways::from(&*content);
         for (id, def) in content.items.iter() {
             let used = ways.uses(id).next().is_some();
             let useless =

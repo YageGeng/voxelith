@@ -38,12 +38,7 @@ impl GroupIcons {
             ImageNode::new(
                 self.0.get(group as usize).cloned().unwrap_or_default(),
             ),
-            Node {
-                width: px(16),
-                height: px(16),
-                flex_shrink: 0.,
-                ..default()
-            },
+            Embedded::beside_text(),
         )
     }
 }
@@ -159,19 +154,14 @@ impl NutritionPanel {
         parent
             .spawn((
                 Self(None),
-                Frame,
-                Node {
+                Frame::side(Node {
                     display: Display::None,
-                    flex_direction: FlexDirection::Column,
                     width: px(232),
                     margin: UiRect::left(px(12)),
                     padding: UiRect::all(px(16)),
-                    border: UiRect::all(px(2)),
                     row_gap: px(8),
                     ..default()
-                },
-                BorderColor::all(palette::EDGE),
-                BackgroundColor(palette::PANEL.with_alpha(0.95)),
+                }),
             ))
             .with_children(|panel| {
                 panel.spawn((
@@ -208,13 +198,7 @@ impl NutritionPanel {
                             .with_children(|bar| Self::bar(bar, font, group));
                         });
                 }
-                panel.spawn((
-                    Node {
-                        height: px(1),
-                        ..default()
-                    },
-                    BackgroundColor(palette::EDGE.with_alpha(0.6)),
-                ));
+                panel.spawn(Frame::rule());
                 Self::line(
                     panel,
                     font,

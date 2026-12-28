@@ -7,7 +7,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{Aabb, BlockPos, ChunkPos, Hull, ShapeBox};
+use voxelith_core::{Aabb, BlockPos, CHUNK_SIZE, ChunkPos, Hull, ShapeBox};
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
 use crate::{
@@ -230,50 +230,86 @@ impl Motion {
             },
             fluid: is_fluid,
         };
-        // Rotate in simulation precision even though the input angle is f32.
-        let rotation = DQuat::from_rotation_y(f64::from(self.pose.yaw));
-        let direction = rotation * input.direction;
         let delta = if self.flying {
-            self.pose.sneaking = false;
-            // The server slows a frozen or laden body down in the air as well.
-            let load = if input.laden { PlayerPose::LADEN } else { 1. };
-            direction.normalize_or_zero()
-                * PlayerPose::FLY_SPEED
-                * load
-                * self.pace
-                * dt
+            self.fly(input, dt)
         } else {
-            let wet = terrain.wet(body);
-            // The same key leads down in water, on ladders and in the air.
-            // Nobody bends down in a jump, but a step of one block down straightens nobody up.
-            if self.grounded {
-                self.footing = self.pose.position.y;
-            }
-            let low = self.grounded || self.pose.sneaking;
-            self.pose.sneaking = descending && !wet && !climbing && low;
-            let speed = if self.pose.sneaking {
-                PlayerPose::SNEAK_SPEED
-            } else if input.sprint && !input.laden {
-                PlayerPose::SPRINT_SPEED
-            } else {
-                Self::WALK
-            };
-            let mut delta = direction.with_y(0.).normalize_or_zero()
-                * speed
-                * self.pace
-                * dt;
-            if wet {
-                delta *= Self::WATER_SPEED;
-            }
-            delta.y = if climbing {
-                self.vertical_speed = 0.;
-                input.direction.y * PlayerPose::CLIMB_SPEED * dt
-            } else {
-                self.vertical_delta(&terrain, wet, direction.y > 0., delta, dt)
-            };
-            delta
+            self.walk(input, &terrain, climbing, dt)
         };
-        let slide = terrain.hull.sweep(delta, terrain.boxes);
+        self.arrive(delta, &terrain, climbing);
+    }
+
+    /// Turn a direction of the keys by the view, in simulation precision even though the
+    /// angle is f32.
+    fn turned(&self, direction: DVec3) -> DVec3 {
+        DQuat::from_rotation_y(f64::from(self.pose.yaw)) * direction
+    }
+
+    /// Find the way of one interval through the air.
+    fn fly(&mut self, input: MoveInput, dt: f64) -> DVec3 {
+        self.pose.sneaking = false;
+        // The server slows a frozen or laden body down in the air as well.
+        let load = if input.laden { PlayerPose::LADEN } else { 1. };
+        self.turned(input.direction).normalize_or_zero()
+            * PlayerPose::FLY_SPEED
+            * load
+            * self.pace
+            * dt
+    }
+
+    /// Find the way of one interval on foot, in water or on a ladder, and bend down or
+    /// straighten up for it.
+    fn walk(
+        &mut self,
+        input: MoveInput,
+        terrain: &StepTerrain<
+            impl Fn(BlockPos, &mut Vec<Aabb>),
+            impl Fn(BlockPos) -> bool,
+        >,
+        climbing: bool,
+        dt: f64,
+    ) -> DVec3 {
+        let direction = self.turned(input.direction);
+        let wet = terrain.wet(terrain.hull.bounds());
+        // The same key leads down in water, on ladders and in the air.
+        // Nobody bends down in a jump, but a step of one block down straightens nobody up.
+        if self.grounded {
+            self.footing = self.pose.position.y;
+        }
+        let low = self.grounded || self.pose.sneaking;
+        let descending = input.direction.y < 0.;
+        self.pose.sneaking = descending && !wet && !climbing && low;
+        let speed = if self.pose.sneaking {
+            PlayerPose::SNEAK_SPEED
+        } else if input.sprint && !input.laden {
+            PlayerPose::SPRINT_SPEED
+        } else {
+            Self::WALK
+        };
+        let mut delta =
+            direction.with_y(0.).normalize_or_zero() * speed * self.pace * dt;
+        if wet {
+            delta *= Self::WATER_SPEED;
+        }
+        delta.y = if climbing {
+            self.vertical_speed = 0.;
+            input.direction.y * PlayerPose::CLIMB_SPEED * dt
+        } else {
+            self.vertical_delta(terrain, wet, direction.y > 0., delta, dt)
+        };
+        delta
+    }
+
+    /// Slide or step as far as the terrain allows, and take note of what the feet meet.
+    fn arrive(
+        &mut self,
+        delta: DVec3,
+        terrain: &StepTerrain<
+            impl Fn(BlockPos, &mut Vec<Aabb>),
+            impl Fn(BlockPos) -> bool,
+        >,
+        climbing: bool,
+    ) {
+        let slide = terrain.hull.sweep(delta, &terrain.boxes);
         let (level, blocked) = slide;
         // Never step during flight or when rising through a jump.
         let step = if !self.flying && delta.y <= 0. && (blocked.x || blocked.z)
@@ -359,7 +395,10 @@ impl Motion {
     fn sample(
         mut motion: ResMut<'_, Self>,
         mut input: ResMut<'_, MoveInput>,
-        mut corrections: MessageReader<'_, '_, Correction>,
+        (mut corrections, mut last): (
+            MessageReader<'_, '_, Correction>,
+            ResMut<'_, LastSent>,
+        ),
         controls: Controls<'_, '_>,
     ) {
         let Controls {
@@ -382,6 +421,8 @@ impl Motion {
             motion.pose.position = correction.position;
             motion.vertical_speed = 0.;
             motion.grounded = false;
+            // The refused move may have been a turn, which nothing else would send again.
+            last.0 = None;
         }
         // Pause and death stop simulation while the fixed clock's overstep still wraps.
         // Retire the last step once so the camera, avatar and held light stay still.
@@ -434,17 +475,17 @@ impl Motion {
         motion.previous = Some(motion.pose.position);
         // The server allows a body in the cold no more than this.
         motion.pace = vitals.meters.as_ref().map_or(1., |vitals| vitals.pace());
-        let own = motion.chunk();
-        let below = ChunkPos(own.0 - IVec3::Y);
-        // Out-of-world layers are air and never arrive over the wire.
-        if [own, below]
-            .into_iter()
-            .all(|p| !p.in_world() || terrain.chunks.0.contains_key(&p))
-        {
+        // Whoever comes back beside a seam can already reach into a layer that is still on
+        // its way, and has to wait for whatever is there to stand on.
+        let feet = motion.pose.position;
+        let mut body = PlayerPose::bounds_at(feet);
+        body.min.y -= Self::GROUND_PROBE;
+        let below = BlockPos::from(feet - DVec3::Y * f64::from(CHUNK_SIZE));
+        if !terrain.awaits(below) && !body.enters(|pos| terrain.awaits(pos)) {
             motion.step(
                 *input,
                 time.delta_secs_f64(),
-                |pos, out| terrain.collision_boxes(pos, out),
+                |pos, out| terrain.obstacles(pos, out),
                 |pos| terrain.fluid(pos),
                 |pos| terrain.climbable(pos),
             );
@@ -482,8 +523,10 @@ mod tests {
         render::RenderOrigin,
         tests::Harness,
     };
-    use std::path::Path;
-    use voxelith_core::{BlockId, BlockRegistry, ChunkStorage, Content};
+
+    use voxelith_core::{
+        BlockId, CHUNK_LAYERS, ChunkCells, ChunkStorage, WORLD_HEIGHT,
+    };
 
     /// Verify the projection on the gameplay camera after spawning it.
     #[test]
@@ -564,8 +607,7 @@ mod tests {
     /// Fences and closed gates stop walkers but not jumpers, and open ones let them through.
     #[test]
     fn fences_can_only_be_jumped() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let blocks = Content::load(root).unwrap().blocks;
+        let blocks = crate::tests::Harness::pack().blocks.clone();
         for (code, walks, jumps) in [
             ("fence-sticks-ns", false, true),
             ("fence-planks-ns", false, true),
@@ -829,7 +871,6 @@ mod tests {
     /// Pending snapshots must stop gravity even at a negative chunk boundary.
     #[test]
     fn waits_for_both_chunks_before_falling() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
         let start = DVec3::new(-0.5, 64., 0.5);
         let mut time = Time::<Fixed>::from_hz(60.);
         time.advance_by(time.timestep());
@@ -847,7 +888,7 @@ mod tests {
             })
             .init_resource::<MoveInput>()
             // Use the block table produced by normal client startup.
-            .insert_resource(ClientContent(Content::load(root).unwrap()))
+            .insert_resource(ClientContent(crate::tests::Harness::pack()))
             .init_resource::<crate::blanks::Blanks>()
             .insert_resource(time)
             .insert_resource(Motion::from(
@@ -877,9 +918,7 @@ mod tests {
     impl Pool {
         /// Keep the player in a single layer while exercising boundary and fluid queries.
         fn new(block: &str, direction: DVec3) -> Self {
-            let content =
-                Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                    .unwrap();
+            let content = crate::tests::Harness::pack();
             let id = content.blocks.id(block).unwrap();
             let mut chunks = ClientChunks::default();
             chunks.0.insert(
@@ -1069,6 +1108,38 @@ mod tests {
         assert_eq!(app.world().resource::<Motion>().pose.position, feet);
     }
 
+    /// The server may have dropped a turn along with too many moves. Nothing else would send
+    /// it again while the player stands still.
+    #[test]
+    fn a_correction_sends_the_whole_pose_again() {
+        use bevy::time::TimeUpdateStrategy;
+        let mut session = Harness::bundled(None);
+        let position = session.0.world().resource::<Motion>().pose.position;
+        // No land has arrived yet, so the player stays in the air.
+        let app = &mut session.0;
+        let mut sent = |correction: Option<Correction>| {
+            app.world_mut()
+                .resource_mut::<Messages<PlayerMove>>()
+                .clear();
+            if let Some(correction) = correction {
+                app.world_mut().write_message(correction);
+            }
+            let step = std::time::Duration::from_millis(20);
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(step));
+            app.update();
+            let mut moves =
+                app.world_mut().resource_mut::<Messages<PlayerMove>>();
+            moves.drain().last().map(|it| it.0)
+        };
+        for _ in 0..5 {
+            sent(None);
+        }
+        assert_eq!(sent(None), None);
+        let last = sent(Some(Correction { position }));
+        let pose = app.world().resource::<Motion>().pose;
+        assert_eq!(last, Some(pose));
+    }
+
     /// Jump remains effective when only the edge of the body touches water.
     #[test]
     fn swim_up_in_water() {
@@ -1160,6 +1231,53 @@ mod tests {
             ChunkStorage::Uniform(BlockId::AIR).into(),
         );
         assert!((pool.advance(15).x + 9.7).abs() < 1e-6);
+    }
+
+    /// No shoulder and no head gets into a layer that has not arrived, as it may be damaged.
+    #[test]
+    fn bodies_wait_beside_unknown_layers() {
+        let size = f64::from(CHUNK_SIZE);
+        let body = PlayerPose::bounds_at(DVec3::ZERO);
+        for (axis, step) in [(0, IVec3::X), (1, IVec3::Y)] {
+            let mut pool = Pool::new("core:air", step.as_dvec3());
+            let world = pool.0.world_mut();
+            world.resource_mut::<WorldBounds>().border.0 = 100;
+            let mut motion = world.resource_mut::<Motion>();
+            motion.pose.position = DVec3::splat(size - 2.5);
+            motion.flying = true;
+            let edge = size - body.max[axis];
+            let feet = pool.advance(60)[axis];
+            assert!((feet - edge).abs() < 1e-6, "{feet} at {edge}");
+            pool.0.world_mut().resource_mut::<ClientChunks>().0.insert(
+                ChunkPos(step),
+                ChunkStorage::Uniform(BlockId::AIR).into(),
+            );
+            assert!(pool.advance(10)[axis] > edge + 0.1);
+        }
+    }
+
+    /// Whoever stands on something beyond a seam neither falls nor jumps before it is there.
+    #[test]
+    fn bodies_in_an_unknown_layer_stay() {
+        let size = f64::from(CHUNK_SIZE);
+        let top = CHUNK_LAYERS - 1;
+        // On top of the world only the ground below the shoulder is missing.
+        for (layer, height) in [(0, 8.5), (top, f64::from(WORLD_HEIGHT))] {
+            let mut pool = Pool::new("core:air", DVec3::Y);
+            let start = DVec3::new(size - 0.1, height, 8.5);
+            let own = ChunkPos(IVec3::Y * layer);
+            let air = ChunkCells::from(ChunkStorage::Uniform(BlockId::AIR));
+            let world = pool.0.world_mut();
+            world.resource_mut::<WorldBounds>().border.0 = 100;
+            world.resource_mut::<Motion>().pose.position = start;
+            let mut chunks = world.resource_mut::<ClientChunks>();
+            chunks.0.insert(own, air.clone());
+            assert_eq!(pool.advance(30), start);
+            // Both sides turn out to be air, where nobody can jump.
+            let mut chunks = pool.0.world_mut().resource_mut::<ClientChunks>();
+            chunks.0.insert(ChunkPos(own.0 + IVec3::X), air);
+            assert!(pool.advance(1).y < start.y);
+        }
     }
 
     /// Yaw rotates horizontal input while pitch never changes walking speed.

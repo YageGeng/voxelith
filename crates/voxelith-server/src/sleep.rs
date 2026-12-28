@@ -15,7 +15,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::{
     BedNotice, Craft, HoldUse, InventoryRequest, LineRequest, MiningTarget,
-    PlaceBlock, PlayerPose, Rise, Stab, WriteSign,
+    Pat, PlaceBlock, PlayerPose, Rise, SetDown, Stab, WriteSign,
 };
 
 use crate::{
@@ -64,8 +64,10 @@ impl ChunkMap {
 
 /// Everything that a player can ask for on purpose, except for moving. The clicks wake
 /// sleepers one by one, in [`Beds::stir`].
+///
+/// A test holds the list of all client messages, and fails for one that nobody has sorted.
 #[derive(SystemParam)]
-pub(crate) struct Requests<'w, 's> {
+pub(crate) struct Stirrings<'w, 's> {
     rises: MessageReader<'w, 's, FromClient<Rise>>,
     placed: MessageReader<'w, 's, FromClient<PlaceBlock>>,
     crafts: MessageReader<'w, 's, FromClient<Craft>>,
@@ -75,9 +77,11 @@ pub(crate) struct Requests<'w, 's> {
     targets: MessageReader<'w, 's, FromClient<MiningTarget>>,
     holds: MessageReader<'w, 's, FromClient<HoldUse>>,
     lines: MessageReader<'w, 's, FromClient<LineRequest>>,
+    pats: MessageReader<'w, 's, FromClient<Pat>>,
+    set_down: MessageReader<'w, 's, FromClient<SetDown>>,
 }
 
-impl Requests<'_, '_> {
+impl Stirrings<'_, '_> {
     /// Name who sent what the server answers before the clicks of a tick.
     fn before_clicks(&mut self) -> HashSet<ClientId> {
         (self.placed.read().map(|sent| sent.client_id))
@@ -95,6 +99,8 @@ impl Requests<'_, '_> {
             .chain(self.signs.read().map(|sent| sent.client_id))
             .chain(self.stabs.read().map(|sent| sent.client_id))
             .chain(self.lines.read().map(|sent| sent.client_id))
+            .chain(self.pats.read().map(|sent| sent.client_id))
+            .chain(self.set_down.read().map(|sent| sent.client_id))
             .chain(mined.map(|sent| sent.client_id))
             .chain(held.map(|sent| sent.client_id))
             .collect()
@@ -115,7 +121,7 @@ impl Asleep {
         clock: Res<'_, WorldClock>,
         sessions: Query<'_, '_, (Entity, &Session)>,
         mut sleepers: Query<'_, '_, &mut Sleep>,
-        mut requests: Requests<'_, '_>,
+        mut requests: Stirrings<'_, '_>,
     ) {
         let before = requests.before_clicks();
         let after = requests.after_clicks();
@@ -358,5 +364,164 @@ impl BedSearch<'_> {
             }
         }
         Err(BedNotice::Blocked)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::type_name;
+
+    use bevy::{ecs::system::RunSystemOnce, state::app::StatesPlugin};
+    use bevy_replicon::shared::message::registry::RemoteMessageRegistry;
+    use voxelith_core::{HeldSlot, InventoryAction, ItemStack, SignText};
+    use voxelith_protocol::{
+        CraftAction, Hello, Hold, Interact, Pause, PlayerMove, ProtocolPlugin,
+        Respawn, ViewDistance,
+    };
+
+    use super::*;
+    use crate::tests::Harness;
+
+    /// What one kind of client message does to somebody in bed.
+    struct Kind {
+        name: &'static str,
+        /// Why nobody wakes up from it, if so.
+        quiet: Option<&'static str>,
+        /// Whether a sleeper is disturbed by this message.
+        wakes: bool,
+    }
+
+    impl Kind {
+        /// Let somebody in bed send this, and look what comes of it.
+        fn new<T: Message>(
+            h: &mut Harness,
+            message: T,
+            quiet: Option<&'static str>,
+        ) -> Self {
+            let world = h.app.world_mut();
+            let asleep = Asleep::builder()
+                .bed(BlockPos(IVec3::Y))
+                // It lies there for longer than this tick.
+                .since(Duration::from_secs(9999))
+                .place(DVec3::Y);
+            let player = world.spawn(Sleep(Some(asleep.build()))).id();
+            let session = Session {
+                player,
+                allowance: default(),
+            };
+            let client_id = world.spawn(session).id().into();
+            world.write_message(FromClient { client_id, message });
+            world.run_system_once(Asleep::disturb).expect("server");
+            let name = type_name::<T>();
+            let registry = world.resource::<RemoteMessageRegistry>();
+            let channel = registry.client_message_channel::<T>();
+            assert!(channel.is_some(), "{name} is no client message");
+            let sleep = world.get::<Sleep>(player).expect("spawned");
+            Self {
+                name,
+                quiet,
+                wakes: sleep.0.as_ref().is_some_and(|it| it.disturbed),
+            }
+        }
+
+        /// Try out every message that a client can send.
+        fn all(h: &mut Harness) -> Vec<Self> {
+            let content = &h.app.world().resource::<Registry>().0;
+            let rod = content.items.iter().next().expect("some item").0;
+            let rod = ItemStack::fresh(rod, 1, content).expect("known");
+            let slot = HeldSlot::Hotbar(0);
+            let pos = BlockPos(IVec3::Y);
+            let hold = Hold { slot, target: None };
+            let hello = Hello {
+                protocol_version: 0,
+                player_name: String::new(),
+                view_radius: 1,
+            };
+            let request = InventoryRequest {
+                seq: 1,
+                action: InventoryAction::Close,
+                chest: None,
+            };
+            let place = PlaceBlock {
+                pos,
+                slot,
+                expected_item: None,
+            };
+            let click = Interact {
+                pos,
+                slot,
+                expected_item: None,
+            };
+            let craft = Craft {
+                pos,
+                action: CraftAction::Shape(0, 0),
+            };
+            let text = SignText::default();
+            let pose = PlayerPose::builder()
+                .position(DVec3::Y)
+                .yaw(0.)
+                .pitch(0.)
+                .build();
+            let [yaw, pitch] = [0.; 2];
+            let cast = LineRequest::Cast {
+                yaw,
+                pitch,
+                slot,
+                rod,
+                bait: None,
+            };
+            vec![
+                Self::new(h, hello, Some("nobody has a body before it")),
+                Self::new(h, ViewDistance(8), Some("only the screen changes")),
+                Self::new(h, Pause(true), Some("the night stops as well")),
+                Self::new(
+                    h,
+                    PlayerMove(pose),
+                    Some("only a body that leaves its place gets up"),
+                ),
+                Self::new(h, Respawn, Some("only the dead can ask for it")),
+                Self::new(h, click, Some("`Beds::stir` answers each click")),
+                Self::new(h, request, None),
+                Self::new(h, MiningTarget(Some(pos)), None),
+                Self::new(h, HoldUse::Start(hold), None),
+                Self::new(h, place, None),
+                Self::new(h, craft, None),
+                Self::new(h, WriteSign { pos, text }, None),
+                Self::new(h, Stab, None),
+                Self::new(h, SetDown { yaw, pitch }, None),
+                Self::new(h, Pat { yaw, pitch }, None),
+                Self::new(h, cast, None),
+                Self::new(h, Rise, None),
+            ]
+        }
+    }
+
+    /// Whoever adds a client message has to decide whether it gets a sleeper up.
+    #[test]
+    fn every_client_message_wakes_or_has_a_reason() {
+        let mut h = Harness::new("stirrings");
+        let kinds = Kind::all(&mut h);
+        // A kind that is listed twice would make up for one that is missing.
+        let names: HashSet<_> = kinds.iter().map(|it| it.name).collect();
+        assert_eq!(names.len(), kinds.len());
+        for Kind { name, quiet, wakes } in &kinds {
+            assert_eq!(*wakes, quiet.is_none(), "{name}: {quiet:?}");
+        }
+        // Nobody can list the messages by name, but each one has its own channel.
+        let channels = |protocol: bool| {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, StatesPlugin, RepliconPlugins));
+            if protocol {
+                app.add_plugins(ProtocolPlugin);
+            }
+            let channels = app.world().resource::<RepliconChannels>();
+            channels.client_channels().len()
+        };
+        assert_eq!(
+            channels(true) - channels(false),
+            kinds.len(),
+            "there is a client message that this list does not know. Read it in \
+             `Stirrings` if it has to wake a sleeper, or name the reason here."
+        );
     }
 }

@@ -23,13 +23,14 @@ use crate::{
     combat::Combat,
     deeds::Record,
     fire::Fires,
-    movement::{Gait, Movement},
+    movement::Gait,
     playlog::News,
     reports::Reports,
     rooms::Surroundings,
     session::Session,
     sleep::{BedSearch, RespawnBed, Sleep},
     wildlife::{Voices, Wildlife},
+    world::Terrain,
 };
 
 /// A blow on its way to a player, from wherever the attacker stands.
@@ -202,7 +203,7 @@ impl PlayerVitals {
         now: Duration,
         body: (&PlayerPose, bool),
         inventory: &mut PlayerInventory,
-        world: &Movement<'_>,
+        world: &Terrain<'_>,
     ) -> bool {
         let assault = Assault::builder()
             .damage(damage)
@@ -216,7 +217,7 @@ impl PlayerVitals {
 
     /// Advance only online survival players using the last accepted eye position.
     pub(crate) fn tick(
-        world: Movement<'_>,
+        world: Terrain<'_>,
         (fires, mut around): (Res<'_, Fires>, Surroundings<'_>),
         // Cooldowns use the same pause-aware instant as landing damage.
         (time, clock): (Res<'_, Time<Fixed>>, Res<'_, WorldClock>),

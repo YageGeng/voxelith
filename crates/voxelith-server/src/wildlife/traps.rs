@@ -79,7 +79,7 @@ pub(crate) enum Hands {
 
 /// Take an animal out of a trap.
 #[derive(SystemParam)]
-pub(crate) struct Catch<'w, 's> {
+pub(crate) struct Lifting<'w, 's> {
     commands: Commands<'w, 's>,
     wildlife: ResMut<'w, Wildlife>,
     animals: Query<'w, 's, &'static Animal>,
@@ -87,7 +87,7 @@ pub(crate) struct Catch<'w, 's> {
     clock: Res<'w, WorldClock>,
 }
 
-impl Catch<'_, '_> {
+impl Lifting<'_, '_> {
     /// Lift the animal out of a shut trap. The caller has checked the hands and the reach,
     /// and opens the trap.
     pub(crate) fn lift(&mut self, holder: Entity, trap: BlockPos) -> Hands {

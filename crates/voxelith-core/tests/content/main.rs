@@ -35,7 +35,7 @@ mod variants;
 mod water;
 mod worked;
 
-use std::{collections::BTreeMap, fs, os::unix::fs::symlink, path::Path};
+use std::{collections::BTreeMap, fs, path::Path, sync::LazyLock};
 
 use serde_json::Value;
 
@@ -96,6 +96,19 @@ impl Fixtures {
         Self::write(dir, &format!("blocks/{code}"), block);
     }
 
+    /// Take a saved file apart, change it, and seal it like the encoder does.
+    fn forged(bytes: &[u8], change: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let (body, _) = bytes.split_last_chunk::<4>().expect("a checksum");
+        let mut body = body.to_vec();
+        change(&mut body);
+        Self::sealed(&body)
+    }
+
+    /// Put the checksum behind a payload that a test has made up.
+    fn sealed(body: &[u8]) -> Vec<u8> {
+        [body, &crc32fast::hash(body).to_le_bytes()].concat()
+    }
+
     /// Set one field of a file that a fixture wrote, by its path such as `state.facing`.
     fn change(
         dir: &tempfile::TempDir,
@@ -142,15 +155,23 @@ impl Fixtures {
         items.id(code).and_then(|id| items.def(id)).expect(code)
     }
 
-    /// Load the shipped pack independently of the caller's working directory.
+    /// Load the shipped pack once for all tests, whatever their working directory is.
+    fn shared() -> &'static Content {
+        static PACK: LazyLock<Content> = LazyLock::new(|| {
+            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .expect("load base pack")
+        });
+        &PACK
+    }
+
+    /// Copy the shipped pack, so that a test may change it.
     fn bundled() -> Content {
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-            .expect("load base pack")
+        Self::shared().clone()
     }
 
     /// Keep only the blocks of the shipped pack.
     fn base() -> BlockRegistry {
-        Self::bundled().blocks
+        Self::shared().blocks.clone()
     }
 
     /// Load a copy of the shipped pack in which some values are different.
@@ -191,8 +212,7 @@ impl Fixtures {
                 let file = folder.join(entry.expect("a pack").file_name());
                 let changed = files.keys().any(|it| Path::new(it) == file);
                 if !changed && !folders.contains(&&*file) {
-                    symlink(shipped.join(&file), pack.join(&file))
-                        .expect("a copy of the pack");
+                    Self::lend(&shipped.join(&file), &pack.join(&file));
                 }
             }
         };
@@ -207,10 +227,48 @@ impl Fixtures {
         Content::load(root.path())
     }
 
+    /// Link a file or a whole directory of the shipped pack into another one.
+    #[cfg(unix)]
+    fn lend(from: &Path, to: &Path) {
+        std::os::unix::fs::symlink(from, to).expect("a copy of the pack");
+    }
+
+    /// Copy a file or a whole directory of the shipped pack into another one, where links
+    /// need special rights.
+    #[cfg(not(unix))]
+    fn lend(from: &Path, to: &Path) {
+        if from.is_dir() {
+            fs::create_dir(to).expect("a copy of the pack");
+            for entry in fs::read_dir(from).expect("a pack") {
+                let name = entry.expect("a pack").file_name();
+                Self::lend(&from.join(&name), &to.join(&name));
+            }
+        } else {
+            fs::copy(from, to).expect("a copy of the pack");
+        }
+    }
+
     /// Accept checked-in fixture names and absolute paths to isolated test packs.
-    fn load(name: impl AsRef<Path>) -> Result<BlockRegistry, ContentError> {
+    fn content(name: impl AsRef<Path>) -> Result<Content, ContentError> {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/content/fixtures");
-        Content::load(&fixtures.join(name)).map(|content| content.blocks)
+        Content::load(&fixtures.join(name))
+    }
+
+    /// Keep only the blocks of such a pack.
+    fn load(name: impl AsRef<Path>) -> Result<BlockRegistry, ContentError> {
+        Self::content(name).map(|content| content.blocks)
+    }
+
+    /// Take over the blocks of a server that has no items besides those of its blocks.
+    fn negotiated(
+        content: &Content,
+        codes: &[String],
+    ) -> Result<BlockRegistry, ContentError> {
+        let items = codes.iter().filter(|it| content.items.id(it).is_some());
+        let items: Vec<_> = items.cloned().collect();
+        content
+            .reordered(codes, &items)
+            .map(|content| content.blocks)
     }
 }

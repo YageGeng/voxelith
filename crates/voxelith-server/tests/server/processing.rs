@@ -330,7 +330,9 @@ fn a_pan_dries_salt_while_the_world_is_closed() {
 /// leaves is good for the field.
 #[test]
 fn an_oven_works_for_a_player() {
-    let start = CalendarConfig::default().new_world().total_hours;
+    let start = CalendarConfig::default()
+        .new_world_in(Default::default())
+        .total_hours;
     let mut results = Vec::new();
     for hours in [0., 0.5, 2.] {
         let mut save = TestWorld::new();

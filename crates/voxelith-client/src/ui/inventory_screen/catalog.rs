@@ -11,6 +11,10 @@ use crate::{
 #[derive(Component)]
 pub(super) struct Catalog;
 
+/// The scrollbar of the catalog, unlike those of lists on other screens.
+#[derive(Component)]
+pub(super) struct CatalogBar;
+
 impl Catalog {
     // Leave room for the crafting controls beside the catalog at 1280×720.
     const COLUMNS: u8 = 8;
@@ -80,7 +84,8 @@ impl Catalog {
                 height: px(Self::HEIGHT),
                 ..default()
             },
-        );
+        )
+        .insert(CatalogBar);
     }
 }
 
@@ -192,6 +197,30 @@ mod tests {
             world.get::<ComputedNode>(catalog).unwrap().size(),
             Vec2::new(348., 392.)
         );
+    }
+
+    /// A list on another screen brings a scrollbar of its own, which must not keep the open
+    /// inventory from hearing its input.
+    #[test]
+    fn another_scrollbar_changes_nothing() {
+        use bevy::ui_widgets::ControlOrientation;
+        let (mut session, catalog, _) = Harness::with_catalog();
+        session.0.world_mut().spawn((
+            Scrollbar::new(catalog, ControlOrientation::Vertical, 20.),
+            Node::default(),
+        ));
+        let center = session
+            .0
+            .world()
+            .get::<UiGlobalTransform>(catalog)
+            .unwrap()
+            .translation;
+        session.drag(center);
+        session.scroll(-1.);
+        let scroll = session.0.world().get::<ScrollPosition>(catalog);
+        assert!((scroll.unwrap().y - Slot::PITCH).abs() < 1e-3);
+        session.tap(KeyCode::KeyE);
+        session.assert_catalog(false);
     }
 
     /// Send real window events through picking so a transparent overlay cannot silently eat drags.

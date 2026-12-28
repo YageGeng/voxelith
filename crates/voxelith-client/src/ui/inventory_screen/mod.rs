@@ -156,6 +156,33 @@ struct Panel;
 #[derive(Component)]
 struct Frame;
 
+impl Frame {
+    /// Frame a smaller panel beside the main one, whose parts stand in a column.
+    fn side(node: Node) -> impl Bundle {
+        (
+            Self,
+            Node {
+                flex_direction: FlexDirection::Column,
+                border: UiRect::all(px(2)),
+                ..node
+            },
+            BorderColor::all(palette::EDGE),
+            BackgroundColor(palette::PANEL.with_alpha(0.95)),
+        )
+    }
+
+    /// Draw a thin line between two parts of a panel.
+    fn rule() -> impl Bundle {
+        (
+            Node {
+                height: px(1),
+                ..default()
+            },
+            BackgroundColor(palette::EDGE.with_alpha(0.6)),
+        )
+    }
+}
+
 /// The outline in this slot, which tells what belongs there while it is empty.
 #[derive(Component)]
 struct SlotOutline(SlotRef);

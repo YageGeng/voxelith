@@ -233,7 +233,6 @@ pub struct Vitals {
     #[builder(default)]
     pub chill_hours: f64,
     /// The hours for which raw food still upsets the stomach.
-    #[serde(default)]
     #[builder(default)]
     pub sick_hours: f64,
     /// The seconds of frost since the last hit. Whoever leaves and comes back must not get
@@ -298,6 +297,8 @@ impl Vitals {
 
     /// How long a body can stand the cold before it takes harm.
     pub const CHILL_GRACE_HOURS: f64 = 3.;
+    /// Beyond the grace it does not matter how long.
+    const MOST_CHILL_HOURS: f64 = Self::CHILL_GRACE_HOURS * 2.;
     /// No meal makes anybody sick for longer than this.
     pub const MAX_SICK_HOURS: f64 = 4.;
     /// A sick body takes harm whenever it has got through this much of it.
@@ -330,6 +331,26 @@ impl Vitals {
             .satiety(Self::MAX_SATIETY)
             .air(Self::MAX_AIR)
             .build()
+    }
+
+    /// Refuse a damaged save before anybody lives on with it.
+    ///
+    /// Every meter moves within these limits. Far beyond them, taking one overdue hit after
+    /// the other would never come to an end.
+    pub fn is_valid(&self) -> bool {
+        let within = |value: f64, most: f64| (0. ..=most).contains(&value);
+        within(self.health.into(), Self::MOST_HEALTH.into())
+            && self.dead.is_some() == (self.health <= 0.)
+            && within(self.satiety.into(), Self::MAX_SATIETY.into())
+            && within(self.air.into(), Self::MAX_AIR.into())
+            && self.nutrition.0.iter().all(|&it| within(it, Nutrition::MAX))
+            && within(self.sated_hours, Self::SATED_HOURS)
+            && within(self.wetness.into(), 1.)
+            && self.felt.is_none_or(f32::is_finite)
+            && within(self.chill_hours, Self::MOST_CHILL_HOURS)
+            && within(self.sick_hours, Self::MAX_SICK_HOURS)
+            // Whoever dies of something else keeps the seconds of that last tick.
+            && within(self.frost, Self::COLD_INTERVAL * 2.)
     }
 
     /// Reset death, cooldowns and hazard timers, starting with half satiety. Only the
@@ -370,9 +391,8 @@ impl Vitals {
         if self.is_frozen() {
             self.frost += dt;
         }
-        // Beyond the grace it does not matter how long.
-        let most = Self::CHILL_GRACE_HOURS * 2.;
-        self.chill_hours = (self.chill_hours + hours).min(most);
+        let hours = self.chill_hours + hours;
+        self.chill_hours = hours.min(Self::MOST_CHILL_HOURS);
     }
 
     /// Advance online survival and return one cause for every successful hit.
@@ -381,41 +401,58 @@ impl Vitals {
         if self.dead.is_some() || input.dt <= 0. {
             return hits;
         }
+        let hungry = self.digest(input.hours);
+        let max_health = self.max_health();
+        self.health = self.health.min(max_health);
+        if let Some(exposure) = &input.exposure {
+            self.chill(exposure, f64::from(input.dt), input.hours);
+        }
+        let healed = self.heal(max_health, input.dt);
+        self.starve(input, hungry, healed);
+        self.breathe(input);
+        if self.settle_stomach(input) {
+            hits.push(DamageCause::Poison);
+        }
+        self.take_overdue(input.now, &mut hits);
+        hits
+    }
 
-        // After a meal nothing goes down for a while, not even for healing.
-        let sated = self.sated_hours.min(input.hours);
-        let hungry = if input.hours > 0. {
-            1. - sated / input.hours
+    /// Live off the last meal for some hours, and return the share of them in which it is
+    /// used up. After a meal nothing goes down for a while, not even for healing.
+    fn digest(&mut self, hours: f64) -> f64 {
+        let sated = self.sated_hours.min(hours);
+        let hungry = if hours > 0. {
+            1. - sated / hours
         } else {
             f64::from(u8::from(self.sated_hours <= 0.))
         };
         self.sated_hours -= sated;
-        let lost = Nutrition::LOST_PER_DAY / 24. * input.hours * hungry;
+        let lost = Nutrition::LOST_PER_DAY / 24. * hours * hungry;
         for level in &mut self.nutrition.0 {
             *level = (*level - lost).max(0.);
         }
-        let max_health = self.max_health();
-        self.health = self.health.min(max_health);
+        hungry
+    }
 
-        if let Some(exposure) = &input.exposure {
-            self.chill(exposure, f64::from(input.dt), input.hours);
-        }
-
-        // Nobody heals while the cold does harm. Charge only restored health, in addition
-        // to ordinary online drain.
-        let heal = if self.satiety >= Self::REGEN_MIN_SATIETY
-            && self.health < max_health
-            && !self.is_frozen()
-            && self.sick_hours <= 0.
+    /// Restore health out of a full stomach, and return how much. Nobody heals while the cold
+    /// does harm.
+    fn heal(&mut self, max_health: f32, dt: f32) -> f32 {
+        if self.satiety < Self::REGEN_MIN_SATIETY
+            || self.health >= max_health
+            || self.is_frozen()
+            || self.sick_hours > 0.
         {
-            (Self::REGEN_PER_SECOND * input.dt)
-                .min(max_health - self.health)
-                .min(self.satiety / Self::SATIETY_PER_HEALTH)
-        } else {
-            0.
-        };
+            return 0.;
+        }
+        let heal = (Self::REGEN_PER_SECOND * dt)
+            .min(max_health - self.health)
+            .min(self.satiety / Self::SATIETY_PER_HEALTH);
         self.health += heal;
-        let dt = f64::from(input.dt);
+        heal
+    }
+
+    /// Get hungrier. Only restored health costs anything in addition to the ordinary drain.
+    fn starve(&mut self, input: &VitalsInput, hungry: f64, healed: f32) {
         let rate = if input.sprinting {
             Self::SPRINT_DRAIN
         } else {
@@ -429,17 +466,21 @@ impl Vitals {
         self.hunger.drain(
             &mut self.satiety,
             rate,
-            dt * hungry,
-            f64::from(heal) * f64::from(Self::SATIETY_PER_HEALTH) * hungry,
+            f64::from(input.dt) * hungry,
+            f64::from(healed) * f64::from(Self::SATIETY_PER_HEALTH) * hungry,
         );
         if input.asleep {
             self.hunger.elapsed = 0.;
         }
+    }
+
+    /// Use up the air under water, or catch breath.
+    fn breathe(&mut self, input: &VitalsInput) {
         if input.eye_underwater {
             self.breath.drain(
                 &mut self.air,
                 Self::AIR_DRAIN_PER_SECOND,
-                dt,
+                input.dt.into(),
                 0.,
             );
         } else {
@@ -447,19 +488,22 @@ impl Vitals {
                 .min(Self::MAX_AIR);
             self.breath = Depletion::default();
         }
+    }
 
-        // One tick never spans two intervals, since a tick is only seconds long.
+    /// Get over raw food bit by bit, and tell whether that has just hurt.
+    ///
+    /// One tick never spans two intervals, since a tick is only seconds long.
+    fn settle_stomach(&mut self, input: &VitalsInput) -> bool {
         let steps = |hours: f64| (hours / Self::SICK_INTERVAL).ceil();
         let before = steps(self.sick_hours);
         self.sick_hours = (self.sick_hours - input.hours).max(0.);
-        if steps(self.sick_hours) < before
+        steps(self.sick_hours) < before
             && self.damage(Self::SICK_DAMAGE, &DamageCause::Poison, input.now)
-        {
-            hits.push(DamageCause::Poison);
-        }
+    }
 
-        // Resolve overdue hits oldest first. Distinct timestamps keep a long
-        // tick from merging hits or assigning death to a later hazard.
+    /// Resolve overdue hits oldest first. Distinct timestamps keep a long tick from merging
+    /// hits or assigning death to a later hazard.
+    fn take_overdue(&mut self, now: f64, hits: &mut Vec<DamageCause>) {
         while self.dead.is_none() {
             let hunger = self.hunger.elapsed - Self::STARVATION_INTERVAL;
             let breath = self.breath.elapsed - Self::DROWNING_INTERVAL;
@@ -477,11 +521,10 @@ impl Vitals {
                 } else {
                     break;
                 };
-            if self.damage(amount, &cause, input.now - overdue) {
+            if self.damage(amount, &cause, now - overdue) {
                 hits.push(cause);
             }
         }
-        hits
     }
 
     /// Tell whether a hit of this kind would count. Shields and armour only wear down then.

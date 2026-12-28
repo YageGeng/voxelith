@@ -353,7 +353,7 @@ mod tests {
     use std::time::Duration;
 
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
-    use voxelith_core::{BlockRegistry, Content};
+    use voxelith_core::BlockRegistry;
 
     use super::*;
 
@@ -361,7 +361,7 @@ mod tests {
         /// Prepare a listener without any device. No sink ever takes a sound there.
         fn silent_app(volume: f32) -> App {
             let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            let animals = Content::load(root).unwrap().animals;
+            let animals = crate::tests::Harness::pack().animals.clone();
             let mut sources = Assets::default();
             let sounds = Self::load(root, &animals, &mut sources);
             let mut app = App::new();
@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn packs_have_all_their_sounds() {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let animals = Content::load(root).unwrap().animals;
+        let animals = crate::tests::Harness::pack().animals.clone();
         let mut sources = Assets::default();
         let sounds = Sounds::load(root, &animals, &mut sources);
         let noises = [

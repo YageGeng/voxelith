@@ -2,11 +2,12 @@ use std::{collections::HashMap, num::NonZeroU8};
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
-use voxelith_core::{Berry, BlockDef, BlockId, WaterUse};
+use voxelith_core::{Berry, BlockId, WaterUse};
 
 use super::{
     Bed, ConfigFile, Landform, SeaBed, WorldGenError,
     beds::{BedRule, SeaBedRule},
+    spawn::{CampGoods, SpawnRules},
 };
 use crate::seed::PatchSize;
 
@@ -45,14 +46,6 @@ pub(crate) struct Forage<T> {
     /// The berries of all packs, whose bushes name the climate that they need.
     #[serde(skip)]
     pub berries: Box<[Berry]>,
-}
-
-/// What a good camp has around it, besides fresh water, food and trees.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct CampGoods<T> {
-    pub clay: Box<[T]>,
-    pub reeds: Box<[T]>,
 }
 
 /// Replace the saltwater bed only within the pack's climate and depth limits.
@@ -108,9 +101,6 @@ pub(crate) struct BlockLayers {
     // Keep forage independent of loose items for packs that provide only one.
     #[builder(default)]
     pub forage: Option<Forage<BlockId>>,
-    // Without these a camp only looks for water, food and trees.
-    #[builder(default)]
-    pub camp: Option<CampGoods<BlockId>>,
     pub beach: BlockId,
     // Existing packs keep their beach and oceanbed at every depth.
     #[builder(default)]
@@ -124,10 +114,17 @@ pub(crate) struct BlockLayers {
         [BlockId; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize],
     pub fresh_water: BlockId,
     pub salt_water: BlockId,
-    // The generator does not retain the registry. Classify both body cells at load.
-    pub spawn_passable: Box<[bool]>,
-    /// How much each block feeds somebody who gathers it raw and in season.
-    pub foods: Box<[f32]>,
+}
+
+/// Everything that one file says about the ground, for the parts of the generator that each
+/// of it belongs to.
+#[derive(TypedBuilder)]
+pub(super) struct Grounds {
+    pub(super) layers: BlockLayers,
+    pub(super) deposits: Vec<Deposit>,
+    pub(super) lakebed: Bed,
+    pub(super) seabed: SeaBed,
+    pub(super) spawn: SpawnRules,
 }
 
 #[derive(Debug, Clone)]
@@ -300,129 +297,115 @@ impl TryFrom<(&LayerRule, &[Landform])> for LayerGate {
 }
 
 impl ConfigFile<'_> {
-    /// Keep layer priority in file order and resolve both sides of each grass mapping.
+    /// Resolve the whole file, keeping the priority of the layers in its order.
     pub(super) fn layers(
         &self,
         forms: &[Landform],
-    ) -> Result<(BlockLayers, Vec<Deposit>, Bed, SeaBed), WorldGenError> {
+    ) -> Result<Grounds, WorldGenError> {
         let data: LayersFile = self.read()?;
-        let layers = data
-            .layers
-            .into_iter()
-            .enumerate()
+        let layers = data.layers.into_iter().enumerate();
+        let layers = layers
             .map(|(i, rule)| self.layer(i, rule, forms))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut grass = HashMap::with_capacity(data.grass.len());
-        for (soil, surface) in data.grass {
-            // Keep the map key and array indices in reference diagnostics.
-            let path = format!("grass[{soil}]");
-            grass.insert(
-                self.block(&soil, &path)?,
-                self.block(&surface, &path)?,
-            );
-        }
-        // Resolve every configured depth before starting any environment workers.
-        let mut snow_layers =
-            [BlockId::AIR; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize];
-        for (i, (id, code)) in
-            snow_layers.iter_mut().zip(data.snow_layers).enumerate()
-        {
-            *id = self.block(&code, &format!("snow_layers[{i}]"))?;
-        }
-        // Resolve both item IDs and their substrate whitelist before generation.
-        let scatter = match data.scatter {
-            Some(rule) => {
-                let stones = self.block(&rule.stones, "scatter.stones")?;
-                let sinks = self
-                    .registry
-                    .def(stones)
-                    .is_some_and(|def| def.water != WaterUse::Displaces);
-                Some(
-                    Scatter::builder()
-                        .stones(stones)
-                        .sticks(self.block(&rule.sticks, "scatter.sticks")?)
-                        .ground(self.blocks(&rule.ground, "scatter.ground")?)
-                        .shells(
-                            rule.shells
-                                .map(|rule| self.shells(&rule))
-                                .transpose()?,
-                        )
-                        .sinks(sinks)
-                        .build(),
-                )
-            },
-            None => None,
-        };
-        // Resolve plant IDs once, alongside the substrate and water mappings.
-        let forage = match data.forage {
-            Some(rule) => Some(Forage {
-                bolete: self.block(&rule.bolete, "forage.bolete")?,
-                // Preserve the old grass-only fallback for packs without explicit soils.
-                ground: if rule.ground.is_empty() {
-                    grass.values().copied().collect()
-                } else {
-                    self.blocks(&rule.ground, "forage.ground")?
-                },
-                berries: self
-                    .registry
-                    .iter()
-                    .filter_map(|(id, def)| {
-                        def.berry().filter(|berry| berry.green == id)
-                    })
-                    .cloned()
-                    .collect(),
-            }),
-            None => None,
-        };
-        let camp = match data.camp {
-            Some(rule) => Some(CampGoods {
-                clay: self.blocks(&rule.clay, "camp.clay")?,
-                reeds: self.blocks(&rule.reeds, "camp.reeds")?,
-            }),
-            None => None,
-        };
-        // Built-in air is not marked replaceable. Only harmless decorations
-        // may share its spawn clearance, even when a pack changes their IDs.
-        let spawn_passable = self
-            .registry
-            .iter()
-            .map(|(id, def)| {
-                id == BlockId::AIR
-                    || (!def.solid && def.replaceable && !def.fluid)
-            })
-            .collect();
-        // A wild crop is a seedling for much of the time, so nobody can count on it.
-        let feeds = |def: &BlockDef| {
-            let plant = def.plant.as_ref();
-            plant.filter(|_| def.crop().is_none()).map(|it| it.food)
-        };
-        let foods = self.registry.iter();
-        let foods = foods.map(|(_, def)| feeds(def).unwrap_or_default());
+        let grass = self.grass(data.grass)?;
+        let snow_layers = self.snow_layers(&data.snow_layers)?;
+        let scatter = data.scatter.map(|rule| self.scatter(rule));
+        let forage = data.forage.map(|rule| self.forage(&rule, &grass));
+        let shallows = data.shallows.map(|rule| self.shallows(rule));
+        let outcrop = data.outcrop.map(|rule| self.outcrop(&rule));
         let layers = BlockLayers::builder()
-            .spawn_passable(spawn_passable)
-            .foods(foods.collect())
-            .forage(forage)
-            .camp(camp)
-            .scatter(scatter)
-            .lake_ice(self.block(&data.lake_ice, "lake_ice")?)
-            .snow_layers(snow_layers)
             .layers(layers)
             .grass(grass)
+            .snow_layers(snow_layers)
+            .scatter(scatter.transpose()?)
+            .forage(forage.transpose()?)
+            .shallows(shallows.transpose()?)
+            .outcrop(outcrop.transpose()?)
             .beach(self.block(&data.beach, "beach")?)
-            .shallows(
-                data.shallows.map(|rule| self.shallows(rule)).transpose()?,
-            )
-            .outcrop(data.outcrop.map(|rule| self.outcrop(&rule)).transpose()?)
             .ice(self.block(&data.ice, "ice")?)
+            .lake_ice(self.block(&data.lake_ice, "lake_ice")?)
             .fresh_water(self.block(&data.fresh_water, "fresh_water")?)
             .salt_water(self.block(&data.salt_water, "salt_water")?)
             .build();
-        let deposits = data.deposits.into_iter().enumerate();
+        self.fits("deposits", data.deposits.len())?;
+        let deposits = data.deposits.iter().enumerate();
         let deposits = deposits
-            .map(|(i, rule)| self.deposit(&format!("deposits[{i}]"), &rule))
-            .collect::<Result<_, _>>()?;
-        let lakebed = self.bed("lakebed", data.lakebed)?;
-        Ok((layers, deposits, lakebed, self.seabed(data.oceanbed)?))
+            .map(|(i, rule)| self.deposit(&format!("deposits[{i}]"), rule));
+        Ok(Grounds::builder()
+            .layers(layers)
+            .deposits(deposits.collect::<Result<_, _>>()?)
+            .lakebed(self.bed("lakebed", data.lakebed)?)
+            .seabed(self.seabed(data.oceanbed)?)
+            .spawn(self.spawn(data.camp)?)
+            .build())
+    }
+
+    /// Resolve both sides of each grass mapping.
+    fn grass(
+        &self,
+        rules: HashMap<String, String>,
+    ) -> Result<HashMap<BlockId, BlockId>, WorldGenError> {
+        let pair = |(soil, surface): (String, String)| {
+            // Keep the map key in reference diagnostics.
+            let path = format!("grass[{soil}]");
+            Ok((self.block(&soil, &path)?, self.block(&surface, &path)?))
+        };
+        rules.into_iter().map(pair).collect()
+    }
+
+    /// Resolve every configured depth before starting any environment workers.
+    fn snow_layers(
+        &self,
+        codes: &[String; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize],
+    ) -> Result<
+        [BlockId; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize],
+        WorldGenError,
+    > {
+        let mut layers =
+            [BlockId::AIR; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize];
+        for (i, (id, code)) in layers.iter_mut().zip(codes).enumerate() {
+            *id = self.block(code, &format!("snow_layers[{i}]"))?;
+        }
+        Ok(layers)
+    }
+
+    /// Resolve the loose items and the ground that they lie on.
+    fn scatter(
+        &self,
+        rule: Scatter<String>,
+    ) -> Result<Scatter<BlockId>, WorldGenError> {
+        let stones = self.block(&rule.stones, "scatter.stones")?;
+        let def = self.registry.def(stones);
+        let shells = rule.shells.map(|rule| self.shells(&rule));
+        Ok(Scatter::builder()
+            .stones(stones)
+            .sticks(self.block(&rule.sticks, "scatter.sticks")?)
+            .ground(self.blocks(&rule.ground, "scatter.ground")?)
+            .shells(shells.transpose()?)
+            .sinks(def.is_some_and(|def| def.water != WaterUse::Displaces))
+            .build())
+    }
+
+    /// Resolve the mushrooms, and find the berries of all packs.
+    fn forage(
+        &self,
+        rule: &Forage<String>,
+        grass: &HashMap<BlockId, BlockId>,
+    ) -> Result<Forage<BlockId>, WorldGenError> {
+        let blocks = self.registry.iter();
+        let berries = blocks.filter_map(|(id, def)| {
+            def.berry().filter(|berry| berry.green == id)
+        });
+        Ok(Forage {
+            bolete: self.block(&rule.bolete, "forage.bolete")?,
+            // Preserve the old grass-only fallback for packs without explicit soils.
+            ground: if rule.ground.is_empty() {
+                grass.values().copied().collect()
+            } else {
+                self.blocks(&rule.ground, "forage.ground")?
+            },
+            berries: berries.cloned().collect(),
+        })
     }
 
     /// Resolve both blocks of a deposit and the size of its patches.

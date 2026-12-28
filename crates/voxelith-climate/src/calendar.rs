@@ -92,11 +92,6 @@ impl CalendarConfig {
         Self::HOURS_PER_DAY / (self.minutes_per_day * 60.0)
     }
 
-    /// Start a new world in the default season.
-    pub fn new_world(&self) -> GameTime {
-        self.new_world_in(StartSeason::default())
-    }
-
     /// Start new worlds at 06:00 on the first of the month, whatever its length.
     pub fn new_world_in(&self, start: StartSeason) -> GameTime {
         let days = (start.month() - 1) * self.days_per_month;

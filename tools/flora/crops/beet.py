@@ -6,9 +6,17 @@ import math
 import random
 
 import numpy as np
-from canvas import RGB, blend_rgb, shift
+from canvas import (
+    RGB,
+    blank_canvas,
+    blend_rgb,
+    clear_border,
+    draw_line,
+    paint_pixel,
+    shift,
+)
 from common import Card, Output
-from flora.pack import clear_border, draw_line, new_canvas, px, upright
+from flora.pack import upright
 
 from .parts import collect_crop, fruit_volume, oval_leaf, radial_bush
 
@@ -40,10 +48,10 @@ def leaf_blade(
     ry = max(4.0, (22.0 - y_top) * 0.52)
     for y in range(y_top, 32):
         if y >= 21:
-            px(c, bx, y, BEET_STEM_MID, cols)
-            px(c, bx - 0.8, y, BEET_STEM_DARK, cols)
+            paint_pixel(c, bx, y, BEET_STEM_MID, cols)
+            paint_pixel(c, bx - 0.8, y, BEET_STEM_DARK, cols)
             if y >= 24:
-                px(c, bx + 0.8, y, BEET_STEM_LIT, cols)
+                paint_pixel(c, bx + 0.8, y, BEET_STEM_LIT, cols)
         else:
             dy = (y - mid_y) / ry
             w = (
@@ -69,12 +77,12 @@ def leaf_blade(
                     col = BEET_LEAF_DARK
                 else:
                     col = BEET_LEAF_MID
-                px(c, bx + dx, y, shift(col, rng.randint(-4, 4)), cols)
+                paint_pixel(c, bx + dx, y, shift(col, rng.randint(-4, 4)), cols)
 
 
 def paint_leaves(stage: int, rng: random.Random) -> np.ndarray:
     """Paint twin beet leaves with glowing red stalks (stage 1-2 sprouts, 3-5 full, 6 ripe)."""
-    c = new_canvas()
+    c = blank_canvas()
     ripe = stage == 6
     if stage == 1:
         for bx, cols in ((7.5, (1, 15)), (23.5, (17, 31))):
@@ -117,7 +125,7 @@ def paint_leaves(stage: int, rng: random.Random) -> np.ndarray:
 
 def paint_root_side(rng: random.Random) -> np.ndarray:
     """Paint plump pale cream-rosy beet root shoulder panel with soft earthy texture."""
-    c = new_canvas()
+    c = blank_canvas()
     for y in range(6, 32):
         v = (y - 6) / 25.0
         half_w = 14.8 * (0.76 + 0.26 * math.sin(v * math.pi * 0.9))
@@ -129,13 +137,13 @@ def paint_root_side(rng: random.Random) -> np.ndarray:
                 col = blend_rgb(col, BEET_ROOT_BLUSH, (14 - y) / 16.0)
             if rng.random() < 0.08:
                 col = shift(col, -8)
-            px(c, x, y, shift(col, rng.randint(-4, 4)))
+            paint_pixel(c, x, y, shift(col, rng.randint(-4, 4)))
     return c
 
 
 def paint_root_top(rng: random.Random) -> np.ndarray:
     """Paint pale creamy-beige beet crown top with tiny crimson stem scars."""
-    c = new_canvas()
+    c = blank_canvas()
     for y in range(32):
         for x in range(32):
             r = math.hypot(x - 15.5, y - 15.5)
@@ -145,7 +153,7 @@ def paint_root_top(rng: random.Random) -> np.ndarray:
                 col = BEET_STEM_MID if r < 2.2 else BEET_ROOT_BLUSH
             else:
                 col = blend_rgb(BEET_ROOT_LIT, BEET_ROOT_MID, r / 15.0)
-            px(c, x, y, shift(col, rng.randint(-4, 4)))
+            paint_pixel(c, x, y, shift(col, rng.randint(-4, 4)))
     return c
 
 

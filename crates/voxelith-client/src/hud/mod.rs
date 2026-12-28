@@ -1,37 +1,26 @@
 //! Show what a player holds, aims at and needs to know during the game.
+mod debug;
 mod farm;
 mod label;
 mod notice;
+pub(crate) mod selection;
 mod traits;
 mod warmth;
 mod wear;
 
-use bevy::{
-    diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
-    ecs::system::SystemParam,
-    prelude::*,
-};
-use voxelith_climate::{CalendarConfig, GameTime, Season};
-use voxelith_core::ItemId;
+use bevy::{diagnostic::FrameTimeDiagnosticsPlugin, prelude::*};
 
 use crate::{
     ClientInventory, ClientSet, ClientState,
-    animals::Arms,
-    chunks::{ClientChunks, WorldBounds},
-    climate::{ClimateView, WeatherSample},
-    fishing::OwnLine,
-    i18n::{ItemNames, Locale},
-    input::{Action, Input},
-    interaction::Aim,
-    player::Motion,
-    rooms::RoomView,
     session::SessionResources,
     ui::{Displayed, Shown, Slot, UiFont, VitalBar, palette},
     view::Perspective,
 };
+use debug::{DebugPanel, DebugText};
 use farm::FarmPanel;
-use label::{Insight, Label};
+use label::Insight;
 pub(crate) use notice::Notice;
+use selection::SelectionPanel;
 use traits::TraitPanel;
 use warmth::Frost;
 pub(crate) use warmth::WarmthPanel;
@@ -102,35 +91,6 @@ impl HudOffhand {
 #[derive(Component)]
 struct Crosshair;
 
-/// Marker for the debug text panel toggled by F3.
-#[derive(Component)]
-struct DebugPanel;
-
-#[derive(Component)]
-struct DebugText;
-
-/// Everything that the bottom label tells about besides the chosen slot.
-type News<'w> = (
-    Res<'w, Aim>,
-    Res<'w, Insight>,
-    Res<'w, Arms>,
-    Res<'w, Notice>,
-    Res<'w, OwnLine>,
-);
-
-/// Marker and visibility timer for the bottom block-name label.
-#[derive(Component)]
-pub(crate) struct SelectionPanel {
-    timer: Timer,
-    // A slot may change item without a digit or wheel event.
-    last: Option<(u8, ItemId)>,
-    // The notice and the slot behind the text, once there is one.
-    shown: Option<(Option<&'static str>, Option<u8>)>,
-}
-
-#[derive(Component)]
-pub(crate) struct SelectionText;
-
 impl Crosshair {
     /// Hide only the reticle when the player faces the camera.
     fn update(
@@ -143,169 +103,6 @@ impl Crosshair {
         let visibility = Visibility::shown(*perspective != Perspective::Front);
         for mut bar in &mut bars {
             bar.set_if_neq(visibility);
-        }
-    }
-}
-
-impl DebugPanel {
-    /// Skip diagnostic and climate formatting while the debug panel is hidden.
-    fn visible(panel: Single<'_, '_, &Visibility, With<Self>>) -> bool {
-        **panel == Visibility::Visible
-    }
-
-    /// Toggle the debug text block.
-    fn toggle(
-        input: Res<'_, Input>,
-        mut panel: Single<'_, '_, &mut Visibility, With<Self>>,
-    ) {
-        if input.just_pressed(Action::ToggleDebug) {
-            let next = if **panel == Visibility::Visible {
-                Visibility::Hidden
-            } else {
-                Visibility::Visible
-            };
-            panel.set_if_neq(next);
-        }
-    }
-}
-
-impl SelectionPanel {
-    /// Duration in seconds that the block-name label stays visible.
-    const VISIBLE_SECONDS: f32 = 2.0;
-    const FONT: f32 = 20.;
-    const PADDING: f32 = 16.;
-    /// What stands between the parts of a label.
-    const SEPARATOR: &str = " · ";
-
-    /// Limit the width for a row of this many slots, so that long instructions break before
-    /// they reach a hint in the corner.
-    fn width(count: u8) -> f32 {
-        Slot::span(count) + 24.
-    }
-
-    /// Break a label that is too long for a line, but only between its parts.
-    ///
-    /// A part that is too long on its own still breaks wherever the text allows it.
-    fn fold(parts: &[String], width: f32) -> String {
-        // Chinese letters fill a square. The others stay below these shares on average.
-        let measure = |text: &str| {
-            let widths = text.chars().map(|c| match c {
-                ' ' => 0.25,
-                c if c.is_ascii() => 0.58,
-                _ => 1.,
-            });
-            widths.sum::<f32>() * Self::FONT
-        };
-        let mut folded = String::new();
-        let mut used = 0.;
-        for part in parts {
-            let size = measure(part);
-            let joined = used + measure(Self::SEPARATOR) + size;
-            if folded.is_empty() {
-                used = size;
-            } else if joined > width {
-                folded.push('\n');
-                used = size;
-            } else {
-                folded.push_str(Self::SEPARATOR);
-                used = joined;
-            }
-            folded.push_str(part);
-        }
-        folded
-    }
-
-    /// Lay out the label, which starts without any text.
-    fn bundle(font: &UiFont, count: u8) -> impl Bundle + use<> {
-        (
-            Self {
-                last: None,
-                shown: None,
-                timer: Timer::from_seconds(
-                    Self::VISIBLE_SECONDS,
-                    TimerMode::Once,
-                ),
-            },
-            Node {
-                padding: UiRect::axes(px(Self::PADDING), px(9)),
-                max_width: px(Self::width(count)),
-                ..default()
-            },
-            BackgroundColor(palette::HUD.with_alpha(0.8)),
-            Visibility::Visible,
-            children![(
-                SelectionText,
-                Text::default(),
-                // The same label now displays Chinese pit details.
-                font.at(Self::FONT),
-                TextLayout::justify(Justify::Center)
-            )],
-        )
-    }
-
-    /// Let what the crosshair is on override the slot label without extending its timeout.
-    fn update(
-        time: Res<'_, Time>,
-        player: Res<'_, ClientInventory>,
-        (aim, insight, arms, notice, line): News<'_>,
-        names: ItemNames<'_>,
-        mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
-        panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
-    ) {
-        let (mut panel, mut visibility) = panel.into_inner();
-        let bar = &player.inventory;
-        // The transient selection label still follows the active hotbar slot.
-        let selected = bar
-            .held(bar.main_hand())
-            .map(|stack| (bar.selected, stack.item));
-        if panel.last != selected {
-            panel.last = selected;
-            panel.timer.reset();
-        } else if !panel.timer.is_finished() {
-            panel.timer.tick(time.delta());
-        }
-        let slot = selected.filter(|_| !panel.timer.is_finished());
-        let source = (notice.key(), slot.map(|(slot, _)| slot));
-        // The words for a pot take a look at its whole recipe.
-        if panel.shown == Some(source)
-            && !aim.is_changed()
-            && !insight.is_changed()
-            && !arms.is_changed()
-            && !line.is_changed()
-            && !player.is_changed()
-            && !names.locale.is_changed()
-        {
-            return;
-        }
-        panel.shown = Some(source);
-        let (notice, slot) = source;
-        // Nothing under the crosshair is as urgent as the reason for a lost bed.
-        let locale = &names.locale;
-        let words = Label::builder()
-            .content(&names.content.0)
-            .locale(locale)
-            .player(&player)
-            .insight(*insight)
-            .build();
-        let label = notice
-            .map(|key| vec![locale.text(key).to_owned()])
-            .or_else(|| words.arms(&arms))
-            .or_else(|| line.words(locale, &names.content.0))
-            .or_else(|| words.target(&aim))
-            .or_else(|| {
-                let held = bar.held(bar.main_hand())?;
-                let name = locale.stack(held, &names.content.0)?;
-                Some(vec![format!("[{}]  {name}", (slot? + 1) % 10)])
-            });
-        visibility.set_if_neq(if label.is_some() {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        });
-        if let Some(label) = label {
-            let width =
-                Self::width(bar.hotbar.len() as u8) - 2. * Self::PADDING;
-            text.set_if_neq(Text(Self::fold(&label, width)));
         }
     }
 }
@@ -337,27 +134,7 @@ impl Hud {
                     justify_content: JustifyContent::Center,
                     ..default()
                 },
-                children![
-                    // Camera fog now handles immersion without tinting UI elements.
-                    (
-                        DebugPanel,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: px(14),
-                            top: px(14),
-                            padding: UiRect::axes(px(12), px(8)),
-                            ..default()
-                        },
-                        BackgroundColor(palette::HUD.with_alpha(0.68)),
-                        Visibility::Hidden,
-                        children![(
-                            DebugText,
-                            Text::default(),
-                            // Share one Chinese fallback across all overlays.
-                            font.at(16.)
-                        )]
-                    ),
-                ],
+                children![DebugPanel::bundle(&font)],
             ))
             .with_children(|root| {
                 root.spawn((
@@ -434,272 +211,12 @@ impl Hud {
     }
 }
 
-/// Player location within the loaded and bounded part of the world.
-#[derive(SystemParam)]
-struct DebugPosition<'w> {
-    motion: Res<'w, Motion>,
-    chunks: Res<'w, ClientChunks>,
-    bounds: Res<'w, WorldBounds>,
-}
-
-impl DebugText {
-    /// Keep calendar time visible even while waiting for the player's climate grid.
-    fn climate_line(
-        time: GameTime,
-        cfg: &CalendarConfig,
-        local: Option<WeatherSample>,
-        locale: &Locale<'_>,
-    ) -> String {
-        let date = time.date(cfg);
-        let stamp = locale.format(
-            "debug.date",
-            &[
-                ("year", date.year.to_string()),
-                ("month", format!("{:02}", date.month)),
-                ("day", format!("{:02}", date.day)),
-                ("time", format!("{:02}:{:02}", date.hour, date.minute)),
-            ],
-        );
-        let Some(local) = local else {
-            return format!("{stamp}  —  —  —");
-        };
-        let temp = local.temperature;
-        let rain = local.precipitation;
-        let season =
-            locale.text(match time.season(cfg, local.latitude.northern) {
-                Season::Spring => "season.spring",
-                Season::Summer => "season.summer",
-                Season::Autumn => "season.autumn",
-                Season::Winter => "season.winter",
-            });
-        // Use the same snow threshold as the server's rain check.
-        let weather = locale.format(
-            if rain <= 0. {
-                "weather.clear"
-            } else if local.is_snow() {
-                "weather.snow"
-            } else {
-                "weather.rain"
-            },
-            &[("value", format!("{rain:.2}"))],
-        );
-        format!("{stamp}  {season}  {temp:.1}°C  {weather}")
-    }
-
-    /// Show the smoothed frame rate and the same feet position used for physics.
-    fn update(
-        position: DebugPosition<'_>,
-        view: ClimateView<'_>,
-        diagnostics: Res<'_, DiagnosticsStore>,
-        locale: Locale<'_>,
-        mut rooms: RoomView<'_>,
-        mut text: Single<'_, '_, &mut Text, With<Self>>,
-    ) {
-        let DebugPosition {
-            motion,
-            chunks,
-            bounds,
-        } = position;
-        let fps = diagnostics
-            .get(&FrameTimeDiagnosticsPlugin::FPS)
-            .and_then(|d| d.smoothed())
-            .unwrap_or_default();
-        // Use world coordinates so a render origin shift never changes the HUD.
-        let [x, y, z] = motion.pose.position.to_array();
-        let chunk = motion.chunk().0;
-        let loaded = chunks.0.len();
-        // The nearer of the X and Z walls determines the remaining distance.
-        let distance =
-            bounds.border.distance(motion.pose.position).max(0.).floor();
-        // Use feet coordinates for climate, matching the sky even at column seams.
-        let weather = Self::climate_line(
-            view.clock.now(),
-            view.climate.fields.calendar(),
-            view.local.0,
-            &locale,
-        );
-        let mut label = locale.format(
-            "debug.status",
-            &[
-                ("fps", format!("{fps:.0}")),
-                ("x", format!("{x:.2}")),
-                ("y", format!("{y:.2}")),
-                ("z", format!("{z:.2}")),
-                ("chunk_x", chunk.x.to_string()),
-                ("chunk_y", chunk.y.to_string()),
-                ("chunk_z", chunk.z.to_string()),
-                ("border", format!("{distance:.0}")),
-                ("loaded", loaded.to_string()),
-            ],
-        );
-        label.push('\n');
-        label.push_str(&weather);
-        label.push('\n');
-        label.push_str(&rooms.line(&locale));
-        if text.0 != label {
-            text.0 = label;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{ClientContent, tests::Harness};
-    use bevy::{ecs::system::RunSystemOnce, ui::RelativeCursorPosition};
-    use std::{path::Path, time::Duration};
-    use voxelith_climate::Latitude;
-    use voxelith_core::{BlockRegistry, Content, ItemStack, SlotRef};
-
-    /// A long label breaks between its parts, and leaves each of them in one piece.
-    #[test]
-    fn long_labels_break_between_parts() {
-        let width = SelectionPanel::width(10) - 2. * SelectionPanel::PADDING;
-        for (label, folded) in [
-            (
-                "火塘 · 燃料 2.9 小时 · 胡萝卜谷物粥 · 炖煮 3%",
-                "火塘 · 燃料 2.9 小时 · 胡萝卜谷物粥\n炖煮 3%",
-            ),
-            (
-                "Fire Pit · Fuel 2.9 h · Carrot and Grain Porridge · Cooking 3%",
-                "Fire Pit · Fuel 2.9 h\nCarrot and Grain Porridge · Cooking 3%",
-            ),
-            (
-                "Fire Pit · Fuel 1.0 h · Cooking 60%",
-                "Fire Pit · Fuel 1.0 h · Cooking 60%",
-            ),
-            // One long part gets lines of its own.
-            (
-                "Scaffold · Right click to build higher, break the lowest to \
-                 reclaim all · 10",
-                "Scaffold\nRight click to build higher, break the lowest to \
-                 reclaim all\n10",
-            ),
-            ("[1]  花岗岩", "[1]  花岗岩"),
-        ] {
-            let parts = label.split(SelectionPanel::SEPARATOR);
-            let parts: Vec<_> = parts.map(str::to_owned).collect();
-            assert_eq!(SelectionPanel::fold(&parts, width), folded);
-        }
-    }
-
-    /// Format dates, local seasons, precipitation phase and unavailable readings.
-    #[test]
-    fn hud_line_format() {
-        let cfg = CalendarConfig {
-            days_per_month: 30,
-            ..default()
-        };
-        let time = GameTime {
-            total_hours: (5. * 30. + 13.) * 24. + 13.4,
-        };
-        let local = |z, temperature, precipitation| {
-            Some(WeatherSample {
-                latitude: Latitude::at(z),
-                temperature,
-                precipitation,
-            })
-        };
-        let mut app = Harness::base().0;
-        for (local, expected) in [
-            (
-                local(0, 21.3, 0.42),
-                "第1年 06-14 13:24  夏  21.3°C  雨 0.42",
-            ),
-            (
-                local(40_000, -2., 0.5),
-                "第1年 06-14 13:24  冬  -2.0°C  雪 0.50",
-            ),
-            (local(0, 4., 0.), "第1年 06-14 13:24  夏  4.0°C  晴"),
-            (None, "第1年 06-14 13:24  —  —  —"),
-        ] {
-            let line = app
-                .world_mut()
-                .run_system_once(move |locale: Locale<'_>| {
-                    DebugText::climate_line(time, &cfg, local, &locale)
-                })
-                .unwrap();
-            assert_eq!(line, expected);
-        }
-    }
-
-    impl SelectionPanel {
-        /// Populate the first and last slots to exercise ten-slot wraparound.
-        pub(super) fn selection_app() -> App {
-            let content =
-                Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                    .unwrap();
-            let mut player = ClientInventory::builder().mode(default()).build();
-            for (slot, code) in [(0, "base:granite"), (9, "base:bricks")] {
-                // Use stack defaults so non-food fixtures carry no spoilage.
-                player.inventory.hotbar[slot] = Some(
-                    ItemStack::builder()
-                        .item(content.items.id(code).unwrap())
-                        .count(1)
-                        .build(),
-                );
-            }
-            let mut app = App::new();
-            // Install the texts without a time plugin, since tests advance the clock.
-            app.insert_resource(
-                crate::Settings::builder().language("zh_cn").build(),
-            )
-            .add_plugins((
-                bevy::state::app::StatesPlugin,
-                crate::SettingsPlugin,
-            ))
-            // Hotbar keys belong to a world that is being played.
-            .insert_state(ClientState::Playing)
-            .insert_resource(crate::i18n::Lang::bundled())
-            .init_resource::<Time>()
-            .init_resource::<Aim>()
-            .init_resource::<Arms>()
-            .init_resource::<OwnLine>()
-            .init_resource::<Insight>()
-            .init_resource::<Notice>()
-            .init_resource::<crate::interaction::UseProgress>()
-            .insert_resource(player)
-            .insert_resource(ClientContent(content))
-            .add_message::<voxelith_protocol::HoldUse>()
-            .add_message::<voxelith_protocol::InventoryRequest>()
-            // System family selection needs no asset store.
-            .init_resource::<crate::ui::UiFont>()
-            .init_resource::<Assets<Image>>()
-            .add_systems(Startup, Hud::spawn)
-            .add_systems(
-                Update,
-                (ClientInventory::hotkeys, SelectionPanel::update).chain(),
-            );
-            app
-        }
-    }
-
-    /// The label follows real inventory slots, including digit zero.
-    #[test]
-    fn hotbar_uses_server_order_and_wraps() {
-        let mut app = SelectionPanel::selection_app();
-        app.update();
-        let world = app.world_mut();
-        let mut label = world.query_filtered::<&Text, With<SelectionText>>();
-        assert_eq!(label.single(world).unwrap().0, "[1]  花岗岩");
-        Harness::turn_wheel(&mut app, 1.);
-        app.update();
-        assert_eq!(label.single(app.world()).unwrap().0, "[0]  砖块");
-        // Several notches in one frame all count, across the wrap.
-        Harness::turn_wheel(&mut app, -2.);
-        Harness::turn_wheel(&mut app, 1.);
-        app.update();
-        assert_eq!(
-            app.world().resource::<ClientInventory>().inventory.selected,
-            0
-        );
-        Harness::press_key(&mut app, KeyCode::Digit0);
-        app.update();
-        assert_eq!(
-            app.world().resource::<ClientInventory>().inventory.selected,
-            9
-        );
-    }
+    use bevy::ui::RelativeCursorPosition;
+    use voxelith_core::{ItemStack, SlotRef};
 
     /// The four bars disappear only when the camera faces the player.
     #[test]
@@ -718,56 +235,6 @@ mod tests {
                     == (view == Perspective::Front))
             );
         }
-    }
-
-    /// The debug panel starts hidden and F3 toggles its visibility.
-    #[test]
-    fn hud_hidden_until_f3() {
-        let mut app = App::new();
-        // Use the same system stack as the selection panel.
-        app.init_resource::<crate::ui::UiFont>()
-            // The HUD now sizes its row from the actual player inventory.
-            .insert_resource(ClientInventory::builder().mode(default()).build())
-            .add_plugins(crate::input::InputPlugin)
-            .init_resource::<Assets<Image>>()
-            .add_systems(Startup, Hud::spawn)
-            .add_systems(Update, DebugPanel::toggle);
-        app.update();
-        let mut panel = app
-            .world_mut()
-            .query_filtered::<&Visibility, With<DebugPanel>>();
-        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Hidden);
-        Harness::press_key(&mut app, KeyCode::F3);
-        app.update();
-        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Visible);
-        Harness::press_key(&mut app, KeyCode::F3);
-        app.update();
-        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Hidden);
-    }
-
-    /// The block-name label stays visible for two seconds after selection.
-    #[test]
-    fn block_name_hides_after_two_seconds() {
-        // Use the same predicted selection path as the wraparound test.
-        let mut app = SelectionPanel::selection_app();
-        app.update();
-        let mut panel = app
-            .world_mut()
-            .query_filtered::<&Visibility, With<SelectionPanel>>();
-        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Visible);
-        Harness::press_key(&mut app, KeyCode::Digit0);
-        app.update();
-        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Visible);
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(Duration::from_millis(1900));
-        app.update();
-        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Visible);
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(Duration::from_millis(200));
-        app.update();
-        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Hidden);
     }
 
     /// Check layout and decorations on the real HUD, separately from the interactive slot.

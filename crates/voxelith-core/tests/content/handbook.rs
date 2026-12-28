@@ -1,5 +1,5 @@
 //! Guides, the values in their texts, and the pages that make themselves.
-use std::path::Path;
+use std::{path::Path, sync::LazyLock};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -20,8 +20,14 @@ struct Base {
 impl Base {
     /// Load everything that the handbook reads.
     fn load() -> Self {
-        Self::of(Path::new(BlockRegistry::BUNDLED_CONTENT))
-            .expect("shipped pack")
+        static LANG: LazyLock<Translations> = LazyLock::new(|| {
+            Translations::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .expect("shipped texts")
+        });
+        Self {
+            content: Fixtures::bundled(),
+            lang: LANG.clone(),
+        }
     }
 
     /// Load any other packs in the same way.

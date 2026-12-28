@@ -1,16 +1,13 @@
 //! Mirror the blanks of the loaded world and draw each one voxel by voxel.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::DerefMut};
 
 use bevy::{
-    ecs::system::SystemParam,
-    math::U8Vec3,
-    platform::collections::{HashMap, HashSet},
+    ecs::system::SystemParam, math::U8Vec3, platform::collections::HashSet,
     prelude::*,
 };
 use voxelith_core::{
-    Blank, BlockDef, BlockId, BlockPos, CELL_COUNT, ChunkCells, ChunkPos,
-    Content, LocalIndex, Pattern, RenderLayer, ShapeBox, VoxelFace, VoxelLayer,
-    Work,
+    Blank, BlockDef, BlockId, BlockPos, CELL_COUNT, ChunkCells, Content,
+    LocalIndex, Pattern, RenderLayer, ShapeBox, VoxelFace, VoxelLayer, Work,
 };
 use voxelith_mesh::{ChunkMeshData, PackedTint};
 use voxelith_protocol::BlankChanged;
@@ -18,6 +15,7 @@ use voxelith_protocol::BlankChanged;
 use crate::{
     ClientAssets, ClientContent, ClientLight, ClientSet, ClientState,
     WorldCamera,
+    chunks::Notes,
     render::{RenderOrigin, Terrain},
 };
 
@@ -45,6 +43,40 @@ pub(crate) struct LiveBlank {
 }
 
 impl LiveBlank {
+    /// Find the blanks of a new layer, whose snapshot lists only the ones with a shape.
+    pub(crate) fn layer(
+        cells: &ChunkCells,
+        started: &BTreeMap<LocalIndex, Blank>,
+        content: &Content,
+    ) -> BTreeMap<LocalIndex, Self> {
+        let is_blank = |id| content.blocks.work(id).is_some();
+        // Hardly any layer contains one, and the palette tells.
+        if !cells.storage.palette().iter().any(|&id| is_blank(id)) {
+            return BTreeMap::new();
+        }
+        (0..CELL_COUNT as u16)
+            .map(LocalIndex)
+            .map(|index| (index, cells.get(index)))
+            .filter(|&(_, block)| is_blank(block))
+            .map(|(index, block)| {
+                // Labels rely on the name of the piece.
+                let progress = started
+                    .get(&index)
+                    .copied()
+                    .filter(|blank| content.items.def(blank.output).is_some());
+                (index, Self { block, progress })
+            })
+            .collect()
+    }
+
+    /// Go on with this much work on the same block.
+    fn with(self, blank: Blank) -> Self {
+        Self {
+            progress: Some(blank),
+            ..self
+        }
+    }
+
     /// Look up the chosen shape for the work so far. A pack can lack the pattern.
     pub(crate) fn pattern(
         self,
@@ -72,90 +104,46 @@ impl LiveBlank {
 }
 
 /// Every blank in the loaded chunks.
-#[derive(Resource, Default)]
-pub(crate) struct Blanks(HashMap<BlockPos, LiveBlank>);
+pub(crate) type Blanks = Notes<LiveBlank>;
 
-impl Blanks {
-    /// Look up the blank in a cell.
-    pub(crate) fn get(&self, pos: BlockPos) -> Option<LiveBlank> {
-        self.0.get(&pos).copied()
-    }
-
+impl Notes<LiveBlank> {
     /// Look up a blank that is struck, unlike clay.
     pub(crate) fn stone(
         &self,
         pos: BlockPos,
         content: &Content,
     ) -> Option<LiveBlank> {
-        self.get(pos).filter(|live| {
+        self.get(pos).copied().filter(|live| {
             content.blocks.work(live.block) == Some(Work::Knapping)
         })
     }
 
-    /// Find the blanks of a new layer, whose snapshot lists only the ones with a shape.
-    pub(crate) fn load(
-        &mut self,
-        chunk: ChunkPos,
-        cells: &ChunkCells,
-        started: &BTreeMap<LocalIndex, Blank>,
-        content: &Content,
-    ) {
-        self.unload(chunk);
-        let blocks = &content.blocks;
-        // Hardly any layer contains one, and the palette tells.
-        if !cells
-            .storage
-            .palette()
-            .iter()
-            .any(|&id| blocks.work(id).is_some())
-        {
-            return;
-        }
-        for index in (0..CELL_COUNT as u16).map(LocalIndex) {
-            let block = cells.get(index);
-            if blocks.work(block).is_some() {
-                let pos = chunk.block(index);
-                let progress = None;
-                self.0.insert(pos, LiveBlank { block, progress });
-                if let Some(&blank) = started.get(&index) {
-                    self.update(BlankChanged { pos, blank }, content);
-                }
-            }
-        }
-    }
-
     /// Follow a new block. A blank always starts without any work.
     pub(crate) fn edit(
-        &mut self,
+        this: &mut impl DerefMut<Target = Self>,
         pos: BlockPos,
         block: BlockId,
         def: &BlockDef,
     ) {
         if def.work().is_some() {
             let progress = None;
-            self.0.insert(pos, LiveBlank { block, progress });
+            Self::set(this, pos, LiveBlank { block, progress });
         } else {
-            self.0.remove(&pos);
+            Self::forget(this, pos);
         }
     }
 
     /// Take over the progress on a known blank. Labels rely on the name of its piece.
     pub(crate) fn update(
-        &mut self,
+        this: &mut impl DerefMut<Target = Self>,
         BlankChanged { pos, blank }: BlankChanged,
         content: &Content,
     ) {
-        match self.0.get_mut(&pos) {
-            Some(live) if content.items.def(blank.output).is_some() => {
-                live.progress = Some(blank);
-            },
-            _ => tracing::debug!("ignored {blank:?} at {pos:?}"),
+        let known = content.items.def(blank.output).is_some();
+        match this.get(pos).copied().filter(|_| known) {
+            Some(live) => Self::set(this, pos, live.with(blank)),
+            None => tracing::debug!("ignored {blank:?} at {pos:?}"),
         }
-    }
-
-    /// Forget a layer that leaves the view.
-    pub(crate) fn unload(&mut self, chunk: ChunkPos) {
-        self.0.retain(|pos, _| pos.chunk() != chunk);
     }
 }
 
@@ -280,10 +268,10 @@ impl BlankModel {
         mut models: Query<'_, '_, (Entity, &mut Self, &mut Mesh3d, &mut Gizmo)>,
         mut missing: Local<'_, HashSet<BlockPos>>,
     ) {
-        missing.extend(blanks.0.keys());
+        missing.extend(blanks.iter().map(|(pos, _)| pos));
         for (entity, mut model, mut mesh, mut frames) in &mut models {
             let pos = model.pos;
-            let Some(blank) = blanks.get(pos) else {
+            let Some(&blank) = blanks.get(pos) else {
                 commands.entity(entity).despawn();
                 continue;
             };
@@ -295,7 +283,7 @@ impl BlankModel {
             }
         }
         for pos in missing.drain() {
-            let blank = blanks.get(pos).expect("listed blank");
+            let blank = *blanks.get(pos).expect("listed blank");
             let shown = (blank, light.sample(pos));
             let (mesh, handle) = mesher.draw(shown);
             let mesh = Mesh3d(mesh);
@@ -326,12 +314,14 @@ impl BlankModel {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use std::collections::BTreeSet;
 
     use super::*;
     use crate::tests::Harness;
     use bevy::ecs::system::RunSystemOnce;
-    use voxelith_core::{ChunkStorage, ItemId};
+    use voxelith_core::{ChunkPos, ChunkStorage, ItemId};
     use voxelith_protocol::{ChunkData, ColumnUnload, TerrainEvent};
 
     impl LiveBlank {
@@ -404,18 +394,17 @@ mod tests {
             for index in [Self::FIRST, Self::LAST] {
                 cells.set(index, block);
             }
-            world.write_message(TerrainEvent::Data(ChunkData {
-                pos: Self::CHUNK,
-                cells: cells.into(),
-                // The second entry names a cell without any blank.
-                signs: default(),
-                tended: default(),
-                farms: default(),
-                blanks: BTreeMap::from([
-                    (Self::LAST, work),
-                    (LocalIndex(77), work),
-                ]),
-            }));
+            world.write_message(TerrainEvent::Data(
+                ChunkData::builder()
+                    .pos(Self::CHUNK)
+                    .cells(cells.into())
+                    // The second entry names a cell without any blank.
+                    .blanks(BTreeMap::from([
+                        (Self::LAST, work),
+                        (LocalIndex(77), work),
+                    ]))
+                    .build(),
+            ));
             session.0.update();
             Self {
                 session,
@@ -437,7 +426,7 @@ mod tests {
 
         /// Read the mirror in the order of the cells.
         fn blanks(&self) -> Vec<(LocalIndex, Option<Blank>)> {
-            let blanks = &self.session.0.world().resource::<Blanks>().0;
+            let blanks = self.session.0.world().resource::<Blanks>();
             let mut list: Vec<_> = blanks
                 .iter()
                 .map(|(pos, live)| {
@@ -546,6 +535,32 @@ mod tests {
         assert!(yard.blanks().is_empty());
     }
 
+    /// Terrain without any blank is no news for whoever waits for one, and neither is the same
+    /// work once more.
+    #[test]
+    fn plain_terrain_leaves_the_blanks_alone() {
+        let mut yard = Yard::new();
+        let changed = |yard: &Yard| {
+            let world = yard.session.0.world();
+            world.get_resource_ref::<Blanks>().unwrap().last_changed()
+        };
+        let before = changed(&yard);
+        let far = ChunkPos(Yard::CHUNK.0 + IVec3::X);
+        yard.send(Harness::layer(far, ChunkStorage::Uniform(BlockId::AIR)));
+        let content = &yard.session.0.world().resource::<ClientContent>().0;
+        let granite = content.blocks.id("base:granite").unwrap();
+        yard.put(LocalIndex(9), granite);
+        yard.put(LocalIndex(9), BlockId::AIR);
+        yard.send(TerrainEvent::Unload(ColumnUnload(far.0.xz())));
+        let pos = Yard::CHUNK.block(Yard::LAST);
+        let blank = yard.work;
+        yard.send(TerrainEvent::Blank(BlankChanged { pos, blank }));
+        assert_eq!(changed(&yard), before);
+        let pos = Yard::CHUNK.block(Yard::FIRST);
+        yard.send(TerrainEvent::Blank(BlankChanged { pos, blank }));
+        assert_ne!(changed(&yard), before);
+    }
+
     /// Each blank has one model that changes with its voxels, its shape and its light only.
     #[test]
     fn models_show_the_current_work() {
@@ -597,13 +612,19 @@ mod tests {
         let mut yard =
             Yard::with(|content| LiveBlank::pot(content, 2, &[(4, 7)]));
         let world = yard.session.0.world();
-        let content = world.resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&world.resource::<ClientContent>().0);
         let def = content.blocks.def(yard.block).unwrap();
         let pattern = content.patterns.get(yard.block, yard.work.output);
         let pattern = pattern.unwrap();
         let pos = Yard::CHUNK.block(Yard::FIRST);
-        let live =
-            |yard: &Yard| yard.session.0.world().resource::<Blanks>().get(pos);
+        let live = |yard: &Yard| {
+            yard.session
+                .0
+                .world()
+                .resource::<Blanks>()
+                .get(pos)
+                .copied()
+        };
         let (_, mut shown, corners, _) = yard.model(Yard::FIRST).unwrap();
         assert_eq!(corners, 4 * 6 * def.shape.boxes().len());
         assert!(yard.frames(Yard::FIRST).is_empty());

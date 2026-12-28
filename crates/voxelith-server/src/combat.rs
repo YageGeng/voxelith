@@ -2,16 +2,16 @@
 use std::time::Duration;
 
 use bevy::prelude::*;
-use bevy_replicon::prelude::*;
 use voxelith_core::{BlockPos, Gear, Ray, WeaponDef};
 use voxelith_protocol::{Carrying, PlayerPose, Stab};
 
 use crate::{
     PlayerInventory, PlayerVitals, WorldClock,
-    movement::{Gait, Movement},
-    playlog::{News, Note},
-    session::Session,
+    budget::{Request, Requests},
+    edits::Reach,
+    movement::Gait,
     wildlife::Beasts,
+    world::Terrain,
 };
 
 /// When a player may stab again, by the clock that stops with the world.
@@ -37,32 +37,22 @@ pub(crate) type Fighters<'w, 's> = Query<
 impl Combat {
     /// Resolve every stab by what the server knows, in the order of the requests.
     pub(crate) fn receive(
-        world: Movement<'_>,
+        world: Terrain<'_>,
         clock: Res<'_, WorldClock>,
-        (sessions, carriers): (
-            Query<'_, '_, &Session>,
-            Query<'_, '_, (), With<Carrying>>,
-        ),
+        carriers: Query<'_, '_, (), With<Carrying>>,
         mut players: Fighters<'_, '_>,
         mut beasts: Beasts<'_, '_>,
-        (mut requests, mut notes): (
-            MessageReader<'_, '_, FromClient<Stab>>,
-            MessageWriter<'_, Note>,
-        ),
+        mut requests: Requests<'_, '_, Stab>,
     ) {
-        for request in requests.read() {
-            if let ClientId::Client(client) = request.client_id
-                && let Ok(&Session { player, .. }) = sessions.get(client)
-                && let Err(reason) = if carriers.contains(player) {
-                    Err("both arms carry an animal")
-                } else {
-                    let now = clock.elapsed;
-                    Self::stab(player, &world, now, &mut players, &mut beasts)
-                }
-            {
-                tracing::debug!("rejected stab of player {player}: {reason}");
-                let news = News::Refused("stab", reason);
-                notes.write(Note { player, news });
+        for Request { player, .. } in requests.read() {
+            let stabbed = if carriers.contains(player) {
+                Err(Reach::LADEN)
+            } else {
+                let now = clock.elapsed;
+                Self::stab(player, &world, now, &mut players, &mut beasts)
+            };
+            if let Err(reason) = stabbed {
+                beasts.reports.refuse(player, "stab", None, reason);
             }
         }
     }
@@ -88,7 +78,7 @@ impl Combat {
     /// Stab the nearest living player or animal in sight. A stab into the air costs only time.
     fn stab(
         player: Entity,
-        world: &Movement<'_>,
+        world: &Terrain<'_>,
         now: Duration,
         players: &mut Fighters<'_, '_>,
         beasts: &mut Beasts<'_, '_>,
@@ -156,6 +146,7 @@ mod tests {
     use std::sync::Arc;
 
     use bevy::{ecs::system::RunSystemOnce, math::DVec3};
+    use bevy_replicon::prelude::*;
     use voxelith_core::{
         BlockId, Chunk, ChunkPos, DamageCause, GameMode, Inventory, ItemStack,
         Vitals,
@@ -164,8 +155,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        ChunkMap, WorldSave, deeds::Record, save::SaveQueue, sleep::RespawnBed,
-        tests::Harness, world::Registry,
+        ChunkMap, WorldSave, deeds::Record, save::SaveQueue, session::Session,
+        sleep::RespawnBed, tests::Harness, world::Registry,
     };
 
     /// The server can stop right after the tick of a deadly stab. What the victim had is then

@@ -6,9 +6,9 @@ import math
 import random
 
 import numpy as np
-from canvas import RGB, shift
+from canvas import RGB, blank_canvas, clear_border, draw_line, paint_pixel, shift
 from common import Card, Output
-from flora.pack import clear_border, draw_line, make_card, new_canvas, px, upright
+from flora.pack import make_card, upright
 
 from .parts import CROP_SHADE, collect_crop
 
@@ -28,7 +28,7 @@ CORN_COB_LIT: RGB = (250, 224, 98)
 
 def paint_stalk(dry: bool, rng: random.Random) -> np.ndarray:
     """Paint sturdy jointed bamboo-like corn stalk with darker horizontal nodes."""
-    c = new_canvas()
+    c = blank_canvas()
     pal = (
         (CORN_DRY_DARK, CORN_DRY_MID, CORN_DRY_LIT)
         if dry
@@ -46,13 +46,13 @@ def paint_stalk(dry: bool, rng: random.Random) -> np.ndarray:
                 if x >= 17
                 else pal[1]
             )
-            px(c, x, y, shift(col, rng.randint(-3, 3)))
+            paint_pixel(c, x, y, shift(col, rng.randint(-3, 3)))
     return c
 
 
 def paint_leaf(dry: bool, rng: random.Random) -> np.ndarray:
     """Paint a long graceful arching drooping maize strap leaf curving from stalk outward."""
-    c = new_canvas()
+    c = blank_canvas()
     pal = (
         (CORN_DRY_DARK, CORN_DRY_MID, CORN_DRY_LIT)
         if dry
@@ -77,14 +77,14 @@ def paint_leaf(dry: bool, rng: random.Random) -> np.ndarray:
                 if dy > half_h * 0.4
                 else pal[1]
             )
-            px(c, cx, cy + dy, shift(col, rng.randint(-4, 4)))
+            paint_pixel(c, cx, cy + dy, shift(col, rng.randint(-4, 4)))
     clear_border(c)
     return c
 
 
 def paint_tassel(dry: bool, rng: random.Random) -> np.ndarray:
     """Paint feathery branching golden-tan corn tassel rising from stalk apex."""
-    c = new_canvas()
+    c = blank_canvas()
     d_col = shift(CORN_TASSEL_DARK, -8) if dry else CORN_TASSEL_DARK
     l_col = shift(CORN_TASSEL_LIT, 10) if dry else CORN_TASSEL_LIT
     draw_line(c, (15.5, 31.0), (15.5, 4.0), d_col, radius=0.4)
@@ -97,7 +97,7 @@ def paint_tassel(dry: bool, rng: random.Random) -> np.ndarray:
                 ny = by - rise * t + 2.5 * (t**2.1)
                 draw_line(c, prev, (nx, ny), l_col if k % 2 == 0 else d_col)
                 if k % 2 == 1:
-                    px(c, nx, ny - 1, l_col)
+                    paint_pixel(c, nx, ny - 1, l_col)
                 prev = (nx, ny)
     clear_border(c)
     return c
@@ -105,7 +105,7 @@ def paint_tassel(dry: bool, rng: random.Random) -> np.ndarray:
 
 def paint_ear(ripe: bool, rng: random.Random) -> np.ndarray:
     """Paint husked corn ear: plump green husk (stage 5) or peeled golden cob (stage 6)."""
-    c = new_canvas()
+    c = blank_canvas()
     cx = 15.5
     for y in range(4, 32):
         t = (31 - y) / 27.0
@@ -136,7 +136,7 @@ def paint_ear(ripe: bool, rng: random.Random) -> np.ndarray:
                 # Tight bright green husk rib lines.
                 rib = 10 if (x % 3 == 1) else -10 if (x % 3 == 0) else 0
                 col = shift(CORN_LEAF_LIT if x < cx else CORN_LEAF_MID, rib)
-            px(c, x, y, shift(col, rng.randint(-4, 4)))
+            paint_pixel(c, x, y, shift(col, rng.randint(-4, 4)))
     if ripe:
         # Two flared dry husk wings peeling outward to make the golden ear pop from afar!
         draw_line(c, (cx - 4.0, 22.0), (cx - 9.0, 14.0), CORN_DRY_MID, radius=0.8)

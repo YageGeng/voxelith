@@ -10,7 +10,7 @@ use crate::ServerError;
 ///
 /// The operating system releases it with the file handle, even after a crash,
 /// so the empty lock file stays behind and never needs cleaning up.
-pub(crate) struct WorldLock {
+pub struct WorldLock {
     _file: File,
 }
 
@@ -26,26 +26,65 @@ impl WorldLock {
             .write(true)
             .open(&path)
             .map_err(|e| ServerError::at(&path, e))?;
-        match file.try_lock() {
-            Ok(()) => tracing::debug!("locked {}", dir.display()),
+        Self::check(dir, file.try_lock())?;
+        Ok(Self { _file: file })
+    }
+
+    /// Let nobody change a world without its lock, whatever the reason.
+    fn check(
+        dir: &Path,
+        locked: Result<(), TryLockError>,
+    ) -> Result<(), ServerError> {
+        match locked {
+            Ok(()) => {
+                tracing::debug!("locked {}", dir.display());
+                Ok(())
+            },
             Err(TryLockError::WouldBlock) => {
                 tracing::warn!("{} is already in use", dir.display());
-                return Err(ServerError::at(
-                    dir,
-                    "world is in use by another session",
-                ));
-            },
-            // Some network filesystems cannot lock, but can still hold a world.
-            Err(TryLockError::Error(e))
-                if e.kind() == io::ErrorKind::Unsupported =>
-            {
-                tracing::warn!("cannot lock {}: {e}", dir.display());
+                Err(ServerError::at(dir, "world is in use by another session"))
             },
             Err(TryLockError::Error(e)) => {
                 tracing::error!("cannot lock {}: {e}", dir.display());
-                return Err(ServerError::at(&path, e));
+                // Two sessions could write to the same world on some network drives.
+                Err(if e.kind() == io::ErrorKind::Unsupported {
+                    ServerError::at(
+                        dir,
+                        "this drive cannot lock files, so no world on it is safe. Move \
+                         the world to another drive",
+                    )
+                } else {
+                    ServerError::at(&dir.join(Self::FILE), e)
+                })
             },
         }
-        Ok(Self { _file: file })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a real lock lets anybody in, and each refusal tells its own reason.
+    #[test]
+    fn nobody_gets_in_without_a_lock() {
+        let dir = Path::new("saves/home");
+        WorldLock::check(dir, Ok(())).expect("a lock");
+        for (error, words) in [
+            (TryLockError::WouldBlock, "in use by another session"),
+            (
+                TryLockError::Error(io::ErrorKind::Unsupported.into()),
+                "cannot lock files",
+            ),
+            (
+                TryLockError::Error(io::ErrorKind::PermissionDenied.into()),
+                "permission denied",
+            ),
+        ] {
+            let reason = WorldLock::check(dir, Err(error)).unwrap_err();
+            let reason = reason.to_string();
+            assert!(reason.contains(words), "{reason}");
+            assert!(reason.contains("home"), "{reason}");
+        }
     }
 }

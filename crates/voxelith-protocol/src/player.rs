@@ -67,6 +67,15 @@ impl PlayerPose {
             && self.pitch.is_finite()
     }
 
+    /// Stand here, but look along a sight that came with a request, unless that is none.
+    ///
+    /// Moves travel on another channel, so a turn right before a click can still be on its
+    /// way. Only the place is what the server knows.
+    pub fn turned(self, yaw: f32, pitch: f32) -> Option<Self> {
+        let turned = Self { yaw, pitch, ..self };
+        turned.is_finite().then_some(turned)
+    }
+
     /// Reach out from the eye in a direction of unit length.
     pub fn ray(&self, dir: DVec3) -> Ray {
         Ray {

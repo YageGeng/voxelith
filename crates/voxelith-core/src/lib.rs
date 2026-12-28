@@ -1,40 +1,40 @@
-pub mod aabb;
+mod aabb;
 // Let a hive fill by the same steps, whether or not anybody is near.
 mod bees;
 // Share the work on a blank between the server, saves and the prediction of a client.
-pub mod blank;
-pub mod block;
-pub mod chunk;
+mod blank;
+mod block;
+mod chunk;
 // Expose pack loading to both ends of a session.
-pub mod content;
-pub mod coords;
+mod content;
+mod coords;
 // Tick off the goals of the handbook by the same record on both ends.
-pub mod deeds;
+mod deeds;
 // Let a field dry and grow by the same step, whether or not anybody is there.
-pub mod farm;
+mod farm;
 mod fauna;
 // Keep live and catch-up burning on one clock-independent rule.
-pub mod fire;
+mod fire;
 // Let a herd grow and age by the same rules, whether or not anybody is near.
-pub mod herd;
+mod herd;
 // Keep predicted actions and authoritative checks on the same implementation.
-pub mod inventory;
+mod inventory;
 // Judge the same kiln on the server and in the hints of a client.
-pub mod kiln;
+mod kiln;
 // Agree on the hours for beds and roofs.
-pub mod night;
+mod night;
 mod pen;
-pub mod raycast;
+mod raycast;
 // Judge the same closed spaces on both ends.
-pub mod room;
+mod room;
 mod school;
-pub mod shape;
+mod shape;
 // Check the text of a sign by the same rule in messages, saves and the editor.
-pub mod sign;
+mod sign;
 // Keep survival rules independent of the server's simulation clock.
-pub mod vitals;
+mod vitals;
 // Share the layers of a cell between blanks, saves and their meshes.
-pub mod voxels;
+mod voxels;
 
 pub use aabb::{Aabb, Hull};
 pub use bees::{Apiary, Hive, HiveStage, Meadow};
@@ -43,7 +43,7 @@ pub use block::{BlockId, Face, Facing};
 // Share cell state and saved drops without coupling core storage to Bevy.
 pub use chunk::{
     CellState, Chunk, ChunkCells, ChunkStorage, CodecError, EnvOffset,
-    SavedItem, Vicinity,
+    SavedItem,
 };
 // Share model geometry and grip metadata without exposing the pack parser.
 pub use content::{
@@ -65,15 +65,15 @@ pub use content::{
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    ChunkPos, LocalIndex, SEA_LEVEL, WORLD_HEIGHT, WorldBorder,
+    ChunkPos, LocalIndex, SEA_LEVEL, Span, WORLD_HEIGHT, WorldBorder,
 };
-// Share the same negotiated fire IDs and click priorities on both peers.
 pub use deeds::{Deeds, Feat};
 pub use farm::{
     Farm, FarmStall, FarmWater, FarmWeather, Fertility, Fertilizer, Glut,
     Nutrient,
 };
 pub use fauna::Fauna;
+// Share the same negotiated fire IDs and click priorities on both peers.
 pub use fire::{
     Ash, Brine, CookingPot, FireContent, FireEvents, FireState, Hearth,
     HearthDef, HearthView, KilnFire, Lighter, PitAction, PitTop, Pot, Rack,
@@ -89,13 +89,11 @@ pub use inventory::{
     SavedStack, SlotRef, UseAction, Wear,
 };
 pub use kiln::{Kiln, KilnAction, KilnStage, KilnStep};
-// Export the bounded ray alongside its hit so callers can reuse a query.
 pub use night::Night;
 pub use pen::{Neighbour, Outcome, Pen, Spell, Store};
+// Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};
-pub use room::{
-    AirSide, CellarFlaw, Draft, Leak, Room, Rooms, Space, Span, Survey,
-};
+pub use room::{AirSide, CellarFlaw, Draft, Leak, Room, Rooms, Space, Survey};
 pub use school::{Plenty, School};
 // Share the same cell geometry with physics and rendering.
 pub use shape::{BlockShape, ShapeBox, VoxelFace};

@@ -233,6 +233,7 @@ impl BlockLayers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::Bundled;
     use crate::{
         Generator, WorldGenConfig, WorldSeed,
         seed::{NoisePatch, PatchSize},
@@ -252,6 +253,13 @@ mod tests {
             // Resolve each pack's own IDs so tests also exercise load-time rules.
             let registry = Content::load(root).unwrap().blocks;
             let config = WorldGenConfig::load(root, &registry).unwrap();
+            Self::new(registry, config)
+        }
+    }
+
+    impl Fixture {
+        /// Grow a world from a pack that is already loaded.
+        fn new(registry: BlockRegistry, config: WorldGenConfig) -> Self {
             let world = Generator::new(7, WorldBorder::DEFAULT_RADIUS, config);
             let surface = Surface::builder()
                 .y(voxelith_core::SEA_LEVEL)
@@ -265,12 +273,11 @@ mod tests {
                 surface,
             }
         }
-    }
 
-    impl Fixture {
         /// Keep the original surface tests on the bundled content.
         fn load() -> Self {
-            Self::from(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            let Bundled { registry, config } = Bundled::load();
+            Self::new(registry, config)
         }
 
         /// The fixture maps wetland layers to a different landform index.

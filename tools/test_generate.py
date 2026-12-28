@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,13 +11,15 @@ from typing import Any
 from unittest import mock
 
 import generate
+import numpy as np
+import soundgen
 from canvas import blank_canvas, stamp
-from common import PACK, TEXTURES, Output
+from common import PACK, TEXTURES, Output, same_sound
 from PIL import Image
 
 
 class GenerateTest(unittest.TestCase):
-    """Runs the camp module, which writes models, textures and icons, in a folder of its own."""
+    """Runs the furniture module, which writes models, textures and icons, in a folder of its own."""
 
     def setUp(self) -> None:
         """Generate a small and correct assets root, after a check that finds it empty."""
@@ -26,16 +29,19 @@ class GenerateTest(unittest.TestCase):
         self.pack = self.assets / PACK
         self.pack.mkdir(parents=True)
         (self.pack / "pack.json").write_text("{}")
-        code, printed = self.run_camp("--check")
+        code, printed = self.run_furniture("--check")
         self.assertEqual(code, 1)
-        self.assertIn(f"missing: {self.assets / 'ui/goal_done.png'}\n", printed)
-        self.assertFalse((self.assets / "ui").exists())
-        self.assertEqual(self.run_camp()[0], 0)
+        textures = self.assets / TEXTURES
+        self.assertIn(f"missing: {textures / 'item/torch.png'}\n", printed)
+        self.assertFalse(textures.exists())
+        self.assertEqual(self.run_furniture()[0], 0)
 
-    def run_camp(self, *options: str, assets: Path | None = None) -> tuple[int, str]:
+    def run_furniture(
+        self, *options: str, assets: Path | None = None
+    ) -> tuple[int, str]:
         """Run the entry point and return its exit code with everything it printed."""
         printed = io.StringIO()
-        argv = ["--assets", str(assets or self.assets), *options, "camp"]
+        argv = ["--assets", str(assets or self.assets), *options, "furniture"]
         with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
             try:
                 code = generate.main(argv)
@@ -45,34 +51,34 @@ class GenerateTest(unittest.TestCase):
 
     def test_a_fresh_tree_passes(self) -> None:
         """Checking right after generating finds nothing."""
-        self.assertEqual(self.run_camp("--check"), (0, ""))
+        self.assertEqual(self.run_furniture("--check"), (0, ""))
 
     def test_hand_edits_are_caught(self) -> None:
         """An edited model and one changed pixel both fail, and the check leaves them alone."""
         model = self.pack / "models/hay-bed.json"
         model.write_text(model.read_text().replace("0.98", "0.97", 1))
-        picture = self.assets / TEXTURES / "block/mud_bricks.png"
+        picture = self.assets / TEXTURES / "block/fire_pit.png"
         with Image.open(io.BytesIO(picture.read_bytes())) as image:
             image.putpixel((3, 4), (1, 2, 3, 255))
             image.save(picture)
         before = model.read_bytes(), picture.read_bytes()
 
-        code, printed = self.run_camp("--check")
+        code, printed = self.run_furniture("--check")
         self.assertEqual(code, 1)
         self.assertIn(f"differs: {model}\n", printed)
         self.assertIn(f"differs: {picture}\n", printed)
         # Both files and the two lines of the hint, but no other file
         self.assertEqual(len(printed.splitlines()), 4)
-        self.assertIn(f"tools/generate.py --assets {self.assets} camp\n", printed)
+        self.assertIn(f"tools/generate.py --assets {self.assets} furniture\n", printed)
         self.assertEqual((model.read_bytes(), picture.read_bytes()), before)
 
         # The command from the hint repairs both.
-        self.assertEqual(self.run_camp()[0], 0)
-        self.assertEqual(self.run_camp("--check"), (0, ""))
+        self.assertEqual(self.run_furniture()[0], 0)
+        self.assertEqual(self.run_furniture("--check"), (0, ""))
 
     def test_only_the_visible_pixels_count(self) -> None:
         """Another compression or mode passes, but no hidden change, damage or other format."""
-        picture = self.assets / TEXTURES / "block/mud_bricks.png"
+        picture = self.assets / TEXTURES / "block/fire_pit.png"
         old = picture.read_bytes()
         image = Image.open(io.BytesIO(old))
         color = image.convert("RGB").getpixel((0, 0))
@@ -85,7 +91,7 @@ class GenerateTest(unittest.TestCase):
 
         for name, data, code in (
             ("recompressed", saved("RGB", compress_level=0), 0),
-            ("opaque alpha", saved("RGBA"), 0),
+            ("without alpha", saved("RGB"), 0),
             ("transparent color", saved("RGB", transparency=color), 1),
             ("cut off", old[:-10], 1),
             ("last byte missing", old[:-1], 1),
@@ -96,17 +102,47 @@ class GenerateTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertNotEqual(data, old)
                 picture.write_bytes(data)
-                self.assertEqual(self.run_camp("--check")[0], code)
+                self.assertEqual(self.run_furniture("--check")[0], code)
                 # Whatever the check rejects, the next run repairs.
-                self.assertEqual(self.run_camp()[0], 0)
-                self.assertEqual(self.run_camp("--check"), (0, ""))
+                self.assertEqual(self.run_furniture()[0], 0)
+                self.assertEqual(self.run_furniture("--check"), (0, ""))
                 self.assertEqual(picture.read_bytes() == old, code == 1)
+
+    def test_only_audible_changes_count(self) -> None:
+        """Another encoding of a sound passes, but no changed, cut or broken one."""
+        samples = soundgen.finish(soundgen.arrow_hit(), 40.0)
+        sound = soundgen.encode(samples)
+        noise = np.random.default_rng(1).normal(0, 1e-7, len(samples))
+        rebuilt = soundgen.encode(samples * (1 + noise).astype(np.float32))
+        self.assertNotEqual(sound, rebuilt)
+        self.assertTrue(same_sound(sound, rebuilt))
+
+        def converted(*options: str) -> bytes:
+            """Keep what is heard, but not the format."""
+            command = ["ffmpeg", "-v", "error", "-i", "-", *options, "-f", "ogg", "-"]
+            return subprocess.run(
+                command, input=sound, stdout=subprocess.PIPE, check=True
+            ).stdout
+
+        duller = soundgen.encode(soundgen.one_pole_lp(samples, 15000.0))
+        for name, data in (
+            ("duller", duller),
+            ("quieter", soundgen.encode(samples * np.float32(0.95))),
+            ("cut off", sound[: len(sound) // 2]),
+            ("empty", b""),
+            ("two channels", converted("-ac", "2")),
+            ("another rate", converted("-ar", "22050")),
+        ):
+            with self.subTest(name):
+                self.assertFalse(same_sound(data, sound))
+                self.assertFalse(same_sound(sound, data))
+        self.assertFalse(same_sound(b"", b""))
 
     def test_a_wrong_folder_is_refused(self) -> None:
         """The pack and its textures are not the assets root, and nothing is written there."""
         before = sorted(self.assets.rglob("*"))
         for folder in (self.pack, self.assets / TEXTURES):
-            code, printed = self.run_camp(assets=folder)
+            code, printed = self.run_furniture(assets=folder)
             self.assertEqual(code, 2)
             self.assertIn("--assets takes the assets root", printed)
         self.assertEqual(sorted(self.assets.rglob("*")), before)

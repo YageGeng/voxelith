@@ -252,8 +252,8 @@ mod tests {
     use super::*;
     use crate::{Generator, WorldGenConfig, tests::Bundled};
     use voxelith_core::{
-        BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Content, Face,
-        LocalIndex, WORLD_HEIGHT, WorldBorder,
+        BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Face, LocalIndex,
+        WORLD_HEIGHT, WorldBorder,
     };
 
     impl Bundled {
@@ -285,7 +285,7 @@ mod tests {
         fn new(name: &str, communities: serde_json::Value) -> Self {
             use std::fs;
             let base = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            let registry = Content::load(base).unwrap().blocks;
+            let registry = crate::tests::Bundled::pack().blocks.clone();
             let root = std::env::temp_dir()
                 .join(format!("voxelith-{name}-{}", std::process::id()));
             fs::create_dir(&root).unwrap();

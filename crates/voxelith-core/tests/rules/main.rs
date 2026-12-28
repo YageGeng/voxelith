@@ -1,0 +1,26 @@
+//! The rules of the game on the shipped content, without a server around them.
+mod bees;
+mod fire;
+mod herd;
+mod pen;
+mod pot;
+mod room;
+mod vitals;
+
+use std::{path::Path, sync::LazyLock};
+
+use voxelith_core::{BlockRegistry, Content};
+
+/// The pack that every world uses.
+struct Shipped;
+
+impl Shipped {
+    /// Copy the pack. It is loaded only once for all tests.
+    fn content() -> Content {
+        static PACK: LazyLock<Content> = LazyLock::new(|| {
+            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .expect("base pack")
+        });
+        PACK.clone()
+    }
+}

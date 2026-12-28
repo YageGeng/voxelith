@@ -1,7 +1,5 @@
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+//! How players move, how far they may go, and how fast they really are.
+use std::time::{Duration, Instant};
 
 use bevy::{
     ecs::system::SystemParam,
@@ -9,14 +7,11 @@ use bevy::{
     prelude::*,
 };
 use bevy_replicon::prelude::*;
-use voxelith_core::{
-    Aabb, BlockPos, CellState, Content, GameMode, Ray, ShapeBox, WorldBorder,
-};
+use voxelith_core::{BlockPos, GameMode, WorldBorder};
 use voxelith_protocol::{Carrying, Correction, PlayerMove, PlayerPose};
 
 use crate::{
-    ChunkMap, PlayerInventory, PlayerVitals, WorldClock, WorldRules,
-    session::Session, world::Registry,
+    PlayerInventory, PlayerVitals, WorldClock, session::Session, world::Terrain,
 };
 
 /// How far a player may still go. Every moment adds to it up to a limit, however many
@@ -29,6 +24,8 @@ pub(crate) struct Allowance {
     /// When the log last told about a refused move. Real time counts here, because a night
     /// that is slept through takes many hours of the game at once.
     warned: Option<Instant>,
+    /// The tick of the last move, and how many moves there have been in it.
+    burst: (Duration, u32),
 }
 
 impl Allowance {
@@ -38,6 +35,10 @@ impl Allowance {
     const MARGIN: f64 = 1.25;
     /// The least time between two log lines about refused moves, which come in bursts.
     const QUIET: Duration = Duration::from_secs(5);
+
+    /// So many moves are looked at in one tick, which is more than a client sends in four
+    /// seconds. Each of them has to be compared with the terrain.
+    const BURST: u32 = 256;
 
     /// Tell the speed that nobody passes on the level and upwards, in blocks per second.
     /// Stairs lead a runner up while the way on the level stays the same, so the two are
@@ -66,6 +67,16 @@ impl Allowance {
         let blocks = (left + speed * elapsed.as_secs_f64()).min(most);
         self.last = Some((now, blocks));
         (elapsed, blocks)
+    }
+
+    /// Count one more move in this tick, and tell how many there are beyond the limit.
+    fn excess(&mut self, now: Duration) -> u32 {
+        let (tick, count) = &mut self.burst;
+        if std::mem::replace(tick, now) != now {
+            *count = 0;
+        }
+        *count = count.saturating_add(1);
+        count.saturating_sub(Self::BURST)
     }
 
     /// Tell whether a refused move is worth another line in the log.
@@ -170,123 +181,15 @@ impl Gait {
     }
 }
 
-impl ChunkMap {
-    /// Find the first thing that a player aims at along a line, by the rule of the
-    /// crosshair. Nobody can tell what is in terrain that is not there, so that stops every
-    /// line, also at its very beginning.
-    pub(crate) fn aim(
-        &self,
-        content: &Content,
-        line: &Ray,
-    ) -> Option<BlockPos> {
-        let cell = |at| self.cell(at);
-        self.first(line, |pos, out| {
-            content.selection_boxes(pos, self.blank(pos), cell, out)
-        })
-    }
-
-    /// Find the first thing along a line that stops a body, by the same rule.
-    pub(crate) fn wall(
-        &self,
-        content: &Content,
-        line: &Ray,
-    ) -> Option<BlockPos> {
-        self.first(line, |pos, out| {
-            if let Some(cell) = self.cell(pos) {
-                content.blocks.collision_boxes(cell, pos, out);
-            }
-            pos
-        })
-    }
-
-    /// Follow a line through these boxes, up to the end of the known terrain.
-    fn first(
-        &self,
-        line: &Ray,
-        boxes: impl Fn(BlockPos, &mut Vec<Aabb>) -> BlockPos,
-    ) -> Option<BlockPos> {
-        // A line skips whatever is around its own beginning.
-        let start = BlockPos::from(line.origin);
-        if start.in_world() && self.cell(start).is_none() {
-            return Some(start);
-        }
-        let hit = line.cast(|pos, out| {
-            if self.cell(pos).is_some() {
-                return boxes(pos, out);
-            }
-            out.push(ShapeBox::FULL.to_aabb(pos));
-            pos
-        });
-        hit.map(|hit| hit.pos)
-    }
-}
-
-#[derive(SystemParam)]
-pub(crate) struct Movement<'w> {
-    rules: Res<'w, WorldRules>,
-    chunks: Res<'w, ChunkMap>,
-    registry: Res<'w, Registry>,
-}
-
-/// Keep movement traffic together with the simulation inputs it produces.
-#[derive(SystemParam)]
-pub(crate) struct MovementMessages<'w, 's> {
-    moves: MessageReader<'w, 's, FromClient<PlayerMove>>,
-    corrections: MessageWriter<'w, ToClients<Correction>>,
-}
-
-impl Movement<'_> {
-    /// Share immutable definitions without exposing ECS resources to item systems.
-    pub(crate) fn content(&self) -> &Content {
-        &self.registry.0
-    }
-
-    /// Lend the same definitions to whoever changes something else at the same time.
-    pub(crate) fn shared(&self) -> &Arc<Content> {
-        &self.registry.0
-    }
-
-    /// Share the rules of the world with whatever moves in it.
-    pub(crate) fn rules(&self) -> &WorldRules {
-        &self.rules
-    }
-
-    /// Lend the terrain to whoever looks at many cells of it.
-    pub(crate) fn chunks(&self) -> &ChunkMap {
-        &self.chunks
-    }
-
-    /// Freeze drops over unknown terrain, including at vertical layer boundaries.
-    pub(crate) fn resident(&self, pos: DVec3) -> bool {
-        let cell = pos.floor().as_ivec3();
-        let here = BlockPos(cell).chunk();
-        let below = BlockPos(cell.saturating_sub(IVec3::Y)).chunk();
-        self.chunks.0.contains_key(&here)
-            && (here == below || self.chunks.0.contains_key(&below))
-    }
-
-    /// Resolve one live cell so sleeping drops can detect a removed support.
-    pub(crate) fn cell(&self, pos: BlockPos) -> Option<CellState> {
-        self.chunks.cell(pos)
-    }
-
-    /// Apply the fluid fall limit only inside known fluid cells.
-    pub(crate) fn is_fluid(&self, pos: BlockPos) -> bool {
-        self.chunks
-            .block(pos)
-            .is_some_and(|id| self.content().blocks.is_fluid(id))
-    }
-
-    /// Look for something to climb. Unknown terrain offers nothing.
-    fn is_climbable(&self, pos: BlockPos) -> bool {
-        self.chunks
-            .block(pos)
-            .is_some_and(|id| self.content().blocks.is_climbable(id))
-    }
-
+impl Terrain<'_> {
     /// Check the endpoint against the authoritative world, the elapsed time and the blocks
     /// that are left.
-    fn valid(
+    ///
+    /// Nobody checks the way in between, on purpose. Moves can get lost, and then a player who
+    /// has walked around a corner seems to have come straight through it. A sweep would send
+    /// that one back time and again. The price is that a forged client gets through a thin
+    /// wall, though never farther than its allowance.
+    fn admits(
         &self,
         previous: DVec3,
         movement: &PlayerPose,
@@ -305,46 +208,39 @@ impl Movement<'_> {
         }
         // Apply the session border to the full body even outside loaded terrain.
         let bounds = PlayerPose::bounds_at(movement.position);
-        if !WorldBorder(self.rules.border).contains_body(&bounds) {
+        if !WorldBorder(self.rules().border).contains_body(&bounds) {
             return false;
         }
+        // Nobody gets into a layer that is not there, because its file may be damaged, and
+        // then nobody could enter the world from here again. Clients do not try, as they have
+        // not received it either. Whoever is in there already waits for it.
+        let before = PlayerPose::bounds_at(previous);
+        let unknown = |pos: BlockPos| {
+            let chunk = pos.chunk();
+            self.is_missing(pos) && !before.enters(|at| at.chunk() == chunk)
+        };
         // Players and drops must agree on partial-cell collision geometry.
-        !bounds.intersects(|pos, out| self.collision_boxes(pos, out))
+        !bounds.enters(unknown)
+            && !bounds.intersects(|pos, out| self.collision_boxes(pos, out))
     }
+}
 
-    /// Use only resident terrain because generation could undo a saved excavation.
-    pub(crate) fn collision_boxes(&self, pos: BlockPos, out: &mut Vec<Aabb>) {
-        if let Some(cell) = self.cell(pos) {
-            self.content().blocks.collision_boxes(cell, pos, out);
-        }
-    }
+/// The moves of all clients, and the way to take some of them back.
+#[derive(SystemParam)]
+pub(crate) struct Movement<'w, 's> {
+    moves: MessageReader<'w, 's, FromClient<PlayerMove>>,
+    corrections: MessageWriter<'w, ToClients<Correction>>,
+}
 
-    /// Find what a player aims at, see [`ChunkMap::aim`].
-    pub(crate) fn aim(&self, line: &Ray) -> Option<BlockPos> {
-        self.chunks.aim(self.content(), line)
-    }
-
-    /// Find what stops a hand or a look, see [`ChunkMap::wall`].
-    pub(crate) fn wall(&self, line: &Ray) -> Option<BlockPos> {
-        self.chunks.wall(self.content(), line)
-    }
-
-    /// Shorten the motion of a body that would leave the world.
-    pub(crate) fn confine(&self, body: &Aabb, motion: DVec3) -> DVec3 {
-        WorldBorder(self.rules.border).confine(body, motion)
-    }
-
-    /// Tell whether the terrain of a cell inside the world is not there yet.
-    pub(crate) fn is_missing(&self, pos: BlockPos) -> bool {
-        pos.in_world()
-            && WorldBorder(self.rules.border).contains_block(pos)
-            && self.cell(pos).is_none()
-    }
-
+impl Movement<'_, '_> {
     /// Count elapsed time even on rejection. For a single step each sample gets at least one
     /// tick, but only the allowance decides how far many of them lead.
     pub fn receive(
-        world: Movement<'_>,
+        Movement {
+            mut moves,
+            mut corrections,
+        }: Movement<'_, '_>,
+        world: Terrain<'_>,
         (time, clock): (Res<'_, Time<Fixed>>, Res<'_, WorldClock>),
         mut sessions: Query<'_, '_, &mut Session>,
         mut players: Query<
@@ -358,11 +254,18 @@ impl Movement<'_> {
                 Has<Carrying>,
             ),
         >,
-        mut messages: MovementMessages<'_, '_>,
     ) {
         // Pausing must not accumulate a movement allowance or age fall damage.
         let now = clock.elapsed;
-        for movement in messages.moves.read() {
+        let mut correct = |client: Entity, pose: &PlayerPose| {
+            corrections.write(ToClients {
+                targets: SendTargets::Single(client.into()),
+                message: Correction {
+                    position: pose.position,
+                },
+            });
+        };
+        for movement in moves.read() {
             let ClientId::Client(client) = movement.client_id else {
                 continue;
             };
@@ -378,6 +281,15 @@ impl Movement<'_> {
             if state.vitals.dead.is_some() {
                 continue;
             }
+            let excess = session.allowance.excess(now);
+            if excess > 0 {
+                // One answer is enough for all of them.
+                if excess == 1 {
+                    tracing::warn!("{client} sent too many moves in one tick");
+                    correct(client, &pose);
+                }
+                continue;
+            }
             // A body in the cold is slower, and nobody can make up for it with many moves.
             // Nobody sprints with an animal in both arms.
             let load = if carries { PlayerPose::LADEN } else { 1. };
@@ -386,7 +298,7 @@ impl Movement<'_> {
             let (elapsed, blocks) = session.allowance.refill(now, speed);
             let elapsed = elapsed.max(time.timestep());
             let next = movement.message.0;
-            if !world.valid(pose.position, &next, (elapsed, blocks)) {
+            if !world.admits(pose.position, &next, (elapsed, blocks)) {
                 if session.allowance.warns() {
                     tracing::warn!(
                         "refused a move of {client} from {} to {} with {blocks:.2} \
@@ -395,12 +307,7 @@ impl Movement<'_> {
                         next.position
                     );
                 }
-                messages.corrections.write(ToClients {
-                    targets: SendTargets::Single(movement.client_id),
-                    message: Correction {
-                        position: pose.position,
-                    },
-                });
+                correct(client, &pose);
                 continue;
             }
             let previous = pose.position;

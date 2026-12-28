@@ -139,7 +139,7 @@ impl From<(IVec2, &ClimateGrid)> for ColumnClimate {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TypedBuilder)]
 pub struct ChunkData {
     pub pos: ChunkPos,
     // ponytail: The cells stay uncompressed, because the only transport is within the
@@ -148,12 +148,16 @@ pub struct ChunkData {
     // The sender's map has unique keys, and LocalIndex validates each cell on decode.
     pub cells: ChunkCells,
     /// Blanks with a chosen shape. The others are whole.
+    #[builder(default)]
     pub blanks: BTreeMap<LocalIndex, Blank>,
     /// Signs with something on them. The others are empty.
+    #[builder(default)]
     pub signs: BTreeMap<LocalIndex, SignText>,
     /// The world hours in which players planted the cuttings.
+    #[builder(default)]
     pub tended: BTreeMap<LocalIndex, u32>,
     /// What shows of the farmland.
+    #[builder(default)]
     pub farms: BTreeMap<LocalIndex, FarmView>,
 }
 
@@ -253,11 +257,15 @@ pub struct TreeFelled {
 /// Everything that changes the client's terrain, in the order it happened.
 ///
 /// Separate message types would lose their relative order, so a client that is
-/// behind could keep an old edit or unload a chunk that was sent again.
+/// behind could keep an old edit or unload a chunk that was sent again. The client
+/// therefore has a single reader, which passes on what others want to know.
 #[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TerrainEvent {
     Climate(ColumnClimate),
     Data(ChunkData),
+    /// Nobody can read this layer of a column from its file. It takes the place of the
+    /// data, so that the client can tell a gap from a layer that is still on its way.
+    Damaged(ChunkPos),
     Unload(ColumnUnload),
     Batch(BlockBatch),
     Edit(BlockChanged),
@@ -267,6 +275,37 @@ pub enum TerrainEvent {
     /// Follows the edit that makes new farmland. Any other block there ends it.
     Farms(FarmBatch),
     Felled(TreeFelled),
+}
+
+impl TerrainEvent {
+    /// Estimate the bytes on the wire, by which both sides share out their work.
+    pub fn size(&self) -> usize {
+        // Everything but the cells is small and rare, so a rough count of entries will do.
+        let entries = match self {
+            Self::Climate(_) => 3 * COLUMN_CELLS / Self::ENTRY,
+            Self::Data(data) => {
+                data.cells.inner.len()
+                    + data.blanks.len()
+                    + data.signs.len()
+                    + data.tended.len()
+                    + data.farms.len()
+                    + data.cells.storage.size() / Self::ENTRY
+            },
+            Self::Batch(batch) => batch.changes.len(),
+            Self::Farms(batch) => batch.farms.len(),
+            Self::Felled(tree) => tree.cells.len(),
+            Self::Damaged(_)
+            | Self::Unload(_)
+            | Self::Edit(_)
+            | Self::Blank(_)
+            | Self::Sign(_)
+            | Self::Tended(_) => 0,
+        };
+        (entries + 1) * Self::ENTRY
+    }
+
+    /// The bytes of a place together with something small in it.
+    const ENTRY: usize = 8;
 }
 
 /// Replicate whole fuel minutes and rounded cooking times, leaving precise timers on the

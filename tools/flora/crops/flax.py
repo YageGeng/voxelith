@@ -5,9 +5,8 @@ from __future__ import annotations
 import random
 
 import numpy as np
-from canvas import RGB
+from canvas import RGB, blank_canvas, clear_border, draw_line, paint_pixel
 from common import Card, Output
-from flora.pack import clear_border, draw_line, new_canvas, px
 
 from .parts import Model, blossom, collect_crop, ring_slices
 
@@ -24,7 +23,7 @@ FLAX_BOLL_LIT: RGB = (182, 144, 88)
 
 def paint_strip(stage: int, wild: bool, rng: random.Random) -> np.ndarray:
     """Paint an airy seamless flax flower/boll strip (modeled on flora/plants.py daisy atlas)."""
-    c = new_canvas()
+    c = blank_canvas()
     dry = stage == 6 and not wild
     if dry:
         pals = [
@@ -76,11 +75,11 @@ def paint_strip(stage: int, wild: bool, rng: random.Random) -> np.ndarray:
             sx = bx + (tx - bx) * (t**1.25)
             sy = 31.0 - h * t
             col = pal[0] if t < 0.25 else pal[1] if t < 0.72 else pal[2]
-            px(c, sx, sy, col, cols)
+            paint_pixel(c, sx, sy, col, cols)
             if not dry and 0.18 < t < 0.80 and i % 4 == 0:
                 side = -1 if (i // 4 + idx) % 2 == 0 else 1
-                px(c, sx + side, sy - 0.8, col, cols)
-                px(c, sx + side * 1.5, sy - 1.8, pal[2], cols)
+                paint_pixel(c, sx + side, sy - 0.8, col, cols)
+                paint_pixel(c, sx + side * 1.5, sy - 1.8, pal[2], cols)
         if h >= 18.0 and (stage >= 4 or wild) and idx % 2 == 0:
             fx = (bx + tx) * 0.5 + (tx - bx) * 0.25
             fy = 31.0 - h * 0.72
@@ -109,9 +108,9 @@ def paint_strip(stage: int, wild: bool, rng: random.Random) -> np.ndarray:
     # Paint heads LAST inside their own panel cols so petals/bolls never bleed across cut edges!
     for idx, (hx, hy, kind, cols) in enumerate(heads):
         if kind == "bud":
-            px(c, hx, hy - 1, FLAX_BUD, cols)
-            px(c, hx - 1, hy, pals[0][2], cols)
-            px(c, hx + 1, hy, pals[0][1], cols)
+            paint_pixel(c, hx, hy - 1, FLAX_BUD, cols)
+            paint_pixel(c, hx - 1, hy, pals[0][2], cols)
+            paint_pixel(c, hx + 1, hy, pals[0][1], cols)
         elif kind == "flower":
             if wild or idx % 2 == 0:
                 blossom(
@@ -140,12 +139,12 @@ def paint_strip(stage: int, wild: bool, rng: random.Random) -> np.ndarray:
                     notched=True,
                 )
         else:
-            px(c, hx, hy - 1, FLAX_BOLL_LIT, cols)
-            px(c, hx - 1, hy, FLAX_BOLL_LIT, cols)
-            px(c, hx, hy, FLAX_BOLL_MID, cols)
-            px(c, hx + 1, hy, FLAX_BOLL_DARK, cols)
-            px(c, hx, hy + 1, FLAX_BOLL_DARK, cols)
-            px(c, hx - 1, hy + 1, FLAX_BOLL_MID, cols)
+            paint_pixel(c, hx, hy - 1, FLAX_BOLL_LIT, cols)
+            paint_pixel(c, hx - 1, hy, FLAX_BOLL_LIT, cols)
+            paint_pixel(c, hx, hy, FLAX_BOLL_MID, cols)
+            paint_pixel(c, hx + 1, hy, FLAX_BOLL_DARK, cols)
+            paint_pixel(c, hx, hy + 1, FLAX_BOLL_DARK, cols)
+            paint_pixel(c, hx - 1, hy + 1, FLAX_BOLL_MID, cols)
     clear_border(c)
     return c
 

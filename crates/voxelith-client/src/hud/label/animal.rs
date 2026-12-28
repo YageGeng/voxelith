@@ -92,7 +92,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        ClientContent, fishing::OwnLine, hud::SelectionPanel, interaction::Aim,
+        ClientContent, fishing::OwnLine, hud::selection::SelectionPanel,
+        interaction::Aim,
     };
 
     /// Animals show their names, and a carcass or a full pair of arms says what to do.

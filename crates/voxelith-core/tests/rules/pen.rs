@@ -1,13 +1,13 @@
 //! Keep animals through the seasons, without any terrain around them.
-use std::path::Path;
-
 use fastrand::Rng;
 use glam::DVec3;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    AnimalDef, BlockRegistry, Content, Individual, Kin, Neighbour, Outcome,
-    Pen, Plight, Pregnancy, Sex, Sire, Spell, Store, StoreKind, Traits,
+    AnimalDef, Content, Individual, Kin, Neighbour, Outcome, Pen, Plight,
+    Pregnancy, Sex, Sire, Spell, Store, StoreKind, Traits,
 };
+
+use super::Shipped;
 
 /// A pen with the shipped species, and the hour that it has got to.
 #[derive(TypedBuilder)]
@@ -38,8 +38,7 @@ impl Farm {
 
     /// Build a pen beside a pond, with any number of full troughs.
     fn new(stores: &[(StoreKind, u8)]) -> Self {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let content = Content::load(root).expect("base pack");
+        let content = Shipped::content();
         let stores = stores.iter().map(|&(kind, level)| {
             let most = if kind == StoreKind::Eggs { 5 } else { 8 };
             let portions = content.stables.portions(kind).expect("store");

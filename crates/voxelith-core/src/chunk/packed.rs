@@ -23,11 +23,19 @@ impl TryFrom<RawPalette> for PalettedStorage {
 
     /// Establish all packing invariants before allowing random or bulk access.
     fn try_from(raw: RawPalette) -> Result<Self, Self::Error> {
-        let RawPalette {
-            palette,
-            bits,
-            words,
-        } = raw;
+        Self::usage(raw.palette.len(), raw.bits, &raw.words)?;
+        Self::distinct(raw)
+    }
+}
+
+impl PalettedStorage {
+    /// Check the packed layout, and tell which entries of a palette of this length any cell
+    /// refers to.
+    pub(super) fn usage(
+        len: usize,
+        bits: u8,
+        words: &[u64],
+    ) -> Result<Vec<bool>, CodecError> {
         // Validate widths before using them in shifts or step sizes.
         if !matches!(bits, 4 | 8 | 16) {
             return Err(CodecError::Corrupt(format!(
@@ -41,12 +49,32 @@ impl TryFrom<RawPalette> for PalettedStorage {
                 words.len()
             )));
         }
-        if palette.is_empty() || palette.len() > 1 << width {
+        if len == 0 || len > 1 << width {
             return Err(CodecError::Corrupt(format!(
-                "{} palette entries at {width} bits",
-                palette.len()
+                "{len} palette entries at {width} bits"
             )));
         }
+        let mut used = vec![false; len];
+        let mask = (1_u64 << width) - 1;
+        for word in words {
+            for shift in (0..64).step_by(width) {
+                let index = (word >> shift) & mask;
+                let entry = used.get_mut(index as usize).ok_or_else(|| {
+                    CodecError::Corrupt(format!("invalid packed index {index}"))
+                })?;
+                *entry = true;
+            }
+        }
+        Ok(used)
+    }
+
+    /// Accept a checked layout unless two of its entries name the same block.
+    pub(super) fn distinct(raw: RawPalette) -> Result<Self, CodecError> {
+        let RawPalette {
+            palette,
+            bits,
+            words,
+        } = raw;
         // Duplicate IDs could exhaust a 16-bit palette before all IDs are present.
         let mut seen = [0u64; (u16::MAX as usize + 1) / 64];
         for &BlockId(id) in &palette {
@@ -61,27 +89,13 @@ impl TryFrom<RawPalette> for PalettedStorage {
             }
             *slot |= bit;
         }
-        let mask = (1_u64 << width) - 1;
-        for word in &words {
-            for shift in (0..64).step_by(width) {
-                let index = (word >> shift) & mask;
-                if index as usize >= palette.len() {
-                    return Err(CodecError::Corrupt(format!(
-                        "invalid packed index {index}"
-                    )));
-                }
-            }
-        }
-
         Ok(Self {
             palette,
             bits,
             words,
         })
     }
-}
 
-impl PalettedStorage {
     /// Double the width without changing palette order or cell positions.
     pub(super) fn widen(&mut self) {
         let bits = self.bits;

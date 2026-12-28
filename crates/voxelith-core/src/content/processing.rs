@@ -7,6 +7,7 @@ use typed_builder::TypedBuilder;
 use super::{
     Content, ContentError, ItemRegistry, RecipeInput,
     def::Remap,
+    index::BlockIndex,
     pack::{Known, PackBook, PackFile},
     recipes::{InputFile, OutputFile, RecipeLoader},
 };
@@ -40,7 +41,11 @@ pub struct Process {
 
 /// Every process in pack and file order. No two of them share a station and an input.
 #[derive(Debug, Clone, Default)]
-pub struct ProcessBook(Vec<Process>);
+pub struct ProcessBook {
+    processes: Vec<Process>,
+    /// Finds the processes by their station.
+    index: BlockIndex,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -206,12 +211,14 @@ impl PackBook for ProcessBook {
         file: &PackFile<'_>,
         known: Known<'_>,
     ) -> Result<(), ContentError> {
-        let id = self.0.last().map_or(0, |last| last.id.0 + 1);
+        let id = self.processes.last().map_or(0, |last| last.id.0 + 1);
         for process in Process::load(file, known, ProcessId(id))? {
             let items = known.items;
             file.check([
                 (
-                    !self.0.iter().any(|it| it.overlaps(&process, items)),
+                    !self
+                        .at(process.station)
+                        .any(|it| it.overlaps(&process, items)),
                     "input",
                     "another process takes the same at this station",
                 ),
@@ -221,18 +228,27 @@ impl PackBook for ProcessBook {
                     "expected an end, but an empty hand would never stop here",
                 ),
             ])?;
-            self.0.push(process);
+            self.push(process);
         }
         Ok(())
     }
 
     /// Leave out what the server does not know.
     fn remapped(&self, ids: &Remap<'_>) -> Self {
-        Self(self.0.iter().filter_map(|it| it.remapped(ids)).collect())
+        let mut book = Self::default();
+        let known = self.processes.iter().filter_map(|it| it.remapped(ids));
+        known.for_each(|process| book.push(process));
+        book
     }
 }
 
 impl ProcessBook {
+    /// Add a process to those of its station.
+    fn push(&mut self, process: Process) {
+        self.index.add(process.station, self.processes.len());
+        self.processes.push(process);
+    }
+
     /// Tell whether an empty hand would come back to the same block with this process.
     ///
     /// The book itself has no such circle, so the search ends.
@@ -245,12 +261,13 @@ impl ProcessBook {
 
     /// List every process.
     pub fn all(&self) -> &[Process] {
-        &self.0
+        &self.processes
     }
 
     /// List what a block is there for, whatever the hand holds.
     pub fn at(&self, station: BlockId) -> impl Iterator<Item = &Process> {
-        self.0.iter().filter(move |it| it.station == station)
+        let places = self.index.places(station);
+        places.filter_map(|place| self.processes.get(place))
     }
 
     /// Find what this hand does at a block. The stack can still be too small for a batch.

@@ -204,6 +204,20 @@ struct Precipitation {
     /// The wind at the eye in blocks per second.
     wind: DVec2,
     rng: fastrand::Rng,
+    /// What the mesh shows right now.
+    shown: Option<Moment>,
+    /// How many random places in a row had no open sky.
+    misses: u32,
+}
+
+/// Everything besides the roofs that decides where the drops are while the world stands
+/// still.
+#[derive(Clone, Copy, PartialEq, TypedBuilder)]
+struct Moment {
+    eye: DVec3,
+    origin: IVec3,
+    form: Form,
+    intensity: f32,
 }
 
 /// The one precipitation entity owns both asset handles for the session.
@@ -295,6 +309,11 @@ impl Precipitation {
     const MAX_PARTICLES: usize = 600;
     const CEILING_ABOVE_EYE: f64 = 16.;
     const RADIUS: f64 = 24.;
+    /// So many places in a row without open sky mean that there is hardly any. A gap over a
+    /// hundredth of the disk hides from them once in thirteen times.
+    const PATIENCE: u32 = 256;
+    /// How many places a frame still tries after that.
+    const PROBES: usize = 8;
 
     /// Retain CPU-side positions for updates and avoid stale bounds after rebasing.
     fn spawn(
@@ -353,7 +372,12 @@ impl Precipitation {
         });
         // Bound retries at stream edges and underground, where no valid spawn may exist.
         let missing = count - self.particles.len();
-        for _ in 0..missing * 4 {
+        let tries = if self.misses < Self::PATIENCE {
+            missing * 4
+        } else {
+            missing.min(Self::PROBES)
+        };
+        for _ in 0..tries {
             let angle = self.rng.f64() * std::f64::consts::TAU;
             let radius = Self::RADIUS * self.rng.f64().sqrt();
             let mut p = eye + DVec3::new(angle.cos(), 0., angle.sin()) * radius;
@@ -362,7 +386,13 @@ impl Precipitation {
             {
                 p.y = y + self.rng.f64() * (ceiling - y);
                 self.particles.push(p);
+                self.misses = 0;
                 if self.particles.len() == count {
+                    break;
+                }
+            } else {
+                self.misses = self.misses.saturating_add(1);
+                if self.misses == Self::PATIENCE {
                     break;
                 }
             }
@@ -422,8 +452,23 @@ impl Precipitation {
             material.base_color = color;
         }
         let eye = view.camera.eye();
+        let moment = Moment::builder()
+            .eye(eye)
+            .origin(view.origin.0)
+            .form(field.form)
+            .intensity(intensity)
+            .build();
+        let last = field.shown.replace(moment);
+        let rebuilt = view.heights.is_changed();
+        // Drops hang in the air while the world is paused, and nothing else moves them.
+        if clock.paused && !rebuilt && last == Some(moment) {
+            return;
+        }
+        // Another place or another roof can open the view to the sky at once.
+        if rebuilt || last.is_none_or(|it| it.eye.floor() != eye.floor()) {
+            field.misses = 0;
+        }
         field.wind = view.wind.0.velocity(eye.xz()).as_dvec2();
-        // Drops hang in the air while the world is paused.
         let dt = if clock.paused {
             0.
         } else {
@@ -454,15 +499,14 @@ impl Precipitation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::Harness;
+    use crate::{Motion, tests::Harness};
     use voxelith_climate::{ClimateClock, Latitude};
-    use voxelith_protocol::{ColumnUnload, TerrainEvent};
+    use voxelith_protocol::{ColumnUnload, PlayerPose, TerrainEvent};
 
     impl RainHeightmap {
         /// Load the shipped blocks, which decide what stops the rain.
         fn blocks() -> BlockRegistry {
-            let root = std::path::Path::new(BlockRegistry::BUNDLED_CONTENT);
-            voxelith_core::Content::load(root).unwrap().blocks
+            crate::tests::Harness::pack().blocks.clone()
         }
 
         /// Cover the full test disk on both sides of the origin.
@@ -713,6 +757,89 @@ mod tests {
         assert!(field.particles.iter().all(|p| {
             (11.0..=12. + Precipitation::CEILING_ABOVE_EYE).contains(&p.y)
         }));
+    }
+
+    /// Deep below the ground only a few places are tried in each frame, until a step or a
+    /// new hole in the roof brings all of the rain back at once.
+    #[test]
+    fn hopeless_places_are_tried_rarely() {
+        let mut map = RainHeightmap::flat();
+        for grid in map.columns.values_mut() {
+            grid.fill(90);
+        }
+        let deep = DVec3::Y * 12.;
+        let mut field = Precipitation::builder().build();
+        for frame in 0..4 {
+            field.advance(&map, deep, 1., 0.);
+            let probes = frame * Precipitation::PROBES as u32;
+            assert_eq!(field.misses, Precipitation::PATIENCE + probes);
+            assert!(field.particles.is_empty());
+        }
+        // Somebody who only climbs keeps looking, so the first hit ends the wait.
+        let high = DVec3::Y * 92.;
+        field.advance(&map, high, 1., 0.);
+        assert_eq!((field.particles.len(), field.misses), (8, 0));
+        field.advance(&map, high, 1., 0.);
+        assert_eq!(field.particles.len(), Precipitation::MAX_PARTICLES);
+    }
+
+    /// A pause keeps the drops and their mesh, whatever moves is shown at once, and a new
+    /// roof ends all waiting.
+    #[test]
+    fn pauses_keep_the_last_frame() {
+        let Harness(mut app, _peer) = Harness::bundled(None);
+        app.update();
+        let world = app.world_mut();
+        world.insert_resource(RainHeightmap::flat());
+        world.insert_resource(LocalWeather(Some(WeatherSample {
+            latitude: Latitude::at(0),
+            temperature: 20.,
+            precipitation: 1.,
+        })));
+        let update = world.register_system(Precipitation::update);
+        let follow = world.register_system(WorldCamera::follow);
+        let place = |world: &mut World, feet: DVec3| {
+            let mut motion = world.resource_mut::<Motion>();
+            *motion = Motion::from(PlayerPose {
+                position: feet,
+                ..motion.pose
+            });
+            world.run_system(follow).unwrap();
+        };
+        // Tell whether the last frame has written the mesh, and how it waits for the sky.
+        let show = |world: &mut World| {
+            world.run_system(update).unwrap();
+            world.clear_trackers();
+            let mut fields = world.query::<&mut Precipitation>();
+            let mut field = fields.single_mut(world).unwrap();
+            // Whoever works on the drops again fills the gap.
+            let kept = field.particles.pop().is_some();
+            (kept, field.particles.len() + 1, field.misses)
+        };
+        let all = Precipitation::MAX_PARTICLES;
+        place(world, DVec3::Y * 12.);
+        world.resource_mut::<ClientClock>().paused = false;
+        assert_eq!(show(world), (true, all, 0));
+        assert_eq!(show(world), (true, all, 0));
+        world.resource_mut::<ClientClock>().paused = true;
+        assert_eq!(show(world), (true, all - 1, 0));
+        assert_eq!(show(world), (true, all - 2, 0));
+        place(world, DVec3::new(0.1, 12., 0.));
+        assert_eq!(show(world), (true, all, 0));
+        assert_eq!(show(world), (true, all - 1, 0));
+        world.resource_mut::<RenderOrigin>().0.x += 32;
+        assert_eq!(show(world), (true, all, 0));
+        // Under a roof the search gives up, and starts again as soon as the roof changes.
+        world.resource_mut::<ClientClock>().paused = false;
+        let mut map = world.resource_mut::<RainHeightmap>();
+        for grid in map.columns.values_mut() {
+            grid.fill(90);
+        }
+        assert_eq!(show(world).2, Precipitation::PATIENCE);
+        let waits = Precipitation::PATIENCE + Precipitation::PROBES as u32;
+        assert_eq!(show(world).2, waits);
+        world.insert_resource(RainHeightmap::flat());
+        assert_eq!(show(world), (true, all, 0));
     }
 
     /// Unloading must evict existing drops and prevent new ones over unknown cells.

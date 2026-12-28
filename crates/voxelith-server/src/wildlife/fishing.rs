@@ -21,8 +21,12 @@ use super::{
     shoals::{Approach, Shoal, Waters},
 };
 use crate::{
-    DropSpawn, PlayerInventory, PlayerVitals, edits::Reach, reports::Reports,
-    session::Session, sleep::Sleep, weather::Weather,
+    DropSpawn, PlayerInventory, PlayerVitals,
+    budget::{Request, Requests},
+    edits::Reach,
+    reports::Reports,
+    sleep::Sleep,
+    weather::Weather,
 };
 
 /// What hangs on a hook while something pulls at it.
@@ -109,6 +113,10 @@ impl Line {
     }
 }
 
+/// What a line has to tell the clients, if there is anything new: the thing that pulls at it
+/// now, or that nothing does.
+type News = Option<Option<ItemId>>;
+
 /// The players as their lines see them.
 type Fisher<'a> = (
     &'a PlayerPose,
@@ -143,48 +151,49 @@ impl Fishery<'_, '_> {
     /// Answer the clicks of this tick in their order, and let time pass for every line.
     pub(crate) fn fish(
         mut fishery: Fishery<'_, '_>,
-        sessions: Query<'_, '_, &Session>,
         mut players: Query<'_, '_, Fisher<'_>>,
-        mut requests: MessageReader<'_, '_, FromClient<LineRequest>>,
+        mut requests: Requests<'_, '_, LineRequest>,
     ) {
-        for request in requests.read() {
-            if let ClientId::Client(client) = request.client_id
-                && let Ok(session) = sessions.get(client)
-                && let Ok(fisher) = players.get_mut(session.player)
-            {
-                let id = session.player;
-                match request.message {
-                    LineRequest::Cast {
-                        yaw,
-                        pitch,
-                        slot,
-                        rod,
-                        bait,
-                    } => {
-                        let (_, bags, ..) = &fisher;
-                        let bags = &bags.inventory;
-                        let items = &fishery.waters.world.content().items;
-                        let seen = bags.main_hand() == slot
-                            && bags.rod(items) == Some(&rod)
-                            && bags.bait(items) == bait;
-                        let cast = if seen {
-                            fishery.cast(id, fisher, [yaw, pitch])
-                        } else {
-                            Err("the hands hold something else")
-                        };
-                        if let Err(reason) = cast {
-                            fishery.reports.refuse(id, "cast", None, reason);
-                        }
-                    },
-                    LineRequest::Reel => {
-                        if let Some(item) = fishery.reel(id, fisher) {
-                            fishery.landed.write(ToClients {
-                                targets: SendTargets::Single(request.client_id),
-                                message: LineLanded(item),
-                            });
-                        }
-                    },
-                }
+        for Request {
+            client,
+            player: id,
+            message,
+        } in requests.read()
+        {
+            let Ok(fisher) = players.get_mut(id) else {
+                continue;
+            };
+            match *message {
+                LineRequest::Cast {
+                    yaw,
+                    pitch,
+                    slot,
+                    rod,
+                    bait,
+                } => {
+                    let (_, bags, ..) = &fisher;
+                    let bags = &bags.inventory;
+                    let items = &fishery.waters.world.content().items;
+                    let seen = bags.main_hand() == slot
+                        && bags.rod(items) == Some(&rod)
+                        && bags.bait(items) == bait;
+                    let cast = if seen {
+                        fishery.cast(id, fisher, [yaw, pitch])
+                    } else {
+                        Err("the hands hold something else")
+                    };
+                    if let Err(reason) = cast {
+                        fishery.reports.refuse(id, "cast", None, reason);
+                    }
+                },
+                LineRequest::Reel => {
+                    if let Some(item) = fishery.reel(id, fisher) {
+                        fishery.landed.write(ToClients {
+                            targets: SendTargets::Single(client),
+                            message: LineLanded(item),
+                        });
+                    }
+                },
             }
         }
         let mut lines = std::mem::take(&mut *fishery.lines);
@@ -230,15 +239,7 @@ impl Fishery<'_, '_> {
         if self.lines.contains_key(&id) {
             return Err("the line is out");
         }
-        // Only the place comes from the server, as the newest look can still be on its way.
-        let pose = PlayerPose {
-            yaw,
-            pitch,
-            ..*pose
-        };
-        if !pose.is_finite() {
-            return Err("no direction");
-        }
+        let pose = pose.turned(yaw, pitch).ok_or(Reach::BLIND)?;
         let world = &self.waters.world;
         let content = world.content();
         let items = &content.items;
@@ -432,87 +433,24 @@ impl Fishery<'_, '_> {
             return;
         };
         let bait = line.bait(rod, &content);
-        let bites = match line.wait {
+        let news = match line.wait {
             Wait::Sinking(until) if now >= until => {
-                let hook = line.hook();
-                let mut rng = self.waters.wildlife.rng.fork();
-                let coming =
-                    self.shoal.lure(&self.waters, hook, &bait, &mut rng);
-                if let Some(coming) = coming {
-                    line.wait = Wait::Fish(coming, now + Angling::APPROACH);
-                    return;
-                }
-                self.await_school(line, rod, &bait);
-                None
+                self.attract(line, rod, &bait)
             },
             Wait::Fish(coming, until) => {
-                let fish = self.shoal.fish.get(coming.fish);
-                let fish =
-                    fish.map(|(_, fish, way)| (fish.size, fish.home, *way));
-                let arrived = coming.arrives.is_some_and(|it| now >= it);
-                // Somebody can have built a wall since it set out.
-                if let Ok((size, home, way)) = fish
-                    && arrived
-                    && self.waters.is_open(way.from, way.to)
-                    && self.claim(home)
-                {
-                    let bite = Catch::Seen(coming.fish);
-                    line.wait = Wait::Bite(bite, now + Angling::BITE);
-                    Some(rod.catch(size))
-                } else if let Ok((.., way)) = fish
-                    && arrived
-                    && !self.waters.is_open(way.from, way.to)
-                {
-                    // It would come out on the other side. Another one shows itself soon.
-                    self.commands.entity(coming.fish).despawn();
-                    self.await_school(line, rod, &bait);
-                    None
-                } else if fish.is_err() || arrived || now >= until {
-                    if let Ok((_, mut fish, _)) =
-                        self.shoal.fish.get_mut(coming.fish)
-                    {
-                        fish.let_go(now);
-                    }
-                    self.await_school(line, rod, &bait);
-                    None
-                } else {
-                    return;
-                }
+                self.approach(line, (rod, &bait), (coming, until))
             },
             Wait::School(Some(next)) if now >= next => {
-                // Somebody else can have caught the last one meanwhile, or is about to.
-                if self.count(line).is_none() {
-                    line.wait = Wait::School(None);
-                    None
-                } else if let Some(junk) =
-                    rod.junk.draw(&mut self.waters.wildlife.rng)
-                {
-                    let bite = Catch::Junk(junk);
-                    line.wait = Wait::Bite(bite, now + Angling::BITE);
-                    Some(junk)
-                } else if self.claim(line.cell.column()) {
-                    let rng = &mut *self.waters.wildlife.rng;
-                    let size = Angling::draw(&bait, rng);
-                    let bite = Catch::Fish(size);
-                    line.wait = Wait::Bite(bite, now + Angling::BITE);
-                    Some(rod.catch(size))
-                } else {
-                    self.await_school(line, rod, &bait);
-                    None
-                }
+                Some(self.nibble(line, rod, &bait))
             },
             Wait::Bite(catch, until) if now >= until => {
-                // That one is gone with the bait, and another one may come.
-                if let Catch::Seen(fish) = catch
-                    && let Ok((_, mut fish, _)) = self.shoal.fish.get_mut(fish)
-                {
-                    fish.flee(now);
-                }
-                line.robbed |= line.bait.take().is_some();
-                line.wait = Wait::Sinking(now + Angling::SINKING);
-                None
+                self.escape(line, catch);
+                Some(None)
             },
-            _ => return,
+            _ => None,
+        };
+        let Some(bites) = news else {
+            return;
         };
         if bites.is_some() {
             self.voices.noise(Noise::FishBite, line.float);
@@ -522,5 +460,92 @@ impl Fishery<'_, '_> {
             line.last = Some(shown);
             self.commands.entity(id).insert(shown);
         }
+    }
+
+    /// Call one of the fish in sight to a hook that has sunk, or wait for an unseen one.
+    fn attract(&mut self, line: &mut Line, rod: &Angling, bait: &Bait) -> News {
+        let mut rng = self.waters.wildlife.rng.fork();
+        let coming = self.shoal.lure(&self.waters, line.hook(), bait, &mut rng);
+        if let Some(coming) = coming {
+            let until = self.waters.clock.elapsed + Angling::APPROACH;
+            line.wait = Wait::Fish(coming, until);
+            return None;
+        }
+        self.await_school(line, rod, bait);
+        Some(None)
+    }
+
+    /// Follow the fish that comes until it bites, or until others take its turn.
+    fn approach(
+        &mut self,
+        line: &mut Line,
+        (rod, bait): (&Angling, &Bait),
+        (coming, until): (Approach, Duration),
+    ) -> News {
+        let now = self.waters.clock.elapsed;
+        let fish = self.shoal.fish.get(coming.fish);
+        let fish = fish.map(|(_, it, way)| (it.size, it.home, *way));
+        if let Ok((size, home, way)) = fish
+            && coming.arrives.is_some_and(|it| now >= it)
+        {
+            // Somebody can have built a wall since it set out, and then it would come out on
+            // the other side. Another one shows itself soon.
+            if !self.waters.is_open(way.from, way.to) {
+                self.commands.entity(coming.fish).despawn();
+                self.await_school(line, rod, bait);
+                return Some(None);
+            }
+            if self.claim(home) {
+                let bite = Catch::Seen(coming.fish);
+                line.wait = Wait::Bite(bite, now + Angling::BITE);
+                return Some(Some(rod.catch(size)));
+            }
+        } else if fish.is_ok() && now < until {
+            return None;
+        }
+        if let Ok((_, mut fish, _)) = self.shoal.fish.get_mut(coming.fish) {
+            fish.let_go(now);
+        }
+        self.await_school(line, rod, bait);
+        Some(None)
+    }
+
+    /// Let something unseen bite. Somebody else can have caught the last one meanwhile, or is
+    /// about to.
+    fn nibble(
+        &mut self,
+        line: &mut Line,
+        rod: &Angling,
+        bait: &Bait,
+    ) -> Option<ItemId> {
+        if self.count(line).is_none() {
+            line.wait = Wait::School(None);
+            return None;
+        }
+        let rng = &mut *self.waters.wildlife.rng;
+        let (bite, item) = if let Some(junk) = rod.junk.draw(rng) {
+            (Catch::Junk(junk), junk)
+        } else if self.claim(line.cell.column()) {
+            let size = Angling::draw(bait, &mut self.waters.wildlife.rng);
+            (Catch::Fish(size), rod.catch(size))
+        } else {
+            self.await_school(line, rod, bait);
+            return None;
+        };
+        let until = self.waters.clock.elapsed + Angling::BITE;
+        line.wait = Wait::Bite(bite, until);
+        Some(item)
+    }
+
+    /// Let whatever has bitten get away with the bait, after which another one may come.
+    fn escape(&mut self, line: &mut Line, catch: Catch) {
+        let now = self.waters.clock.elapsed;
+        if let Catch::Seen(fish) = catch
+            && let Ok((_, mut fish, _)) = self.shoal.fish.get_mut(fish)
+        {
+            fish.flee(now);
+        }
+        line.robbed |= line.bait.take().is_some();
+        line.wait = Wait::Sinking(now + Angling::SINKING);
     }
 }

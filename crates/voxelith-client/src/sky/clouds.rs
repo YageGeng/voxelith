@@ -18,10 +18,9 @@ use voxelith_mesh::clouds::{CloudDensity, CloudMesher, RainGrid};
 
 use crate::{
     ClientSet, ClientState,
-    boot::Environment,
     climate::{ClientClimate, ClientClock},
     render::{RenderOrigin, Terrain},
-    sky::{SkyLayer, SkyState},
+    sky::{Environment, SkyLayer, SkyState},
     view::{CameraView, WorldCamera},
     wind::LocalWind,
 };

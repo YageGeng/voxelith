@@ -5,12 +5,15 @@ from __future__ import annotations
 import math
 import random
 
+import numpy as np
+from blocks.terrain import legacy, rock
 from canvas import (
     RGB,
     SIZE,
     Grid,
     blank_canvas,
     blend_rgb,
+    color_at,
     mottled,
     paint_pixel,
     paint_wrap,
@@ -25,7 +28,6 @@ from pottery import (
     EMBER_FRAMES,
     clay_fired,
 )
-from texgen import legacy, rock
 
 # Stone & wood palettes harmonized with existing andesite, planks, fence_post, clay_fired.
 STONE_DARK: RGB = (82, 84, 88)
@@ -78,7 +80,7 @@ def quern_side(rng: random.Random) -> Grid:
     rows = rock("andesite", rng)
     for y in range(SIZE):
         for x in range(SIZE):
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             if y == 19:
                 spill = 0.65 if (x * 7) % 5 < 2 else 0.25
                 col = blend_rgb(col, FLOUR_DUST, spill)
@@ -115,7 +117,7 @@ def quern_top(rng: random.Random) -> Grid:
             dx, dy = x - 15.5, y - 15.5
             r = math.hypot(dx, dy)
             ang = math.atan2(dy, dx)
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             if r < 2.8:
                 col = shift(STONE_DARK, -34)
             elif r < 4.5:
@@ -139,7 +141,7 @@ def quern_trough(rng: random.Random) -> Grid:
     for y in range(SIZE):
         for x in range(SIZE):
             r = math.hypot(x - 15.5, y - 15.5)
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             if 10.5 <= r <= 14.5:
                 dust = 0.65 - abs(r - 12.2) * 0.22 + rng.uniform(-0.12, 0.12)
                 col = blend_rgb(col, FLOUR_DUST, max(0.0, min(0.78, dust)))
@@ -164,7 +166,7 @@ def oil_press_screw(rng: random.Random) -> Grid:
     for y in range(SIZE):
         for x in range(SIZE):
             phase = (y * 1.3 + x * 0.45) % 4.0
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             if phase < 1.1:
                 col = shift(col, -28)
             elif phase < 2.2:
@@ -203,7 +205,7 @@ def oil_bowl_top(rng: random.Random) -> Grid:
             elif r < 6.8:
                 col = blend_rgb(OIL_DARK, CLAY_FIRED_DARK, 0.35)
             else:
-                col = rows[y][x][:3]
+                col = color_at(rows, x, y)
             paint_pixel(rows, x, y, shift(col, rng.randint(-3, 3)))
     return rows
 
@@ -239,7 +241,7 @@ def oven_hearth(rng: random.Random) -> Grid:
     rows = legacy("cobblestone", rng)
     for y in range(SIZE):
         for x in range(SIZE):
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             d = math.hypot(x - 15.5, y - 15.5) / 16.0
             warm = max(0.0, 1.0 - d)
             col = blend_rgb(col, OVEN_CLAY_DARK, 0.22 + warm * 0.25)
@@ -279,7 +281,7 @@ def oven_embers(rng: random.Random) -> Grid:
     """Generate a 16-frame radiant oven inner wall & coal strip graded warmest at the floor."""
     lumps = periodic_field(rng, ((8, 0.7), (4, 0.8), (2, 0.6)))
     drift = periodic_field(rng, ((8, 0.9), (4, 0.45)))
-    frames: Grid = []
+    frames = []
     for frame in range(EMBER_FRAMES):
         phase = math.tau * frame / EMBER_FRAMES
         tile = blank_canvas()
@@ -300,8 +302,8 @@ def oven_embers(rng: random.Random) -> Grid:
                 else:
                     col = blend_rgb(CHAR_DARK, OVEN_SOOT, 0.55)
                 paint_pixel(tile, x, y, col)
-        frames.extend(tile)
-    return frames
+        frames.append(tile)
+    return np.concatenate(frames)
 
 
 def compost_slats(rng: random.Random) -> Grid:
@@ -407,7 +409,7 @@ def salt_pan_clay(rng: random.Random) -> Grid:
     rows = clay_fired(rng, SALT_CLAY_BASE)
     for y in range(SIZE):
         for x in range(SIZE):
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             if x in (0, 31) or y in (0, 31):
                 col = blend_rgb(col, SALT_CLAY_DARK, 0.38)
             elif (x in (2, 29) or y in (2, 29)) and rng.random() < 0.38:

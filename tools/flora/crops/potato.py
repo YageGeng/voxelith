@@ -6,9 +6,8 @@ import math
 import random
 
 import numpy as np
-from canvas import RGB, shift
+from canvas import RGB, blank_canvas, clear_border, draw_line, paint_pixel, shift
 from common import Card, Output
-from flora.pack import clear_border, draw_line, new_canvas, px
 
 from .parts import blossom, collect_crop, fruit_volume, oval_leaf, radial_bush
 
@@ -30,7 +29,7 @@ POT_TUBER_LIT: RGB = (206, 170, 114)
 
 def paint_strip(stage: int, flowers: int, dry: bool, rng: random.Random) -> np.ndarray:
     """Paint compound pinnate potato stems with optional white-violet star blooms."""
-    c = new_canvas()
+    c = blank_canvas()
     pal = (
         (POT_DRY_DARK, POT_DRY_MID, POT_DRY_LIT)
         if dry
@@ -128,7 +127,7 @@ def paint_strip(stage: int, flowers: int, dry: bool, rng: random.Random) -> np.n
 
 def paint_tuber(top: bool, rng: random.Random) -> np.ndarray:
     """Paint warm dusty tan-ochre potato tuber half peeking out of ridged soil."""
-    c = new_canvas()
+    c = blank_canvas()
     for y in range(4 if top else 8, 32):
         for x in range(32):
             dx = (x - 15.5) / 14.2
@@ -142,10 +141,10 @@ def paint_tuber(top: bool, rng: random.Random) -> np.ndarray:
                 col = POT_TUBER_LIT
             else:
                 col = POT_TUBER_MID
-            px(c, x, y, shift(col, rng.randint(-4, 4)))
+            paint_pixel(c, x, y, shift(col, rng.randint(-4, 4)))
     for ex, ey in ((11, 14), (21, 16), (16, 22)) if top else ((12, 18), (20, 21)):
-        px(c, ex, ey, (94, 68, 42))
-        px(c, ex + 1, ey, POT_TUBER_DARK)
+        paint_pixel(c, ex, ey, (94, 68, 42))
+        paint_pixel(c, ex + 1, ey, POT_TUBER_DARK)
     return c
 
 

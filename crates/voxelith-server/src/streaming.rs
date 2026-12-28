@@ -1,13 +1,14 @@
 use std::collections::VecDeque;
 
 use bevy::{
-    ecs::entity::EntityHashMap, platform::collections::HashSet, prelude::*,
+    diagnostic::FrameCount, ecs::entity::EntityHashMap,
+    platform::collections::HashSet, prelude::*,
 };
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockPos, ChunkPos, ChunkStorage, WorldBorder};
+use voxelith_core::{BlockPos, ChunkPos, WorldBorder};
 use voxelith_protocol::{
-    ChunkData, ColumnUnload, PlayerPose, TerrainEvent, ViewDistance,
+    Backlog, ChunkData, ColumnUnload, PlayerPose, TerrainEvent, ViewDistance,
     ViewDistanceConfirmed,
 };
 
@@ -29,12 +30,17 @@ pub(crate) struct Interest {
     pending: VecDeque<IVec2>,
     #[builder(default)]
     sent: HashSet<IVec2>,
+    /// The last update that has sent any columns, and their bytes. The transport counts them
+    /// only after all ticks of the update.
+    #[builder(default)]
+    spent: (u32, usize),
 }
 
 impl Interest {
-    /// Bound the layers with real contents per client and tick. A layer of a
-    /// single block takes a few bytes and is free.
-    const BUDGET: usize = 128;
+    /// The bytes that a client may have to work off. Each tick fills up what is missing with
+    /// new columns, worth about 128 layers with real contents, and the last one may exceed
+    /// it. Edits of what a client already has go on, as nothing could take their place.
+    const BUDGET: usize = 2 << 20;
     /// A text key, since the client translates the reasons it knows.
     const DAMAGED: &str = "failed.damaged_chunk";
 
@@ -108,19 +114,22 @@ impl Interest {
         })
     }
 
+    /// Tell how far a column lies from the player, squared, once anybody knows where that is.
+    pub(crate) fn distance(&self, column: IVec2) -> Option<i64> {
+        // Widen before squaring.
+        let center = self.center?.as_i64vec2();
+        Some(column.as_i64vec2().distance_squared(center))
+    }
+
     /// Queue the missing columns of the view around a new center, nearest first.
     fn recenter(&mut self, center: IVec2, border: i32) {
         self.center = Some(center);
-        self.pending = WorldBorder(border)
+        let mut missing: Vec<_> = WorldBorder(border)
             .columns(center, self.radius)
             .filter(|column| !self.sent.contains(column))
             .collect();
-        // Widen before squaring.
-        self.pending
-            .make_contiguous()
-            .sort_unstable_by_key(|column| {
-                column.as_i64vec2().distance_squared(center.as_i64vec2())
-            });
+        missing.sort_unstable_by_key(|&column| self.distance(column));
+        self.pending = missing.into();
     }
 
     /// Withdraw columns outside the buffer and load what the views still miss.
@@ -143,13 +152,12 @@ impl Interest {
                 continue;
             };
             let chunk = BlockPos::from(pose.position).chunk();
-            // Movement needs both layers, so a damaged one would trap the player.
-            if [chunk, ChunkPos(chunk.0 - IVec3::Y)]
-                .into_iter()
-                .any(|pos| requests.is_failed(pos))
-            {
+            // Both sides wall off a gap, so only a body that is in there already is stuck.
+            // Nobody gets into one, and so nobody is saved where the next session would refuse.
+            if requests.traps(&PlayerPose::bounds_at(pose.position)) {
                 tracing::error!(
-                    "disconnecting {client}: damaged chunk at {chunk:?}"
+                    "disconnecting {client}: a damaged chunk around {}",
+                    pose.position
                 );
                 refusals.refuse(client, Self::DAMAGED);
                 continue;
@@ -202,60 +210,58 @@ impl Interest {
 
     /// Stop at the first unfinished column so faster jobs cannot jump the queue.
     pub(crate) fn send(
-        mut clients: Query<'_, '_, (Entity, &mut Self)>,
+        mut clients: Query<'_, '_, (Entity, Option<&Backlog>, &mut Self)>,
         chunks: Res<'_, ChunkMap>,
         jobs: Res<'_, ColumnLoader>,
-        registry: Res<'_, Registry>,
+        (registry, frames): (Res<'_, Registry>, Res<'_, FrameCount>),
         mut events: MessageWriter<'_, ToClients<TerrainEvent>>,
     ) {
         let blocks = &registry.0.blocks;
-        for (client, mut interest) in &mut clients {
+        for (client, backlog, mut interest) in &mut clients {
             let targets = SendTargets::Single(client.into());
-            let mut budget = Self::BUDGET;
-            while budget > 0
+            let behind = backlog.map_or(0, Backlog::bytes);
+            // A server that was late runs many ticks at once, and they share one budget.
+            let (update, spent) = interest.spent;
+            let mut spent = if update == frames.0 { spent } else { 0 };
+            while behind + spent < Self::BUDGET
                 && let Some(&column) = interest.pending.front()
                 && let Some(climate) = jobs.climate(column)
             {
                 interest.pending.pop_front();
                 interest.sent.insert(column);
-                events.write(ToClients {
-                    targets,
-                    message: TerrainEvent::Climate(climate.clone()),
-                });
-                for pos in ChunkPos::column_layers(column) {
-                    // A damaged layer stays a gap in its column.
+                let layers = ChunkPos::column_layers(column).map(|pos| {
+                    // Without the layer the client could not finish the column.
                     let Some(chunk) = chunks.0.get(&pos) else {
-                        continue;
+                        return TerrainEvent::Damaged(pos);
                     };
-                    if !matches!(*chunk.cells.storage, ChunkStorage::Uniform(_))
-                    {
-                        budget = budget.saturating_sub(1);
-                    }
-                    events.write(ToClients {
-                        targets,
-                        message: TerrainEvent::Data(ChunkData {
-                            pos,
-                            // Share one immutable snapshot across subscribers until the next edit.
-                            cells: chunk.cells.clone(),
-                            blanks: chunk.blanks.clone(),
-                            signs: chunk.signs.clone(),
-                            tended: chunk
-                                .tended
-                                .iter()
-                                .map(|(&index, &hour)| (index, hour))
-                                .filter(|&(index, _)| {
-                                    let cell = chunk.cell(index);
-                                    blocks.is_timed(cell.occupant())
-                                })
-                                .collect(),
-                            farms: chunk
-                                .farms
-                                .iter()
-                                .map(|(&index, farm)| (index, farm.into()))
-                                .collect(),
-                        }),
+                    let tended = chunk.tended.iter();
+                    let tended = tended.map(|(&index, &hour)| (index, hour));
+                    let tended = tended.filter(|&(index, _)| {
+                        blocks.is_timed(chunk.cell(index).occupant())
                     });
+                    let farms = chunk.farms.iter();
+                    TerrainEvent::Data(
+                        ChunkData::builder()
+                            .pos(pos)
+                            // Share one immutable snapshot across subscribers until the next edit.
+                            .cells(chunk.cells.clone())
+                            .blanks(chunk.blanks.clone())
+                            .signs(chunk.signs.clone())
+                            .tended(tended.collect())
+                            .farms(
+                                farms
+                                    .map(|(&index, farm)| (index, farm.into()))
+                                    .collect(),
+                            )
+                            .build(),
+                    )
+                });
+                let climate = TerrainEvent::Climate(climate.clone());
+                for message in std::iter::once(climate).chain(layers) {
+                    spent += message.size();
+                    events.write(ToClients { targets, message });
                 }
+                interest.spent = (frames.0, spent);
             }
         }
     }

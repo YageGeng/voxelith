@@ -80,12 +80,7 @@ impl Interaction<'_, '_> {
             .min_by(|(a, _), (b, _)| a.total_cmp(b));
         let fighting = match nearest {
             Some((max_dist, cage)) => Ray { max_dist, ..sight }
-                .cast(|pos, out| {
-                    let live = self.target.blanks.get(pos);
-                    let blank = live.and_then(|live| live.progress);
-                    let cell = |at| terrain.cell(at);
-                    content.selection_boxes(pos, blank, cell, out)
-                })
+                .cast(|pos, out| terrain.selection_boxes(pos, out))
                 // A spear goes through the bars of a trap.
                 .is_none_or(|hit| Some(hit.pos) == cage),
             None => !blocked,

@@ -1,5 +1,5 @@
 //! Own the lifetime of a single world independently of the window and asset stores.
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use bevy::{app::OnAppExitSystems, prelude::*};
 use bevy_replicon::prelude::Remote;
@@ -8,7 +8,7 @@ use voxelith_server::{ServerConfig, ServerHandle, WorldRules};
 
 use crate::{
     Cli, InventoryScreen, Settings,
-    boot::{AssetError, Handshake},
+    boot::{AssetError, ClientAssets, Handshake},
     input::{Action, Input},
     interaction::Pointer,
     vitals::LocalVitals,
@@ -78,6 +78,8 @@ pub enum MenuScreen {
     Worlds,
     Create,
     Settings,
+    /// Covers the start of the server, which the player can call off.
+    Connecting,
     Pause,
     Saving,
     Failed,
@@ -110,11 +112,20 @@ pub struct Failure(pub String);
 
 impl Failure {
     /// Route each client failure exactly once, including failed final saves.
+    ///
+    /// Nobody plays on, so the server must neither keep the player nor the folder while the
+    /// reason waits to be read. The thread is joined when that is dismissed.
     fn show(
         error: Res<'_, Self>,
+        host: Option<Res<'_, HostedWorld>>,
+        mut commands: Commands<'_, '_>,
         mut screen: ResMut<'_, NextState<MenuScreen>>,
     ) {
         tracing::error!("client session failed: {}", error.0);
+        commands.remove_resource::<LocalClient>();
+        if let Some(host) = host {
+            host.handle.request_stop();
+        }
         screen.set(MenuScreen::Failed);
     }
 }
@@ -176,7 +187,7 @@ impl HostedWorld {
     fn enter(world: &mut World) {
         world
             .resource_mut::<NextState<MenuScreen>>()
-            .set(MenuScreen::None);
+            .set(MenuScreen::Connecting);
         world.resource_scope(|world, registry: Mut<'_, SessionRegistry>| {
             for init in &registry.init {
                 init(world);
@@ -213,24 +224,47 @@ impl HostedWorld {
     ) {
         // A previous host's disconnect event can still be buffered on immediate re-entry.
         // The transport drops its own endpoint only after draining any final rejection.
-        let stopped = server.is_some_and(|host| host.handle.is_finished());
         let reason = if let Some(rejected) = rejections.read().last() {
-            rejected.reason.as_str()
-        } else if stopped {
-            "failed.server_stopped"
+            rejected.reason.clone()
+        } else if let Some(host) = &server {
+            if host.handle.is_finished() {
+                commands.queue(Self::collapse);
+            } else if client.is_none() {
+                // The channel closes a moment before the thread ends, which knows the reason.
+                host.handle.request_stop();
+            }
+            return;
         } else if client.is_none() {
-            "failed.disconnected"
+            "failed.disconnected".into()
         } else {
             return;
         };
-        commands.insert_resource(Failure(reason.into()));
+        commands.insert_resource(Failure(reason));
         next.set(ClientState::Failed);
+    }
+
+    /// Tell why the server has ended on its own, which also releases its folder. A world
+    /// that cannot be opened ends it during the start.
+    fn collapse(world: &mut World) {
+        let Some(host) = world.remove_resource::<Self>() else {
+            return;
+        };
+        let reason = match host.handle.join() {
+            Ok(()) => "failed.server_stopped".into(),
+            Err(error) => error.to_string(),
+        };
+        world.insert_resource(Failure(reason));
+        world
+            .resource_mut::<NextState<ClientState>>()
+            .set(ClientState::Failed);
     }
 
     /// Stop producing input but keep the folder locked throughout the final save.
     fn save(world: &mut World) {
         world.resource_mut::<Paused>().0 = true;
         world.remove_resource::<LocalClient>();
+        // A welcome of this very frame must not open a world that the player has called off.
+        world.remove_resource::<Handshake>();
         // Dismissal can also originate in a headless session without the menu plugin.
         world.remove_resource::<Failure>();
         if let Some(host) = world.get_resource::<Self>() {
@@ -316,6 +350,7 @@ impl SessionRequest {
             .view_radius(Settings::MAX_VIEW_DISTANCE)
             .pausable(true)
             .content_root(cli.content.clone())
+            .content(Arc::clone(&world.resource::<ClientAssets>().local))
             .creation(self.creation)
             .build();
         let (server, client) = LocalTransport::pair();
@@ -342,6 +377,8 @@ impl MenuScreen {
             Self::None if client == Some(ClientState::Playing) => {
                 Some(Self::Pause)
             },
+            // The start ends in its own time, and the folder stays locked until then.
+            Self::Connecting => Some(Self::Saving),
             Self::Pause | Self::Handbook => Some(Self::None),
             Self::Settings if client == Some(ClientState::Playing) => {
                 Some(Self::Pause)

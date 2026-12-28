@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import random
 
+import numpy as np
 from canvas import (
     OPAQUE,
     RGB,
@@ -16,6 +17,7 @@ from canvas import (
     Grid,
     blank_canvas,
     blend_rgb,
+    color_at,
     paint_pixel,
     paint_wrap,
     periodic_field,
@@ -183,7 +185,7 @@ def storage_vessel_fired(rng: random.Random) -> Grid:
     rows = clay_fired(rng, CLAY_FIRED_BASE)
     for y in range(SIZE):
         for x in range(SIZE):
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             if y >= 27:
                 t = min(1.0, (y - 26) / 5.0) * 0.42
                 col = blend_rgb(col, CLAY_FIRED_SOOT, t)
@@ -215,7 +217,7 @@ def storage_vessel_top(rng: random.Random) -> Grid:
     rows = clay_fired(rng, CLAY_FIRED_BASE)
     for y in range(SIZE):
         for x in range(SIZE):
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             dist = math.hypot(x - 15.5, y - 15.5)
             if dist < 7.8:
                 depth = max(0.0, 1.0 - dist / 7.8)
@@ -231,7 +233,7 @@ def flowerpot_fired(rng: random.Random) -> Grid:
     rows = clay_fired(rng, shift(CLAY_FIRED_BASE, 6))
     for y in range(SIZE):
         for x in range(SIZE):
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             if y >= 28:
                 t = min(1.0, (y - 27) / 4.0) * 0.32
                 col = blend_rgb(col, CLAY_FIRED_SOOT, t)
@@ -255,7 +257,7 @@ def flowerpot_top(rng: random.Random) -> Grid:
     rows = clay_fired(rng, shift(CLAY_FIRED_BASE, 6))
     for y in range(SIZE):
         for x in range(SIZE):
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             dist = math.hypot(x - 15.5, y - 15.5)
             if dist < 7.2:
                 col = blend_rgb(col, CLAY_FIRED_DARK, 0.46)
@@ -369,7 +371,7 @@ def kiln_embers(rng: random.Random) -> Grid:
     crack_noise = periodic_field(rng, ((4, 0.9), (2, 0.85)))
     pocket_noise = periodic_field(rng, ((8, 0.9), (4, 0.5)))
     char_jitter = [[rng.randint(-4, 4) for _ in range(SIZE)] for _ in range(SIZE)]
-    frames: Grid = []
+    frames = []
     for frame in range(EMBER_FRAMES):
         phase = math.tau * frame / EMBER_FRAMES
         tile = blank_canvas()
@@ -407,15 +409,15 @@ def kiln_embers(rng: random.Random) -> Grid:
                     ash = max(0.0, ash_noise[y][x] * 0.55 + 0.32)
                     col = shift(blend_rgb(CHAR_DARK, CHAR_ASH, ash), char_jitter[y][x])
                 paint_pixel(tile, x, y, col)
-        frames.extend(tile)
-    return frames
+        frames.append(tile)
+    return np.concatenate(frames)
 
 
 def kiln_coal_bed(rng: random.Random) -> Grid:
     """Generate a 16-frame dark charcoal coal bed with pulsing cherry-red and amber gaps."""
     lumps = periodic_field(rng, ((4, 0.9), (2, 0.75)))
     drift = periodic_field(rng, ((8, 0.9), (4, 0.45)))
-    frames: Grid = []
+    frames = []
     for frame in range(EMBER_FRAMES):
         phase = math.tau * frame / EMBER_FRAMES
         tile = blank_canvas()
@@ -435,8 +437,8 @@ def kiln_coal_bed(rng: random.Random) -> Grid:
                 else:
                     col = shift(CHAR_DARK, round((lumps[y][x] + 1.0) * 8.0))
                 paint_pixel(tile, x, y, col)
-        frames.extend(tile)
-    return frames
+        frames.append(tile)
+    return np.concatenate(frames)
 
 
 def fire_pit_embers(rng: random.Random) -> Grid:
@@ -447,7 +449,7 @@ def fire_pit_embers(rng: random.Random) -> Grid:
     # Match the horizontal split bark ridges and dark seams of base fire_pit.png.
     seams = {0, 17, 23, 24, 31}
     bark_grooves = (6, 12, -16, -4, 8, 14, -14, -2)
-    frames: Grid = []
+    frames = []
     for frame in range(EMBER_FRAMES):
         phase = math.tau * frame / EMBER_FRAMES
         tile = blank_canvas()
@@ -478,14 +480,14 @@ def fire_pit_embers(rng: random.Random) -> Grid:
                         groove + char_jitter[y][x],
                     )
                 paint_pixel(tile, x, y, col)
-        frames.extend(tile)
-    return frames
+        frames.append(tile)
+    return np.concatenate(frames)
 
 
 def particle_flame_tongue(rng: random.Random) -> Grid:
     """Paint an 8-frame 32x32 slim licking flame ribbon strip (avoids fat round discs overhead)."""
     lean_sign = rng.choice((-1.0, 1.0))
-    frames: Grid = []
+    frames = []
     for frame in range(FLAME_PARTICLE_FRAMES):
         age = frame / (FLAME_PARTICLE_FRAMES - 1)
         tile = blank_canvas()
@@ -522,8 +524,8 @@ def particle_flame_tongue(rng: random.Random) -> Grid:
                 alpha = round(max(0.0, min(1.0, body_alpha)) * OPAQUE)
                 if alpha > 0:
                     tile[y][x] = (core_lum, core_lum, core_lum, alpha)
-        frames.extend(tile)
-    return frames
+        frames.append(tile)
+    return np.concatenate(frames)
 
 
 def particle_flame_core(rng: random.Random) -> Grid:
@@ -547,7 +549,7 @@ def particle_flame_core(rng: random.Random) -> Grid:
 
 def particle_spark(rng: random.Random) -> Grid:
     """Paint a tiny 16x16 luminous ember bead with a smooth fading halo."""
-    tile = [[(0, 0, 0, 0)] * SPARK_SIZE for _ in range(SPARK_SIZE)]
+    tile = blank_canvas(SPARK_SIZE, SPARK_SIZE)
     _ = rng
     for y in range(SPARK_SIZE):
         for x in range(SPARK_SIZE):

@@ -20,7 +20,7 @@ use voxelith_client::{
     SessionRequest, SkyViewPlugin, TerrainMaterial,
 };
 use voxelith_core::{
-    BlockId, BlockRegistry, ChunkPos, Content, GameMode, InventoryAction,
+    BlockId, BlockRegistry, ChunkPos, GameMode, InventoryAction,
 };
 use voxelith_protocol::{
     InventoryRequest, InventorySnapshot, PlayerMove, TimeSync,
@@ -321,7 +321,7 @@ fn save_and_quit_persists_and_updates_last_played() {
     thread::sleep(Duration::from_millis(1050));
     game.quit();
     assert!(game.metadata()["last_played"].as_u64().unwrap() > first);
-    assert!(game.dir().join("players/Player.json").is_file());
+    assert!(game.dir().join("players/player.json").is_file());
 }
 
 /// A dead transport must allow dismissal without terminating the application.
@@ -336,8 +336,9 @@ fn failure_returns_to_menu() {
         )))
         .world_dir(root.path().join("saves/test"))
         .content_root(BlockRegistry::BUNDLED_CONTENT.into())
+        .content(Harness::pack())
         .build();
-    let client = Harness::connect(Content::load(&config.content_root).unwrap());
+    let client = Harness::connect_in(Harness::stores(), Harness::pack());
     let mut game = Game { client, root };
     let server =
         ServerHandle::spawn(config, game.client.1.take().unwrap()).unwrap();
@@ -549,6 +550,93 @@ fn damaged_spawn_chunk_is_reported() {
     assert_eq!(fs::read(chunk).unwrap(), b"damaged");
 }
 
+/// While the reason of a refusal waits to be read, the server is already gone.
+#[test]
+fn a_refused_player_leaves_no_server_behind() {
+    let mut game = Game::new(false);
+    game.enter(Some(Game::creative()));
+    game.quit();
+    let player = fs::read_dir(game.dir().join("players")).unwrap();
+    let player = player.last().unwrap().unwrap().path();
+    fs::write(&player, b"damaged").unwrap();
+    game.request(None);
+    game.until(|w| **w.resource::<State<MenuScreen>>() == MenuScreen::Failed);
+    let lock = game.dir().join("session.lock");
+    game.until(|_| fs::File::open(&lock).unwrap().try_lock().is_ok());
+    assert_eq!(game.screen(), MenuScreen::Failed);
+    let world = game.client.0.world();
+    assert!(!world.contains_resource::<voxelith_protocol::LocalClient>());
+    let reason = &world.resource::<Failure>().0;
+    assert!(reason.contains("player.json"), "{reason}");
+    game.tap(KeyCode::Escape);
+    game.until(|w| **w.resource::<State<AppState>>() == AppState::MainMenu);
+    assert_eq!(fs::read(player).unwrap(), b"damaged");
+}
+
+/// A world that cannot be opened gives its own reason and lets go of its folder at once.
+#[test]
+fn unreadable_world_tells_its_reason() {
+    let mut game = Game::new(false);
+    fs::create_dir_all(game.dir()).unwrap();
+    fs::write(game.dir().join("world.json"), b"garbage").unwrap();
+    game.request(None);
+    game.until(|w| **w.resource::<State<MenuScreen>>() == MenuScreen::Failed);
+    let world = game.client.0.world();
+    assert!(world.resource::<Failure>().0.contains("world.json"));
+    assert!(!world.contains_resource::<HostedWorld>());
+    game.tap(KeyCode::Escape);
+    game.until(|w| **w.resource::<State<AppState>>() == AppState::MainMenu);
+    assert_eq!(game.screen(), MenuScreen::Title);
+}
+
+/// The window goes on while a slow disk holds up the start. Calling it off waits for the
+/// server, and afterwards the world opens as if nothing had happened.
+#[cfg(unix)]
+#[test]
+fn slow_start_can_be_called_off() {
+    let mut game = Game::new(false);
+    game.enter(Some(Game::creative()));
+    game.quit();
+    let path = game.dir().join("world.json");
+    let saved = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&path).status();
+    assert!(made.unwrap().success());
+    game.request(None);
+    for _ in 0..10 {
+        game.client.0.update();
+    }
+    // Nobody has written the metadata yet, so the server cannot have come any further.
+    let world = game.client.0.world();
+    assert!(world.contains_resource::<HostedWorld>());
+    let state = **world.resource::<State<ClientState>>();
+    assert_eq!(state, ClientState::Connecting);
+    assert_eq!(game.screen(), MenuScreen::Connecting);
+    // A window in the background goes on loading.
+    let world = game.client.0.world_mut();
+    let mut window = world.query::<&mut Window>().single_mut(world).unwrap();
+    window.focused = false;
+    game.client.0.update();
+    game.client.0.update();
+    assert_eq!(game.screen(), MenuScreen::Connecting);
+    game.tap(KeyCode::Escape);
+    for _ in 0..5 {
+        game.client.0.update();
+        assert_eq!(game.screen(), MenuScreen::Saving);
+        assert!(game.client.0.world().contains_resource::<HostedWorld>());
+    }
+    fs::write(&path, saved).unwrap();
+    game.until(|w| **w.resource::<State<AppState>>() == AppState::MainMenu);
+    assert_eq!(game.screen(), MenuScreen::Worlds);
+    let world = game.client.0.world_mut();
+    assert!(!world.contains_resource::<HostedWorld>());
+    assert!(!world.contains_resource::<Failure>());
+    let mut window = world.query::<&mut Window>().single_mut(world).unwrap();
+    window.focused = true;
+    game.enter(None);
+    game.quit();
+}
+
 /// Hold a real server inside player loading while the client dismisses a rejection.
 #[cfg(unix)]
 #[test]
@@ -559,7 +647,7 @@ fn slow_shutdown_keeps_world_locked_until_join() {
     let mut game = Game::new(false);
     let players = game.dir().join("players");
     fs::create_dir_all(&players).unwrap();
-    let fifo = players.join("Player.json");
+    let fifo = players.join("player.json");
     assert!(
         Command::new("mkfifo")
             .arg(&fifo)

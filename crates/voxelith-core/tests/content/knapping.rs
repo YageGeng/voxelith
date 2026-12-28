@@ -464,7 +464,7 @@ fn duplicate_work_is_corrupt() {
     ))
     .unwrap();
     assert!(matches!(
-        Chunk::from_saved_bytes(&bytes, &content),
+        Chunk::from_saved_bytes(&Fixtures::sealed(&bytes), &content),
         Err(CodecError::Corrupt(reason)) if reason == "duplicate blank cell"
     ));
 }

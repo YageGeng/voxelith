@@ -135,11 +135,7 @@ impl ColumnPass<'_> {
                 let rim: &ColumnTerrain = if other == column {
                     raw
                 } else {
-                    neighbour.get_or_init(|| {
-                        self.world.cached_column(other, || {
-                            ColumnPass::new(self.world, other).build()
-                        })
-                    })
+                    neighbour.get_or_init(|| self.world.column(other))
                 };
                 rim.solid_span(index, bed + 1, site.y)
             });
@@ -244,7 +240,7 @@ mod tests {
                 return;
             }
             let pos = pass.origin / CHUNK_SIZE;
-            let raw = world.cached_column(pos, || pass.build());
+            let raw = world.columns.get_or_build(pos, || pass.build());
             let chunks = world.generate_column(pos);
             for (i, site) in raw.surfaces.iter().enumerate() {
                 if usize::from(site.landform) != wetland {
@@ -285,7 +281,7 @@ mod tests {
         let pinned = ColumnTerrain::new(vec![wet; COLUMN_CELLS], Vec::new());
         let mut low = wet;
         low.y -= 10;
-        world.cached_column(IVec2::ZERO, || {
+        world.columns.get_or_build(IVec2::ZERO, || {
             ColumnTerrain::new(vec![low; COLUMN_CELLS], Vec::new())
         });
         let sites = pinned.sites(&world, IVec2::ZERO);
@@ -309,7 +305,7 @@ mod tests {
             .forest(0.)
             .build();
         for column in [IVec2::NEG_X, IVec2::ZERO] {
-            world.cached_column(column, || {
+            world.columns.get_or_build(column, || {
                 let mut surfaces = vec![wet; COLUMN_CELLS];
                 let mut gaps = Vec::new();
                 if column == IVec2::ZERO {

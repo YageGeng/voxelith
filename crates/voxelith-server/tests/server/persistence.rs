@@ -7,17 +7,17 @@ use std::{
 use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::{CalendarConfig, StartSeason};
 use voxelith_core::{
-    BlockId, BlockPos, Chunk, ChunkPos, Content, GameMode,
+    BlockId, BlockPos, CHUNK_SIZE, Chunk, ChunkPos, Content, GameMode,
     HeldSlot::{self, Hotbar},
     Inventory, ItemStack, Vitals,
 };
 use voxelith_protocol::*;
 use voxelith_server::{
-    Catalog, ChunkMap, DeathPenalty, PlayerSave, ServerError, ServerHandle,
-    ServerPlugin, WorldClock, WorldRules, WorldSave,
+    Catalog, ChunkMap, DeathPenalty, PlayerSave, ServerConfig, ServerError,
+    ServerHandle, ServerPlugin, WorldClock, WorldRules, WorldSave,
 };
 
-use super::harness::{Harness, Inbox, TestWorld};
+use super::harness::{Damaged, Harness, TestWorld};
 
 impl Harness {
     /// Wait for an acknowledged edit before triggering a save boundary.
@@ -35,108 +35,6 @@ impl Harness {
                 cell: self.id("base:andesite").into()
             }]
         );
-    }
-
-    /// Drive a real client while the server ticks independently of this test.
-    pub(super) fn threaded_edit(
-        save: &TestWorld,
-    ) -> (ServerHandle, App, std::path::PathBuf) {
-        let (server, client) = LocalTransport::pair();
-        // Seed the threaded player through the same v6 file used at admission.
-        let content = save.content();
-        let spawn = save.files().expect("threaded world").spawn();
-        let mut inventory = Inventory::default();
-        // Use stack defaults so non-food fixtures carry no spoilage.
-        let rock = content.items.id("base:andesite").expect("rock item");
-        inventory.hotbar[0] =
-            Some(ItemStack::builder().item(rock).count(1).build());
-        let player = PlayerSave::builder()
-            .pose(
-                PlayerPose::builder()
-                    .position(spawn)
-                    .yaw(0.)
-                    .pitch(0.)
-                    .build(),
-            )
-            // The stack is as old as the new world.
-            .born(0.)
-            .last_spoil_hour(
-                CalendarConfig::default().new_world().whole_hours(),
-            )
-            .game_mode(Some(GameMode::Creative))
-            .inventory((&inventory, &*content).into())
-            .build();
-        let player_path = save.player_path("Ada");
-        fs::write(
-            &player_path,
-            serde_json::to_vec(&player).expect("encode player"),
-        )
-        .expect("seed player");
-        let handle =
-            ServerHandle::spawn(save.0.clone(), server).expect("spawn");
-        let mut client = Self::client(client);
-        let start = Instant::now();
-        let mut sent = false;
-        loop {
-            client.update();
-            assert!(start.elapsed() < Duration::from_secs(15), "no edit reply");
-            if let Some(welcome) =
-                client.world().resource::<Inbox<Welcome>>().0.first()
-            {
-                // Use the same coordinate as the manual harness on the live server.
-                let pos = Self::target(welcome.pose.position);
-                if !client
-                    .world()
-                    .resource::<Inbox<BlockChanged>>()
-                    .0
-                    .is_empty()
-                {
-                    let path = save.chunk_path(pos.chunk());
-                    // The shutdown tests use the next player write as their barrier.
-                    fs::remove_file(&player_path)
-                        .expect("remove initial player");
-                    return (handle, client, path);
-                }
-                if !sent
-                    && let Some(chunk) = client
-                        .world()
-                        .resource::<Inbox<ChunkData>>()
-                        .0
-                        .iter()
-                        .find(|c| c.pos == pos.chunk())
-                {
-                    // The threaded app owns its map, so choose a valid edit from its snapshot.
-                    let current = chunk.cells.get(pos.local());
-                    if current == BlockId::AIR
-                        || content
-                            .blocks
-                            .def(current)
-                            .expect("registered block")
-                            .fluid
-                    {
-                        client.world_mut().write_message(PlaceBlock {
-                            pos,
-                            slot: Hotbar(0),
-                            // The threaded server reads this same stack from the seeded save.
-                            expected_item: inventory.hotbar[0].map(|s| s.item),
-                        });
-                    } else {
-                        client
-                            .world_mut()
-                            .write_message(MiningTarget(Some(pos)));
-                    }
-                    sent = true;
-                }
-            } else {
-                // Authorization happens on the other thread before game sessions.
-                client.world_mut().write_message(Hello {
-                    protocol_version: PROTOCOL_VERSION,
-                    player_name: "Ada".into(),
-                    view_radius: 8,
-                });
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
     }
 }
 
@@ -280,7 +178,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 26,
+            "format_version": 27,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 1518.0,
             "rules": {
@@ -328,7 +226,7 @@ fn incompatible_world_files_remain_untouched() {
     save.wait_for_writer();
     // A complete header alone cannot guarantee that all chunk tables are present.
     fs::write(save.chunk_path(ChunkPos(IVec3::ZERO)), b"old chunk").unwrap();
-    assert_eq!(Chunk::SAVE_FORMAT, 26);
+    assert_eq!(Chunk::SAVE_FORMAT, 27);
     let dir = &save.0.world_dir;
     let files = || -> BTreeMap<_, _> {
         let dirs = [dir.clone(), dir.join("chunks"), dir.join("players")];
@@ -350,8 +248,7 @@ fn incompatible_world_files_remain_untouched() {
                     ("chunks/0_0_0.bin", b"newer chunk".to_vec()),
                     ("world.json", header),
                 ];
-                let batch = postcard::to_stdvec(batch.as_slice()).unwrap();
-                fs::write(save.journal(), batch).unwrap();
+                fs::write(save.journal(), TestWorld::batch(&batch)).unwrap();
             }
             let before = files();
             assert!(before.len() >= 4, "{:?}", before.keys());
@@ -372,14 +269,21 @@ fn incompatible_world_files_remain_untouched() {
 #[test]
 fn total_hours_persist_across_restart() {
     let h = Harness::playing(1);
-    let time = h.server.world().resource::<WorldClock>().time();
+    let clock = h.server.world().resource::<WorldClock>();
+    let time = clock.time();
+    // The harness lets one more tick pass before everybody leaves.
+    let tick = ServerPlugin::TICK.as_secs_f64()
+        * clock.calendar().game_hours_per_real_second();
     assert!(
-        time.total_hours > CalendarConfig::default().new_world().total_hours
+        time.total_hours
+            > CalendarConfig::default()
+                .new_world_in(Default::default())
+                .total_hours
     );
     let h = h.restart();
     Harness::assert_hours(
         h.received::<Welcome>(0)[0].time.total_hours,
-        time.total_hours,
+        time.total_hours + tick,
     );
 }
 
@@ -512,6 +416,66 @@ fn unknown_seasons_are_rejected() {
     assert_eq!(save.metadata(), meta);
 }
 
+/// A directory that belongs to somebody else stays as it is, even what is damaged in there.
+#[test]
+fn a_locked_folder_keeps_its_damaged_drops() {
+    let save = TestWorld::new();
+    let dir = &save.0.world_dir;
+    fs::create_dir_all(dir).unwrap();
+    let drops = dir.join("drops.bin");
+    fs::write(&drops, b"damaged").unwrap();
+    let lock = fs::File::create(dir.join("session.lock")).unwrap();
+    lock.lock().unwrap();
+    let (server, _client) = LocalTransport::pair();
+    let error = save.0.clone().build_app(server).expect_err("a lock");
+    assert!(error.to_string().contains("in use"), "{error}");
+    assert_eq!(fs::read(&drops).unwrap(), b"damaged");
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+}
+
+/// Damage behind a link that has taken the place of a directory is nobody's to tidy up.
+#[cfg(unix)]
+#[test]
+fn damage_behind_a_link_stays_as_it_is() {
+    let mut h = Harness::playing(1);
+    // Another world lends the place for them.
+    let other = TestWorld::new();
+    let outside = other.0.world_dir.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let far = BlockPos::from(h.spawn).column() + IVec2::new(20, 0);
+    for step in -2..=2 {
+        for side in -2..=2 {
+            let at = far + IVec2::new(step, side);
+            let file = outside.join(format!("{}_{}.bin", at.x, at.y));
+            fs::write(file, b"damaged").unwrap();
+        }
+    }
+    let wildlife = h.save.0.world_dir.join("wildlife");
+    fs::rename(&wildlife, h.save.0.world_dir.join("kept")).unwrap();
+    std::os::unix::fs::symlink(&outside, &wildlife).unwrap();
+    h.move_player(h.spawn + DVec3::X * f64::from(CHUNK_SIZE * 20));
+    let there = ChunkPos(IVec3::new(far.x, 5, far.y));
+    h.pump_until(
+        |h| {
+            h.server
+                .world()
+                .resource::<ChunkMap>()
+                .0
+                .contains_key(&there)
+        },
+        400,
+    );
+    h.pump(5);
+    let files = fs::read_dir(&outside).unwrap();
+    let names: Vec<_> = files.map(|it| it.unwrap().file_name()).collect();
+    assert_eq!(names.len(), 25);
+    assert!(
+        names
+            .iter()
+            .all(|it| !it.to_string_lossy().contains("damaged"))
+    );
+}
+
 /// A world selected from the catalog must never be regenerated after losing its header.
 #[test]
 fn missing_world_header_is_open_only() {
@@ -541,7 +505,9 @@ fn bad_world_json_errors() {
     let path = dir.0.world_dir.join("world.json");
     fs::write(&path, b"garbage").expect("fixture");
     let (server, _client) = LocalTransport::pair();
-    assert!(matches!(ServerHandle::spawn(dir.0.clone(), server),
+    // The start returns at once, and the end of the thread tells the reason.
+    let end = ServerHandle::spawn(dir.0.clone(), server).unwrap().join();
+    assert!(matches!(end,
         Err(ServerError::World(msg)) if msg.contains("world.json")));
     assert_eq!(fs::read(path).expect("unchanged"), b"garbage");
 }
@@ -577,6 +543,9 @@ fn unknown_block_code_in_save_errors() {
     let name = bytes.windows(known.len()).position(|part| part == known);
     let start = name.expect("saved name");
     bytes[start..start + known.len()].copy_from_slice(gone);
+    let end = bytes.len() - 4;
+    let sum = crc32fast::hash(&bytes[..end]);
+    bytes[end..].copy_from_slice(&sum.to_le_bytes());
     fs::write(&path, &bytes).expect("fixture");
     let save = h.server.world().resource::<WorldSave>();
     assert!(
@@ -587,6 +556,7 @@ fn unknown_block_code_in_save_errors() {
     h.pump_until(|h| h.received::<ChunkData>(0).len() >= expected, 300);
     assert!(!h.received::<ChunkData>(0).iter().any(|c| c.pos == pos));
     assert!(!h.server.world().resource::<ChunkMap>().0.contains_key(&pos));
+    assert_eq!(h.received::<Damaged>(0), [Damaged(pos)]);
     assert!(h.received::<Rejected>(0).is_empty());
     // A player inside the damaged chunk could never move, so say why and leave.
     h.move_player(pos.origin().0.as_dvec3());
@@ -659,7 +629,9 @@ fn shutdown_saves_and_returns() {
     let metadata = dir.metadata();
     assert!(
         metadata["total_hours"].as_f64().unwrap()
-            > CalendarConfig::default().new_world().total_hours
+            > CalendarConfig::default()
+                .new_world_in(Default::default())
+                .total_hours
     );
 }
 
@@ -697,7 +669,7 @@ fn incompatible_journal_is_not_replayed() {
     let journal = dir.journal();
     for (field, value, error) in [
         ("/format_version", 12, "unsupported format_version 12"),
-        ("/rules/border", -1, "negative world border"),
+        ("/rules/border", 0, "the world border leaves no room"),
         ("/total_hours", -1, "impossible world time"),
         (
             "/total_hours",
@@ -712,7 +684,7 @@ fn incompatible_journal_is_not_replayed() {
             ("chunks/0_0_0.bin", b"pending chunk".to_vec()),
             ("world.json", serde_json::to_vec(&meta).unwrap()),
         ];
-        let bytes = postcard::to_stdvec(files.as_slice()).unwrap();
+        let bytes = TestWorld::batch(&files);
         fs::write(&journal, &bytes).unwrap();
         let result = dir.files();
         assert!(matches!(result, Err(ServerError::World(msg))
@@ -738,8 +710,7 @@ fn open_replays_a_committed_journal() {
         ("wildlife/0_0.bin", b"herds".to_vec()),
         ("world.json", serde_json::to_vec(&metadata).unwrap()),
     ];
-    fs::write(&journal, postcard::to_stdvec(files.as_slice()).unwrap())
-        .unwrap();
+    fs::write(&journal, TestWorld::batch(&files)).unwrap();
     let h = Harness::open(dir, 1);
     let world = h.server.world();
     assert_eq!(world.resource::<WorldRules>().name, "recovered");
@@ -773,7 +744,7 @@ fn invalid_journal_refuses_to_open() {
     ] {
         // The valid first entry must not be applied either.
         let files = [("world.json", b"{}".to_vec()), (path, b"evil".to_vec())];
-        journals.push(postcard::to_stdvec(files.as_slice()).unwrap());
+        journals.push(TestWorld::batch(&files));
     }
     let journal = dir.journal();
     for bytes in journals {
@@ -787,13 +758,112 @@ fn invalid_journal_refuses_to_open() {
     }
 }
 
-/// Both reading and writing must stay inside the players directory.
+/// A damaged entry must not replace a sound file, and the message names it.
 #[test]
-fn player_name_sanitized() {
-    let mut h = Harness::connected(2);
-    for (i, name) in ["../evil", "../!"].into_iter().enumerate() {
-        h.send(
-            i,
+fn a_damaged_journal_entry_is_named() {
+    let dir = TestWorld::new();
+    dir.files().unwrap();
+    let files = [
+        ("chunks/0_0_0.bin", b"a chunk".to_vec()),
+        ("chunks/0_1_0.bin", b"another".to_vec()),
+    ];
+    let mut bytes = TestWorld::batch(&files);
+    let at = bytes.windows(7).position(|it| it == b"another").unwrap();
+    bytes[at] ^= 1;
+    fs::write(dir.journal(), &bytes).unwrap();
+    assert!(matches!(
+        dir.files(),
+        Err(ServerError::World(msg)) if msg.contains("chunks/0_1_0.bin")
+    ));
+    assert!(!dir.0.world_dir.join("chunks/0_0_0.bin").exists());
+    assert_eq!(fs::read(dir.journal()).unwrap(), bytes);
+}
+
+/// Damage in a file of a layer or of the animals gets noticed, and the message names it.
+#[test]
+fn damaged_files_are_named() {
+    let dir = TestWorld::new();
+    let save = dir.files().unwrap();
+    let content = dir.content();
+    let pos = ChunkPos(IVec3::new(1, 2, -3));
+    let rock = content.blocks.id("base:granite").unwrap();
+    dir.write_chunk(pos, &Chunk::uniform(rock), &content);
+    save.load_chunk(pos, &content).unwrap().unwrap();
+    let path = dir.chunk_path(pos);
+    let mut bytes = fs::read(&path).unwrap();
+    // Another letter in the code would only be another block that nobody knows.
+    bytes[3] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    let err = save.load_chunk(pos, &content).unwrap_err().to_string();
+    assert!(
+        err.contains("1_2_-3.bin") && err.contains("checksum"),
+        "{err}"
+    );
+}
+
+/// Nothing that the server writes may leave the world through a link.
+#[cfg(unix)]
+#[test]
+fn links_out_of_the_world_are_refused() {
+    use std::os::unix::fs::symlink;
+
+    let outside = TestWorld::new();
+    let outside = &outside.0.world_dir;
+    for name in ["chunks", "players", "wildlife"] {
+        // A new world would adopt what lies there already.
+        let fresh = TestWorld::new();
+        symlink(outside, fresh.0.world_dir.join(name)).unwrap();
+        assert!(fresh.files().is_err());
+        assert!(!fresh.0.world_dir.join("world.json").exists());
+
+        let dir = TestWorld::new();
+        dir.files().unwrap();
+        let world = &dir.0.world_dir;
+        fs::remove_dir(world.join(name)).unwrap();
+        symlink(outside, world.join(name)).unwrap();
+        // The journal must survive until the link is gone.
+        let files = [("chunks/0_0_0.bin", b"chunk".to_vec())];
+        fs::write(dir.journal(), TestWorld::batch(&files)).unwrap();
+        let before = dir.metadata();
+        let catalog = Catalog::new(world.parent().unwrap().into());
+        for result in [dir.files().map(drop), catalog.rename(world, "other")] {
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains(name) && err.contains("real"), "{err}");
+        }
+        assert_eq!(dir.metadata(), before);
+        assert!(dir.journal().is_file());
+        assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+        fs::remove_file(world.join(name)).unwrap();
+        dir.files().unwrap();
+        assert!(!dir.journal().exists());
+    }
+
+    // The check also covers a world that is already open.
+    let mut h = Harness::playing(1);
+    let players = h.save.0.world_dir.join("players");
+    let notes = h.save.0.world_dir.join("playlog");
+    for dir in [&players, &notes] {
+        let _ = fs::remove_dir_all(dir);
+        symlink(outside, dir).unwrap();
+    }
+    h.server.world_mut().resource_mut::<ServerConfig>().pausable = true;
+    h.send(0, Pause(true));
+    h.pump(5);
+    let journal = h.save.journal();
+    drop(h.server);
+    h.save.wait_for_writer();
+    assert!(!journal.exists());
+    assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+    for dir in [&players, &notes] {
+        fs::remove_file(dir).unwrap();
+    }
+}
+
+impl Harness {
+    /// Greet the server under any name.
+    fn call_oneself(&mut self, client: usize, name: &str) {
+        self.send(
+            client,
             Hello {
                 protocol_version: PROTOCOL_VERSION,
                 player_name: name.into(),
@@ -801,9 +871,66 @@ fn player_name_sanitized() {
             },
         );
     }
+}
+
+/// Whoever leaves and comes back with larger letters is the same player, even while the save
+/// is still on its way to the disk.
+#[test]
+fn the_case_of_a_name_makes_no_new_player() {
+    let mut h = Harness::connected(2);
+    h.call_oneself(0, "Bob");
+    h.pump_until(|h| !h.received::<Welcome>(0).is_empty(), 60);
+    let there = h.spawn + DVec3::Y * 40.;
+    h.move_player(there);
+    // The journal cannot be written, so only the memory knows the new place.
+    let journal = h.save.journal();
+    let blocked = journal.with_added_extension("tmp");
+    let _ = fs::remove_file(&blocked);
+    fs::create_dir(&blocked).unwrap();
+    drop(h.clients.remove(0));
     h.pump(4);
-    assert_eq!(h.received::<Welcome>(0)[0].view_radius, 1);
-    assert_eq!(h.received::<Rejected>(1).len(), 1);
+    h.call_oneself(0, "BOB");
+    h.pump_until(|h| !h.received::<Welcome>(0).is_empty(), 60);
+    let place = h.received::<Welcome>(0)[0].pose.position;
+    assert!(place.y > h.spawn.y + 30., "{place}");
+    fs::remove_dir(&blocked).unwrap();
+    h.clients.clear();
+    let players = h.save.0.world_dir.join("players");
+    // The journal goes when everything has its own file.
+    let saved = players.join("bob.json");
+    h.pump_until(|_| saved.is_file() && !journal.exists(), 300);
+    assert_eq!(fs::read_dir(&players).unwrap().count(), 1);
+}
+
+/// Only a name that is a file name as it is gets in, so that no two of them share a file.
+#[test]
+fn player_names_are_file_names() {
+    let long = "a".repeat(33);
+    let names = [
+        "../evil",
+        "../!",
+        "",
+        "Bob Ross",
+        "Bob.",
+        "J\u{f6}rg",
+        &long,
+        "Bob",
+    ];
+    let mut h = Harness::connected(names.len() + 1);
+    for (client, name) in names.into_iter().enumerate() {
+        h.call_oneself(client, name);
+    }
+    // Some disks make no difference between the two.
+    h.call_oneself(names.len(), "bOB");
+    h.pump(4);
+    let last = names.len() - 1;
+    for client in 0..=names.len() {
+        let welcome = h.received::<Welcome>(client);
+        assert_eq!(welcome.len(), usize::from(client == last), "{client}");
+        let refused = h.received::<Rejected>(client);
+        assert_eq!(refused.len(), usize::from(client != last), "{client}");
+    }
+    assert_eq!(h.received::<Welcome>(last)[0].view_radius, 1);
     // Capture the live meters before departure stops the online clock.
     let world = h.server.world_mut();
     let vitals = world
@@ -813,15 +940,13 @@ fn player_name_sanitized() {
         .vitals
         .clone();
     h.clients.clear();
-    // Wait for the background rename before reading the sanitized path.
-    h.pump_until(|h| h.save.player_path("evil").is_file(), 300);
-    let dir = &h.save.0.world_dir;
-    assert!(!dir.join("evil.json").exists());
-    let data = fs::read(dir.join("players/evil.json")).expect("safe name");
+    h.pump_until(|h| h.save.player_path("Bob").is_file(), 300);
+    let data = fs::read(h.save.player_path("Bob")).expect("safe name");
     let saved: PlayerSave = serde_json::from_slice(&data).expect("json");
-    let now = h.server.world().resource::<WorldClock>().time().total_hours;
+    let now = h.server.world().resource::<WorldClock>().time();
     // The life of a newcomer begins on arrival.
-    assert!((now - 1. ..now).contains(&saved.born), "{}", saved.born);
+    let arrival = now.total_hours - 1. ..now.total_hours;
+    assert!(arrival.contains(&saved.born), "{}", saved.born);
     // Compare the decoded f32 values rather than their shortened JSON decimals.
     assert_eq!(
         saved,
@@ -835,13 +960,7 @@ fn player_name_sanitized() {
             )
             .inventory(default())
             .born(saved.born)
-            .last_spoil_hour(
-                h.server
-                    .world()
-                    .resource::<WorldClock>()
-                    .time()
-                    .whole_hours()
-            )
+            .last_spoil_hour(now.whole_hours())
             // Reload restores public meters and resets session-only timers.
             .vitals(
                 Vitals::builder()
@@ -853,14 +972,78 @@ fn player_name_sanitized() {
             )
             .build()
     );
-    assert!(
-        h.server
-            .world()
-            .resource::<WorldSave>()
-            .load_player("../evil")
-            .expect("load")
-            .is_some()
-    );
+    let save = h.server.world().resource::<WorldSave>();
+    assert!(save.load_player("Bob").expect("load").is_some());
+    save.load_player("../Bob").unwrap_err();
+}
+
+/// A player file that leads nowhere is refused with its name and its flaw, and stays as it
+/// is. Whoever flies high above the land or touches the wall is fine.
+#[test]
+fn damaged_players_do_not_get_in() {
+    let mut world = TestWorld::new();
+    world.0.creation.as_mut().unwrap().border = 100;
+    let save = world.files().unwrap();
+    let stack = serde_json::json!({
+        "item": "base:stick", "count": 0, "durability": null, "spoil": null,
+        "meal": null
+    });
+    let base = PlayerSave::builder()
+        .pose(
+            PlayerPose::builder()
+                .position(DVec3::new(0.5, 300., 0.5))
+                .yaw(0.)
+                .pitch(0.)
+                .build(),
+        )
+        .inventory(default())
+        .born(3000.)
+        .last_spoil_hour(3000)
+        .build();
+    let base = serde_json::to_value(base).unwrap();
+    let wall = 100. - PlayerPose::HALF_WIDTH;
+    let place = |x: f64, y: f64| serde_json::json!([x, y, -x]);
+    let cases = [
+        ("/pose/position", place(wall, 300.), None),
+        ("/pose/position", place(-wall, 100_000.), None),
+        ("/pose/position", place(wall + 0.01, 300.), Some("position")),
+        ("/pose/position", place(31e6, 120.), Some("position")),
+        ("/pose/position", place(0., 1e300), Some("position")),
+        ("/vitals/frost", 1e300.into(), Some("vitals")),
+        ("/vitals/health", 0.into(), Some("vitals")),
+        ("/born", 1e300.into(), Some("time")),
+        ("/winter", (-1.).into(), Some("time")),
+        ("/last_spoil_hour", i64::MIN.into(), Some("time")),
+        ("/bed", serde_json::json!([4000, 100, 0]), Some("bed")),
+        ("/inventory/hotbar/3", stack, Some("inventory")),
+        ("/inventory/selected", 10.into(), Some("inventory")),
+    ];
+    drop(save);
+    let mut h = Harness::open(world, cases.len());
+    for (client, (field, value, flaw)) in cases.into_iter().enumerate() {
+        let mut player = base.clone();
+        *player.pointer_mut(field).expect(field) = value;
+        let bytes = player.to_string();
+        let path = h.save.player_path(&format!("Player{client}"));
+        fs::write(&path, &bytes).unwrap();
+        h.hello(client, PROTOCOL_VERSION);
+        h.pump(3);
+        let welcome = h.received::<Welcome>(client).len();
+        assert_eq!(welcome, usize::from(flaw.is_none()), "{field} {client}");
+        if let Some(flaw) = flaw {
+            let [Rejected { reason }] = h.received(client) else {
+                panic!("one reason for {field}");
+            };
+            let file = format!("player{client}.json");
+            assert!(
+                reason.contains(&file) && reason.contains(flaw),
+                "{reason}"
+            );
+            // Nobody else learns where the world lies.
+            assert!(!reason.contains(std::env::temp_dir().to_str().unwrap()));
+            assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+        }
+    }
 }
 
 /// The fixed clock must flush players and edits at the first minute boundary.
@@ -1188,7 +1371,8 @@ fn inventory_persists_in_player_save() {
 fn creation_validates_calendar_and_border_before_writing() {
     let mut save = TestWorld::new();
     for (minutes_per_day, days_per_month, border, valid) in [
-        (10., 3, 0, true),
+        (10., 3, 1, true),
+        (48., 9, 0, false),
         (120., 30, 1, true),
         (9., 3, 1, false),
         (121., 30, 1, false),

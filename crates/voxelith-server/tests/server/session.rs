@@ -22,6 +22,7 @@ fn hello_gets_welcome() {
             .block_codes(h.content.blocks.codes())
             // Item IDs start at one and skip air.
             .item_codes(h.content.items.codes())
+            .fingerprint(h.content.fingerprint)
             .game_mode(default())
             // A first join receives the initial calendar before the first active tick.
             .pose(
@@ -32,7 +33,10 @@ fn hello_gets_welcome() {
                     .build()
             )
             .calendar(default())
-            .time(voxelith_climate::CalendarConfig::default().new_world())
+            .time(
+                voxelith_climate::CalendarConfig::default()
+                    .new_world_in(Default::default())
+            )
             .climate_seed(h.generator().climate_seed())
             // Terrain and weather share a fixed latitude scale.
             .view_radius(1)
@@ -84,7 +88,10 @@ fn clock_advances_only_with_sessions() {
 
     let mut h = Harness::connected(2);
     let now = |h: &Harness| h.server.world().resource::<WorldClock>().time();
-    assert_eq!(now(&h), CalendarConfig::default().new_world());
+    assert_eq!(
+        now(&h),
+        CalendarConfig::default().new_world_in(Default::default())
+    );
     h.hello(1, PROTOCOL_VERSION);
     h.pump(2);
     let initial = now(&h);

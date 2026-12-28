@@ -271,6 +271,15 @@ impl MeshBlock {
             && !matches!(self.layer, RenderLayer::Cutout | RenderLayer::Foliage)
     }
 
+    /// Tell whether this block covers all of its neighbours and shows nothing itself while
+    /// others cover it.
+    pub fn is_solid(&self) -> bool {
+        self.layer == RenderLayer::Opaque
+            && self.shape.is_full()
+            // Cards on a face stay in the mesh even behind another block.
+            && self.models.is_empty()
+    }
+
     /// Leaves fill their cell like a cube, but show cards instead of faces.
     pub(super) fn is_leaves(&self) -> bool {
         self.layer == RenderLayer::Foliage && self.shape.is_full()

@@ -17,8 +17,8 @@ use voxelith_protocol::{
 };
 
 use super::{
-    Animal, Body, Chore, Chores, Hunter, Land, Locale, Mood, Pack, PackId,
-    Packs, Stray, Vantage, Voices, Wildlife, body::Ground, pens::Roll,
+    Animal, Body, Chore, Chores, Hunter, Land, Mood, Pack, PackId, Packs,
+    Stray, Voices, Wildlife, body::Ground, pens::Roll,
 };
 use crate::{
     ColumnLoader, DropSpawn, PlayerInventory, PlayerVitals, WorldClock,
@@ -26,10 +26,10 @@ use crate::{
     deeds::Did,
     environment::Environment,
     fire::Fires,
-    movement::{Gait, Movement},
-    session::Session,
+    movement::Gait,
+    views::Locale,
     weather::Weather,
-    world::Registry,
+    world::{Registry, Terrain},
 };
 
 /// Everything that decides who is awake.
@@ -48,13 +48,12 @@ pub(crate) struct Herds<'w, 's> {
         ),
     >,
     names: Query<'w, 's, &'static PlayerName>,
-    pub(super) world: Movement<'w>,
+    pub(super) world: Terrain<'w>,
     loader: Res<'w, ColumnLoader>,
     pub(super) environment: Res<'w, Environment>,
     pub(super) weather: Weather<'w>,
     pub(super) clock: Res<'w, WorldClock>,
     fires: Res<'w, Fires>,
-    pub(super) registry: Res<'w, Registry>,
     voices: Voices<'w, 's>,
     pub(super) drops: MessageWriter<'w, DropSpawn>,
     pub(super) deeds: MessageWriter<'w, Did>,
@@ -101,7 +100,7 @@ impl Hunter {
 impl Herds<'_, '_> {
     /// Herds this many columns away from a player wake up, and others fall asleep.
     const WAKE: u32 = 5;
-    pub(super) const SLEEP: u32 = AnimalPose::COLUMNS;
+    pub(super) const SLEEP: u32 = Locale::REACH;
     /// So many animals are awake at most, whatever the number of the players.
     const CROWD: usize = 256;
     /// Whoever comes back after so many hours finds newcomers even at night.
@@ -122,31 +121,19 @@ impl Herds<'_, '_> {
     /// The seconds between two howls of a pack.
     const HOWLS: std::ops::Range<u64> = 40..120;
 
-    /// Look at the players once for all animals, and note where the clients look from.
+    /// Look at the players once for all animals.
     pub(crate) fn watch(
-        mut commands: Commands<'_, '_>,
         mut wildlife: ResMut<'_, Wildlife>,
         (clock, rules, registry): (
             Res<'_, WorldClock>,
             Res<'_, WorldRules>,
             Res<'_, Registry>,
         ),
-        sessions: Query<'_, '_, (Entity, &Session, Option<&Vantage>)>,
         players: Query<'_, '_, Watched<'_>>,
     ) {
         let begin = rules.calendar.new_world_in(rules.start_season);
         let hour = clock.time().total_hours;
         wildlife.truce = hour < begin.total_hours + 24.;
-        for (client, session, old) in &sessions {
-            let Ok((_, pose, ..)) = players.get(session.player) else {
-                continue;
-            };
-            let at = BlockPos::from(pose.position);
-            let vantage = Vantage(at.column());
-            if old != Some(&vantage) {
-                commands.entity(client).insert(vantage);
-            }
-        }
         wildlife.hunters.clear();
         wildlife.hunters.extend(players.iter().map(
             |(who, pose, inventory, state, gait)| {
@@ -283,7 +270,7 @@ impl Herds<'_, '_> {
         budget: usize,
     ) -> bool {
         let now = self.clock.time().total_hours;
-        let def = pack.herd.def(&self.registry.0);
+        let def = pack.herd.def(self.world.content());
         let season = Wildlife::season(&self.clock, pack.herd.home);
         let chores = &mut self.wildlife.chores;
         let news = pack.let_out(def, now, season, chores);
@@ -322,16 +309,11 @@ impl Herds<'_, '_> {
             }
         }
         for stray in std::mem::take(&mut self.roll.caught) {
-            let at = stray.own.pos;
             let land = Land {
-                content: &self.registry.0,
+                content: self.world.content(),
                 clock: &self.clock,
             };
-            if !self.wildlife.adopt(stray, land) {
-                tracing::error!(
-                    "a trap at {at} is in no column, its prey is lost"
-                );
-            }
+            self.wildlife.lock_up(stray, land);
         }
     }
 
@@ -352,14 +334,14 @@ impl Herds<'_, '_> {
             let covered = block.is_some_and(|id| season.is_snow_layer(id));
             (!covered).then_some(block)
         })?;
-        self.registry.0.blocks.def(ground?)
+        self.world.content().blocks.def(ground?)
     }
 
     /// Tell whether most of the land around a home feeds nobody, like a desert. Some places
     /// all over it stand for the rest, whatever grows or stands on them.
     fn is_barren(&self, home: BlockPos) -> bool {
         const STEP: usize = 6;
-        let content = &self.registry.0;
+        let content = self.world.content();
         let chunks = self.world.chunks();
         let season = &self.environment.simulation.model.blocks;
         let (mut lean, mut rich) = (0, 0);
@@ -426,7 +408,7 @@ impl Herds<'_, '_> {
             let feet = self.ground().landing(x, z, home.0.y + 1)?;
             let at = feet.0.as_dvec3() + DVec3::new(0.5, 0., 0.5);
             // Nobody grazes on a roof or on a field. Those are the work of players.
-            let blocks = &self.registry.0.blocks;
+            let blocks = &self.world.content().blocks;
             let natural = self.earth(feet)?.is_wild_ground();
             let layer = |chunk| Some(&self.world.chunks().0.get(&chunk)?.cells);
             let roofed = blocks.is_sheltered(feet, layer);
@@ -453,7 +435,7 @@ impl Herds<'_, '_> {
         if !def.eats_bait {
             return 0;
         }
-        let content = Arc::clone(&self.registry.0);
+        let content = Arc::clone(self.world.shared());
         let traps = &content.traps;
         let now = self.clock.time().total_hours;
         let chunks = self.world.chunks();
@@ -518,7 +500,7 @@ impl Herds<'_, '_> {
 
     /// Catch up with everything since anybody was here, and turn the animals into entities.
     fn wake(&mut self, column: IVec2, pack: &mut Pack, budget: usize) {
-        let content = Arc::clone(&self.registry.0);
+        let content = Arc::clone(self.world.shared());
         let def = pack.herd.def(&content);
         let season = self.season(pack, def);
         let now = self.clock.time().total_hours;
@@ -635,7 +617,7 @@ impl Herds<'_, '_> {
                 yaw: own.yaw,
             },
             animal.act,
-            Locale(BlockPos::from(own.pos).column()),
+            Locale::of(own.pos),
         );
         let care = animal.care(def, hour);
         let mut entity = self.commands.spawn((bundle, animal));
@@ -655,7 +637,7 @@ impl Herds<'_, '_> {
     /// Let time pass for a herd that is awake. Its animals in numbers become entities while
     /// there is budget, and newcomers join it by day.
     fn tend(&mut self, column: IVec2, pack: &mut Pack, budget: usize) {
-        let content = Arc::clone(&self.registry.0);
+        let content = Arc::clone(self.world.shared());
         let def = pack.herd.def(&content);
         let season = self.season(pack, def);
         let time = self.clock.time();
@@ -723,7 +705,7 @@ impl Herds<'_, '_> {
         if !Night::contains(self.clock.time().hour()) || now < pack.howls {
             return;
         }
-        let content = Arc::clone(&self.registry.0);
+        let content = Arc::clone(self.world.shared());
         let def = pack.herd.def(&content);
         if !def.sounds.contains_key(&Call::Howl) {
             return;

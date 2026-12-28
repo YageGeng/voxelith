@@ -6,9 +6,9 @@ import math
 import random
 
 import numpy as np
-from canvas import RGB, shift
+from canvas import RGB, blank_canvas, clear_border, draw_line, paint_pixel, shift
 from common import Card, Output
-from flora.pack import clear_border, draw_line, flat_card, new_canvas, px, upright
+from flora.pack import flat_card, upright
 
 from .parts import CROP_SHADE, Model, collect_crop, ring_slices
 
@@ -54,7 +54,7 @@ def umbel(
                 col = UMBEL_WHITE if rng.random() < 0.65 else UMBEL_CREAM
             else:
                 col = UMBEL_CREAM if rng.random() < 0.55 else UMBEL_SHADE
-            px(image, cx + dx, cy + dy, col, cols)
+            paint_pixel(image, cx + dx, cy + dy, col, cols)
 
 
 def fine_frond(
@@ -76,7 +76,7 @@ def fine_frond(
         col = pal[0] if t < 0.28 else pal[1] if t < 0.74 else pal[2]
         if tip_col is not None and t > 0.86:
             col = tip_col
-        px(c, cx, y, col, cols)
+        paint_pixel(c, cx, y, col, cols)
 
     y = y_bot - 3 if height > 12 else y_bot - 2
     row = 0
@@ -98,18 +98,18 @@ def fine_frond(
                 else:
                     col = pal[1]
                 py = y + oy - round(st * 1.15)
-                px(c, cx + side * s, py, col, cols)
+                paint_pixel(c, cx + side * s, py, col, cols)
                 # Subtle shaded underside pixel near base for natural feathery depth.
                 if s <= span - 1 and t < 0.58 and row % 2 == 0 and s <= 1:
-                    px(c, cx + side * s, py + 1, shift(col, -20), cols)
+                    paint_pixel(c, cx + side * s, py + 1, shift(col, -20), cols)
         y -= 2 if (row % 2 == 0 or row > 6) else 3
         row += 1
-    px(c, x_center + curve, y_top + 1, tip_col or shift(pal[2], 14), cols)
+    paint_pixel(c, x_center + curve, y_top + 1, tip_col or shift(pal[2], 14), cols)
 
 
 def paint_fronds(ripe: bool, rng: random.Random) -> np.ndarray:
     """Paint two distinct feathery carrot fronds side by side (16px slot each)."""
-    c = new_canvas()
+    c = blank_canvas()
     # Rich Vintage Story cool-sage emerald carrot greens.
     pal_a = ((52, 86, 40), (78, 122, 54), (112, 156, 74))
     pal_b = ((44, 74, 34), (66, 108, 48), (98, 140, 66))
@@ -122,7 +122,7 @@ def paint_fronds(ripe: bool, rng: random.Random) -> np.ndarray:
 
 def paint_sprouts(stage: int, rng: random.Random) -> np.ndarray:
     """Paint tender early-stage carrot sprout sheets (stage 1 cotyledons, stage 2 tiny fronds)."""
-    c = new_canvas()
+    c = blank_canvas()
     pal = ((56, 90, 42), (82, 128, 56), (118, 162, 78))
     if stage == 1:
         for cx in (7.5, 23.5):
@@ -132,8 +132,8 @@ def paint_sprouts(stage: int, rng: random.Random) -> np.ndarray:
             )
             draw_line(c, (cx, 25), (cx - 3.2, 22), pal[2], columns=cols)
             draw_line(c, (cx, 25), (cx + 3.2, 22), pal[1], columns=cols)
-            px(c, cx - 4.0, 21.5, shift(pal[2], 12), cols)
-            px(c, cx + 4.0, 21.5, pal[2], cols)
+            paint_pixel(c, cx - 4.0, 21.5, shift(pal[2], 12), cols)
+            paint_pixel(c, cx + 4.0, 21.5, pal[2], cols)
     else:
         fine_frond(c, 7.5, 31, 13, 3.8, curve=0.5, pal=pal, cols=(1, 15))
         fine_frond(c, 23.5, 31, 15, 3.4, curve=-0.5, pal=pal, cols=(17, 31))
@@ -143,7 +143,7 @@ def paint_sprouts(stage: int, rng: random.Random) -> np.ndarray:
 
 def paint_root_cap(rng: random.Random) -> np.ndarray:
     """Paint a subtle organic peeking orange root crown (compact 6x5 px shoulder)."""
-    c = new_canvas()
+    c = blank_canvas()
     cx, cy = 15.5, 28.5
     for dy in range(-3, 4):
         for dx in range(-4, 5):
@@ -158,14 +158,14 @@ def paint_root_cap(rng: random.Random) -> np.ndarray:
                 col = CARROT_ROOT_DARK
             else:
                 col = CARROT_ROOT_MID
-            px(c, cx + dx, cy + dy, shift(col, rng.randint(-6, 6)))
-    px(c, cx, cy - 3, CARROT_STEM_MID)
+            paint_pixel(c, cx + dx, cy + dy, shift(col, rng.randint(-6, 6)))
+    paint_pixel(c, cx, cy - 3, CARROT_STEM_MID)
     return c
 
 
 def paint_wild(mature: bool, rng: random.Random) -> np.ndarray:
     """Paint seamless spindly wild carrot stalks topped with lacy Queen Anne's lace umbels."""
-    c = new_canvas()
+    c = blank_canvas()
     pal = ((52, 84, 42), (76, 116, 56), (108, 148, 74))
     stems = (
         ((7, 6, 6, 4.8), (16, 15, 4, 5.4), (25, 26, 9, 4.4))
@@ -178,16 +178,18 @@ def paint_wild(mature: bool, rng: random.Random) -> np.ndarray:
             t = i / max(1, steps)
             sx = bx + (tx - bx) * (t**1.2)
             sy = 31.0 - steps * t
-            px(c, sx, sy, pal[0] if t < 0.25 else pal[1] if t < 0.72 else pal[2])
+            paint_pixel(
+                c, sx, sy, pal[0] if t < 0.25 else pal[1] if t < 0.72 else pal[2]
+            )
             if 0.2 < t < 0.65 and i % 4 == 0:
                 side = -1 if (i // 4) % 2 == 0 else 1
                 draw_line(c, (sx, sy), (sx + side * 2.4, sy - 1.4), pal[1])
         if mature:
             umbel(c, tx, ty, r, r * 0.48, rng)
         else:
-            px(c, tx, ty - 1, pal[2])
-            px(c, tx - 1, ty, pal[1])
-            px(c, tx + 1, ty, pal[1])
+            paint_pixel(c, tx, ty - 1, pal[2])
+            paint_pixel(c, tx - 1, ty, pal[1])
+            paint_pixel(c, tx + 1, ty, pal[1])
     clear_border(c)
     return c
 

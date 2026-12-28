@@ -4,7 +4,7 @@ All files are encoded as mono 44.1 kHz OGG Vorbis, trimmed of leading/trailing s
 
 Only **Public Domain**, **CC0**, and **procedurally synthesized** sounds are included.
 
-`tools/soundgen.py` synthesizes the sounds that name it below, sample for sample as shipped. The other synthesized sounds have no script, and the recordings behind the slices are only linked. For both, the `.ogg` file here is the original.
+`tools/soundgen.py` synthesizes the sounds that name it below, sample for sample as shipped. `uv run python tools/generate.py soundgen` writes them, and `--check` compares how they play. The other synthesized sounds have no script, and the recordings behind the slices are only linked. For both, the `.ogg` file here is the original.
 
 | File | Source / Method | Source URL | License |
 | --- | --- | --- | --- |

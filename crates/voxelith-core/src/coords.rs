@@ -3,7 +3,7 @@ use std::ops::RangeInclusive;
 use glam::{DVec3, IVec2, IVec3, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
 
-use crate::{Aabb, Face, SplitMix64};
+use crate::{Aabb, BlockId, ChunkCells, Face, SplitMix64};
 
 /// One axis occupies this many bits in the packed X/Z/Y index.
 pub const CHUNK_BITS: u32 = 5;
@@ -68,10 +68,18 @@ impl WorldBorder {
         cells.contains(&pos.0.x) && cells.contains(&pos.0.z)
     }
 
-    /// Bodies may touch either wall without crossing it.
+    /// Tell whether any cell of a chunk column lies between the walls.
+    pub fn contains_column(self, column: IVec2) -> bool {
+        let range = self.chunk_range();
+        range.contains(&column.x) && range.contains(&column.y)
+    }
+
+    /// Bodies may touch either wall without crossing it. There is none above or below, but
+    /// nobody gets farther up or down than the widest land reaches.
     pub fn contains_body(self, body: &Aabb) -> bool {
         let b = f64::from(self.0);
-        body.min.x >= -b
+        body.min.y.abs() <= f64::from(Self::DEFAULT_RADIUS)
+            && body.min.x >= -b
             && body.min.z >= -b
             && body.max.x <= b
             && body.max.z <= b
@@ -222,6 +230,118 @@ impl ChunkPos {
     }
 }
 
+/// The cells between two corners, both of them included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub min: IVec3,
+    pub max: IVec3,
+}
+
+impl From<IVec3> for Span {
+    /// Start with a single cell.
+    fn from(cell: IVec3) -> Self {
+        Self {
+            min: cell,
+            max: cell,
+        }
+    }
+}
+
+impl From<ChunkPos> for Span {
+    /// Cover all cells of a chunk.
+    fn from(chunk: ChunkPos) -> Self {
+        let min = chunk.origin().0;
+        let max = min + (CHUNK_SIZE - 1);
+        Self { min, max }
+    }
+}
+
+impl Span {
+    /// Reach equally far to both sides of a cell along each axis.
+    pub fn around(center: BlockPos, reach: IVec3) -> Self {
+        Self {
+            min: center.0 - reach,
+            max: center.0 + reach,
+        }
+    }
+
+    /// Add a margin on every side.
+    pub fn grown(self, margin: IVec3) -> Self {
+        Self {
+            min: self.min - margin,
+            max: self.max + margin,
+        }
+    }
+
+    /// Count the cells along each axis.
+    pub fn size(&self) -> IVec3 {
+        self.max - self.min + 1
+    }
+
+    /// Grow just enough to cover one more cell.
+    pub fn include(&mut self, cell: IVec3) {
+        self.min = self.min.min(cell);
+        self.max = self.max.max(cell);
+    }
+
+    /// Check for common cells.
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        self.min.cmple(other.max).all() && other.min.cmple(self.max).all()
+    }
+
+    /// List the chunks that the span touches, up to the ends of the world and from the
+    /// lowest layer upwards.
+    pub fn chunks(&self) -> impl Iterator<Item = ChunkPos> + use<> {
+        let [first, last] = [self.min, self.max].map(|end| end >> CHUNK_BITS);
+        let layers = first.y.max(0)..=last.y.min(CHUNK_LAYERS - 1);
+        layers.flat_map(move |y| {
+            (first.z..=last.z).flat_map(move |z| {
+                (first.x..=last.x).map(move |x| ChunkPos(IVec3::new(x, y, z)))
+            })
+        })
+    }
+
+    /// List the chunk columns that the span touches.
+    pub(crate) fn columns(&self) -> impl Iterator<Item = IVec2> + use<> {
+        let [min, max] = [self.min, self.max].map(|end| end.xz() >> CHUNK_BITS);
+        (min.x..=max.x)
+            .flat_map(move |x| (min.y..=max.y).map(move |z| IVec2::new(x, z)))
+    }
+
+    /// Find all blocks of some kinds, layer by layer. Whatever is not in memory has none.
+    ///
+    /// The palettes tell in advance which layers have none, and those are nearly all.
+    pub fn find<'a>(
+        &self,
+        layer: impl Fn(ChunkPos) -> Option<&'a ChunkCells>,
+        wanted: impl Fn(BlockId) -> bool,
+    ) -> Vec<(BlockPos, BlockId)> {
+        let mut found = Vec::new();
+        for pos in self.chunks() {
+            let Some(cells) = layer(pos) else {
+                continue;
+            };
+            if !cells.storage.palette().iter().any(|&id| wanted(id)) {
+                continue;
+            }
+            let own = Self::from(pos);
+            let (from, to) = (self.min.max(own.min), self.max.min(own.max));
+            for y in from.y..=to.y {
+                for z in from.z..=to.z {
+                    for x in from.x..=to.x {
+                        let at = BlockPos(IVec3::new(x, y, z));
+                        let block = cells.get(at.local());
+                        if wanted(block) {
+                            found.push((at, block));
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+}
+
 impl LocalIndex {
     // Inline these checks so bounded row scans can eliminate them across crates.
     const MASK: u16 = (CHUNK_SIZE - 1) as u16;
@@ -304,6 +424,13 @@ mod tests {
         body.max.z += 0.1;
         assert!(!border.contains_body(&body));
         assert!(border.distance(body.max) < 0.);
+        body.max.z = 32.;
+        for (height, inside) in [(0., true), (0.125, false)] {
+            body.min.y = f64::from(WorldBorder::DEFAULT_RADIUS) + height;
+            assert_eq!(border.contains_body(&body), inside);
+            body.min.y = -body.min.y;
+            assert_eq!(border.contains_body(&body), inside);
+        }
         assert_eq!(border.chunk_range(), -1..=0);
         assert_eq!(WorldBorder(33).chunk_range(), -2..=1);
         assert!(WorldBorder(0).chunk_range().is_empty());

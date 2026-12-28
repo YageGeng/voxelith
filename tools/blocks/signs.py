@@ -1,8 +1,4 @@
-"""Generate Era I textures and item icons for Voxelith.
-
-Every texture is seeded independently by its own logical name so repeated runs stay
-byte-identical.
-"""
+"""Paint the sign and the scaffold, both of sticks and boards tied with twine."""
 
 from __future__ import annotations
 
@@ -13,6 +9,7 @@ from canvas import (
     RGB,
     SIZE,
     Grid,
+    Sprite,
     blank_canvas,
     blend_rgb,
     paint_pixel,
@@ -20,11 +17,6 @@ from canvas import (
     shift,
 )
 from common import TEXTURES, Output
-from texgen import ITEM_PALETTE
-
-# ---------------------------------------------------------------------------
-# Palettes (muted, handmade Vintage Story tones matching existing wood & soil)
-# ---------------------------------------------------------------------------
 
 # Signboard: pale, even planed wood so dark ink stays readable in low light.
 SIGN_FACE_BASE: RGB = (224, 203, 168)
@@ -59,141 +51,16 @@ TWINE_DARK: RGB = (130, 104, 64)
 TWINE_MID: RGB = (162, 132, 84)
 TWINE_LIT: RGB = (192, 162, 108)
 
-# Farmland tops: darker than matching soil_* with organic cloddy X-aligned furrows.
-FARMLAND_SPECS: dict[str, tuple[RGB, RGB, RGB, RGB]] = {
-    # (crest, ridge, trough, fleck)
-    "farmland_low": (
-        (158, 131, 96),
-        (140, 114, 82),
-        (109, 88, 62),
-        (178, 152, 116),
-    ),
-    "farmland_medium": (
-        (120, 78, 50),
-        (99, 63, 39),
-        (68, 42, 26),
-        (138, 95, 62),
-    ),
-    "farmland_high": (
-        (76, 50, 34),
-        (58, 36, 23),
-        (36, 22, 14),
-        (96, 66, 46),
-    ),
-}
 
-# Item icon palette extends texgen's stone tool palette with pale sign wood.
 ICON_PALETTE: dict[str, RGB] = {
-    **ITEM_PALETTE,
-    "p": (226, 205, 170),  # pale planed sign face
-    "q": (198, 172, 132),  # shaded sign face / grain
-    "r": (146, 110, 72),  # sign border / post lit
-    "t": (106, 76, 48),  # sign post dark
-    "i": (56, 42, 30),  # ink line marks on sign icon
+    "p": (226, 205, 170),  # pale planed sign face,
+    "q": (198, 172, 132),  # shaded sign face / grain,
+    "r": (146, 110, 72),  # sign border / post lit,
+    "t": (106, 76, 48),  # sign post dark,
+    "i": (56, 42, 30),  # ink line marks on sign icon,
 }
 
-# 16x16 sprites scaled 2x with (46, 37, 35) outline by canvas.item_icon.
-ICON_SPRITES: dict[str, tuple[int, int, list[str]]] = {
-    # Mirrors knapping/stone-hoe-head.json cell for cell (rows 2..8, cols 1..8).
-    "stone_hoe_head": (
-        3,
-        5,
-        [
-            "   +oos",
-            "   +oos",
-            "   +oos",
-            "   +oos",
-            "  +oooss",
-            "  +oooss",
-            " +++++sss",
-        ],
-    ),
-    # Diagonal handle with narrow flat transverse hoe blade hooking downward.
-    "stone_hoe": (
-        1,
-        1,
-        [
-            "          +++",
-            "         +oo+s",
-            "        +o==+os",
-            "       +o== +os",
-            "      wb    +os",
-            "     wb      +o",
-            "    wb        +",
-            "   wb",
-            "  wb",
-            " wb",
-            "wb",
-        ],
-    ),
-    # Mirrors knapping/stone-hammer-head.json cell for cell (rows 2..7, cols 1..8).
-    "stone_hammer_head": (
-        3,
-        5,
-        [
-            " +++  +++",
-            " +oo++oos",
-            " +oooooos",
-            " +osoooss",
-            " +ossssss",
-            " sss  sss",
-        ],
-    ),
-    # Diagonal handle with stout flat-ended grooved stone maul lashed squarely.
-    "stone_hammer": (
-        1,
-        1,
-        [
-            "      +++",
-            "     +oo+s",
-            "     +o==os",
-            "     +==oo+s",
-            "     wb+oo+s",
-            "    wb  +oos",
-            "   wb    sss",
-            "  wb",
-            " wb",
-            "wb",
-        ],
-    ),
-    # Mirrors knapping/stone-spear-head.json cell for cell (rows 0..9, cols 3..6).
-    "stone_spear_head": (
-        3,
-        3,
-        [
-            "    +",
-            "    +o",
-            "   +oo",
-            "   +oos",
-            "   +oos",
-            "   +oos",
-            "   +oos",
-            "   +oos",
-            "    os",
-            "    ss",
-        ],
-    ),
-    # Distinctly long, thin single-pixel-core spear shaft with sharp point.
-    "stone_spear": (
-        1,
-        1,
-        [
-            "             +",
-            "            +o",
-            "           +os",
-            "          +os",
-            "         ==s",
-            "        wb=",
-            "       wb",
-            "      wb",
-            "     wb",
-            "    wb",
-            "   wb",
-            "  wb",
-            " wb",
-            "wb",
-        ],
-    ),
+ICON_SPRITES: dict[str, Sprite] = {
     # Pale wooden sign board standing on a slender stake with faint ink dashes.
     "sign": (
         1,
@@ -219,11 +86,6 @@ ICON_SPRITES: dict[str, tuple[int, int, list[str]]] = {
 def _grain_noise(rng: random.Random, amp: int) -> int:
     """Sample a small signed integer jitter for hand-painted wood variation."""
     return rng.randint(-amp, amp)
-
-
-# ---------------------------------------------------------------------------
-# Sign textures
-# ---------------------------------------------------------------------------
 
 
 def sign_front(rng: random.Random) -> Grid:
@@ -342,11 +204,6 @@ def sign_post(rng: random.Random) -> Grid:
     return canvas
 
 
-# ---------------------------------------------------------------------------
-# Scaffold textures
-# ---------------------------------------------------------------------------
-
-
 def scaffold_post(rng: random.Random) -> Grid:
     """Paint vertical sapling posts with bark ridges and twine wraps at rung levels."""
     canvas = blank_canvas()
@@ -437,84 +294,19 @@ def scaffold_deck(rng: random.Random) -> Grid:
     return canvas
 
 
-# ---------------------------------------------------------------------------
-# Farmland top textures (furrows parallel to X axis, seamlessly tileable)
-# ---------------------------------------------------------------------------
-
-
-def farmland_top(name: str, rng: random.Random) -> Grid:
-    """Paint organic X-aligned plowed furrows darker than the matching soil block."""
-    crest, ridge, trough, fleck = FARMLAND_SPECS[name]
-    canvas = blank_canvas()
-    # Gentle multi-frequency variation keeps furrows straight enough to read yet handmade.
-    phases = [rng.uniform(0.0, math.tau) for _ in range(4)]
-    row_offsets = [rng.uniform(-0.35, 0.35) for _ in range(4)]
-    for y in range(SIZE):
-        for x in range(SIZE):
-            u = x * math.tau / SIZE
-            furrow_idx = (y // 8) % 4
-            # Very soft drift (<=0.4 px) avoids wavy corrugated-cardboard stripes.
-            drift = (
-                0.28 * math.sin(u + phases[0])
-                + 0.14 * math.sin(u * 2.0 + phases[1] + furrow_idx * 1.7)
-                + row_offsets[furrow_idx]
-            )
-            local = (y + drift) % 8.0
-            # Profile: soft trough (0..2.2), rising clod slope, broad ridge (4..6.5), fall.
-            if local < 2.0:
-                color = trough
-            elif local < 3.5:
-                color = blend_rgb(trough, ridge, (local - 2.0) / 1.5)
-            elif local < 5.0:
-                color = blend_rgb(ridge, crest, (local - 3.5) / 1.5)
-            elif local < 6.4:
-                color = crest
-            else:
-                color = blend_rgb(crest, trough, (local - 6.4) / 1.6)
-
-            # Break up horizontal banding with subtle organic patch shading along X.
-            patch = int(
-                (
-                    math.sin(u * 3.0 + y * 0.45 + phases[2])
-                    + math.cos(u * 5.0 - y * 0.7 + phases[3])
-                )
-                * 4.5
-            )
-            paint_pixel(canvas, x, y, shift(color, patch + rng.randint(-7, 7)))
-
-    # Add chunky 1x2 and 2x1 tilled soil clods instead of uniform isolated dots.
-    for _ in range(28):
-        px = rng.randrange(SIZE)
-        py = rng.randrange(SIZE)
-        tone = shift(fleck if rng.random() < 0.55 else crest, rng.randint(-9, 7))
-        paint_wrap(canvas, px, py, tone)
-        if rng.random() < 0.65:
-            paint_wrap(canvas, px + 1, py, shift(tone, rng.randint(-6, 4)))
-    for _ in range(24):
-        px = rng.randrange(SIZE)
-        py = rng.randrange(SIZE)
-        shade = shift(trough, rng.randint(-7, 3))
-        paint_wrap(canvas, px, py, shade)
-        if rng.random() < 0.55:
-            paint_wrap(canvas, px + 1, py, shift(shade, rng.randint(-4, 4)))
-    return canvas
-
-
-BLOCK_GENERATORS = {
-    "sign_front": sign_front,
-    "sign_back": sign_back,
-    "sign_edge": sign_edge,
-    "sign_post": sign_post,
-    "scaffold_post": scaffold_post,
-    "scaffold_rail": scaffold_rail,
-    "scaffold_deck": scaffold_deck,
-    "farmland_low": lambda rng: farmland_top("farmland_low", rng),
-    "farmland_medium": lambda rng: farmland_top("farmland_medium", rng),
-    "farmland_high": lambda rng: farmland_top("farmland_high", rng),
-}
-
-
 def build(out: Output) -> None:
-    """Collect all Era I block textures and 32x32 item icons."""
-    out.paint(f"{TEXTURES}/block", "era_one", BLOCK_GENERATORS)
+    """Collect the sign and the scaffold."""
+    out.paint(
+        f"{TEXTURES}/block",
+        "era_one",
+        {
+            "sign_front": sign_front,
+            "sign_back": sign_back,
+            "sign_edge": sign_edge,
+            "sign_post": sign_post,
+            "scaffold_post": scaffold_post,
+            "scaffold_rail": scaffold_rail,
+            "scaffold_deck": scaffold_deck,
+        },
+    )
     out.icons(ICON_SPRITES, ICON_PALETTE)

@@ -5,12 +5,12 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Aabb, AnimalDef, BlockId, BlockPos, CellState, Content, FireContent, Hull,
+    Aabb, AnimalDef, BlockId, BlockPos, CellState, Content, Hull,
 };
 use voxelith_protocol::AnimalAct;
 
 use super::Animal;
-use crate::{ChunkMap, movement::Movement};
+use crate::{ChunkMap, world::Terrain};
 
 /// What a block means to feet, worked out once for every block of the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +31,8 @@ impl Tread {
     const LOW: f64 = 0.5;
 
     /// Look at the geometry of every block. The ID of a block is its place in the table.
-    pub(super) fn table(content: &Content, fires: &FireContent) -> Box<[Self]> {
+    pub(super) fn table(content: &Content) -> Box<[Self]> {
+        let is_lit = |id| content.fire.and_then(|fires| fires.is_lit(id));
         let mut table = vec![Self::Open; content.blocks.len() + 1];
         let mut boxes = Vec::new();
         for (id, def) in content.blocks.iter() {
@@ -41,7 +42,7 @@ impl Tread {
             let top = boxes.iter().map(|part| part.max.y).fold(0., f64::max);
             let tread = if def.fluid {
                 Self::Water
-            } else if fires.is_lit(id) == Some(true) {
+            } else if is_lit(id) == Some(true) {
                 Self::Fire
             } else if def.is_fence() && def.solid
                 || content.stables.is_trough(id)
@@ -77,6 +78,12 @@ pub(super) struct Ground<'a> {
 impl Ground<'_> {
     /// Nobody jumps down this far of free will.
     pub(super) const DEEPEST: i32 = 2;
+
+    /// Tell how many cells on top of each other an animal needs.
+    pub(super) fn headroom(def: &AnimalDef, grown: bool) -> i32 {
+        let [_, height] = def.body(grown);
+        height.ceil().max(1.) as i32
+    }
 
     /// Read a cell. Nobody walks into terrain that is not there yet.
     pub(super) fn tread(&self, pos: BlockPos) -> Option<Tread> {
@@ -207,7 +214,7 @@ impl Body {
     /// Move for some time and return the new place between the feet.
     pub(super) fn advance(
         &mut self,
-        world: &Movement<'_>,
+        world: &Terrain<'_>,
         ground: Ground<'_>,
         feet: DVec3,
         size: [f64; 2],
@@ -284,7 +291,7 @@ impl Animal {
     /// Turn and move for some time, and return the cover of a pit that gave way under it.
     pub(super) fn go(
         &mut self,
-        world: &Movement<'_>,
+        world: &Terrain<'_>,
         ground: Ground<'_>,
         def: &AnimalDef,
         dt: f64,
@@ -414,12 +421,11 @@ mod tests {
             wish: DVec2,
             ticks: u32,
         ) -> (DVec3, bool) {
-            let walk = move |world: Movement<'_>| {
+            let walk = move |world: Terrain<'_>| {
                 let content = world.content();
-                let fires = FireContent::try_from(content).expect("fires");
                 let ground = Ground {
                     chunks: world.chunks(),
-                    treads: &Tread::table(content, &fires),
+                    treads: &Tread::table(content),
                 };
                 let mut body =
                     Body::builder().wish(wish).grounded(true).build();

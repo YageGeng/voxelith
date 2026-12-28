@@ -52,17 +52,8 @@ impl Bait {
         fish: impl IntoIterator<Item = (T, FishSize)>,
         rng: &mut Rng,
     ) -> Option<T> {
-        let mut chosen = None;
-        let mut sum = 0;
-        for (fish, size) in fish {
-            let appeal = u32::from(self.appeal(size));
-            sum += appeal;
-            // Each one replaces those before it as often as its share of the sum.
-            if appeal > 0 && rng.u32(..sum) < appeal {
-                chosen = Some(fish);
-            }
-        }
-        chosen
+        let fish = fish.into_iter();
+        Angling::pick(fish.map(|(it, size)| (it, self.appeal(size))), rng)
     }
 
     /// Check that something bites sooner or later.
@@ -100,16 +91,7 @@ impl Junk {
         if rng.f32() >= self.chance {
             return None;
         }
-        let shares = self.items.iter().map(|&(_, share)| u32::from(share));
-        let sum: u32 = shares.sum();
-        let mut left = rng.u32(..sum);
-        let hit = self.items.iter().find(|&&(_, share)| {
-            let share = u32::from(share);
-            let hit = left < share;
-            left = left.saturating_sub(share);
-            hit
-        });
-        hit.map(|&(item, _)| item)
+        Angling::pick(self.items.iter().copied(), rng)
     }
 }
 
@@ -162,6 +144,24 @@ impl Angling {
     pub const SIGHT: f64 = 16.;
     /// A fish that takes longer than this loses its bait to one that nobody has seen.
     pub const APPROACH: Duration = Duration::from_secs(15);
+
+    /// Pick one of these things by its share. Whatever has none never comes up.
+    fn pick<T>(
+        shares: impl IntoIterator<Item = (T, u16)>,
+        rng: &mut Rng,
+    ) -> Option<T> {
+        let mut chosen = None;
+        let mut sum = 0;
+        for (it, share) in shares {
+            let share = u32::from(share);
+            sum += share;
+            // Each one replaces those before it as often as its share of the sum.
+            if share > 0 && rng.u32(..sum) < share {
+                chosen = Some(it);
+            }
+        }
+        chosen
+    }
 
     /// Name the fish of a size.
     pub fn catch(&self, size: FishSize) -> ItemId {

@@ -14,8 +14,13 @@ use voxelith_protocol::{
 };
 
 use crate::{
-    ChunkMap, Edits, HeldUse, PlayerVitals, WorldClock, deeds::Record,
-    edits::Reach, session::Session, spoilage::SettledHour, world::Registry,
+    ChunkMap, Edits, HeldUse, PlayerVitals, WorldClock,
+    budget::{Request, Requests},
+    deeds::Record,
+    edits::Reach,
+    session::Session,
+    spoilage::SettledHour,
+    world::Registry,
 };
 
 /// Only the owning session receives this component's contents.
@@ -322,77 +327,59 @@ impl PlayerInventory {
     pub(crate) fn receive(
         mut commands: Commands<'_, '_>,
         mut edits: Edits<'_, '_>,
-        sessions: Query<'_, '_, &Session>,
         mut players: Query<'_, '_, Requester<'_>>,
-        mut requests: MessageReader<'_, '_, FromClient<InventoryRequest>>,
+        mut requests: Requests<'_, '_, InventoryRequest>,
     ) {
-        for request in requests.read() {
-            let ClientId::Client(client) = request.client_id else {
-                continue;
-            };
-            let Ok(session) = sessions.get(client) else {
-                continue;
-            };
+        for (granted, request) in requests.read_all() {
+            let Request {
+                player: id,
+                message,
+                ..
+            } = request;
             let Ok((pose, mut player, mut record, hold, carries)) =
-                players.get_mut(session.player)
+                players.get_mut(id)
             else {
                 continue;
             };
             // A rejected or redundant prediction still retires its sequence.
-            player.ack = request.seq;
+            player.ack = message.seq;
             player.queue_snapshot();
             // Retire predicted input even when death forbids the transition.
-            if edits.reach().is_dead(session.player) {
+            if !granted || edits.reach().is_dead(id) {
                 continue;
             }
-            let InventoryRequest { action, chest, .. } = &request.message;
+            let InventoryRequest { action, chest, .. } = message;
             // Hands with an animal in them move nothing else.
             if carries && action.needs_hands() {
-                let reason = Reach::LADEN;
-                edits.reports.refuse(
-                    session.player,
-                    "inventory action",
-                    None,
-                    reason,
-                );
+                let kind = "inventory action";
+                edits.reports.refuse(id, kind, None, Reach::LADEN);
                 continue;
             }
             if action.uses_container() && *chest != player.chest {
-                edits.reports.refuse(
-                    session.player,
-                    "container action",
-                    *chest,
-                    "the container is closed",
-                );
+                let reason = "the container is closed";
+                edits.reports.refuse(id, "container action", *chest, reason);
                 continue;
             }
             if let (InventoryAction::Close, Some(pos)) = (action, player.chest)
             {
                 tracing::debug!(
-                    "closed the container at {pos:?} for {}: requested by the player",
-                    session.player
+                    "closed the container at {pos:?} for {id}: requested by the player"
                 );
             }
-            let edited =
-                match player.act(session.player, pose, action, &mut edits) {
-                    Ok(edited) => edited,
-                    Err(reason) => {
-                        let action = "inventory action";
-                        edits.reports.refuse(
-                            session.player,
-                            action,
-                            None,
-                            reason,
-                        );
-                        continue;
-                    },
-                };
+            let edited = match player.act(id, pose, action, &mut edits) {
+                Ok(edited) => edited,
+                Err(reason) => {
+                    let kind = "inventory action";
+                    edits.reports.refuse(id, kind, None, reason);
+                    continue;
+                },
+            };
             // The next request of the same tick can already give the item away.
             record.discover(&player, edits.content());
             // Check every transition so swapping away and back within one tick
             // cannot restore a bite or ignition that has already been interrupted.
             if hold.is_some_and(|hold| !hold.still_held(&player.inventory)) {
-                commands.entity(session.player).remove::<HeldUse>();
+                commands.entity(id).remove::<HeldUse>();
             }
             // Everyone looking into the same chest needs its new contents.
             if let Some(chest) = edited {

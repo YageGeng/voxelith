@@ -1,22 +1,18 @@
-#!/usr/bin/env -S uv run python
 """Synthesize the sounds of hunting that no free recording covers, encoded by ffmpeg.
 
-    uv run python tools/soundgen.py FOLDER
-
-The samples equal those of the shipped files, but the bytes of an Ogg stream differ with every run.
-`generate.py` therefore leaves sounds alone. SOURCES.md beside the shipped files tells which sounds
-have a script, and how the others were made.
+Every noise has a fixed seed, so each run gives the same samples. SOURCES.md beside the shipped files
+tells which sounds have a script, and how the others were made.
 """
 
 from __future__ import annotations
 
 import math
 import subprocess
-import sys
 from collections.abc import Callable
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+from common import PACK, Output
 
 SR = 44100
 TARGET_PEAK = 10 ** (-3.0 / 20.0)  # -3 dBFS
@@ -28,12 +24,13 @@ def one_pole_lp(x: np.ndarray, cutoff_hz: float) -> np.ndarray:
     rc = 1.0 / (2.0 * math.pi * cutoff_hz)
     dt = 1.0 / SR
     a = dt / (rc + dt)
-    y = np.empty_like(x)
+    y = []
     acc = 0.0
-    for i in range(len(x)):
-        acc += a * (float(x[i]) - acc)
-        y[i] = acc
-    return y
+    # Plain numbers are several times faster here than the elements of an array.
+    for value in x.tolist():
+        acc += a * (value - acc)
+        y.append(acc)
+    return np.array(y, dtype=x.dtype)
 
 
 def one_pole_hp(x: np.ndarray, cutoff_hz: float) -> np.ndarray:
@@ -51,15 +48,14 @@ def biquad_bandpass(x: np.ndarray, freq_hz: float, q: float = 2.0) -> np.ndarray
     a1 = -2.0 * math.cos(w0)
     a2 = 1.0 - alpha
     b0, b2, a1, a2 = b0 / a0, b2 / a0, a1 / a0, a2 / a0
-    y = np.zeros_like(x)
+    y = []
     x1 = x2 = y1 = y2 = 0.0
-    for i in range(len(x)):
-        x0 = float(x[i])
+    for x0 in x.tolist():
         y0 = b0 * x0 + b2 * x2 - a1 * y1 - a2 * y2
-        y[i] = y0
+        y.append(y0)
         x2, x1 = x1, x0
         y2, y1 = y1, y0
-    return y
+    return np.array(y, dtype=x.dtype)
 
 
 def trim_silence(
@@ -78,8 +74,8 @@ def trim_silence(
     return x[lo:hi]
 
 
-def write(path: Path, x: np.ndarray, fade_out_ms: float) -> None:
-    """Remove DC, trim silence, fade edges, normalize to -3 dBFS, and encode OGG Vorbis."""
+def finish(x: np.ndarray, fade_out_ms: float) -> np.ndarray:
+    """Remove DC, trim silence, fade edges and normalize to -3 dBFS."""
     x = x.astype(np.float32)
     x = x - float(np.mean(x))
     x = trim_silence(x)
@@ -92,9 +88,17 @@ def write(path: Path, x: np.ndarray, fade_out_ms: float) -> None:
     peak = float(np.max(np.abs(x))) if len(x) else 0.0
     if peak > 1e-6:
         x = x * (TARGET_PEAK / peak)
-    command = ["ffmpeg", "-y", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "1"]
-    command += ["-i", "-", "-c:a", "libvorbis", "-q:a", "5", str(path)]
-    subprocess.run(command, input=x.tobytes(), check=True)
+    return x
+
+
+def encode(x: np.ndarray) -> bytes:
+    """Encode samples as OGG Vorbis."""
+    command = ["ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "1"]
+    command += ["-i", "-", "-c:a", "libvorbis", "-q:a", "5", "-f", "ogg", "-"]
+    encoded = subprocess.run(
+        command, input=x.tobytes(), stdout=subprocess.PIPE, check=True
+    )
+    return encoded.stdout
 
 
 def rabbit_alarm() -> np.ndarray:
@@ -427,15 +431,10 @@ SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
 }
 
 
-def main() -> None:
-    """Write every sound into the folder from the command line."""
-    if len(sys.argv) != 2:
-        sys.exit("usage: soundgen.py FOLDER")
-    folder = Path(sys.argv[1])
-    folder.mkdir(parents=True, exist_ok=True)
-    for name, (synthesize, fade_out_ms) in SOUNDS.items():
-        write(folder / f"{name}.ogg", synthesize(), fade_out_ms)
-
-
-if __name__ == "__main__":
-    main()
+def build(out: Output) -> None:
+    """Collect every sound."""
+    sounds = [finish(synthesize(), fade) for synthesize, fade in SOUNDS.values()]
+    # Each encoder is a process of its own, so threads run them side by side.
+    with ThreadPoolExecutor() as pool:
+        for name, data in zip(SOUNDS, pool.map(encode, sounds)):
+            out.add(f"{PACK}/sounds/{name}.ogg", data)

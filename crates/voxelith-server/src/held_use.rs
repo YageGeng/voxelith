@@ -3,7 +3,12 @@
 use std::time::Duration;
 
 use bevy::{
-    ecs::{entity::EntityHashMap, query::QueryItem, system::SystemParam},
+    ecs::{
+        entity::EntityHashMap,
+        query::QueryItem,
+        schedule::ScheduleConfigs,
+        system::{ScheduleSystem, SystemParam},
+    },
     math::DVec3,
     prelude::*,
 };
@@ -20,14 +25,13 @@ use voxelith_protocol::{
 use crate::{
     ChunkMap, DropSpawn, Edits, PlayerInventory, PlayerVitals,
     edits::Reach,
-    fire::Fires,
     luck::Luck,
-    movement::{Gait, Movement},
-    playlog::{News, Note},
+    movement::Gait,
+    playlog::News,
     reports::Reports,
-    session::Session,
+    session::Peers,
     wildlife::{Beasts, Milking, Voices},
-    world::Registry,
+    world::{Registry, Terrain},
 };
 
 /// All actions bind the same hand and timer, even while the other hand changes.
@@ -101,7 +105,7 @@ impl PlayerInventory {
         &self,
         hold: Hold,
         state: &PlayerVitals,
-        (content, fires, chunks): (&Content, &Fires, &ChunkMap),
+        (content, chunks): (&Content, &ChunkMap),
         carries: bool,
     ) -> Option<HeldUse> {
         let Hold { slot, target } = hold;
@@ -122,7 +126,7 @@ impl PlayerInventory {
             },
             Some(pos) => {
                 let block = content.blocks.target(chunks.cell(pos)?);
-                UseAction::at(pos, block, stack, content, &fires.blocks)?
+                UseAction::at(pos, block, stack, content)?
             },
         };
         Some(HeldUse::builder().slot(slot).action(action).build())
@@ -155,11 +159,9 @@ impl PlayerVitals {
 /// Everything that work on an animal needs besides the player who does it.
 #[derive(SystemParam)]
 pub(crate) struct Handling<'w, 's> {
-    world: Movement<'w>,
+    world: Terrain<'w>,
     beasts: Beasts<'w, 's>,
     drops: MessageWriter<'w, DropSpawn>,
-    // The deeds of a hunter have a way of their own in here, see [`Beasts`].
-    notes: MessageWriter<'w, Note>,
 }
 
 /// A player with a hold on an animal.
@@ -231,11 +233,9 @@ impl Handling<'_, '_> {
             Some(Milking::Milk(milk)) => {
                 tracing::debug!("{id} got {milk:?} from {animal}");
                 if let Some(rest) = player.fill(hold.slot, milk, content) {
-                    DropSpawn::at_feet(pose, rest).overflow(
-                        id,
-                        &mut self.drops,
-                        &mut self.notes,
-                    );
+                    let drop = DropSpawn::at_feet(pose, rest);
+                    let reports = &mut self.beasts.reports;
+                    reports.overflow(&mut self.drops, id, drop);
                 }
             },
             Some(Milking::Kick(assault)) => {
@@ -248,6 +248,19 @@ impl Handling<'_, '_> {
 }
 
 impl HeldUse {
+    /// Install all timed actions in the order of one tick.
+    pub(crate) fn resolve() -> ScheduleConfigs<ScheduleSystem> {
+        (
+            Self::eat,
+            Self::ignite,
+            Self::throw,
+            Self::process,
+            Self::shoot,
+            Self::handle,
+        )
+            .chain()
+    }
+
     /// Let another tick of the action pass, if the hand still holds what it began with and
     /// everything else allows it. Every timed action goes through here.
     fn progress(
@@ -276,12 +289,8 @@ impl HeldUse {
     /// Resolve the last use or release before this tick's passive satiety drain.
     pub(crate) fn receive(
         mut commands: Commands<'_, '_>,
-        (registry, fires, chunks): (
-            Res<'_, Registry>,
-            Res<'_, Fires>,
-            Res<'_, ChunkMap>,
-        ),
-        sessions: Query<'_, '_, &Session>,
+        (registry, chunks): (Res<'_, Registry>, Res<'_, ChunkMap>),
+        peers: Peers<'_, '_>,
         mut players: Query<
             '_,
             '_,
@@ -296,10 +305,8 @@ impl HeldUse {
         mut latest: Local<'_, EntityHashMap<Presses>>,
     ) {
         for request in requests.read() {
-            if let ClientId::Client(client) = request.client_id
-                && let Ok(session) = sessions.get(client)
-            {
-                let presses = latest.entry(session.player).or_default();
+            if let Some(player) = peers.player(request.client_id) {
+                let presses = latest.entry(player).or_default();
                 presses.0.push(request.message);
             }
         }
@@ -319,7 +326,7 @@ impl HeldUse {
             };
             // Retransmissions preserve time only for the same hand, stack and target.
             let start = input.and_then(|hold| {
-                let world = (&*registry.0, &*fires, &*chunks);
+                let world = (&*registry.0, &*chunks);
                 player.prepare_hold(hold, state, world, carries)
             });
             // Letting go of a bow is what shoots. Any other change only relaxes the string.
@@ -391,7 +398,7 @@ impl HeldUse {
             '_,
             (Entity, &PlayerPose, &mut Self, &mut PlayerInventory),
         >,
-        sessions: Query<'_, '_, (Entity, &Session)>,
+        peers: Peers<'_, '_>,
         mut stops: MessageWriter<'_, ToClients<WorkStopped>>,
     ) {
         for (id, pose, mut action, mut player) in &mut players {
@@ -433,10 +440,9 @@ impl HeldUse {
             commands.entity(id).remove::<Self>();
             // The client cannot always tell, such as when new material arrives just after
             // the last batch, and would go on until the button is up.
-            let own = sessions.iter().find(|(_, it)| it.player == id);
-            if let Some((client, _)) = own {
+            if let Some(client) = peers.client(id) {
                 stops.write(ToClients {
-                    targets: SendTargets::Single(client.into()),
+                    targets: SendTargets::Single(client),
                     message: WorkStopped {
                         hold: Hold {
                             slot,
@@ -452,7 +458,7 @@ impl HeldUse {
     /// Keep the string drawn, and shoot along the present sight once it is let go.
     pub(crate) fn shoot(
         mut commands: Commands<'_, '_>,
-        (time, world): (Res<'_, Time<Fixed>>, Movement<'_>),
+        (time, world): (Res<'_, Time<Fixed>>, Terrain<'_>),
         mut voices: Voices<'_, '_>,
         mut players: Query<'_, '_, Handler<'_>>,
         (mut reports, mut drops): (Reports<'_>, MessageWriter<'_, DropSpawn>),
@@ -554,7 +560,7 @@ impl HeldUse {
     /// Let go of a weapon along the present sight once its owner has aimed long enough.
     pub(crate) fn throw(
         mut commands: Commands<'_, '_>,
-        (time, world): (Res<'_, Time<Fixed>>, Movement<'_>),
+        (time, world): (Res<'_, Time<Fixed>>, Terrain<'_>),
         mut players: Query<'_, '_, Handler<'_>>,
         (mut reports, mut drops): (Reports<'_>, MessageWriter<'_, DropSpawn>),
     ) {
@@ -634,23 +640,21 @@ impl HeldUse {
 
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, sync::Arc};
 
-    use voxelith_core::{BlockRegistry, Content, Inventory, ItemStack, Vitals};
+    use voxelith_core::{Inventory, ItemStack, Vitals};
 
     use super::*;
+    use crate::session::Session;
 
     /// Run receive alone so an erroneous insertion cannot be hidden by tick.
     #[test]
     fn non_food_never_starts_eating() {
-        let content =
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let content = crate::tests::Harness::pack();
         let mut inventory = Inventory::default();
         let stick = content.items.id("base:stick").unwrap();
         inventory.hotbar[0] = ItemStack::fresh(stick, 1, &content);
         let mut app = App::new();
-        app.insert_resource(Fires::try_from(&content).unwrap())
-            .insert_resource(Registry(Arc::new(content)))
+        app.insert_resource(Registry(content))
             .insert_resource(ChunkMap(Default::default()))
             .add_message::<FromClient<HoldUse>>()
             .add_systems(Update, HeldUse::receive);

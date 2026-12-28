@@ -90,6 +90,8 @@ async-channel = "2"
 # Derive checked byte layouts for shared GPU buffers.
 bytemuck = { version = "1", features = ["derive"] }
 clap = { version = "4", features = ["derive"] }
+# Recognize damaged save files.
+crc32fast = "1"
 dirs = "=6"
 # Sample visual particle positions independently of world generation.
 fastrand = "2"
@@ -107,6 +109,8 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 # Construct isolated font collections for headless UI tests.
 fontique = { version = "=0.11", default-features = false }
 tempfile = "3"
+# Run the functions of our shaders on the CPU. It has to be the version that Bevy uses.
+wesl = { version = "0.6", features = ["eval"] }
 
 [profile.release]
 # The frame loop crosses many small engine crates, so optimize across their boundaries.

@@ -277,11 +277,11 @@ fn fences_join_the_right_neighbours() {
 /// Halves and open looks agree on the direction, also under the IDs of a server.
 #[test]
 fn halves_and_toggles_keep_the_direction() {
-    let local = Fixtures::load(Fixtures::camp().path()).unwrap();
-    let mut codes = local.codes();
+    let content = Fixtures::content(Fixtures::camp().path()).unwrap();
+    let mut codes = content.blocks.codes();
     codes[1..].reverse();
-    let remote = local.reordered(&codes).unwrap();
-    for blocks in [&local, &remote] {
+    let remote = Fixtures::negotiated(&content, &codes).unwrap();
+    for blocks in [&content.blocks, &remote] {
         let id = |code: String| blocks.id(&code).expect(&code);
         let def = |id| blocks.def(id).unwrap();
         for facing in Facing::ALL {
@@ -327,9 +327,8 @@ fn halves_and_toggles_keep_the_direction() {
         assert_eq!(blocks.joined(fence, all), id("test:fence-nesw".into()));
     }
     // With looks missing, no direction may point at a block in an old slot.
-    let partial = local
-        .reordered(&["core:air".into(), "test:door".into()])
-        .unwrap();
+    let codes = ["core:air", "test:door"].map(String::from);
+    let partial = Fixtures::negotiated(&content, &codes).unwrap();
     let door = partial.id("test:door").unwrap();
     let def = partial.def(door).unwrap();
     assert_eq!((def.partner(), def.toggles()), (None, None));

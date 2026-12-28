@@ -121,6 +121,8 @@ impl Interaction<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::{
         ClientContent, ClientInventory, InventoryScreen, Motion,
@@ -515,14 +517,13 @@ mod tests {
             world.resource_mut::<Motion>().pose.position = pos.0.as_dvec3();
             let mut cells = ChunkStorage::Uniform(BlockId::AIR);
             cells.set(index, live.block);
-            world.write_message(TerrainEvent::Data(ChunkData {
-                pos: chunk,
-                cells: cells.into(),
-                signs: default(),
-                tended: default(),
-                farms: default(),
-                blanks: [(index, blank)].into_iter().collect(),
-            }));
+            world.write_message(TerrainEvent::Data(
+                ChunkData::builder()
+                    .pos(chunk)
+                    .cells(cells.into())
+                    .blanks([(index, blank)].into_iter().collect())
+                    .build(),
+            ));
             session.0.update();
             Self::builder()
                 .state(SystemState::new(session.0.world_mut()))
@@ -688,7 +689,8 @@ mod tests {
             app.insert_resource(TimeUpdateStrategy::ManualDuration(
                 Duration::from_millis(50),
             ));
-            let content = app.world().resource::<ClientContent>().0.clone();
+            let content =
+                Arc::clone(&app.world().resource::<ClientContent>().0);
             let [material, block, output] = names;
             let [material, output] =
                 [material, output].map(|code| content.items.id(code).unwrap());
@@ -747,7 +749,8 @@ mod tests {
             }
             assert_eq!(screen(&app), InventoryScreen::Closed);
 
-            let live = |app: &App| app.world().resource::<Blanks>().get(pos);
+            let live =
+                |app: &App| app.world().resource::<Blanks>().get(pos).copied();
             assert_eq!(live(&app).unwrap().progress, Some(pattern.start()));
             let mut frames = 0;
             let mut done = 0;

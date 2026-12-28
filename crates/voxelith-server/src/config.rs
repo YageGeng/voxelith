@@ -14,8 +14,12 @@ use voxelith_protocol::{LocalEndpoint, LocalServerPlugin, ProtocolPlugin};
 use voxelith_worldgen::WorldGenError;
 
 use crate::{
-    ServerPlugin, WorldClock, WorldRules, environment::Environment,
-    fire::Fires, luck::Luck, save::OpenWorld, spoilage::SettledHour,
+    ServerPlugin, WorldClock, WorldRules,
+    environment::Environment,
+    fire::Fires,
+    luck::Luck,
+    save::{OpenWorld, SaveQueue},
+    spoilage::SettledHour,
     world::Registry,
 };
 
@@ -23,6 +27,10 @@ use crate::{
 pub struct ServerConfig {
     pub world_dir: PathBuf,
     pub content_root: PathBuf,
+    /// What a client in the same process has already loaded from there. Both sides then
+    /// play by the same rules, even if the files change in the meantime.
+    #[builder(default, setter(strip_option))]
+    pub content: Option<Arc<Content>>,
     #[builder(default = 8)]
     pub view_radius: u32,
     /// None only opens existing worlds. Creation options never override persisted rules.
@@ -55,7 +63,10 @@ impl ServerConfig {
         transport: LocalEndpoint,
     ) -> Result<App, ServerError> {
         // Keep all negotiated definitions together for inventory and terrain rules.
-        let registry = Arc::new(Content::load(&self.content_root)?);
+        let registry = match &self.content {
+            Some(content) => Arc::clone(content),
+            None => Arc::new(Content::load(&self.content_root)?),
+        };
         // Saved generation parameters take precedence without changing startup options.
         let world = OpenWorld::load(&self, &registry.blocks)?;
         // Both publication and hourly work need the harvest definitions and calendar.
@@ -69,6 +80,8 @@ impl ServerConfig {
         let fires = Fires::try_from(registry.as_ref())?;
         // Publish a new header only after every content check has passed.
         let (save, rules, time) = world.commit()?;
+        // A damaged file gets another name, which needs the lock.
+        let strays = save.load_strays(&registry)?;
         let spawn = save.spawn();
         tracing::info!("selected world spawn {spawn:?}");
         let mut app = App::new();
@@ -97,6 +110,7 @@ impl ServerConfig {
             LocalServerPlugin(transport),
             ServerPlugin,
         ));
+        SaveQueue::restore(app.world_mut(), strays);
         // The systems of a tick form a single chain, so workers would only cost
         // the time to wake them. Column jobs still use the task pools.
         let mut schedules = app.world_mut().resource_mut::<Schedules>();
@@ -104,5 +118,26 @@ impl ServerConfig {
             schedule.set_executor(SingleThreadedExecutor::new());
         }
         Ok(app)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::Harness;
+    use voxelith_protocol::LocalTransport;
+
+    /// A server in the process of its client must not read the packs a second time.
+    #[test]
+    fn shared_content_is_not_loaded_again() {
+        let h = Harness::new("shared-content");
+        let world = h.app.world();
+        let content = Arc::clone(&world.resource::<Registry>().0);
+        let mut config = world.resource::<ServerConfig>().clone();
+        config.world_dir = h.dir.join("second");
+        config.content = Some(Arc::clone(&content));
+        let (server, _client) = LocalTransport::pair();
+        let app = config.build_app(server).expect("second server");
+        assert!(Arc::ptr_eq(&content, &app.world().resource::<Registry>().0));
     }
 }

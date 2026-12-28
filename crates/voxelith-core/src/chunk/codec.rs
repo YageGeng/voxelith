@@ -1,10 +1,10 @@
-use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, ops::RangeInclusive, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use typed_builder::TypedBuilder;
 
-use super::packed::RawPalette;
+use super::packed::{PalettedStorage, RawPalette};
 use super::{
     CellState, Chunk, ChunkCells, ChunkStorage, EnvOffset, LocalIndex,
     SavedItem,
@@ -12,7 +12,7 @@ use super::{
 use crate::{
     Blank, BlockDef, BlockId, BlockRegistry, ChestSlots, Content, Farm,
     FireState, Furniture, Hearth, PitTop, Pot, SavedStack, SignText,
-    VoxelLayer,
+    VoxelLayer, WORLD_HEIGHT,
 };
 
 #[derive(Debug, Error)]
@@ -23,6 +23,39 @@ pub enum CodecError {
     UnknownCode(String),
     #[error("corrupt chunk: {0}")]
     Corrupt(String),
+    #[error("damaged file: its checksum does not match")]
+    Checksum,
+}
+
+/// A value on the disk, followed by the checksum of its bytes.
+///
+/// A flipped bit often still decodes, into other blocks or into more of an item.
+pub(crate) struct Checksummed<T>(pub(crate) T);
+
+impl<T: Serialize> Checksummed<T> {
+    /// Serialize the value and seal it.
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = postcard::to_stdvec(&self.0)
+            .expect("saved values serialize into a vector");
+        bytes.extend(crc32fast::hash(&bytes).to_le_bytes());
+        bytes
+    }
+}
+
+impl<'a, T: Deserialize<'a>> Checksummed<T> {
+    /// Check the whole file before anything in it counts.
+    pub(crate) fn from_bytes(bytes: &'a [u8]) -> Result<Self, CodecError> {
+        let (body, sum) =
+            bytes.split_last_chunk().ok_or(CodecError::Checksum)?;
+        if crc32fast::hash(body) != u32::from_le_bytes(*sum) {
+            return Err(CodecError::Checksum);
+        }
+        let (value, rest) = postcard::take_from_bytes(body)?;
+        if !rest.is_empty() {
+            return Err(CodecError::Corrupt("trailing bytes".into()));
+        }
+        Ok(Self(value))
+    }
 }
 
 /// A table of a saved chunk. Pairs keep repeated cells visible, which a map would hide.
@@ -82,7 +115,7 @@ enum SavedStorage<'a> {
 }
 
 impl SavedStorage<'_> {
-    /// Resolve every code once and validate the packed indices against the palette.
+    /// Validate the packed indices against the palette, and resolve every code in use once.
     fn restore(
         self,
         resolve: impl Fn(&str) -> Result<BlockId, CodecError>,
@@ -94,16 +127,34 @@ impl SavedStorage<'_> {
                 bits,
                 words,
             } => {
-                let palette = palette
-                    .into_iter()
-                    .map(resolve)
+                let used = PalettedStorage::usage(palette.len(), bits, &words)?;
+                let ids = palette.into_iter().zip(&used);
+                let palette = ids
+                    // A block that is no longer here may be gone from the pack as well.
+                    .map(|(code, &used)| {
+                        if used {
+                            resolve(code)
+                        } else {
+                            Ok(BlockId::AIR)
+                        }
+                    })
                     .collect::<Result<_, _>>()?;
-                let raw = RawPalette {
-                    palette,
-                    bits,
-                    words: words.into_owned(),
-                };
-                ChunkStorage::Paletted(raw.try_into()?)
+                let words = words.into_owned();
+                if used.contains(&false) {
+                    let padded = ChunkStorage::Paletted(PalettedStorage {
+                        palette,
+                        bits,
+                        words,
+                    });
+                    padded.compacted().into_owned()
+                } else {
+                    let raw = RawPalette {
+                        palette,
+                        bits,
+                        words,
+                    };
+                    ChunkStorage::Paletted(PalettedStorage::distinct(raw)?)
+                }
             },
         })
     }
@@ -197,8 +248,13 @@ impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
     ///
-    /// In version 26, a pot notes whether anything cooks in it.
-    pub const SAVE_FORMAT: u32 = 26;
+    /// In version 27, the files of chunks and animals end with a checksum, and drops that lie
+    /// outside of the loaded land have a file of their own.
+    pub const SAVE_FORMAT: u32 = 27;
+
+    /// Every hour that a world can reach. Beyond that they get too coarse to count them one
+    /// by one, and nobody could replay the time since a much earlier one.
+    pub const HOURS: RangeInclusive<f64> = 0. ..=1e12;
 
     /// Freeze the chunk against the registries that issued its IDs.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
@@ -207,7 +263,8 @@ impl Chunk {
             def.expect("runtime block must be registered").code.as_str()
         };
         let stack = |stack| SavedStack::from((stack, content));
-        let storage = match self.cells.storage.as_ref() {
+        let storage = self.cells.storage.compacted();
+        let storage = match storage.as_ref() {
             ChunkStorage::Uniform(id) => SavedStorage::Uniform(code(*id)),
             ChunkStorage::Paletted(data) => SavedStorage::Paletted {
                 palette: data.palette.iter().copied().map(code).collect(),
@@ -225,12 +282,7 @@ impl Chunk {
             .env_offsets(
                 self.env_offsets.iter().map(|(&i, &o)| (i, o)).collect(),
             )
-            .items(
-                self.items
-                    .iter()
-                    .filter_map(|item| item.map_stack(|s| Some(stack(s))))
-                    .collect(),
-            )
+            .items(SavedItem::freeze(&self.items, content))
             .tended(self.tended.iter().map(|(&i, &time)| (i, time)).collect())
             .fires(
                 self.fires
@@ -256,8 +308,7 @@ impl Chunk {
             )
             .farms(self.farms.iter().map(|(&i, &farm)| (i, farm)).collect())
             .build();
-        postcard::to_allocvec(&saved)
-            .expect("chunk serialization into a vector")
+        Checksummed(saved).to_bytes()
     }
 
     /// Resolve every code against the current registries and validate each table.
@@ -265,12 +316,8 @@ impl Chunk {
         bytes: &[u8],
         content: &Content,
     ) -> Result<Self, CodecError> {
-        let (saved, rest) = postcard::take_from_bytes::<SavedChunk<'_>>(bytes)?;
-        if !rest.is_empty() {
-            return Err(CodecError::Corrupt(
-                "trailing bytes after the farms".into(),
-            ));
-        }
+        let Checksummed(saved) =
+            Checksummed::<SavedChunk<'_>>::from_bytes(bytes)?;
         let resolve = |code: &str| {
             content
                 .blocks
@@ -280,7 +327,7 @@ impl Chunk {
         let mut chunk =
             Self::from(ChunkCells::from(saved.storage.restore(resolve)?));
         // Keep the original time until publication, even for delayed worker results.
-        if !saved.saved_time.is_finite() {
+        if !Self::HOURS.contains(&saved.saved_time) {
             return Err(CodecError::Corrupt("invalid save time".into()));
         }
         chunk.saved_time = saved.saved_time;
@@ -295,8 +342,8 @@ impl Chunk {
             chunk.fires.insert(index, fire);
         }
         for (index, slots) in SavedChunk::unique("chest", saved.chests)? {
-            if slots.iter().flatten().any(|stack| stack.count == 0) {
-                return Err(CodecError::Corrupt("empty chest stack".into()));
+            if !slots.iter().flatten().all(SavedStack::is_valid) {
+                return Err(CodecError::Corrupt("invalid chest stack".into()));
             }
             // An item missing from the pack leaves the rest of the chest intact.
             let slots = slots.map(|slot| slot?.resolve(content));
@@ -337,21 +384,7 @@ impl Chunk {
         }
         chunk.env_offsets = Arc::new(offsets);
         chunk.tended = SavedChunk::unique("harvest", saved.tended)?;
-        // Never publish corrupt positions or timers to the physics loop.
-        if saved.items.iter().any(|item| {
-            !item.pos.is_finite()
-                || !item.age.is_finite()
-                || item.age < 0.
-                || item.stack.count == 0
-        }) {
-            return Err(CodecError::Corrupt("invalid dropped item".into()));
-        }
-        // A removed item must not prevent loading terrain or the remaining drops.
-        chunk.items = saved
-            .items
-            .into_iter()
-            .filter_map(|item| item.map_stack(|stack| stack.resolve(content)))
-            .collect();
+        chunk.items = SavedItem::restore(saved.items, content)?;
         Ok(chunk)
     }
 
@@ -411,6 +444,50 @@ impl Chunk {
     }
 }
 
+impl SavedItem {
+    /// Write down drops with their codes.
+    fn freeze(items: &[Self], content: &Content) -> Vec<SavedItem<SavedStack>> {
+        let stack = |stack| Some(SavedStack::from((stack, content)));
+        items.iter().filter_map(|it| it.map_stack(stack)).collect()
+    }
+
+    /// Never publish corrupt positions, stacks or timers to the physics loop.
+    fn restore(
+        saved: Vec<SavedItem<SavedStack>>,
+        content: &Content,
+    ) -> Result<Vec<Self>, CodecError> {
+        let valid = |item: &SavedItem<SavedStack>| {
+            item.pos.is_finite()
+                && (0. ..=f64::from(WORLD_HEIGHT)).contains(&item.pos.y)
+                && item.age.is_finite()
+                && item.age >= 0.
+                && item.stack.is_valid()
+        };
+        if !saved.iter().all(valid) {
+            return Err(CodecError::Corrupt("invalid dropped item".into()));
+        }
+        // A removed item must not prevent loading terrain or the remaining drops.
+        let items = saved.into_iter();
+        let items = items
+            .filter_map(|item| item.map_stack(|stack| stack.resolve(content)));
+        Ok(items.collect())
+    }
+
+    /// Freeze drops that lie outside of all layers in memory, for a file of their own.
+    pub fn to_saved_bytes(items: &[Self], content: &Content) -> Vec<u8> {
+        Checksummed(Self::freeze(items, content)).to_bytes()
+    }
+
+    /// Read back what [`Self::to_saved_bytes`] has written.
+    pub fn from_saved_bytes(
+        bytes: &[u8],
+        content: &Content,
+    ) -> Result<Vec<Self>, CodecError> {
+        let Checksummed(saved) = Checksummed::from_bytes(bytes)?;
+        Self::restore(saved, content)
+    }
+}
+
 impl FireState<SavedStack> {
     /// Reject invalid timers and discard only a stack whose item disappeared.
     fn resolve(self, content: &Content) -> Result<FireState, CodecError> {
@@ -435,7 +512,7 @@ impl FireState<SavedStack> {
             Self::Kiln { hours_left, logs } => {
                 hours_left.is_finite()
                     && *hours_left > 0.
-                    && logs.as_ref().is_none_or(|logs| logs.count > 0)
+                    && logs.as_ref().is_none_or(SavedStack::is_valid)
             },
         };
         if !valid {
@@ -445,11 +522,12 @@ impl FireState<SavedStack> {
         | Self::Oven { top: Some(top), .. } = &self
         {
             let kind = self.hearth().expect("a fire with food");
-            let portions =
-                |stack: &SavedStack| (1..=Pot::PORTIONS).contains(&stack.count);
+            let portions = |stack: &SavedStack| {
+                stack.is_valid() && stack.count <= Pot::PORTIONS
+            };
             let valid = match top {
                 PitTop::Rack(rack) => {
-                    time(rack.cooked_hours) && rack.stack.count > 0
+                    time(rack.cooked_hours) && rack.stack.is_valid()
                 },
                 PitTop::Pot(_) if kind == Hearth::Oven => false,
                 PitTop::Pot(Pot::Raw {
@@ -464,7 +542,7 @@ impl FireState<SavedStack> {
                 PitTop::Pot(Pot::Brine { cooked_hours }) => time(*cooked_hours),
                 // What it is stays open, because the rest of a pot can age as well.
                 PitTop::Pot(Pot::Dry(rest)) => {
-                    (1..=Pot::DRY_MAX).contains(&rest.count)
+                    rest.is_valid() && rest.count <= Pot::DRY_MAX
                 },
             };
             if !valid {

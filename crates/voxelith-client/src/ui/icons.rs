@@ -161,6 +161,8 @@ impl LowMeter {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::tests::Harness;
     use bevy::{
@@ -203,7 +205,7 @@ mod tests {
         items[..prefix].reverse();
         items[prefix..].reverse();
         let next = original.reordered(&blocks, &items).unwrap();
-        world.insert_resource(ClientContent(next));
+        world.insert_resource(ClientContent(next.into()));
         world.run_system_once(ItemIcons::load).unwrap();
         let after = world.resource::<ItemIcons>();
         let assets = world.resource::<ClientAssets>();
@@ -352,7 +354,7 @@ mod tests {
     fn low_tools_pulse() {
         let mut session = Harness::bundled(None);
         let world = session.0.world_mut();
-        let content = world.resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&world.resource::<ClientContent>().0);
         let axe = content.items.id("base:stone-axe").unwrap();
         for (uses, low) in [(16, false), (15, true), (1, true)] {
             let mut stack = ItemStack::fresh(axe, 1, &content).unwrap();

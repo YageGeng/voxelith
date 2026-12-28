@@ -1,8 +1,11 @@
 //! Anchor held geometry to the arm and its shared light to the traveller's chest.
 use super::{Avatar, Side};
 use crate::{
-    ClientContent, ClientInventory, Motion, animals::Arms,
-    interaction::UseProgress, items::Grip, render::RenderOrigin,
+    ClientContent, ClientInventory, Motion,
+    animals::Arms,
+    interaction::UseProgress,
+    items::Grip,
+    render::{RenderOrigin, SharedRows},
     vitals::LocalVitals,
 };
 use bevy::{prelude::*, render::storage::ShaderBuffer};
@@ -43,7 +46,7 @@ impl HeldLight {
             let chest = motion.interpolated(&fixed).position + Avatar::CHEST;
             origin.relative(chest).extend(f32::from(level))
         };
-        light.write(buffers, next);
+        light.0.rewrite(buffers, &[next]);
     }
 
     /// Clear the persistent material binding on disconnect as well as a normal exit.
@@ -51,21 +54,7 @@ impl HeldLight {
         light: Res<'_, Self>,
         buffers: ResMut<'_, Assets<ShaderBuffer>>,
     ) {
-        light.write(buffers, Vec4::ZERO);
-    }
-
-    /// Compare the actual render-space row before requesting a tracked mutable asset.
-    fn write(&self, mut buffers: ResMut<'_, Assets<ShaderBuffer>>, next: Vec4) {
-        let current = buffers.get(&self.0).expect("installed held light");
-        if current.cast_slice::<Vec4>() != Some(&[next]) {
-            // Keep the allocation and all material bind groups stable during motion.
-            buffers
-                .get_mut(&self.0)
-                .expect("installed held light")
-                .cast_slice_mut::<Vec4>()
-                .expect("CPU held light")
-                .copy_from_slice(&[next]);
-        }
+        light.0.rewrite(buffers, &[Vec4::ZERO]);
     }
 
     /// Resolve the brighter block item independently of icon overrides and hand order.

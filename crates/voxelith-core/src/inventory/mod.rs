@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockId, BlockPos, BlockRole, BowDef, Container, Content, FireContent,
-    FireState, FoodDef, GarmentSlot, Gear, ItemId, ItemRegistry, Lighter, Pot,
-    ProcessId, ToolKind, WeaponDef, content::Quotable,
+    BlockId, BlockPos, BlockRole, BowDef, Container, Content, FireState,
+    FoodDef, GarmentSlot, Gear, ItemId, ItemRegistry, Lighter, Pot, ProcessId,
+    ToolKind, WeaponDef, content::Quotable,
 };
 
 use area::Area;
@@ -167,11 +167,10 @@ impl UseAction {
         block: BlockId,
         stack: &ItemStack,
         content: &Content,
-        fires: &FireContent,
     ) -> Option<Self> {
-        match content.role(block, fires) {
+        match content.role(block) {
             BlockRole::Hearth(..) | BlockRole::Kiln => {
-                match fires.lighter(stack, &content.items)? {
+                match content.fire?.lighter(stack, &content.items)? {
                     Lighter::Drill(drill) => Some(Self::Ignite { pos, drill }),
                     // A torch needs no time.
                     Lighter::Torch => None,
@@ -415,7 +414,8 @@ impl ChestSlots {
         // Pots with the same meal differ only in their portions.
         let kind = |it: &ItemStack| (it.item, it.meal.map(|meal| meal.items));
         let amount = |it: &ItemStack| {
-            it.count * it.meal.map_or(1, |meal| u16::from(meal.portions))
+            let portions = it.meal.map_or(1, |meal| meal.portions);
+            u32::from(it.count) * u32::from(portions)
         };
         self.0.iter().zip(before.0).any(|(now, before)| {
             now.is_some_and(|now| {
@@ -484,6 +484,15 @@ impl From<(ItemStack, &Content)> for SavedStack {
 }
 
 impl SavedStack {
+    /// Refuse a stack without anything in it, and a meal that no vessel holds. A pack can
+    /// change the size of a stack, so any other count is only too many for one slot.
+    pub(crate) fn is_valid(&self) -> bool {
+        let portions = |meal: &Meal<String>| {
+            (1..=Pot::PORTIONS).contains(&meal.portions.into())
+        };
+        self.count > 0 && self.meal.as_ref().is_none_or(portions)
+    }
+
     /// Discard only the missing item so removed packs cannot invalidate an entire save.
     pub fn resolve(self, content: &Content) -> Option<ItemStack> {
         if self.count == 0 {
@@ -595,6 +604,12 @@ impl From<(&Inventory, &Content)> for SavedInventory {
 }
 
 impl SavedInventory {
+    /// Refuse a damaged file before any slot of it counts.
+    pub fn is_valid(&self) -> bool {
+        usize::from(self.selected) < self.hotbar.len()
+            && self.stacks().all(SavedStack::is_valid)
+    }
+
     /// Resolve the saved codes against the current session's content.
     pub fn resolve(self, content: &Content) -> Inventory {
         self.map_stacks(|stack| stack.resolve(content))

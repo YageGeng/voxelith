@@ -1,6 +1,6 @@
 //! Tell what a block is there for, so that both ends of a session agree on every click.
 use super::{Content, Furniture, StoreKind, Trap};
-use crate::{BlockId, FireContent, Hearth};
+use crate::{BlockId, Hearth};
 
 /// What a right click on a block is about, before anybody looks at the hands.
 ///
@@ -76,7 +76,7 @@ impl BlockRole {
 
 impl Content {
     /// Find out what a block is there for. The first role counts if several would fit.
-    pub fn role(&self, block: BlockId, fires: &FireContent) -> BlockRole {
+    pub fn role(&self, block: BlockId) -> BlockRole {
         let Some(def) = self.blocks.def(block) else {
             return BlockRole::Plain;
         };
@@ -102,7 +102,9 @@ impl Content {
         if def.toggles().is_some() {
             return BlockRole::Door;
         }
-        if let Some((kind, lit)) = fires.hearth(block) {
+        if let Some((kind, lit)) =
+            self.fire.as_ref().and_then(|fires| fires.hearth(block))
+        {
             return BlockRole::Hearth(kind, lit);
         }
         // Only these change by themselves within the sight of players.

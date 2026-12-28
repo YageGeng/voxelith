@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockId, BlockPos, ChunkCells, ChunkPos, chunk::Vicinity, content::Quotable,
+    BlockId, BlockPos, ChunkCells, ChunkPos, Herd, Span, content::Quotable,
 };
 
 /// The blocks that matter to bees.
@@ -114,11 +114,8 @@ impl Apiary {
     }
 
     /// Name the land that the bees of a hive fly over.
-    fn flight(&self, hive: BlockPos) -> Vicinity {
-        Vicinity {
-            center: hive,
-            reach: self.reach,
-        }
+    fn flight(&self, hive: BlockPos) -> Span {
+        Span::around(hive, self.reach)
     }
 
     /// Tell whether the bees of two places visit each other.
@@ -132,7 +129,7 @@ impl Apiary {
         hive: BlockPos,
         layer: impl Fn(ChunkPos) -> Option<&'a ChunkCells>,
     ) -> bool {
-        self.flight(hive).layers().all(|pos| layer(pos).is_some())
+        self.flight(hive).chunks().all(|pos| layer(pos).is_some())
     }
 
     /// Look around a hive with the eyes of a bee. Nobody can tell while some of the land is
@@ -158,7 +155,7 @@ impl Apiary {
                 meadow.colonies += 1;
             }
         }
-        for pos in flight.layers() {
+        for pos in flight.chunks() {
             let buried = layer(pos).into_iter().flat_map(|it| &*it.inner);
             let flowers = buried.filter(|(index, id)| {
                 self.flowers.contains(id)
@@ -239,7 +236,7 @@ impl Hive {
     /// Refuse a damaged file.
     pub(crate) fn is_valid(&self) -> bool {
         self.pos.in_world()
-            && self.hour.is_finite()
+            && Herd::is_hour(self.hour)
             && (0. ..=1.).contains(&self.progress)
     }
 }

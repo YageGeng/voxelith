@@ -1,7 +1,9 @@
 //! Boxes of a block: collision, coverage and decoration.
 use glam::{DVec3, IVec3, dvec3, ivec3};
 use serde_json::json;
-use voxelith_core::{Aabb, BlockPos, BlockShape, Face, ShapeBox, Work};
+use voxelith_core::{
+    Aabb, BlockPos, BlockShape, ContentError, Face, ShapeBox, Work,
+};
 
 use super::Fixtures;
 
@@ -185,4 +187,65 @@ fn aims_stop_at_plants_and_blanks() {
     let worked = pattern.bounds(&blank).to_aabb(pos);
     assert_eq!(boxes(Some(blank), &cells), (pos, vec![worked]));
     assert_ne!(boxes(None, &cells).1, [worked]);
+}
+
+/// Leaving the shape out means a cube for every rule that asks about it. Only a stone blank
+/// has another shape of its own, and must not name any.
+#[test]
+fn an_omitted_shape_is_a_cube() {
+    let rejected = |fields: &serde_json::Value, shape: Option<&str>| {
+        let dir = Fixtures::crafting();
+        let mut block = json!({"solid": true, "textures": {"all": "rock"}});
+        let own = block.as_object_mut().unwrap();
+        own.extend(fields.as_object().unwrap().clone());
+        own.extend(shape.map(|it| ("shape".to_owned(), it.into())));
+        Fixtures::write_block(&dir, "block", block);
+        let error = Fixtures::load(dir.path()).err()?;
+        let ContentError::Invalid { path, reason, .. } = error else {
+            panic!("{fields}: {error}");
+        };
+        Some((path, reason))
+    };
+    for (fields, field) in [
+        (json!({}), None),
+        (json!({"craft": {"fertility": "medium"}}), None),
+        (json!({"craft": {"soil": 4}}), None),
+        (json!({"state": {"facing": true}}), None),
+        (json!({"container": {"slots": 9}}), None),
+        (json!({"becomes": {"into": "block", "days": [1, 2]}}), None),
+        (json!({"water": "holds"}), Some("water")),
+        (json!({"tags": ["potted"]}), Some("tags")),
+        (json!({"craft": {"work": "clay"}}), Some("shape")),
+        (
+            json!({"state": {"connects": "a", "arms": {"boxes": [[7, 0, 0, 9, 16, 7]]}}}),
+            Some("state.arms"),
+        ),
+        // The craft is checked before the looks, and both of them before the cell.
+        (
+            json!({
+                "water": "holds", "tags": ["potted"], "random_rotation": true,
+                "craft": {"fertility": "medium", "soil": 4},
+                "state": {"facing": true}
+            }),
+            Some("craft.fertility"),
+        ),
+        (
+            json!({
+                "water": "holds", "tags": ["potted"], "random_rotation": true,
+                "state": {"facing": true}
+            }),
+            Some("state.facing"),
+        ),
+    ] {
+        let omitted = rejected(&fields, None);
+        assert_eq!(
+            omitted.as_ref().map(|(path, _)| &**path),
+            field,
+            "{fields}"
+        );
+        assert_eq!(rejected(&fields, Some("cube")), omitted, "{fields}");
+    }
+    let blank = json!({"craft": {"work": "knapping"}, "no_item": true});
+    let named = rejected(&blank, Some("cube")).unwrap();
+    assert_eq!(named.0, "shape");
 }

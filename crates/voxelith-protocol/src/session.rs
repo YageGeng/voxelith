@@ -40,6 +40,8 @@ pub struct Welcome {
     pub block_codes: Vec<String>,
     /// Item ID one is the first entry because air has no item.
     pub item_codes: Vec<String>,
+    /// The codes alone cannot tell whether both sides mean the same by them.
+    pub fingerprint: u64,
     pub game_mode: GameMode,
     // Restore the saved viewing angles along with the feet position.
     pub pose: PlayerPose,

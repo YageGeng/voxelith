@@ -14,72 +14,10 @@ use glam::{IVec2, IVec3, Vec3Swizzles};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockDef, BlockId, BlockPos, BlockRegistry, CHUNK_BITS, CHUNK_LAYERS,
-    CHUNK_SIZE, ChunkCells, ChunkPos, ChunkStorage, Face, FoodDef, LocalIndex,
+    BlockDef, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE,
+    ChunkCells, ChunkPos, ChunkStorage, Face, FoodDef, LocalIndex, Span,
     WORLD_HEIGHT, content::Quotable,
 };
-
-/// The cells between two corners, both of them included.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Span {
-    pub min: IVec3,
-    pub max: IVec3,
-}
-
-impl From<IVec3> for Span {
-    /// Start with a single cell.
-    fn from(cell: IVec3) -> Self {
-        Self {
-            min: cell,
-            max: cell,
-        }
-    }
-}
-
-impl From<ChunkPos> for Span {
-    /// Cover all cells of a chunk.
-    fn from(chunk: ChunkPos) -> Self {
-        let min = chunk.origin().0;
-        let max = min + (CHUNK_SIZE - 1);
-        Self { min, max }
-    }
-}
-
-impl Span {
-    /// Count the cells along each axis.
-    pub fn size(&self) -> IVec3 {
-        self.max - self.min + 1
-    }
-
-    /// Grow just enough to cover one more cell.
-    fn include(&mut self, cell: IVec3) {
-        self.min = self.min.min(cell);
-        self.max = self.max.max(cell);
-    }
-
-    /// Check for common cells.
-    fn overlaps(&self, other: &Self) -> bool {
-        self.min.cmple(other.max).all() && other.min.cmple(self.max).all()
-    }
-
-    /// List the chunks that the span touches, up to the ends of the world.
-    pub fn chunks(&self) -> impl Iterator<Item = ChunkPos> + use<> {
-        let layers = [self.min.y, self.max.y].map(|y| y >> CHUNK_BITS);
-        let layers = layers[0].max(0)..=layers[1].min(CHUNK_LAYERS - 1);
-        self.columns().flat_map(move |column| {
-            layers
-                .clone()
-                .map(move |y| ChunkPos(column.extend(y).xzy()))
-        })
-    }
-
-    /// List the chunk columns that the span touches.
-    fn columns(&self) -> impl Iterator<Item = IVec2> + use<> {
-        let [min, max] = [self.min, self.max].map(|end| end.xz() >> CHUNK_BITS);
-        (min.x..=max.x)
-            .flat_map(move |x| (min.y..=max.y).map(move |z| IVec2::new(x, z)))
-    }
-}
 
 /// One side of a cell with air.
 pub type AirSide = (BlockPos, Face);

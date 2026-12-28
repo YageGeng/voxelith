@@ -136,6 +136,7 @@ impl ConfigFile<'_> {
         path: &str,
         rule: BedRule,
     ) -> Result<Bed, WorldGenError> {
+        self.fits(&format!("{path}.patches"), rule.patches.len())?;
         let patches = rule
             .patches
             .into_iter()

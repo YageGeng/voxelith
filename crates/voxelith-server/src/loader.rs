@@ -10,8 +10,9 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    Chunk, ChunkPos, Content, Face, Fauna, FireContent, LocalIndex,
+    Aabb, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE,
+    COLUMN_CELLS, Chunk, ChunkPos, Content, Face, Fauna, FireContent,
+    LocalIndex,
 };
 use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::ColumnEnvironment;
@@ -233,8 +234,19 @@ pub(crate) struct ColumnLoader {
 }
 
 impl ColumnLoader {
+    /// Tell whether a body is inside of a damaged layer, which stays a gap until its column
+    /// loads again. Nobody can be in there, just like in a wall, so contact does not count.
+    pub(crate) fn traps(&self, body: &Aabb) -> bool {
+        // Hardly any world has a gap.
+        !self.failed.is_empty()
+            && body.enters(|at| self.failed.contains(&at.chunk()))
+    }
+
     /// A column takes less than a millisecond, and new jobs start only once per tick.
     const JOBS_PER_THREAD: usize = 16;
+    /// Publish no more columns than this per tick. The others keep their job, which also
+    /// keeps new ones from starting.
+    const PUBLISHED: usize = 32;
 
     /// Forget the jobs, grids and failures of columns that nobody watches.
     pub(crate) fn retain(&mut self, clients: &Query<'_, '_, &Interest>) {
@@ -259,9 +271,10 @@ impl ColumnLoader {
             .any(|it| it.chebyshev_distance(column) <= 1)
     }
 
-    /// Publish finished columns and report damaged layers.
+    /// Publish the nearest finished columns and report damaged layers.
     pub(crate) fn poll(
         mut jobs: ResMut<'_, Self>,
+        clients: Query<'_, '_, &Interest>,
         mut terrain: TerrainWriter<'_, '_>,
         mut environment: ResMut<'_, Environment>,
         mut wildlife: ResMut<'_, Wildlife>,
@@ -272,17 +285,28 @@ impl ColumnLoader {
             climates,
             failed,
         } = &mut *jobs;
-        tasks.retain(|&column, task| {
+        let mut finished: Vec<_> = tasks
+            .iter()
+            .filter(|(_, task)| task.is_finished())
+            .map(|(&column, _)| column)
+            .collect();
+        // Every player waits for the columns around its own one first.
+        finished.sort_by_cached_key(|&column| {
+            clients.iter().filter_map(|it| it.distance(column)).min()
+        });
+        finished.truncate(Self::PUBLISHED);
+        for column in finished {
             let Some(LoadedColumn {
                 layers,
                 changed,
                 climate,
                 fauna,
                 potentials,
-            }) = check_ready(task)
+            }) = tasks.get_mut(&column).and_then(check_ready)
             else {
-                return true;
+                continue;
             };
+            tasks.remove(&column);
             climates.insert(column, climate);
             // The land goes on without those that nobody can read. Their file must not get lost
             // with the next save.
@@ -333,8 +357,7 @@ impl ColumnLoader {
                     terrain.after_write(pos, BlockId::AIR.into(), cell);
                 }
             }
-            false
-        });
+        }
     }
 }
 
@@ -359,9 +382,9 @@ impl ColumnRequests<'_> {
                 * ColumnLoader::JOBS_PER_THREAD
     }
 
-    /// Report a damaged layer, which stays a gap until its column reloads.
-    pub(crate) fn is_failed(&self, pos: ChunkPos) -> bool {
-        self.loader.failed.contains(&pos)
+    /// Tell whether a body is inside of a damaged layer, see [`ColumnLoader::traps`].
+    pub(crate) fn traps(&self, body: &Aabb) -> bool {
+        self.loader.traps(body)
     }
 
     /// Start loading a column, unless it is resident or on its way already.
@@ -419,10 +442,7 @@ mod tests {
     /// A valid lower half may be visible or under snow, but never another species.
     #[test]
     fn plant_seam_respects_buried_partners_and_rejects_mismatches() {
-        let blocks =
-            Content::load(std::path::Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .unwrap()
-                .blocks;
+        let blocks = crate::tests::Harness::pack().blocks.clone();
         let lower = blocks.id("base:grass-double-lower").unwrap();
         let upper = blocks.id("base:grass-double-upper").unwrap();
         let other = blocks.id("base:fern-large-upper").unwrap();
@@ -468,10 +488,7 @@ mod tests {
     /// A missing floor releases both a stack and a buried plant, but not its snow.
     #[test]
     fn mixed_seam_settles_stacks_and_buried_plants() {
-        let registry =
-            Content::load(std::path::Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .unwrap()
-                .blocks;
+        let registry = crate::tests::Harness::pack().blocks.clone();
         let cactus = registry.id("base:cactus").unwrap();
         let snow = registry.id("base:snow-layer-2").unwrap();
         let grass = registry.id("base:grass-double-lower").unwrap();
@@ -507,10 +524,7 @@ mod tests {
     /// Follow a chain past its initial layer, but only through known terrain.
     #[test]
     fn mixed_seam_cascade_stops_at_a_damaged_layer() {
-        let blocks =
-            Content::load(std::path::Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .unwrap()
-                .blocks;
+        let blocks = crate::tests::Harness::pack().blocks.clone();
         let cactus = blocks.id("base:cactus").unwrap();
         let fern = blocks.id("base:fern").unwrap();
         let mut stack = Chunk::uniform(BlockId::AIR);
@@ -644,6 +658,41 @@ mod tests {
         let loader = world.resource::<ColumnLoader>();
         let near = [IVec2::new(17, -1), IVec2::new(-90, 0)];
         assert_eq!(near.map(|at| loader.is_loading_around(at)), [true, false]);
+    }
+
+    /// One tick takes over a limited number of columns, beginning around the player.
+    #[test]
+    fn publication_starts_nearest_and_stops_at_its_limit() {
+        let mut h = Harness::new("publication");
+        let world = h.app.world_mut();
+        let center = IVec2::new(3, 0);
+        world
+            .spawn(Interest::builder().radius(60).center(Some(center)).build());
+        let count = ColumnLoader::PUBLISHED as i32 + 8;
+        // Ask for them from afar, so that their order cannot come from the requests.
+        world
+            .run_system_once(move |mut requests: ColumnRequests<'_>| {
+                for x in (0..count).rev() {
+                    assert!(requests.request(center + IVec2::X * x));
+                }
+            })
+            .unwrap();
+        let started = std::time::Instant::now();
+        let mut tasks = world.resource::<ColumnLoader>().tasks.values();
+        while !tasks.all(Task::is_finished) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::yield_now();
+            tasks = world.resource::<ColumnLoader>().tasks.values();
+        }
+        for limit in [count - 8, count] {
+            world.run_system_once(ColumnLoader::poll).unwrap();
+            let loader = world.resource::<ColumnLoader>();
+            for x in 0..count {
+                let column = center + IVec2::X * x;
+                assert_eq!(loader.climate(column).is_some(), x < limit);
+                assert_eq!(loader.tasks.contains_key(&column), x >= limit);
+            }
+        }
     }
 
     /// Publish terrain and climate even when a load was sampled before this hour.

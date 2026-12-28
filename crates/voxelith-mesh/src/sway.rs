@@ -18,7 +18,7 @@ pub struct Sway {
 
 impl Sway {
     /// The bits that hold the steps, of which a corner has at most this many.
-    pub(super) const STEPS: u8 = 7;
+    pub const STEPS: u8 = 7;
     /// Trembles on the spot, instead of bending from the root.
     pub const LEAVES: u8 = 1 << 3;
     /// Follows the current instead of the wind.

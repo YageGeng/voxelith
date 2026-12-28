@@ -130,10 +130,7 @@ impl Surroundings<'_> {
         let near = room.map_or_else(
             || {
                 let reach = Exposure::FIRE_REACH.ceil() as i32;
-                Span {
-                    min: feet.0 - reach,
-                    max: feet.0 + reach,
-                }
+                Span::around(feet, IVec3::splat(reach))
             },
             |room| room.span,
         );

@@ -38,16 +38,7 @@ impl Edits<'_, '_> {
     /// Tell whether a crop leaves the scarcest nutrients of used soil alone, and finds
     /// enough of the others.
     fn rotates(&self, soil: BlockPos, crop: &Crop) -> bool {
-        // Two thirds of what the most modest crop takes from medium soil. So much has to be
-        // missing that somebody must have farmed here.
-        let defs = self.content().blocks.iter();
-        let used = defs
-            .filter_map(|(_, def)| {
-                Some(def.crop()?.needs.into_iter().fold(0., f32::max))
-            })
-            .filter(|&need| need > 0.)
-            .fold(f32::INFINITY, f32::min)
-            * (2. / 3.);
+        let used = self.environment.worked_soil;
         let fertility = self
             .terrain
             .block(soil)

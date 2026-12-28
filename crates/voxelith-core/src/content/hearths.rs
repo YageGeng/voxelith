@@ -184,7 +184,7 @@ impl FireLoader<'_> {
                 let next = |id: &ItemId| kind.product(items.def(*id)?);
                 let mut later = std::iter::successors(next(&id), next);
                 // A chain without any end goes on for longer than there are items.
-                if later.nth(items.iter().count()).is_some() {
+                if later.nth(items.len()).is_some() {
                     let code = &items.def(id).expect("listed item").code;
                     let reason = format!("{code} never gets done");
                     return Err(self.file.invalid(".", reason));

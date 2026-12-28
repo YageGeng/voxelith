@@ -3,18 +3,15 @@ use bevy::{math::DVec3, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{ClimateClock, GameTime};
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, CellState, ChestSlots, DamageCause, Feat,
-    GameMode, HeldSlot, InventoryAction, ItemStack, SEA_LEVEL, SignText,
-    Vitals,
+    BlockId, BlockPos, CHUNK_SIZE, CellState, ChestSlots, Feat, GameMode,
+    HeldSlot, InventoryAction, ItemStack, SEA_LEVEL, SignText, Vitals,
 };
 use voxelith_protocol::{
     BedNotice, ColumnClimate, Correction, Craft, CraftAction, Hold, HoldUse,
-    InventoryRequest, MiningTarget, Pause, PlayerMove, PlayerName, PlayerPose,
-    Progress, Respawn, Rise, Stab, WriteSign,
+    InventoryRequest, MiningTarget, Pat, Pause, PlayerMove, PlayerPose,
+    Progress, Rise, Stab, WriteSign,
 };
-use voxelith_server::{
-    ChunkMap, DropSpawn, PlayerVitals, ServerConfig, WorldClock,
-};
+use voxelith_server::{ChunkMap, DropSpawn, ServerConfig, WorldClock};
 
 use super::harness::{Harness, TestWorld};
 
@@ -33,108 +30,12 @@ struct Morning {
 }
 
 impl Harness {
-    /// The first hour of a new world, six in the morning on the first of August.
-    pub(super) const START: f64 = 1518.;
-
-    /// Make days short enough to wait for a morning, and start in the given hour.
-    pub(super) fn evening(players: usize, hour: f64) -> Self {
-        Self::evening_of(10., players, hour)
-    }
-
-    /// Start in the given hour of a day with this many minutes.
-    fn evening_of(minutes: f64, players: usize, hour: f64) -> Self {
-        let mut save = TestWorld::new();
-        let rules = save.0.creation.as_mut().expect("new world");
-        rules.calendar.minutes_per_day = minutes;
-        let mut h = Self::yard_in(save, players);
-        // The jump is no meal missed.
-        h.modes(GameMode::Creative);
-        h.jump_to(hour);
-        h.modes(GameMode::Survival);
-        h
-    }
-
-    /// Switch all players.
-    fn modes(&mut self, mode: GameMode) {
-        for player in 0..self.clients.len() {
-            self.player(player).mode = mode;
-        }
-    }
-
-    /// Name a cell by its distance from the feet of a player at the spawn.
-    fn near(&self, x: i32, y: i32, z: i32) -> BlockPos {
-        BlockPos(self.spawn.floor().as_ivec3() + IVec3::new(x, y, z))
-    }
-
     /// Name the place of an open and of a roofed pit, low enough for rain and beside the yard.
     fn pits(&self) -> [BlockPos; 2] {
         [-3, 3].map(|z| {
             let pos = self.near(-8, 0, z);
             BlockPos(pos.0.with_y(SEA_LEVEL + 4))
         })
-    }
-
-    /// Put a bed next to the spawn, with its head in the north.
-    pub(super) fn make_bed(&mut self) -> BlockPos {
-        // Spawns lie on a grid of 16, so both halves are in the chunk of the feet.
-        let bed = self.near(2, 0, 1);
-        for (code, z) in [("base:hay-bed", 0), ("base:hay-bed-head", -1)] {
-            let id = self.id(code);
-            // Both halves are known edits, which a restart has to bring back.
-            let layer = self.layer_mut(bed);
-            let pos = BlockPos(bed.0 + IVec3::Z * z);
-            assert_eq!(pos.chunk(), bed.chunk(), "one file holds the bed");
-            layer.set_edited(pos.local(), id);
-        }
-        bed
-    }
-
-    /// Click on the bed and wait for the answer.
-    pub(super) fn lie_down(&mut self, client: usize, bed: BlockPos) {
-        self.interact(client, bed, HAND);
-        self.pump(2);
-    }
-
-    /// Wait until a sleeper has seen the whole night pass, however many ticks that takes.
-    pub(super) fn sleep_in(&mut self, client: usize) {
-        // Nothing passes before the screen has turned black.
-        self.pump(38);
-        let morning = Some(&BedNotice::Morning);
-        self.pump_until(
-            |h| h.received::<BedNotice>(client).last() == morning,
-            200,
-        );
-    }
-
-    /// Read the clock in hours.
-    pub(super) fn hours(&self) -> f64 {
-        let clock = self.server.world().resource::<WorldClock>();
-        clock.time().total_hours
-    }
-
-    /// Read where a player stands according to the server.
-    fn feet(&mut self, client: usize) -> DVec3 {
-        let world = self.server.world_mut();
-        let name = format!("Player{client}");
-        world
-            .query::<(&PlayerName, &PlayerPose)>()
-            .iter(world)
-            .find(|(player, _)| player.0 == name)
-            .expect("admitted player")
-            .1
-            .position
-    }
-
-    /// Kill the first player and send the body back at once.
-    pub(super) fn die(&mut self) -> DVec3 {
-        let world = self.server.world_mut();
-        let mut players = world.query::<&mut PlayerVitals>();
-        let mut state = players.single_mut(world).expect("only player");
-        state.vitals.dead = Some(DamageCause::Fall);
-        self.send(0, Respawn);
-        self.pump(2);
-        assert!(self.survival().vitals.dead.is_none());
-        self.feet(0)
     }
 
     /// Find an evening that stays dry until rain falls on an open cell in the night.
@@ -940,4 +841,18 @@ fn a_long_night_can_be_left_halfway() {
     // The clock runs on from there at its usual pace.
     assert!(h.hours() - risen < 0.01, "{risen}");
     assert!(risen % 24. >= 19. || risen % 24. < 6., "{risen}");
+}
+
+/// Whoever reaches out for an animal gets up first, whatever a forged client says.
+#[test]
+fn a_pat_ends_the_night() {
+    let mut h = Harness::evening(1, Harness::START + 14.);
+    let bed = h.make_bed();
+    h.lie_down(0, bed);
+    let last = |h: &Harness| h.received::<BedNotice>(0).last().copied();
+    assert_eq!(last(&h), Some(BedNotice::Lying));
+    let [yaw, pitch] = [0.; 2];
+    h.send(0, Pat { yaw, pitch });
+    h.pump(2);
+    assert_eq!(last(&h), Some(BedNotice::Risen));
 }

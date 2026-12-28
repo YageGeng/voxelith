@@ -1,11 +1,13 @@
 //! Mirror the texts of the loaded signs and draw the near ones onto their boards.
-use std::{cmp::Reverse, collections::BTreeMap, f32::consts::FRAC_PI_2};
+use std::{
+    cmp::Reverse, collections::BTreeMap, f32::consts::FRAC_PI_2, ops::DerefMut,
+};
 
 use bevy::{
     asset::RenderAssetUsages,
     ecs::system::SystemParam,
     image::{ImageSampler, ImageSamplerDescriptor},
-    platform::collections::{HashMap, HashSet, hash_map::Entry},
+    platform::collections::HashSet,
     prelude::*,
     text::{
         ComputedTextBlock, FontAtlasSet, FontCx, FontHinting, LayoutCx,
@@ -22,6 +24,7 @@ use voxelith_mesh::{ChunkMeshData, PackedTint};
 
 use crate::{
     ClientSet, Motion, TerrainMaterial, UiFont,
+    chunks::Notes,
     render::{RenderOrigin, Terrain},
 };
 
@@ -39,29 +42,55 @@ impl Plugin for SignPlugin {
     }
 }
 
-/// The signs of the loaded world that have something on them, layer by layer.
-///
-/// A layer without any has no entry. Every change makes the faces look for new work, so
-/// whatever writes here first makes sure that there is something to change.
-#[derive(Resource, Default)]
-pub(crate) struct Signs(HashMap<ChunkPos, HashMap<LocalIndex, LiveSign>>);
+/// The signs of the loaded world that have something on them.
+pub(crate) type Signs = Notes<LiveSign>;
 
 /// A text and the side of the block that shows it.
 #[derive(Clone, Debug, PartialEq)]
-struct LiveSign {
+pub(crate) struct LiveSign {
     facing: Facing,
     text: SignText,
 }
 
-impl Signs {
-    /// Read a text, unless the sign is empty.
-    pub(crate) fn get(&self, pos: BlockPos) -> Option<&SignText> {
-        self.sign(pos).map(|sign| &sign.text)
+impl LiveSign {
+    /// Put a text on the block of a cell. Only a sign can take it, which may stand in water
+    /// or ice.
+    fn new(
+        text: SignText,
+        cell: CellState,
+        blocks: &BlockRegistry,
+    ) -> Option<Self> {
+        let def = blocks.def(cell.occupant())?;
+        let facing = def
+            .facing()
+            .filter(|_| def.furniture() == Some(Furniture::Sign))?;
+        Some(Self { facing, text })
     }
 
-    /// Find a sign that is not empty.
-    fn sign(&self, pos: BlockPos) -> Option<&LiveSign> {
-        self.0.get(&pos.chunk())?.get(&pos.local())
+    /// Take over the texts of a new layer.
+    pub(crate) fn layer(
+        cells: &ChunkCells,
+        texts: BTreeMap<LocalIndex, SignText>,
+        blocks: &BlockRegistry,
+    ) -> BTreeMap<LocalIndex, Self> {
+        texts
+            .into_iter()
+            .filter(|(_, text)| *text != SignText::default())
+            .filter_map(|(index, text)| {
+                let sign = Self::new(text, cells.cell(index), blocks);
+                if sign.is_none() {
+                    tracing::debug!("ignored text at {index:?}, no sign");
+                }
+                Some((index, sign?))
+            })
+            .collect()
+    }
+}
+
+impl Notes<LiveSign> {
+    /// Read a text, unless the sign is empty.
+    pub(crate) fn text(&self, pos: BlockPos) -> Option<&SignText> {
+        self.get(pos).map(|sign| &sign.text)
     }
 
     /// List the signs of all layers within so many blocks along each axis.
@@ -77,70 +106,24 @@ impl Signs {
             .flat_map(move |(y, z)| {
                 (min.x..=max.x).map(move |x| ChunkPos(IVec3::new(x, y, z)))
             })
-            .filter_map(|chunk| Some((chunk, self.0.get(&chunk)?)))
-            .flat_map(|(chunk, signs)| {
-                signs.keys().map(move |&index| chunk.block(index))
-            })
+            .flat_map(|chunk| self.layer(chunk))
     }
 
-    /// Take over the texts of a new layer.
-    pub(crate) fn load(
-        signs: &mut ResMut<'_, Self>,
-        chunk: ChunkPos,
-        cells: &ChunkCells,
-        texts: BTreeMap<LocalIndex, SignText>,
-        blocks: &BlockRegistry,
-    ) {
-        Self::unload(signs, chunk);
-        for (index, text) in texts {
-            let cell = Some(cells.cell(index));
-            Self::write(signs, chunk.block(index), text, cell, blocks);
-        }
-    }
-
-    /// Follow a new text. Only a sign can take it, which may stand in water or ice.
+    /// Follow a new text.
     pub(crate) fn write(
-        signs: &mut ResMut<'_, Self>,
+        this: &mut impl DerefMut<Target = Self>,
         pos: BlockPos,
         text: SignText,
         cell: Option<CellState>,
         blocks: &BlockRegistry,
     ) {
-        let facing = cell
-            .and_then(|cell| blocks.def(cell.occupant()))
-            .filter(|def| def.furniture() == Some(Furniture::Sign))
-            .and_then(|def| def.facing());
-        let Some(facing) = facing else {
-            tracing::debug!("ignored text for {pos:?}, which is no sign");
-            return;
-        };
-        if text == SignText::default() {
-            Self::forget(signs, pos);
-            return;
-        }
-        let sign = LiveSign { facing, text };
-        if signs.sign(pos) != Some(&sign) {
-            let layer = signs.0.entry(pos.chunk()).or_default();
-            layer.insert(pos.local(), sign);
-        }
-    }
-
-    /// Forget the text of whatever has left this cell.
-    pub(crate) fn forget(signs: &mut ResMut<'_, Self>, pos: BlockPos) {
-        if signs.sign(pos).is_some()
-            && let Entry::Occupied(mut layer) = signs.0.entry(pos.chunk())
-        {
-            layer.get_mut().remove(&pos.local());
-            if layer.get().is_empty() {
-                layer.remove();
-            }
-        }
-    }
-
-    /// Forget a layer that leaves the view.
-    pub(crate) fn unload(signs: &mut ResMut<'_, Self>, chunk: ChunkPos) {
-        if signs.0.contains_key(&chunk) {
-            signs.0.remove(&chunk);
+        let empty = text == SignText::default();
+        match cell.and_then(|cell| LiveSign::new(text, cell, blocks)) {
+            None => {
+                tracing::debug!("ignored text for {pos:?}, which is no sign");
+            },
+            Some(_) if empty => Self::forget(this, pos),
+            Some(sign) => Self::set(this, pos, sign),
         }
     }
 }
@@ -191,7 +174,7 @@ impl SignFace {
                 |pos: BlockPos| (pos.0 - eye.0).as_dvec3().length_squared();
             let mut shown = HashSet::new();
             for (entity, face) in &faces {
-                if signs.sign(face.pos) == Some(&face.shown)
+                if signs.get(face.pos) == Some(&face.shown)
                     && distance(face.pos) <= Self::FAR * Self::FAR
                 {
                     shown.insert(face.pos);
@@ -217,7 +200,7 @@ impl SignFace {
                 break;
             };
             // Any change would have started a new queue.
-            let sign = signs.sign(pos).expect("queued sign");
+            let sign = signs.get(pos).expect("queued sign");
             let image = match painter.draw(&sign.text, &mut queue.glyphs) {
                 Ok(image) => image,
                 Err(error) => {
@@ -455,14 +438,14 @@ mod tests {
                 cells.set(index, sign);
             }
             let signs = [(Self::NEAR, "one"), (Self::ROW[2], "stray")];
-            street.send(TerrainEvent::Data(ChunkData {
-                pos: Self::CHUNK,
-                cells: cells.into(),
-                blanks: default(),
-                tended: default(),
-                farms: default(),
-                signs: signs.map(|(at, text)| (at, Self::text(text))).into(),
-            }));
+            let signs = signs.map(|(at, text)| (at, Self::text(text)));
+            street.send(TerrainEvent::Data(
+                ChunkData::builder()
+                    .pos(Self::CHUNK)
+                    .cells(cells.into())
+                    .signs(signs.into())
+                    .build(),
+            ));
             street
         }
 
@@ -504,11 +487,10 @@ mod tests {
 
         /// List what the mirror knows in the order of the cells.
         fn texts(&self) -> Vec<(LocalIndex, String)> {
-            let signs = &self.0.0.world().resource::<Signs>().0;
+            let signs = self.0.0.world().resource::<Signs>();
             let mut texts: Vec<_> = signs
-                .values()
-                .flatten()
-                .map(|(&at, sign)| (at, sign.text.as_str().into()))
+                .iter()
+                .map(|(at, sign)| (at.local(), sign.text.as_str().into()))
                 .collect();
             texts.sort();
             texts
@@ -630,12 +612,13 @@ mod tests {
         let fill = move |mut signs: ResMut<'_, Signs>| {
             let [one, two] = ["one", "two"].map(Street::text);
             let texts = [(wet, one.clone()), (frozen, one.clone())].into();
-            Signs::load(&mut signs, chunk, &layer, texts, &blocks);
+            let texts = LiveSign::layer(&layer, texts, &blocks);
+            Signs::load(&mut signs, chunk, texts);
             let [wet, frozen] = [wet, frozen].map(|at| chunk.block(at));
-            assert_eq!([wet, frozen].map(|at| signs.get(at)), [Some(&one); 2]);
+            assert_eq!([wet, frozen].map(|at| signs.text(at)), [Some(&one); 2]);
             let cell = Some(layer.cell(wet.local()));
             Signs::write(&mut signs, wet, two.clone(), cell, &blocks);
-            assert_eq!(signs.get(wet), Some(&two));
+            assert_eq!(signs.text(wet), Some(&two));
         };
         world.run_system_once(fill).unwrap();
     }
@@ -651,14 +634,8 @@ mod tests {
         let before = changed(&street);
         let texts = street.texts();
         let far = ChunkPos(Street::CHUNK.0 + IVec3::X);
-        street.send(TerrainEvent::Data(ChunkData {
-            pos: far,
-            cells: ChunkStorage::Uniform(BlockId::AIR).into(),
-            blanks: default(),
-            tended: default(),
-            farms: default(),
-            signs: default(),
-        }));
+        let air = ChunkStorage::Uniform(BlockId::AIR);
+        street.send(Harness::layer(far, air));
         street.put(Street::ROW[5], "granite");
         street.put(Street::ROW[5], "air");
         street.send(TerrainEvent::Unload(ColumnUnload(far.0.xz())));
@@ -747,14 +724,13 @@ mod tests {
         }
         let signs = row.iter().map(|&at| (at, Street::text("one")));
         let signs = signs.collect();
-        street.send(TerrainEvent::Data(ChunkData {
-            pos: Street::CHUNK,
-            cells: cells.into(),
-            blanks: default(),
-            tended: default(),
-            farms: default(),
-            signs,
-        }));
+        street.send(TerrainEvent::Data(
+            ChunkData::builder()
+                .pos(Street::CHUNK)
+                .cells(cells.into())
+                .signs(signs)
+                .build(),
+        ));
         let world = street.0.0.world();
         let eye = world.resource::<Motion>().pose.eye();
         let eye = eye.floor().as_ivec3();

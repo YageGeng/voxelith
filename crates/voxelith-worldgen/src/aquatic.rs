@@ -72,13 +72,17 @@ impl Plant {
         cells: &mut ColumnCells,
         draw: &PositionSeed,
     ) -> u8 {
-        // The upper half always reaches the air, where a branch can stop the pair.
-        if let Some(top) = self.upper
-            && !site.place_above(cells, 2, top)
-        {
-            return 0;
-        }
         let depth = site.surface.water_depth();
+        // The upper half always reaches the air, where a branch can stop the pair. A root in
+        // the cell of the lower one stops both, or the upper half would hang in the air.
+        if let Some(top) = self.upper {
+            let own = if depth == 0 { BlockId::AIR } else { fluid };
+            if cells.at(site.above(1)) != own
+                || !site.place_above(cells, 2, top)
+            {
+                return 0;
+            }
+        }
         if depth == 0 {
             return site.place_above(cells, 1, self.block).into();
         }
@@ -229,7 +233,7 @@ mod tests {
     use super::*;
     use crate::{Generator, WorldGenConfig, tests::Bundled};
     use voxelith_core::{
-        BlockRegistry, CELL_COUNT, CHUNK_SIZE, COLUMN_CELLS, LocalIndex,
+        BlockRegistry, CELL_COUNT, CHUNK_SIZE, COLUMN_CELLS, Face, LocalIndex,
         SEA_LEVEL, WorldBorder,
     };
 
@@ -461,6 +465,37 @@ mod tests {
         // A plant that stands never lies on the water, even if that could carry it.
         lake.change(pad, |rule| rule.floats = false);
         assert_eq!(lake.plant(3, |_| {}).at(2, 4).0, BlockId::AIR);
+    }
+
+    /// The upper half of a pair never hangs alone in the air above a root that has taken the
+    /// place of the lower one.
+    #[test]
+    fn a_root_stops_both_halves_of_a_pair() {
+        let pack = Bundled::load();
+        let [water, log] =
+            ["water-fresh", "log-mangrove"].map(|it| pack.id(it));
+        let lower = pack.id("cattail-lower");
+        let upper = pack.registry.def(lower).unwrap().half(Face::Up);
+        let plant = Plant::builder().block(lower).upper(upper).build();
+        let world = pack.world(1);
+        for (depth, own) in [(0, BlockId::AIR), (1, water)] {
+            let surface = Surface::builder()
+                .y(SEA_LEVEL - 1 - depth)
+                .temperature(15.)
+                .rainfall(0.5)
+                .forest(0.)
+                .build();
+            let site = SurfaceSite::new(&surface, 0).unwrap();
+            let draw = world.rules().seed.at(IVec2::ZERO, surface.y);
+            for (taken, height) in [(own, 1), (log, 0)] {
+                let mut cells = ColumnCells::from(Vec::new());
+                cells.put(site.above(1), taken);
+                let stands = plant.stand(&site, water, &mut cells, &draw);
+                assert_eq!(stands, height, "{depth}");
+                let top = cells.at(site.above(2));
+                assert_eq!(top != BlockId::AIR, height > 0, "{depth}");
+            }
+        }
     }
 
     /// Stones and trunks that came first stay, and a branch cuts a stem short.

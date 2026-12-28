@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+# The unit tests are no benchmarks, and cargo bench would run them with the arguments of Criterion.
+[lib]
+bench = false
+
 [lints]
 workspace = true
 

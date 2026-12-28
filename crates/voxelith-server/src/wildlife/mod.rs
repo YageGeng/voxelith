@@ -15,6 +15,7 @@ mod shoals;
 mod snapshot;
 mod traps;
 mod voices;
+mod yards;
 
 pub(crate) use arms::Arms;
 pub use arms::Carried;
@@ -28,25 +29,26 @@ pub(crate) use mind::Minds;
 use mind::{Errand, Hunt, Mood, Threat};
 pub(crate) use shoals::Shoals;
 pub(crate) use snapshot::HerdSnapshots;
-pub(crate) use traps::{Catch, Hands, Traps};
+pub(crate) use traps::{Hands, Lifting, Traps};
 pub(crate) use voices::Voices;
 
 use std::{sync::Arc, time::Duration};
 
 use bevy::{
+    ecs::{schedule::ScheduleConfigs, system::ScheduleSystem},
     math::{DVec2, DVec3},
     platform::collections::{HashMap, HashSet, hash_map::Entry},
     prelude::*,
 };
-use bevy_replicon::shared::replication::visibility::VisibilityFilter;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{GameTime, Latitude};
 use voxelith_core::{
-    AnimalDef, AnimalId, BlockPos, Content, Fauna, Herd, Individual, Plight,
+    AnimalDef, AnimalId, BlockPos, Content, Fauna, Gear, Herd, Individual,
+    ItemId, Plight,
 };
 use voxelith_protocol::{AnimalAct, AnimalLook, AnimalPose};
 
-use crate::{WorldClock, fire::Fires, luck::Luck, world::Registry};
+use crate::{WorldClock, luck::Luck, world::Registry};
 use body::{Body, Tread};
 use chores::{Chore, Chores};
 use packs::Packs;
@@ -58,6 +60,27 @@ pub(crate) struct PackId {
     column: IVec2,
     species: AnimalId,
     wild: bool,
+}
+
+impl Wildlife {
+    /// Install what goes on between the clicks of the players and their weapons, in the order
+    /// of one tick.
+    pub(crate) fn live() -> ScheduleConfigs<ScheduleSystem> {
+        (
+            // Another trap can stand there by now, which is for others.
+            Traps::release,
+            Arms::receive,
+            Beasts::receive,
+            Herds::watch,
+            Herds::follow,
+            Hives::tend,
+            Minds::live,
+            Shoals::swim,
+            // What they ate must be gone before anybody digs up the trough.
+            Traps::settle,
+        )
+            .chain()
+    }
 }
 
 impl PackId {
@@ -155,6 +178,8 @@ pub(crate) struct Wildlife {
     /// Wolves only howl in the first night of a world.
     truce: bool,
     treads: Box<[Tread]>,
+    /// The first rod of the pack, which tells what the fish of the waters look like.
+    rod: Option<ItemId>,
     rng: Luck,
 }
 
@@ -163,8 +188,10 @@ impl FromWorld for Wildlife {
     fn from_world(world: &mut World) -> Self {
         let rng = Luck::from_world(world);
         let content = &world.resource::<Registry>().0;
-        let fires = &world.resource::<Fires>().blocks;
-        let treads = Tread::table(content, fires);
+        let treads = Tread::table(content);
+        let mut items = content.items.iter();
+        let rod = items.find(|(_, it)| matches!(it.gear(), Some(Gear::Rod(_))));
+        let rod = rod.map(|(id, _)| id);
         // Bevy alone makes one of these, so it needs no builder.
         Self {
             columns: HashMap::default(),
@@ -175,6 +202,7 @@ impl FromWorld for Wildlife {
             arrived: false,
             truce: false,
             treads,
+            rod,
             rng,
         }
     }
@@ -248,6 +276,14 @@ impl Wildlife {
         }
         self.arrived = true;
         true
+    }
+
+    /// Give an animal to the column of the trap that has caught it.
+    fn lock_up(&mut self, stray: Stray, land: Land<'_>) {
+        let at = stray.own.pos;
+        if !self.adopt(stray, land) {
+            tracing::error!("a trap at {at} is in no column, its prey is lost");
+        }
     }
 }
 
@@ -388,28 +424,6 @@ impl Animal {
     /// Tell whether it can go where it wants.
     fn is_free(&self) -> bool {
         matches!(self.own.plight, Plight::Free)
-    }
-}
-
-/// The column of an animal, by which each client hears only of what is near.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-#[component(immutable)]
-pub(crate) struct Locale(IVec2);
-
-/// The column that a client watches from.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-#[component(immutable)]
-pub(crate) struct Vantage(IVec2);
-
-impl VisibilityFilter for Locale {
-    type ClientComponent = Vantage;
-    type Scope = Entity;
-
-    /// Animals farther away than any herd stays awake are nobody's business.
-    fn is_visible(&self, _client: Entity, from: Option<&Vantage>) -> bool {
-        from.is_some_and(|from| {
-            from.0.chebyshev_distance(self.0) <= Herds::SLEEP
-        })
     }
 }
 

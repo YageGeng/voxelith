@@ -7,9 +7,9 @@ import random
 from collections.abc import Callable, Mapping
 
 import numpy as np
-from canvas import RGB
+from canvas import RGB, paint_pixel
 from common import Card, Output
-from flora.pack import collect_into, flat_card, px, save_tex, upright, write_model
+from flora.pack import flat_card, save_tex, upright
 
 # The darkening at the foot of a crop card
 CROP_SHADE = (0.84, 1.0)
@@ -53,7 +53,7 @@ def broad_leaf(
                 col = pal[2]
             else:
                 col = pal[1]
-            px(c, cx + dx, cy + dy, col, cols)
+            paint_pixel(c, cx + dx, cy + dy, col, cols)
 
 
 def ring_slices(
@@ -115,13 +115,13 @@ def blossom(
             if d > radius + 0.25:
                 continue
             if d <= max(0.65, radius * 0.34):
-                px(image, cx + dx, cy + dy, eye, cols)
+                paint_pixel(image, cx + dx, cy + dy, eye, cols)
                 continue
             if notched and d > radius * 0.62 and abs(dx) == abs(dy):
                 continue
             shade = (-dx - dy) / (radius + 0.5)
             col = lit if shade > 0.25 else dark if shade < -0.25 else mid
-            px(image, cx + dx, cy + dy, col, cols)
+            paint_pixel(image, cx + dx, cy + dy, col, cols)
 
 
 def oval_leaf(
@@ -157,7 +157,7 @@ def oval_leaf(
                 col = dark
             else:
                 col = mid
-            px(c, cx + dx, cy + dy, col, cols)
+            paint_pixel(c, cx + dx, cy + dy, col, cols)
 
 
 def fruit_volume(
@@ -270,11 +270,10 @@ def collect_crop(
     wild: Callable[[bool, int], Model],
 ) -> None:
     """Collect the sheets of a crop, its six stages and its wild plant, young and mature."""
-    collect_into(out)
     for name, paint in sheets.items():
-        save_tex(paint(random.Random(f"{seed}:{name}")), name)
+        save_tex(out, paint(random.Random(f"{seed}:{name}")), name)
     for variant in VARIANTS:
         for stage in range(1, 7):
-            write_model(f"crop-{crop}-{stage}-{variant}", *planted(stage, variant))
+            out.model(f"crop-{crop}-{stage}-{variant}", *planted(stage, variant))
         for suffix, mature in (("", True), ("-young", False)):
-            write_model(f"wild-{crop}{suffix}-{variant}", *wild(mature, variant))
+            out.model(f"wild-{crop}{suffix}-{variant}", *wild(mature, variant))

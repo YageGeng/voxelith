@@ -2,10 +2,11 @@
 use serde::Deserialize;
 
 use super::{
-    BlockRegistry, ContentError, Ingredient,
+    BlockRegistry, ContentError, Ingredient, RecipeInput,
     blocks::Hours,
     def::Remap,
     pack::{Known, PackBook, PackFile},
+    recipes::{InputFile, RecipeLoader},
 };
 use crate::{BlockId, ItemDef, Kiln, KilnStage};
 
@@ -44,7 +45,7 @@ impl KilnLoader<'_> {
         })?;
         let stages = raw
             .stages
-            .iter()
+            .into_iter()
             .enumerate()
             .map(|(index, stage)| {
                 self.stage(stage, &format!("stages[{index}]"), index == last)
@@ -60,52 +61,43 @@ impl KilnLoader<'_> {
     /// Resolve one stage, whose material has to come out of a single hand.
     fn stage(
         &mut self,
-        stage: &StageFile,
+        stage: StageFile,
         key: &str,
         last: bool,
     ) -> Result<KilnStage, ContentError> {
         let (file, items) = (self.file, self.known.items);
-        let item = match (&stage.item, &stage.tag) {
-            (Some(name), None) => Ingredient::Item(file.item(
-                format!("{key}.item"),
-                name,
-                items,
-            )?),
-            (None, Some(name)) => {
-                Ingredient::Tag(file.tag(format!("{key}.tag"), name, items)?)
-            },
-            _ => {
-                return Err(
-                    file.invalid(key, "expected either an item or a tag")
-                );
-            },
+        let StageFile {
+            block,
+            item,
+            tag,
+            count,
+        } = stage;
+        // A tool would only wear off, and a stage has to use its material up.
+        let input = InputFile {
+            item,
+            tag,
+            tool: None,
+            count: Some(count),
         };
-        let found: Vec<_> = items
-            .iter()
-            .filter(|&(id, def)| item.matches(id, def))
-            .map(|(_, def)| def)
-            .collect();
+        let RecipeInput { item, count } =
+            RecipeLoader { file, items }.input(input, key)?;
         // Only the last stage remembers its stack. The others give back a new one.
-        let plain = matches!(item, Ingredient::Item(_))
-            && found
-                .iter()
-                .all(|def| def.tool.is_none() && def.food.is_none());
+        let plain = match item {
+            Ingredient::Item(id) => items
+                .def(id)
+                .is_some_and(|def| def.tool.is_none() && def.food.is_none()),
+            Ingredient::Tag(_) | Ingredient::Tool(_) => false,
+        };
         if !last && !plain {
             return Err(file.invalid(
                 key,
                 "only the last stage may take a tag, a tool or food",
             ));
         }
-        if !item.stacks(stage.count, items) {
-            return Err(file.invalid(
-                format!("{key}.count"),
-                "expected a count that fits one nonempty stack",
-            ));
-        }
         Ok(KilnStage {
-            block: self.block(format!("{key}.block"), &stage.block)?,
+            block: self.block(format!("{key}.block"), &block)?,
             item,
-            count: stage.count,
+            count,
         })
     }
 

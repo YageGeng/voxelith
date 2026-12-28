@@ -96,9 +96,46 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 29);
+    assert_eq!(hello.protocol_version, 30);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
+}
+
+/// The server must be able to tell how much a client has not taken yet, or has put off.
+#[test]
+fn backlog_lasts_until_the_client_has_worked_it_off() {
+    let (mut server, mut client, entity) = Harness::pair();
+    let bytes =
+        |server: &App| server.world().get::<Backlog>(entity).unwrap().bytes();
+    assert_eq!(bytes(&server), 0);
+    let mut storage =
+        voxelith_core::ChunkStorage::Uniform(voxelith_core::BlockId::AIR);
+    storage.set(voxelith_core::LocalIndex(7), voxelith_core::BlockId(1));
+    let data = ChunkData::builder()
+        .pos(voxelith_core::ChunkPos(IVec3::ZERO))
+        .cells(storage.into())
+        .build();
+    let event = TerrainEvent::Data(data);
+    // Zeros take less on the wire than the cells of a real landscape.
+    assert!((16_384..17_000).contains(&event.size()));
+    for _ in 0..3 {
+        server.world_mut().write_message(ToClients {
+            targets: SendTargets::Single(entity.into()),
+            message: event.clone(),
+        });
+    }
+    server.update();
+    assert!(bytes(&server) > 3 * 2048);
+    // Whoever has just taken the packets is still busy with them.
+    client.world_mut().run_schedule(PreUpdate);
+    assert!(bytes(&server) > 3 * 2048);
+    client.update();
+    assert_eq!(bytes(&server), 0);
+    let backlog = client.world().resource::<LocalClient>().backlog().clone();
+    backlog.add(500);
+    assert_eq!(bytes(&server), 500);
+    backlog.remove(500);
+    assert_eq!(bytes(&server), 0);
 }
 
 /// Keep start and cancellation ordered and carry prediction metadata across channels.
@@ -251,10 +288,14 @@ fn server_message_reaches_client() {
         message: Welcome::builder()
             .block_codes(vec!["core:air".into(), "base:granite".into()])
             .item_codes(vec!["base:granite".into()])
+            .fingerprint(u64::MAX)
             .game_mode(voxelith_core::GameMode::Creative)
             .pose(pose)
             .calendar(default())
-            .time(voxelith_climate::CalendarConfig::default().new_world())
+            .time(
+                voxelith_climate::CalendarConfig::default()
+                    .new_world_in(Default::default()),
+            )
             .climate_seed(u64::MAX)
             .view_radius(8)
             .border(29_000_100)
@@ -272,7 +313,8 @@ fn server_message_reaches_client() {
     assert_eq!(welcome.climate_seed, u64::MAX);
     assert_eq!(
         welcome.time,
-        voxelith_climate::CalendarConfig::default().new_world()
+        voxelith_climate::CalendarConfig::default()
+            .new_world_in(Default::default())
     );
     assert_eq!(welcome.view_radius, 8);
     // A non-default limit must survive the transport alongside the spawn.
@@ -573,13 +615,11 @@ fn invalid_wire_values_fail_deserialization() {
         // The keys of inner blocks must pass the same check as batch entries.
         let mut cells = ChunkCells::from(ChunkStorage::Uniform(BlockId(1)));
         cells.inner = BTreeMap::from([(LocalIndex(raw), BlockId(2))]).into();
-        let chunk = ChunkData {
-            pos: batch.chunk,
-            cells,
-            blanks: BTreeMap::new(),
-            signs: BTreeMap::new(),
-            tended: BTreeMap::from([(LocalIndex(7), 870)]),
-            farms: BTreeMap::from([(
+        let chunk = ChunkData::builder()
+            .pos(batch.chunk)
+            .cells(cells)
+            .tended(BTreeMap::from([(LocalIndex(7), 870)]))
+            .farms(BTreeMap::from([(
                 LocalIndex(9),
                 FarmView::builder()
                     .moisture(75)
@@ -588,8 +628,8 @@ fn invalid_wire_values_fail_deserialization() {
                     .feed([20, 20, 0])
                     .stall(Some(FarmStall::Cold))
                     .build(),
-            )]),
-        };
+            )]))
+            .build();
         let bytes = postcard::to_allocvec(&chunk).unwrap();
         assert_eq!(
             postcard::from_bytes::<ChunkData>(&bytes).ok(),

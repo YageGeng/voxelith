@@ -1,25 +1,14 @@
 """Shared parts of the flora generators: 32x32 sheets, cards and the model files of the base pack."""
 
-import io
 import json
 import math
 
 import numpy as np
-from common import PACK, TEXTURES, Output
-from PIL import Image
+from canvas import blank_canvas, paint_pixel
+from common import PACK, Output
 
 # The window of a card that shows its whole sheet
 SHEET = (0, 0, 32, 32)
-
-
-# The painters below save their work from deep inside, so the running module sets its target here.
-_out = Output()
-
-
-def collect_into(out: Output) -> None:
-    """Gather the files of all following saves in this collection."""
-    global _out
-    _out = out
 
 
 def rotation_matrix(rx: float, ry: float, rz: float) -> np.ndarray:
@@ -70,11 +59,11 @@ def rotate_point(
     return (float(out[0]), float(out[1]), float(out[2]))
 
 
-def make_card(texture, low, high, uv, pivot, rotate, tint, shade):
-    """Describe one card with two decimals, which is finer than a pixel."""
+def make_card(texture, low, high, uv, pivot, rotate, tint, shade, digits=2):
+    """Describe one card. Two decimals are finer than a pixel."""
 
     def rounded(values):
-        return [round(float(value), 2) for value in values]
+        return [round(float(value), digits) for value in values]
 
     return {
         "texture": texture,
@@ -88,105 +77,26 @@ def make_card(texture, low, high, uv, pivot, rotate, tint, shade):
     }
 
 
-def write_model(name, textures, cards):
-    """Collect one model, trimmed to the sheets that this run has painted."""
-    _out.model(name, textures, cards)
-
-
-def save_image(image: Image.Image, texture: str) -> None:
-    """Collect a finished picture under its name below the textures."""
-    data = io.BytesIO()
-    image.save(data, format="PNG")
-    _out.add(f"{TEXTURES}/{texture}.png", data.getvalue())
-
-
-def new_canvas(channels=4):
-    """Start a transparent 32x32 sheet, or a black one with three channels."""
-    return np.zeros((32, 32, channels), dtype=np.uint8)
-
-
-def px(img, x, y, rgb, columns=(0, 32)):
-    """Set the opaque pixel nearest to a fractional position, ignoring points outside the columns."""
-    xi, yi = math.floor(x + 0.5), math.floor(y + 0.5)
-    if columns[0] <= xi < columns[1] and 0 <= yi < 32:
-        img[yi, xi] = (
-            int(max(0, min(255, rgb[0]))),
-            int(max(0, min(255, rgb[1]))),
-            int(max(0, min(255, rgb[2]))),
-            255,
-        )
-
-
-def blend(first, second, share):
-    """Mix two colours. A share of 1 gives the second one."""
-    share = max(0.0, min(1.0, share))
-    red, green, blue = (round(a + (b - a) * share) for a, b in zip(first, second))
-    return red, green, blue
-
-
-def scale_rgb(colour, factor):
-    """Darken or brighten a colour within the byte range."""
-    red, green, blue = (max(0, min(255, round(v * factor))) for v in colour)
-    return red, green, blue
-
-
-def value_noise(rng, columns, rows=None):
-    """Draw smooth noise from 0 to 1 that repeats at the edges, with its own period per axis."""
-    rows = rows or columns
-    grid = np.array([[rng.random() for _ in range(columns)] for _ in range(rows)])
-
-    def cells(period):
-        position = np.arange(32) * (period / 32)
-        first = np.floor(position).astype(int)
-        share = position - first
-        return first, (first + 1) % period, share * share * (3 - 2 * share)
-
-    (left, right, x), (top, bottom, y) = cells(columns), cells(rows)
-    lines = grid[:, left] + (grid[:, right] - grid[:, left]) * x
-    return lines[top] + (lines[bottom] - lines[top]) * y[:, None]
-
-
-def draw_line(image, start, end, colour, radius=0.0, density=2.5, columns=None):
-    """Draw a line of single pixels, or of round spots. A colour may change along it."""
-    columns = columns or (0, image.shape[1])
-    steps = max(1, math.ceil(math.dist(start, end) * density))
-    reach = range(-math.ceil(radius), math.ceil(radius) + 1)
-    for step in range(steps + 1):
-        share = step / steps
-        x = start[0] + (end[0] - start[0]) * share
-        y = start[1] + (end[1] - start[1]) * share
-        rgb = colour(share) if callable(colour) else colour
-        if radius <= 0.25:
-            px(image, x, y, rgb, columns)
-            continue
-        for dy in reach:
-            for dx in reach:
-                if dx * dx + dy * dy <= radius * radius + 0.15:
-                    px(image, x + dx, y + dy, rgb, columns)
-
-
-def save_tex(img, name, folder="plant"):
+def save_tex(out: Output, img, name, folder="plant"):
     """Save a finished sheet after checking its size and hard transparency."""
     assert img.shape == (32, 32, 4), f"{name}: bad shape {img.shape}"
     alphas = set(np.unique(img[..., 3]).tolist())
     assert alphas.issubset({0, 255}), f"{name}: non-binary alpha {alphas}"
-    save_image(Image.fromarray(img, mode="RGBA"), f"{folder}/{name}")
-
-
-def clear_border(img, left=False, right=False, top=True, bottom=False):
-    """Keep a transparent rim so no shape is cut off by its card."""
-    if left:
-        img[:, 0, :] = 0
-    if right:
-        img[:, 31, :] = 0
-    if top:
-        img[0, :, :] = 0
-    if bottom:
-        img[31, :, :] = 0
+    out.picture(f"{folder}/{name}", img)
 
 
 def upright(
-    texture, x, z, width, height, uv, rotate, tint=False, shade=(0.86, 1.0), y=0
+    texture,
+    x,
+    z,
+    width,
+    height,
+    uv,
+    rotate,
+    tint=False,
+    shade=(0.86, 1.0),
+    y=0,
+    digits=2,
 ):
     """Describe a card that stands on the ground and turns about the middle of its foot."""
     return make_card(
@@ -198,11 +108,22 @@ def upright(
         rotate,
         tint,
         shade,
+        digits,
     )
 
 
 def flat_card(
-    texture, x, y, z, size, uv, rotate, tint=False, shade=(0.94, 1.0), depth=None
+    texture,
+    x,
+    y,
+    z,
+    size,
+    uv,
+    rotate,
+    tint=False,
+    shade=(0.94, 1.0),
+    depth=None,
+    digits=2,
 ):
     """Describe a lying card around its centre, square unless it has a depth of its own."""
     half, deep = size / 2, (depth or size) / 2
@@ -215,6 +136,7 @@ def flat_card(
         rotate,
         tint,
         shade,
+        digits,
     )
 
 
@@ -294,7 +216,7 @@ def draw_stem(img, slot, palette, spacing, crown, tip_row):
     light = top if tip_row is None else top + crown
     for y in range(top, 32):
         tone = 0 if y % spacing == 0 else 2 if y < light else 1
-        px(img, centre, y, palette[tone], (left, right))
+        paint_pixel(img, centre, y, palette[tone], (left, right))
     return centre, (left, right), top
 
 
@@ -303,17 +225,17 @@ def close_joints(img, slot, rgb, tip_row):
     left, right, centre = STEM_SLOTS[slot]
     for row in (0, 31) if tip_row is None else (31,):
         img[row, left:right] = 0
-        px(img, centre, row, rgb)
+        paint_pixel(img, centre, row, rgb)
 
 
-def paint_stem_sheets(name, paint, seeds, tips):
+def paint_stem_sheets(out: Output, name, paint, seeds, tips):
     """Paint the four stalks of a stem on two sheets, and once more as tips that end in `tips`."""
     for part, seed, rows in zip(("stem", "tip"), seeds, ((None,) * 4, tips)):
         for sheet, stalks in (("a", (0, 1)), ("b", (2, 3))):
-            img = new_canvas()
+            img = blank_canvas()
             for stalk in stalks:
                 paint(img, stalk, seed, rows[stalk])
-            save_tex(img, f"{name}_{part}_{sheet}")
+            save_tex(out, img, f"{name}_{part}_{sheet}")
 
 
 def crossed(x, z, strips, width, yaw, shade):
@@ -333,21 +255,21 @@ def stalk_pair(x, z, key_a, slot_a, key_b, slot_b, yaw, shade):
     return crossed(x, z, strips, STEM_CARD_WIDTH, yaw, shade)
 
 
-def check_stem(name, most=8):
+def check_stem(out: Output, name, most=8):
     """Verify that every link of a stem continues in the next link and in its tip.
 
     The content tests check every model, but not whether the links meet.
     """
     for v in range(1, 4):
         mid, tip = (
-            json.loads(_out.files[f"{PACK}/models/{part}-{v}.json"])
+            json.loads(out.files[f"{PACK}/models/{part}-{v}.json"])
             for part in (name, f"{name}-tip")
         )
         # A tip repeats the strips of its link and may add more leaves after them.
         assert len(mid["cards"]) <= len(tip["cards"]), f"{name}-{v}: a strip has no tip"
         for part in (mid, tip):
             assert 1 <= len(part["cards"]) <= most, f"{name}-{v}: too many cards"
-        sheets = {key: _out.sheet(file) for key, file in mid["textures"].items()}
+        sheets = {key: out.sheet(file) for key, file in mid["textures"].items()}
         for card in tip["cards"]:
             assert card["to"][1] <= 14.5, f"{name}-tip-{v}: higher than its cell"
         for link, end in zip(mid["cards"], tip["cards"]):

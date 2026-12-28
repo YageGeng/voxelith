@@ -1,5 +1,4 @@
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
-use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, CellState, ChestSlots, Container, Content,
@@ -10,9 +9,9 @@ use voxelith_protocol::{Carrying, PlaceBlock, PlayerPose};
 
 use crate::{
     ChunkMap, DropSpawn, PlayerInventory, PlayerVitals, WorldClock, WorldRules,
+    budget::{Request, Requests},
     environment::Environment,
     reports::Reports,
-    session::Session,
     terrain::{CellFilled, TerrainWriter},
     wildlife::Stirred,
     world::Half,
@@ -48,6 +47,9 @@ pub(crate) struct Reach<'a> {
 impl Reach<'_> {
     /// Why somebody with an animal in the arms can do nothing else.
     pub(crate) const LADEN: &'static str = "both arms carry an animal";
+
+    /// Why nobody can do anything along a sight that is no number.
+    pub(crate) const BLIND: &'static str = "no direction";
 
     /// Require a free hand for whatever a player wants to do. The dead have none.
     pub(crate) fn free_hand(
@@ -253,6 +255,7 @@ impl Edits<'_, '_> {
             .players(&self.players)
             .build()
     }
+
     /// Put these things into a container, and note it if a player has stored food by that.
     pub(crate) fn store(
         &mut self,
@@ -664,29 +667,21 @@ impl Edits<'_, '_> {
     /// Reconcile placement predictions privately even when validation fails.
     pub fn receive(
         mut edits: Edits<'_, '_>,
-        sessions: Query<'_, '_, &Session>,
         mut inventories: Query<'_, '_, &mut PlayerInventory>,
-        mut requests: MessageReader<'_, '_, FromClient<PlaceBlock>>,
+        mut requests: Requests<'_, '_, PlaceBlock>,
     ) {
-        for request in requests.read() {
-            let ClientId::Client(client) = request.client_id else {
+        for Request {
+            player, message, ..
+        } in requests.read()
+        {
+            let Ok(mut inventory) = inventories.get_mut(player) else {
                 continue;
             };
-            let Ok(session) = sessions.get(client) else {
-                continue;
-            };
-            let Ok(mut inventory) = inventories.get_mut(session.player) else {
-                continue;
-            };
-            if let Err(reason) =
-                edits.place(session.player, request.message, &mut inventory)
-            {
+            if let Err(reason) = edits.place(player, *message, &mut inventory) {
                 // Rejected placement predictions need a correction even without a sequence.
                 inventory.queue_snapshot();
-                let pos = Some(request.pos);
-                edits
-                    .reports
-                    .refuse(session.player, "placement", pos, reason);
+                let pos = Some(message.pos);
+                edits.reports.refuse(player, "placement", pos, reason);
             }
         }
     }

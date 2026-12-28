@@ -45,12 +45,12 @@ mod hunting;
 mod husbandry;
 // Pick bushes once a year, also as two players and after a restart.
 mod harvest;
-// Drive both v7 actions through the same ordered channels as the game.
+// Click on pits, racks and beds through the same ordered channel as the game.
 mod interact;
 // Keep food in cellars and crocks, and people warm in winter.
 mod keeping;
 mod support;
-// Exercise v5 over the same client transport as existing edit tests.
+// Mine and place out of a private inventory, which the server alone counts.
 mod inventory;
 // Exercise the authoritative drop lifecycle over the local transport.
 mod items;
@@ -69,16 +69,20 @@ mod reeds;
 // Build scaffolds, climb them and take them down.
 mod scaffold;
 mod session;
-// Sleep through the night, and return to the bed after death.
 mod signs;
+// Sleep through the night, and return to the bed after death.
 mod sleep;
 // Throw spears, stab with them and get them back.
 mod spear;
+// Throw things onto land that is not in memory, and pull the plug.
+mod strays;
 mod streaming;
 // Till and ram the soil with a click.
 mod tools;
 // Exercise plant support and paired edits through the local transport.
 mod vegetation;
+// Send each client only what is around its player.
+mod views;
 // Exercise survival over the real local transport.
 mod vitals;
 // Exercise blocks that share their cell with water.

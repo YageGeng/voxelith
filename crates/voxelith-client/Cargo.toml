@@ -4,13 +4,16 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+# The unit tests are no benchmarks, and cargo bench would run them with the arguments of Criterion.
 [lib]
 name = "voxelith_client"
 path = "src/lib.rs"
+bench = false
 
 [[bin]]
 name = "voxelith-client"
 path = "src/main.rs"
+bench = false
 
 [lints]
 workspace = true
@@ -65,3 +68,5 @@ typed-builder = { workspace = true }
 # Disable system discovery in the missing-font fixture only.
 fontique = { workspace = true }
 tempfile = { workspace = true }
+# Compare what the shaders calculate with the rules of the other crates.
+wesl = { workspace = true }

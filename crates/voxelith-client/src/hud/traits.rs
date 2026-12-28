@@ -181,7 +181,7 @@ mod tests {
     use voxelith_core::Sex;
 
     use super::*;
-    use crate::{animals::Sighted, hud::SelectionPanel};
+    use crate::{animals::Sighted, hud::selection::SelectionPanel};
 
     impl TraitPanel {
         /// Read the visible lines, each with the number of its bright stars.

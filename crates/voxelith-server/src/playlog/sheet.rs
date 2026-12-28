@@ -1,8 +1,8 @@
 //! Append the rows of one player to a file that any spreadsheet opens.
 use std::{
     fmt, fs,
-    io::{self, BufRead as _, Write as _},
-    path::PathBuf,
+    io::{self, BufRead as _, Seek as _, SeekFrom, Write as _},
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -89,6 +89,9 @@ impl Sheet {
     const HEADER: &str =
         "time,online_seconds,game_date,event,detail,x,y,z,value\n";
 
+    /// How much of the end of a file is enough to go on with it. No row is nearly that long.
+    const TAIL: u64 = 1 << 14;
+
     /// Continue a file. Only its own rows tell how long the player has been online.
     pub(super) fn open(path: PathBuf) -> Self {
         let mut sheet = Self::builder().path(path).build();
@@ -117,9 +120,31 @@ impl Sheet {
         online.parse().ok()
     }
 
-    /// Go through the old rows, and tell what the file needs before the next one.
+    /// Look at the last rows, and tell what the file needs before the next one.
+    ///
+    /// The seconds only ever grow, so no earlier row can tell more. Only where the end has no
+    /// whole row, the search goes on from the beginning.
     fn recall(&mut self) -> io::Result<&'static str> {
         let mut file = io::BufReader::new(fs::File::open(&self.path)?);
+        let size = file.get_ref().metadata()?.len();
+        if let Some(skipped) = size.checked_sub(Self::TAIL) {
+            file.seek(SeekFrom::Start(skipped))?;
+            // This row has begun before.
+            file.skip_until(b'\n')?;
+            let start = self.read_rows(&mut file)?;
+            if self.online > 0. {
+                return Ok(start);
+            }
+            file.rewind()?;
+        }
+        self.read_rows(&mut file)
+    }
+
+    /// Go through all rows from here on, and tell what the file needs behind the last one.
+    fn read_rows(
+        &mut self,
+        file: &mut impl io::BufRead,
+    ) -> io::Result<&'static str> {
         let mut start = Self::HEADER;
         let mut line = Vec::new();
         while file.read_until(b'\n', &mut line)? > 0 {
@@ -186,6 +211,7 @@ impl Sheet {
             .path
             .parent()
             .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| self.check_place())
             .and_then(|()| {
                 let mut options = fs::File::options();
                 options.create(true).append(true).open(&self.path)
@@ -193,6 +219,17 @@ impl Sheet {
         if let Err(err) = file.and_then(|file| self.hand_over(file)) {
             tracing::warn!("cannot write {}: {err}", self.path.display());
         }
+    }
+
+    /// Refuse to follow a link, behind which the rows would go into a file outside the world.
+    fn check_place(&self) -> io::Result<()> {
+        let is_link = |path: &Path| {
+            path.symlink_metadata().is_ok_and(|it| it.is_symlink())
+        };
+        if self.path.ancestors().take(2).any(is_link) {
+            return Err(io::Error::other("a link leads out of the world"));
+        }
+        Ok(())
     }
 
     /// Write the rows, and forget only what the file has taken.

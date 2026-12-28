@@ -25,7 +25,7 @@ impl InventoryScreen {
     ) {
         let (row, filled) = *row;
         let blank = match *screen {
-            Self::Shapes(pos) => blanks.get(pos),
+            Self::Shapes(pos) => blanks.get(pos).copied(),
             _ => None,
         };
         // Another kind can take the place of a blank at once. The row is empty for one frame.
@@ -51,6 +51,8 @@ impl InventoryScreen {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{
         super::{OpenScreen, Panel, Section, Tooltip},
         *,
@@ -204,7 +206,7 @@ mod tests {
                 let mut text =
                     world.query_filtered::<&Text, With<ShapeTitle>>();
                 assert_eq!(text.single(world).unwrap().0, title);
-                let content = world.resource::<ClientContent>().0.clone();
+                let content = Arc::clone(&world.resource::<ClientContent>().0);
                 let expected: Vec<_> = shapes
                     .iter()
                     .map(|code| content.items.id(code).unwrap())

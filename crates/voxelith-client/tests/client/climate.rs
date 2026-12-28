@@ -7,9 +7,11 @@ use voxelith_core::{BlockPos, CHUNK_SIZE};
 use voxelith_protocol::{ColumnUnload, TerrainEvent, TimeSync};
 
 impl Harness {
-    /// Open the debug panel on the first gameplay frame for clock and weather checks.
+    /// Open the debug panel for clock and weather checks.
     fn climate() -> Self {
         let mut session = Self::bundled(None);
+        // Keys count from the first whole frame of play.
+        session.0.update();
         Harness::press_key(&mut session.0, KeyCode::F3);
         session.0.update();
         session
@@ -48,18 +50,22 @@ fn extrapolates_between_syncs() {
     let mut session = Harness::climate();
     assert!((session.advance(30) - 12.5).abs() < 0.01);
     session.0.world_mut().write_message(TimeSync {
-        time: CalendarConfig::default().new_world(),
+        time: CalendarConfig::default().new_world_in(Default::default()),
         paused: false,
     });
     assert!(
         (session.advance(10)
-            - CalendarConfig::default().new_world().total_hours)
+            - CalendarConfig::default()
+                .new_world_in(Default::default())
+                .total_hours)
             .abs()
             < 0.01
     );
     assert!(
         (session.advance(45)
-            - CalendarConfig::default().new_world().total_hours
+            - CalendarConfig::default()
+                .new_world_in(Default::default())
+                .total_hours
             - 0.75)
             .abs()
             < 0.01
@@ -113,12 +119,14 @@ fn clock_sync_never_jumps_backward() {
 fn paused_clock_does_not_advance() {
     let mut session = Harness::climate();
     session.0.world_mut().write_message(TimeSync {
-        time: CalendarConfig::default().new_world(),
+        time: CalendarConfig::default().new_world_in(Default::default()),
         paused: true,
     });
     assert!(
         (session.advance(30)
-            - CalendarConfig::default().new_world().total_hours)
+            - CalendarConfig::default()
+                .new_world_in(Default::default())
+                .total_hours)
             .abs()
             < f64::EPSILON
     );
@@ -129,7 +137,9 @@ fn paused_clock_does_not_advance() {
     assert_eq!(weather, "第1年 08-01 06:00  —  —  —");
     assert!(
         (session.advance(360)
-            - CalendarConfig::default().new_world().total_hours)
+            - CalendarConfig::default()
+                .new_world_in(Default::default())
+                .total_hours)
             .abs()
             < f64::EPSILON
     );
@@ -140,13 +150,15 @@ fn paused_clock_does_not_advance() {
         last_change
     );
     session.0.world_mut().write_message(TimeSync {
-        time: CalendarConfig::default().new_world(),
+        time: CalendarConfig::default().new_world_in(Default::default()),
         paused: false,
     });
     session.advance(1);
     assert!(
         (session.advance(30)
-            - CalendarConfig::default().new_world().total_hours
+            - CalendarConfig::default()
+                .new_world_in(Default::default())
+                .total_hours
             - 0.5)
             .abs()
             < 0.01

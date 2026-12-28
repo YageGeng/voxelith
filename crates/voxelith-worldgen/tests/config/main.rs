@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
 use serde_json::json;
@@ -22,6 +23,15 @@ impl Fixture {
         let registry =
             Content::load(&root).expect("load fixture blocks").blocks;
         Self { root, registry }
+    }
+
+    /// Copy the blocks of the real pack, which all tests load only once.
+    fn bundled_blocks() -> BlockRegistry {
+        static BLOCKS: LazyLock<BlockRegistry> = LazyLock::new(|| {
+            let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+            Content::load(root).expect("bundled pack").blocks
+        });
+        BLOCKS.clone()
     }
 
     /// Report only errors from worldgen after the registry has succeeded.
@@ -50,7 +60,7 @@ impl Fixture {
 #[test]
 fn base_layers_reference_new_grounds() {
     let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-    let registry = Content::load(root).unwrap().blocks;
+    let registry = Fixture::bundled_blocks();
     WorldGenConfig::load(root, &registry)
         .expect("resolve bundled ground blocks");
     // Names and file order are pack data, discarded once the gates are resolved.
@@ -125,7 +135,7 @@ fn invalid_layer_limits_name_the_field() {
 #[test]
 fn unknown_forage_ground_reports_index() {
     let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
-    let registry = Content::load(&root).unwrap().blocks;
+    let registry = Fixture::bundled_blocks();
     let fixture = Fixture { root, registry }
         .editable("forage-ground")
         .unwrap();
@@ -170,7 +180,7 @@ fn landform_indices_fit_in_a_byte() {
 #[test]
 fn communities_validate() {
     let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
-    let registry = Content::load(&root).unwrap().blocks;
+    let registry = Fixture::bundled_blocks();
     let fixture = Fixture { root, registry }.editable("communities").unwrap();
     let file = fixture.root.join("base/worldgen/vegetation.json");
     let valid = json!({"communities": [
@@ -226,7 +236,7 @@ fn communities_validate() {
 #[test]
 fn invalid_ground_and_water_rules_name_the_field() {
     let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
-    let registry = Content::load(&root).unwrap().blocks;
+    let registry = Fixture::bundled_blocks();
     let fixture = Fixture { root, registry }.editable("waters").unwrap();
     let dir = fixture.root.join("base/worldgen");
     let plant = |block: &str, depth: [i32; 2]| {
@@ -379,7 +389,7 @@ fn invalid_ground_and_water_rules_name_the_field() {
 #[test]
 fn invalid_vegetation_names_the_field() {
     let base = Path::new(BlockRegistry::BUNDLED_CONTENT);
-    let registry = Content::load(base).unwrap().blocks;
+    let registry = Fixture::bundled_blocks();
     let root = std::env::temp_dir()
         .join(format!("voxelith-vegetation-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
@@ -629,4 +639,61 @@ fn invalid_divisors_rejected_at_load() {
         std::fs::write(&path, bytes).unwrap();
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Each list has a fixed number of noise channels. One entry more would share the noise of
+/// something else, which nobody would ever notice.
+#[test]
+fn lists_beyond_their_noise_channels_are_rejected() {
+    const MOST: usize = 1 << 16;
+    let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
+    let registry = Content::load(&root).unwrap().blocks;
+    let fixture = Fixture { root, registry }.editable("channels").unwrap();
+    let dir = fixture.root.join("base/worldgen");
+    for (file, list, name, count) in [
+        ("rockstrata", "/strata", "strata", MOST + 1),
+        ("blocklayers", "/deposits", "deposits", MOST + 1),
+        ("blocklayers", "/lakebed/patches", "lakebed", MOST + 1),
+        ("blocklayers", "/oceanbed/reef/patches", "reef", MOST + 1),
+        // The lists of the other communities and fluids count as well.
+        ("vegetation", "/communities/8/flowers", "communities", MOST),
+        ("vegetation", "/aquatic/base:water-fresh", "aquatic", MOST),
+    ] {
+        let path = dir.join(format!("{file}.json"));
+        let text = fs::read(&path).unwrap();
+        let mut rules: serde_json::Value =
+            serde_json::from_slice(&text).unwrap();
+        let entries = rules.pointer_mut(list).unwrap().as_array_mut().unwrap();
+        let entry = entries.first().unwrap().clone();
+        entries.resize(count, entry);
+        fs::write(&path, rules.to_string()).unwrap();
+        let message = fixture.error().to_string();
+        assert!(
+            message.contains(&format!("{file}.json"))
+                && message.contains(name)
+                && message.contains("65536"),
+            "{message}"
+        );
+        fs::write(&path, text).unwrap();
+    }
+    fs::remove_dir_all(fixture.root).unwrap();
+}
+
+/// The generator asks for its files by name, so another one has the wrong name.
+#[test]
+fn stray_worldgen_files_are_named() {
+    let fixture = Fixture::open("valid").editable("stray-files").unwrap();
+    let dir = fixture.root.join("base/worldgen");
+    fs::write(dir.join(".tree.json.swp"), "").unwrap();
+    WorldGenConfig::load(&fixture.root, &fixture.registry).unwrap();
+    for name in ["tree.json", "trees.jsn"] {
+        fs::write(dir.join(name), "{}").unwrap();
+        let message = fixture.error().to_string();
+        assert!(message.contains(name), "{message}");
+        fs::remove_file(dir.join(name)).unwrap();
+    }
+    fs::create_dir(dir.join("trees")).unwrap();
+    let message = fixture.error().to_string();
+    assert!(message.contains("worldgen/trees:"), "{message}");
+    fs::remove_dir_all(fixture.root).unwrap();
 }

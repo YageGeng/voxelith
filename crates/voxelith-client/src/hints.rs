@@ -184,6 +184,11 @@ impl OwnStone {
         def.and_then(|def| content.becomes_blank(def)) == Some(Work::Knapping)
     }
 
+    /// Tell whether the server still owes an answer about a stone.
+    fn waits(&self) -> bool {
+        self.asked.is_some() || self.struck.is_some()
+    }
+
     /// Watch the screen and what goes out to the server, until its answer or for a while.
     fn follow(
         mut own: ResMut<'_, Self>,
@@ -344,9 +349,10 @@ impl Hints {
         mut wait: Local<'_, f64>,
     ) {
         *wait -= time.delta_secs_f64();
-        // A chest can close again within the second, and a stone counts only in the frame
-        // that brings it.
-        let news = scene.player.is_changed() || scene.blanks.is_changed();
+        // A chest can close again within the second, and an awaited stone counts only in the
+        // frame that brings it.
+        let news = scene.player.is_changed()
+            || scene.own.waits() && scene.blanks.is_changed();
         if scene.player.mode != GameMode::Survival || (*wait > 0. && !news) {
             return;
         }
@@ -523,7 +529,7 @@ mod tests {
     use super::*;
     use crate::{
         blanks::LiveBlank,
-        hud::{SelectionPanel, SelectionText},
+        hud::selection::{SelectionPanel, SelectionText},
         tests::Harness,
         ui::VitalBar,
     };
@@ -576,7 +582,8 @@ mod tests {
             let cells = chunks.0.get_mut(&pos.chunk()).unwrap();
             std::sync::Arc::make_mut(&mut cells.storage)
                 .set(pos.local(), block);
-            world.resource_mut::<Blanks>().edit(pos, block, &def);
+            let mut blanks = world.resource_mut::<Blanks>();
+            Blanks::edit(&mut blanks, pos, block, &def);
         }
 
         /// Fill the pit with an hour of fuel, burning or not.
@@ -638,7 +645,8 @@ mod tests {
                     pos: Self::PIT,
                     blank: live(&content.0).progress.unwrap(),
                 };
-                world.resource_mut::<Blanks>().update(news, &content.0);
+                let mut blanks = world.resource_mut::<Blanks>();
+                Blanks::update(&mut blanks, news, &content.0);
             });
         }
 
@@ -778,6 +786,22 @@ mod tests {
             occasion(&mut camp);
             assert_ne!(camp.wait(2.), Some(key));
         }
+    }
+
+    /// Without a stone on its way, blanks that other players work on bring no lesson forward.
+    #[test]
+    fn foreign_blanks_do_not_hurry_the_lessons() {
+        let mut camp = Camp::new();
+        // The first look is over, and the next one comes after a second.
+        camp.wait(2.);
+        let beside = BlockPos(Camp::PIT.0 + IVec3::X * 3);
+        camp.pit("base:fire-pit-lit");
+        camp.put(Camp::ROOF, "base:glass");
+        camp.put(beside, "base:stone-blank");
+        camp.wait(0.1);
+        assert!(!camp.knows("hint.night"));
+        camp.wait(1.);
+        assert!(camp.knows("hint.night"));
     }
 
     /// Things that only look like an occasion or a lesson change nothing.

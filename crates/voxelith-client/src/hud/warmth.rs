@@ -183,18 +183,8 @@ impl WarmthPanel {
             include_bytes!("../../../../assets/ui/warmth_sick.png"),
         ]
         .map(|bytes| Embedded(bytes).load(images));
-        let ill = ImageNode::new(sick);
         let icon = |part, image: &Handle<Image>| {
-            (
-                part,
-                ImageNode::new(image.clone()),
-                Node {
-                    width: px(16),
-                    height: px(16),
-                    flex_shrink: 0.,
-                    ..default()
-                },
-            )
+            (part, ImageNode::new(image.clone()), Embedded::beside_text())
         };
         let text = |part, color| {
             (
@@ -239,16 +229,7 @@ impl WarmthPanel {
                 dot,
                 icon(WarmthPart::Drop, &wet),
                 text(WarmthPart::Wetness, Self::WET),
-                (
-                    WarmthPart::Illness,
-                    ill,
-                    Node {
-                        width: px(16),
-                        height: px(16),
-                        flex_shrink: 0.,
-                        ..default()
-                    },
-                ),
+                icon(WarmthPart::Illness, &sick),
                 text(WarmthPart::Sick, Self::SICK),
             ],
         ));

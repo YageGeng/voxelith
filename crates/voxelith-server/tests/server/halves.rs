@@ -2,61 +2,14 @@
 //! however the other one comes back.
 use std::path::Path;
 
-use bevy::{math::DVec3, prelude::*};
-use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, Facing, GameMode,
-};
+use bevy::prelude::*;
+use voxelith_core::{BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, GameMode};
 use voxelith_protocol::BedNotice;
 use voxelith_server::{ChunkMap, WorldSave};
 
 use super::harness::{Harness, TestWorld};
 
 impl Harness {
-    const BED: &str = "base:hay-bed";
-
-    /// Put a bed down across the border between two columns, foot first.
-    ///
-    /// The bed is also where the only player returns after death.
-    pub(super) fn bed_on_seam() -> (Self, [BlockPos; 2]) {
-        let mut h = Self::yard(1);
-        let home = h.spawn;
-        let feet = home.floor().as_ivec3();
-        let seam = feet.z - feet.z.rem_euclid(CHUNK_SIZE);
-        let foot = feet.with_z(seam) + 2 * IVec3::X;
-        let halves = [foot, foot - IVec3::Z].map(BlockPos);
-        assert_ne!(halves[0].chunk(), halves[1].chunk());
-        for at in halves {
-            h.stamp(BlockPos(at.0 - IVec3::Y), h.id("base:planks"));
-        }
-        assert!(h.put_down(Self::BED, halves[0], Facing::North));
-        h.player(0).inventory.hotbar[0] = None;
-        h.lie_down(0, halves[0]);
-        assert_eq!(h.received::<BedNotice>(0), [BedNotice::TooEarly]);
-        (h, halves)
-    }
-
-    /// Put a door down whose halves are in two layers above the yard.
-    pub(super) fn door_on_seam(&mut self) -> [BlockPos; 2] {
-        let home = self.spawn;
-        let feet = home.floor().as_ivec3();
-        let seam = feet.y + CHUNK_SIZE - 1 - feet.y.rem_euclid(CHUNK_SIZE);
-        let lower = BlockPos(feet.with_y(seam) + 2 * IVec3::X);
-        let halves = [lower, BlockPos(lower.0 + IVec3::Y)];
-        assert_ne!(halves[0].chunk(), halves[1].chunk());
-        self.stamp(BlockPos(lower.0 - IVec3::Y), self.id("base:planks"));
-        self.spawn = lower.0.as_dvec3() - DVec3::X * 2.;
-        assert!(self.put_down("base:door", lower, Facing::North));
-        self.player(0).inventory.hotbar[0] = None;
-        self.spawn = home;
-        halves
-    }
-
-    /// Tell whether the layer of a cell is in memory.
-    pub(super) fn is_loaded(&self, pos: BlockPos) -> bool {
-        let chunks = self.server.world().resource::<ChunkMap>();
-        chunks.0.contains_key(&pos.chunk())
-    }
-
     /// Move the only player away from the border until just one of the halves is in memory.
     ///
     /// Two columns keep what is loaded already, and one column loads it.
@@ -76,8 +29,16 @@ impl Harness {
 
     /// Load both halves again, out of reach of anything that lies there.
     fn visit(&mut self, halves: [BlockPos; 2]) {
-        self.move_player(halves[0].0.as_dvec3() + DVec3::X * 8.);
-        self.pump_until(|h| halves.iter().all(|&at| h.is_loaded(at)), 300);
+        let place = halves[0].0 + IVec3::X * 8;
+        self.move_player(place.as_dvec3());
+        // The columns go out in order. Only what the client has got stays when the player
+        // moves on, so the whole view has to be there.
+        let around = [-1, 0, 1].map(|step| step * CHUNK_SIZE);
+        let view = around.iter().flat_map(|&x| {
+            around.map(|z| BlockPos(place + IVec3::new(x, 0, z)))
+        });
+        let view: Vec<_> = view.collect();
+        self.pump_until(|h| view.iter().all(|&at| h.is_loaded(at)), 300);
         self.pump(2);
     }
 

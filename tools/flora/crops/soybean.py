@@ -6,9 +6,8 @@ import math
 import random
 
 import numpy as np
-from canvas import RGB, shift
+from canvas import RGB, blank_canvas, clear_border, draw_line, paint_pixel, shift
 from common import Card, Output
-from flora.pack import clear_border, draw_line, new_canvas, px
 
 from .parts import blossom, collect_crop, oval_leaf, radial_bush
 
@@ -93,14 +92,14 @@ def pod(
     for t in (0.28, 0.56, 0.82):
         bx = x + (ex - x) * t
         by = y + (ey - y) * t
-        px(c, bx, by, lit, cols)
-        px(c, bx + side * 0.6, by + 0.2, mid, cols)
-        px(c, bx - side * 0.5, by + 0.3, dark, cols)
+        paint_pixel(c, bx, by, lit, cols)
+        paint_pixel(c, bx + side * 0.6, by + 0.2, mid, cols)
+        paint_pixel(c, bx - side * 0.5, by + 0.3, dark, cols)
 
 
 def paint_strip(stage: int, wild: bool, rng: random.Random) -> np.ndarray:
     """Paint seamless bushy soybean stems with trifoliate leaves and pods (stages 1-6)."""
-    c = new_canvas()
+    c = blank_canvas()
     ripe = stage == 6 or wild
     pals = (
         (

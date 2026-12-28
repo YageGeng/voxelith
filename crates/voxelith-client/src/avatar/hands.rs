@@ -355,9 +355,8 @@ mod tests {
         AppState, ClientContent, ClientInventory, Motion, Settings,
         SkyViewPlugin, TerrainMaterial, WorldCamera,
         avatar::{AvatarPart, AvatarSkin, HandInput, Side},
-        boot::Environment,
         render::Terrain,
-        sky::SkyLayer,
+        sky::{Environment, SkyLayer},
         tests::Harness,
         view::Perspective,
         vitals::LocalVitals,
@@ -1315,8 +1314,8 @@ mod tests {
         use bevy::render::render_resource::AsBindGroup;
         let mut session = Harness::bundled(None);
         session.equip("base:planks");
-        let skin = Terrain::cutout(&mut session.0, default());
-        session.0.insert_resource(skin).update();
+        AvatarSkin::install(&mut session.0, default());
+        session.0.update();
         let previous = session.view_arm();
         let revision = |app: &App| {
             app.world()

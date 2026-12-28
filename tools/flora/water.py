@@ -16,25 +16,20 @@ to read as round stalks.
 import math
 import random
 
+from canvas import blank_canvas, clear_border, draw_line, paint_pixel
 from common import Output
 from flora.pack import (
     check_stem,
-    clear_border,
     close_joints,
-    collect_into,
-    draw_line,
     draw_stem,
     flat_card,
     make_card,
-    new_canvas,
     paint_stem_sheets,
-    px,
     ring_place,
     rotate_point,
     save_tex,
     stalk_pair,
     upright,
-    write_model,
 )
 
 # ---------------------------------------------------------------------------
@@ -163,7 +158,7 @@ def paint_milfoil_stalk(img, stalk, base, tip_row=None):
             bright = 1 if t > 0.68 else 0
 
         # Wrap grey-green foliage across the centre stalk on every whorl so red stays subtle.
-        px(
+        paint_pixel(
             img,
             cx,
             ry,
@@ -171,9 +166,9 @@ def paint_milfoil_stalk(img, stalk, base, tip_row=None):
             bounds,
         )
         if ry + 1 <= 30:
-            px(img, cx, ry + 1, MILFOIL_LEAF[min(4, bright)], bounds)
+            paint_pixel(img, cx, ry + 1, MILFOIL_LEAF[min(4, bright)], bounds)
         if idx % 2 == 0 and ry - 1 >= top + 1:
-            px(img, cx, ry - 1, MILFOIL_LEAF[min(4, bright + 1)], bounds)
+            paint_pixel(img, cx, ry - 1, MILFOIL_LEAF[min(4, bright + 1)], bounds)
 
         for side in (-1, 1):
             r_side = max(2, reach + rng.choice((-1, 0, 0, 1)))
@@ -187,11 +182,11 @@ def paint_milfoil_stalk(img, stalk, base, tip_row=None):
                     bright
                     + (0 if d == 1 else (1 if frac < 0.6 else 2 if frac < 0.9 else 3)),
                 )
-                px(img, cx + side * d, ry + dy, MILFOIL_LEAF[col_idx], bounds)
+                paint_pixel(img, cx + side * d, ry + dy, MILFOIL_LEAF[col_idx], bounds)
                 if d in (2, 4) and rng.random() < (0.60 if tip_row is None else 0.50):
                     pin_dy = -1 if (idx + d) % 2 == 0 else 1
                     if top + 1 <= ry + dy + pin_dy <= 30:
-                        px(
+                        paint_pixel(
                             img,
                             cx + side * d,
                             ry + dy + pin_dy,
@@ -209,7 +204,7 @@ def paint_milfoil_stalk(img, stalk, base, tip_row=None):
             (-2, 2, 2),
             (2, 2, 3),
         ):
-            px(img, cx + dx, top + dy, MILFOIL_LEAF[ci], bounds)
+            paint_pixel(img, cx + dx, top + dy, MILFOIL_LEAF[ci], bounds)
 
     # Guarantee clean exact-column seamless end pixels on rows 0 and 31.
     close_joints(img, slot, MILFOIL_STEM[1], tip_row)
@@ -241,10 +236,10 @@ def draw_oval_pondweed_leaf(
         edge_hi = 3 if tip_bright else 2
 
         if half_w > 0.0:
-            px(img, mx + px_n, my - abs(py_n), PONDWEED_LEAF[edge_hi], bounds)
-            px(img, mx - px_n, my + abs(py_n), PONDWEED_LEAF[edge_lo], bounds)
+            paint_pixel(img, mx + px_n, my - abs(py_n), PONDWEED_LEAF[edge_hi], bounds)
+            paint_pixel(img, mx - px_n, my + abs(py_n), PONDWEED_LEAF[edge_lo], bounds)
             if half_w > 1.4 and 0.42 <= u <= 0.62:
-                px(
+                paint_pixel(
                     img,
                     mx + px_n * 1.4,
                     my - abs(py_n) * 1.2,
@@ -252,7 +247,7 @@ def draw_oval_pondweed_leaf(
                     bounds,
                 )
         # Keep the luminous pale midrib crisp down the entire centre of the oval blade.
-        px(img, mx, my, PONDWEED_LEAF[rib_tone], bounds)
+        paint_pixel(img, mx, my, PONDWEED_LEAF[rib_tone], bounds)
 
 
 def paint_pondweed_stalk(img, stalk, base, tip_row=None):
@@ -290,7 +285,7 @@ def paint_pondweed_stalk(img, stalk, base, tip_row=None):
             angle_up = rng.uniform(0.48, 0.85) + 0.22 * t
             tip_bright = t > 0.55
         # Tiny node dot marks where the broad leaf clasps the translucent stem.
-        px(img, cx, ry, PONDWEED_STEM[2], bounds)
+        paint_pixel(img, cx, ry, PONDWEED_STEM[2], bounds)
         draw_oval_pondweed_leaf(
             img, cx, ry, side, length, angle_up, bounds, tip_bright=tip_bright
         )
@@ -304,8 +299,8 @@ def paint_pondweed_stalk(img, stalk, base, tip_row=None):
         draw_oval_pondweed_leaf(
             img, cx, top + 2, -first_side, 3.0, 1.12, bounds, tip_bright=True
         )
-        px(img, cx, top, PONDWEED_LEAF[4], bounds)
-        px(img, cx, top + 1, PONDWEED_LEAF[3], bounds)
+        paint_pixel(img, cx, top, PONDWEED_LEAF[4], bounds)
+        paint_pixel(img, cx, top + 1, PONDWEED_LEAF[3], bounds)
 
     close_joints(img, slot, PONDWEED_STEM[1], tip_row)
 
@@ -366,14 +361,14 @@ def paint_hornwort_stalk(img, stalk, base, tip_row=None):
                             else (1 if frac < 0.52 else 2 if frac < 0.82 else 3)
                         ),
                     )
-                px(img, cx + side * d, ry + dy, HORNWORT_LEAF[ci], bounds)
+                paint_pixel(img, cx + side * d, ry + dy, HORNWORT_LEAF[ci], bounds)
                 # Forked interior bristles give bottle-brush fullness without flattening outer edges.
                 if (
                     d in (2, 3)
                     and d < r_side
                     and ((idx + d) % 2 == 0 or (tip_row is not None and t > 0.52))
                 ) and top + 1 <= ry + dy + 1 <= 30:
-                    px(
+                    paint_pixel(
                         img,
                         cx + side * d,
                         ry + dy + 1,
@@ -387,7 +382,7 @@ def paint_hornwort_stalk(img, stalk, base, tip_row=None):
                     and d < r_side
                     and ry + dy - 1 >= top + 1
                 ):
-                    px(
+                    paint_pixel(
                         img,
                         cx + side * d,
                         ry + dy - 1,
@@ -407,7 +402,7 @@ def paint_hornwort_stalk(img, stalk, base, tip_row=None):
             (-1, 2, 3),
             (1, 2, 3),
         ):
-            px(img, cx + dx, top + dy, HORNWORT_LEAF[ci], bounds)
+            paint_pixel(img, cx + dx, top + dy, HORNWORT_LEAF[ci], bounds)
 
     close_joints(img, slot, HORNWORT_STEM[1], tip_row)
 
@@ -428,7 +423,7 @@ STEMS = (
 def paint_tape_grass_sheet(seed):
     """Paint slender gracefully curving fresh-green ribbon blades (1-2 px wide, trailing rightward)."""
     rng = random.Random(seed)
-    img = new_canvas()
+    img = blank_canvas()
     # Contrasting tone_bias values keep neighbouring ribbons distinct inside dense meadows.
     specs = [
         (2.5, 9, 2.0, 7.2, 0),
@@ -451,10 +446,10 @@ def paint_tape_grass_sheet(seed):
             )
             hi_idx = min(4, body_idx + 1)
             if w == 1:
-                px(img, x, y, TAPE_PAL[min(4, hi_idx)])
+                paint_pixel(img, x, y, TAPE_PAL[min(4, hi_idx)])
             else:
-                px(img, x, y, TAPE_PAL[body_idx])
-                px(img, x + 1, y, TAPE_PAL[hi_idx])
+                paint_pixel(img, x, y, TAPE_PAL[body_idx])
+                paint_pixel(img, x + 1, y, TAPE_PAL[hi_idx])
     clear_border(img)
     return img
 
@@ -481,10 +476,10 @@ def draw_stonewort_branch(img, x0, y0, length, angle, depth, rng):
             ci = 1 if t < 0.55 else 2
         else:
             ci = 2 if t < 0.65 else 3
-        px(img, bx, by, STONEWORT_PAL[ci])
+        paint_pixel(img, bx, by, STONEWORT_PAL[ci])
         # Taper the dark 2px base smoothly into a 1px olive stem (no abrupt flat rectangle step).
         if depth >= 3 and t < 0.42:
-            px(
+            paint_pixel(
                 img,
                 bx + px_n * 0.9,
                 by + py_n * 0.9,
@@ -493,7 +488,9 @@ def draw_stonewort_branch(img, x0, y0, length, angle, depth, rng):
         # Small readable forked whorl spurs at branch joints.
         if i == steps and depth >= 2:
             for s in (-1, 1):
-                px(img, bx + s * px_n, by + s * py_n, STONEWORT_PAL[min(4, ci + 1)])
+                paint_pixel(
+                    img, bx + s * px_n, by + s * py_n, STONEWORT_PAL[min(4, ci + 1)]
+                )
 
     end_x = x0 + ca * length
     end_y = y0 + sa * length
@@ -509,7 +506,7 @@ def draw_stonewort_branch(img, x0, y0, length, angle, depth, rng):
 def paint_stonewort_upright(seed):
     """Paint distinct upright moss-green stonewort tufts with readable forks and bare gaps."""
     rng = random.Random(seed)
-    img = new_canvas()
+    img = blank_canvas()
     # Two clear, readable forked clumps with bare gravel space between them (never noisy fuzz).
     roots = [
         (7.5, -math.pi / 2 - 0.10, 12.2),
@@ -522,7 +519,7 @@ def paint_stonewort_upright(seed):
     for y in range(1, 20):
         for x in range(1, 31):
             if img[y, x, 3] == 255 and img[y - 1, x, 3] == 0:
-                px(img, x, y, STONEWORT_PAL[4])
+                paint_pixel(img, x, y, STONEWORT_PAL[4])
     clear_border(img)
     return img
 
@@ -530,7 +527,7 @@ def paint_stonewort_upright(seed):
 def paint_stonewort_mat(seed):
     """Paint an open radial moss-olive stonewort tuft base with clear dark-to-light forks."""
     rng = random.Random(seed)
-    img = new_canvas()
+    img = blank_canvas()
     cx, cy = 15.5, 15.5
     for i in range(5):
         ang = i * math.tau / 5.0 + rng.uniform(-0.20, 0.20)
@@ -539,7 +536,7 @@ def paint_stonewort_mat(seed):
         draw_stonewort_branch(img, ox, oy, rng.uniform(5.8, 7.6), ang, 2, rng)
     # Darken centre hub so the tuft reads anchored on gravel from above.
     for dx, dy in ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)):
-        px(img, cx + dx, cy + dy, STONEWORT_PAL[0])
+        paint_pixel(img, cx + dx, cy + dy, STONEWORT_PAL[0])
     clear_border(img, left=True, right=True, bottom=True)
     return img
 
@@ -565,7 +562,7 @@ def draw_crowfoot_leaf(img, cx, cy, radius, rot, shade_shift=0):
                     ci = 3 if shade_shift >= 0 else 2
                 else:
                     ci = min(3, max(0, 1 + shade_shift))
-                px(img, cx + dx, cy + dy, CROWFOOT_LEAF[ci])
+                paint_pixel(img, cx + dx, cy + dy, CROWFOOT_LEAF[ci])
 
 
 def draw_crowfoot_blossom(img, cx, cy, radius=2.3):
@@ -580,16 +577,18 @@ def draw_crowfoot_blossom(img, cx, cy, radius=2.3):
             dx, dy = px_c + ox - cx, py_c + oy - cy
             if math.hypot(dx, dy) <= radius + 0.15:
                 ci = 2 if (lit and (-ox - oy) >= 0) else (0 if (dx + dy) > 1.2 else 1)
-                px(img, cx + dx, cy + dy, CROWFOOT_PETAL[ci])
+                paint_pixel(img, cx + dx, cy + dy, CROWFOOT_PETAL[ci])
     # Golden eye (1 bright + 1 amber pixel keeps blossoms tiny and crisp).
-    px(img, cx, cy, CROWFOOT_EYE[2])
-    px(img, cx + 0.5, cy + 0.5, CROWFOOT_EYE[0] if radius < 2.2 else CROWFOOT_EYE[1])
+    paint_pixel(img, cx, cy, CROWFOOT_EYE[2])
+    paint_pixel(
+        img, cx + 0.5, cy + 0.5, CROWFOOT_EYE[0] if radius < 2.2 else CROWFOOT_EYE[1]
+    )
 
 
-def paint_crowfoot_textures():
+def paint_crowfoot_textures(out: Output):
     """Paint the floating leaves, white blossoms, and trailing submerged stalks of water-crowfoot."""
     # Floating leaf mat with slightly fuller lobed leaves framing the white flowers cleanly.
-    lf = new_canvas()
+    lf = blank_canvas()
     leaves = [
         (7.0, 8.0, 4.0, 0.3, 0),
         (16.0, 6.0, 3.6, 2.1, 1),
@@ -615,10 +614,10 @@ def paint_crowfoot_textures():
     ):
         draw_line(lf, (x0, y0), (x1, y1), CROWFOOT_LEAF[0], density=1.5)
     clear_border(lf, left=True, right=True, bottom=True)
-    save_tex(lf, "crowfoot_leaf")
+    save_tex(out, lf, "crowfoot_leaf")
 
     # Small clusters of crisp white flowers with tiny green calyx hints (two usable halves).
-    fl = new_canvas()
+    fl = blank_canvas()
     for fx, fy, fr in (
         (6.5, 7.5, 2.8),
         (12.2, 13.4, 2.5),
@@ -629,15 +628,15 @@ def paint_crowfoot_textures():
         (20.5, 20.8, 2.5),
         (25.2, 25.8, 2.4),
     ):
-        px(fl, fx + 1, fy + 2, CROWFOOT_LEAF[0])
-        px(fl, fx - 1, fy + 2, CROWFOOT_LEAF[1])
+        paint_pixel(fl, fx + 1, fy + 2, CROWFOOT_LEAF[0])
+        paint_pixel(fl, fx - 1, fy + 2, CROWFOOT_LEAF[1])
         draw_crowfoot_blossom(fl, fx, fy, fr)
     clear_border(fl, left=True, right=True, bottom=True)
-    save_tex(fl, "crowfoot_flower")
+    save_tex(out, fl, "crowfoot_flower")
 
     # Three separate 1-pixel sinuous trailing stalks (one per card slice) of distinct lengths,
     # each curving gently and ending in a small tassel of delicate thread leaves.
-    st = new_canvas()
+    st = blank_canvas()
     stalk_specs = (
         (5, 11, 1.3, 0.7),  # short ~5.5 units
         (16, 19, -1.6, 1.4),  # medium ~9.5 units
@@ -649,7 +648,7 @@ def paint_crowfoot_textures():
             t = y / max(1, length_px)
             sx = bx + bend * (t**1.3) + 0.75 * math.sin(t * 3.8 + phase)
             ci = 2 if t < 0.25 else (1 if t < 0.75 else 0)
-            px(st, sx, y, CROWFOOT_STALK[ci], (bx - 5, bx + 5))
+            paint_pixel(st, sx, y, CROWFOOT_STALK[ci], (bx - 5, bx + 5))
             sx_end, sy_end = sx, float(y)
         # Open downward-splayed tassel of delicate 1px thread leaves (never a closed berry bulb).
         for dx, dy, ci in (
@@ -662,8 +661,10 @@ def paint_crowfoot_textures():
             (1, 1, 1),
             (2, 3, 0),
         ):
-            px(st, sx_end + dx, sy_end + dy, CROWFOOT_STALK[ci], (bx - 5, bx + 5))
-    save_tex(st, "crowfoot_stalk")
+            paint_pixel(
+                st, sx_end + dx, sy_end + dy, CROWFOOT_STALK[ci], (bx - 5, bx + 5)
+            )
+    save_tex(out, st, "crowfoot_stalk")
 
 
 # Row inside the 32x32 side-view fountain head texture where the culm attaches.
@@ -672,7 +673,7 @@ PAPYRUS_HEAD_HUB_ROW = 15
 
 def paint_papyrus_culm_sheet():
     """Paint plain slender deep-olive vertical culm strips that stretch cleanly with zero distortion."""
-    img = new_canvas()
+    img = blank_canvas()
     # Strip [0..3]: 3 px wide rounded culm (dark edge, mid olive, lit edge) mapped to ~1.2 units wide.
     for y in range(32):
         img[y, 0] = (*PAPYRUS_CULM[0], 255)
@@ -693,15 +694,15 @@ def paint_papyrus_head_side():
     leaving generous sky gaps between rays. Deep olive-green throughout with only the outermost
     1-2 tip pixels warm straw yellow and no bulky beige blocks.
     """
-    img = new_canvas()
+    img = blank_canvas()
     cx = 15.5
     cy = float(PAPYRUS_HEAD_HUB_ROW)
 
     # Tiny dark olive-brown bract hub right where the culm meets the rays.
-    px(img, cx - 0.5, cy, PAPYRUS_BRACT[1])
-    px(img, cx + 0.5, cy, PAPYRUS_BRACT[1])
-    px(img, cx - 0.5, cy + 1, PAPYRUS_BRACT[0])
-    px(img, cx + 0.5, cy + 1, PAPYRUS_BRACT[0])
+    paint_pixel(img, cx - 0.5, cy, PAPYRUS_BRACT[1])
+    paint_pixel(img, cx + 0.5, cy, PAPYRUS_BRACT[1])
+    paint_pixel(img, cx - 0.5, cy + 1, PAPYRUS_BRACT[0])
+    paint_pixel(img, cx + 0.5, cy + 1, PAPYRUS_BRACT[0])
 
     # Clean, non-clumping 1 px fountain arcs leaving sky gaps even near the hub.
     rays = (
@@ -748,7 +749,7 @@ def paint_papyrus_head_side():
 def paint_papyrus_cap():
     """Paint a 32x32 top-down radial papyrus umbrella of crisp 1px rays at exact 2 px/unit."""
     rng = random.Random(811)
-    img = new_canvas()
+    img = blank_canvas()
     cx, cy = 15.5, 15.5
     ray_count = 14
     for i in range(ray_count):
@@ -775,26 +776,26 @@ def paint_papyrus_cap():
                 ci = 3
             img[yi, xi] = (*PAPYRUS_RAY[ci], 255)
     # Compact dark olive-brown centre dot.
-    px(img, cx - 0.5, cy - 0.5, PAPYRUS_BRACT[1])
-    px(img, cx + 0.5, cy + 0.5, PAPYRUS_BRACT[0])
+    paint_pixel(img, cx - 0.5, cy - 0.5, PAPYRUS_BRACT[1])
+    paint_pixel(img, cx + 0.5, cy + 0.5, PAPYRUS_BRACT[0])
     clear_border(img, left=True, right=True, bottom=True)
     return img
 
 
-def make_other_textures():
+def make_other_textures(out: Output):
     """Paint textures for tape-grass, stonewort, water-crowfoot, and papyrus."""
-    save_tex(paint_tape_grass_sheet(719), "tape_grass_a")
-    save_tex(paint_tape_grass_sheet(733), "tape_grass_b")
+    save_tex(out, paint_tape_grass_sheet(719), "tape_grass_a")
+    save_tex(out, paint_tape_grass_sheet(733), "tape_grass_b")
 
-    save_tex(paint_stonewort_upright(751), "stonewort_a")
-    save_tex(paint_stonewort_mat(769), "stonewort_b")
+    save_tex(out, paint_stonewort_upright(751), "stonewort_a")
+    save_tex(out, paint_stonewort_mat(769), "stonewort_b")
 
-    paint_crowfoot_textures()
+    paint_crowfoot_textures(out)
 
     # Reuse the three papyrus texture filenames cleanly: plain culm, side fountain head, top radial cap.
-    save_tex(paint_papyrus_culm_sheet(), "papyrus_stalk")
-    save_tex(paint_papyrus_head_side(), "papyrus_mop")
-    save_tex(paint_papyrus_cap(), "papyrus_shoot")
+    save_tex(out, paint_papyrus_culm_sheet(), "papyrus_stalk")
+    save_tex(out, paint_papyrus_head_side(), "papyrus_mop")
+    save_tex(out, paint_papyrus_cap(), "papyrus_shoot")
 
 
 # ---------------------------------------------------------------------------
@@ -802,7 +803,7 @@ def make_other_textures():
 # ---------------------------------------------------------------------------
 
 
-def build_stem_plant(name, layouts):
+def build_stem_plant(out: Output, name, layouts):
     """Write NAME-1..3 and matching NAME-tip-1..3 models with identical strip positions and headings."""
     for variant, stalks in enumerate(layouts, start=1):
         # Joints share one shade, or stacked blocks would show bands. Only the tips brighten.
@@ -812,10 +813,10 @@ def build_stem_plant(name, layouts):
         ):
             sheets = {"sa": f"plant/{name}_{part}_a", "sb": f"plant/{name}_{part}_b"}
             cards = [card for stalk in stalks for card in stalk_pair(*stalk, shade)]
-            write_model(f"{name}{suffix}-{variant}", sheets, cards)
+            out.model(f"{name}{suffix}-{variant}", sheets, cards)
 
 
-def build_stem_models():
+def build_stem_models(out: Output):
     """Build milfoil, pondweed, and hornwort stem + tip models (3-4 stalks, 6-8 cards each)."""
     # Off-centre stalk coordinates scattered cleanly across the 16x16 cell (none at (8, 8)).
     milfoil_layouts = [
@@ -838,7 +839,7 @@ def build_stem_models():
             (5.2, 12.8, "sa", 1, "sb", 0, 138),
         ],
     ]
-    build_stem_plant("milfoil", milfoil_layouts)
+    build_stem_plant(out, "milfoil", milfoil_layouts)
 
     pondweed_layouts = [
         [
@@ -859,7 +860,7 @@ def build_stem_models():
             (8.6, 12.6, "sb", 1, "sa", 1, 144),
         ],
     ]
-    build_stem_plant("pondweed", pondweed_layouts)
+    build_stem_plant(out, "pondweed", pondweed_layouts)
 
     hornwort_layouts = [
         [
@@ -880,10 +881,10 @@ def build_stem_models():
             (6.4, 12.8, "sa", 1, "sb", 0, 152),
         ],
     ]
-    build_stem_plant("hornwort", hornwort_layouts)
+    build_stem_plant(out, "hornwort", hornwort_layouts)
 
 
-def build_tape_grass_models():
+def build_tape_grass_models(out: Output):
     """Build 3 sweeping fresh-green tape-grass tuft models (8 cards each, 20-28 units tall)."""
     sheets = {"a": "plant/tape_grass_a", "b": "plant/tape_grass_b"}
     for v in range(1, 4):
@@ -915,10 +916,10 @@ def build_tape_grass_models():
                     shade=(0.78, 1.0),
                 )
             )
-        write_model(f"tape-grass-{v}", sheets, cards)
+        out.model(f"tape-grass-{v}", sheets, cards)
 
 
-def build_stonewort_models():
+def build_stonewort_models(out: Output):
     """Build 3 moss-olive stonewort carpet models with distinct tuft heights and bare gaps."""
     sheets = {"up": "plant/stonewort_a", "flat": "plant/stonewort_b"}
     # Three clusters per cell at clearly different heights leave gravel peeking between tufts.
@@ -985,10 +986,10 @@ def build_stonewort_models():
                 shade=(0.82, 0.96),
             )
         )
-        write_model(f"stonewort-{v}", sheets, cards)
+        out.model(f"stonewort-{v}", sheets, cards)
 
 
-def build_water_crowfoot_models():
+def build_water_crowfoot_models(out: Output):
     """Build 3 floating water-crowfoot models (8 cards each; Y = 0 surface, 3 thin bent stalks)."""
     sheets = {
         "leaf": "plant/crowfoot_leaf",
@@ -1069,10 +1070,10 @@ def build_water_crowfoot_models():
                     (0.76, 0.96),
                 )
             )
-        write_model(f"water-crowfoot-{v}", sheets, cards)
+        out.model(f"water-crowfoot-{v}", sheets, cards)
 
 
-def build_papyrus_models():
+def build_papyrus_models(out: Output):
     """Build 3 shore papyrus models (15 cards each, 3 separated culms + exact 2 px/u heads)."""
     sheets = {
         "culm": "plant/papyrus_stalk",
@@ -1150,19 +1151,18 @@ def build_papyrus_models():
                     shade=(0.92, 1.0),
                 )
             )
-        write_model(f"papyrus-{variant}", sheets, cards)
+        out.model(f"papyrus-{variant}", sheets, cards)
 
 
 def build(out: Output) -> None:
     """Rebuild all seven freshwater plants and check their joints."""
-    collect_into(out)
     for name, paint, seed, tips in STEMS:
-        paint_stem_sheets(name, paint, (seed, seed + 100), tips)
-    make_other_textures()
-    build_stem_models()
-    build_tape_grass_models()
-    build_stonewort_models()
-    build_water_crowfoot_models()
-    build_papyrus_models()
+        paint_stem_sheets(out, name, paint, (seed, seed + 100), tips)
+    make_other_textures(out)
+    build_stem_models(out)
+    build_tape_grass_models(out)
+    build_stonewort_models(out)
+    build_water_crowfoot_models(out)
+    build_papyrus_models(out)
     for name, *_ in STEMS:
-        check_stem(name)
+        check_stem(out, name)

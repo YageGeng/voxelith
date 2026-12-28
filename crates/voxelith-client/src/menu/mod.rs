@@ -42,6 +42,10 @@ impl Plugin for MenuPlugin {
                 OnExit(MenuScreen::Settings),
                 MenuScreen::save_settings,
             )
+            .add_systems(
+                OnEnter(MenuScreen::Connecting),
+                MenuScreen::connecting,
+            )
             .add_systems(OnEnter(MenuScreen::Pause), MenuScreen::pause)
             .add_systems(OnEnter(MenuScreen::Saving), MenuScreen::saving)
             .add_systems(OnEnter(MenuScreen::Failed), MenuScreen::failed)
@@ -130,10 +134,10 @@ impl Navigation<'_, '_> {
         }
     }
 
-    /// Hide the menu at the same transition that starts the host.
+    /// Change the page at the same transition that starts the host.
     fn enter(&mut self, request: SessionRequest) {
         self.commands.insert_resource(request);
-        self.screen.set(MenuScreen::None);
+        self.screen.set(MenuScreen::Connecting);
         self.app.set(AppState::Session);
     }
 }
@@ -972,7 +976,7 @@ mod tests {
         let content = Harness::layer_content();
         let welcome = Harness::welcome(&content.blocks);
         ClientSession::new(
-            content,
+            content.into(),
             Hello {
                 protocol_version: PROTOCOL_VERSION,
                 player_name: "Player".into(),

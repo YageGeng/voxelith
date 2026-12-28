@@ -267,10 +267,11 @@ fn shipped_soil_matches_its_shape() {
 #[test]
 fn pots_follow_negotiated_ids() {
     let dir = Fixtures::garden();
-    let local = Fixtures::load(dir.path()).unwrap();
-    let mut codes = local.codes();
+    let content = Fixtures::content(dir.path()).unwrap();
+    let mut codes = content.blocks.codes();
     codes[1..].reverse();
-    let other = local.reordered(&codes).unwrap();
+    let other = Fixtures::negotiated(&content, &codes).unwrap();
+    let local = content.blocks;
     let pair = |blocks: &BlockRegistry| -> [BlockId; 2] {
         ["test:pot", "test:flower"].map(|code| blocks.id(code).unwrap())
     };

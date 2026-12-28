@@ -1,9 +1,12 @@
 //! Find the files of content packs and name the place of every error in them.
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::{
@@ -63,6 +66,9 @@ pub(super) trait PackBook: Default {
 pub(super) struct PackLoader {
     pub(super) root: PathBuf,
     pub(super) id: String,
+    /// Every file as it was when somebody read it first, so that the fingerprint is about the
+    /// same texts as everything else.
+    pub(super) texts: RefCell<BTreeMap<PathBuf, Rc<str>>>,
 }
 
 impl PackLoader {
@@ -70,6 +76,7 @@ impl PackLoader {
     const MODELS: &str = "models";
     pub(super) const SOUNDS: &str = "sounds";
     const TEXTURES: &str = "textures";
+    const WORLDGEN: &str = "worldgen";
     /// The directories that give a pack a purpose.
     const CONTENT: [&str; 19] = [
         AnimalBook::DIRECTORY,
@@ -91,8 +98,13 @@ impl PackLoader {
         StableBook::DIRECTORY,
         TrapBook::DIRECTORY,
         // The generator reads these itself, from the only pack that has them.
-        "worldgen",
+        Self::WORLDGEN,
     ];
+    /// The directories whose files somebody asks for by name.
+    const NAMED: [&str; 2] = [Self::MODELS, Self::WORLDGEN];
+    /// The directories that only one of two peers reads. They may differ.
+    const PRIVATE: [&str; 3] =
+        [Handbook::DIRECTORY, Translations::DIRECTORY, Self::WORLDGEN];
     /// The directories that only serve the others.
     const AUXILIARY: [&str; 2] = [Self::SOUNDS, Self::TEXTURES];
 
@@ -114,12 +126,14 @@ impl PackLoader {
                 let mut pack = Self {
                     root,
                     id: String::new(),
+                    texts: RefCell::default(),
                 };
                 let file = PackFile {
                     path: pack.root.join("pack.json"),
                     pack: &pack,
                 };
                 let info: PackInfo = file.read()?;
+                file.check_name("id", &info.id)?;
                 pack.check_directories(&file)?;
                 pack.id = info.id;
                 Ok(pack)
@@ -127,8 +141,8 @@ impl PackLoader {
             .collect()
     }
 
-    /// Refuse a pack without content, and any directory that nobody would ever read. A
-    /// misspelled one would otherwise vanish without a word.
+    /// Refuse a pack without content, and any directory or file that nobody would ever read.
+    /// A misspelled one would otherwise vanish without a word.
     fn check_directories(
         &self,
         info: &PackFile<'_>,
@@ -136,8 +150,15 @@ impl PackLoader {
         let mut filled = false;
         for path in Self::entries(&self.root)? {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            // Editors and version control keep their own things there.
-            if name.starts_with('.') || !path.is_dir() {
+            if !path.is_dir() {
+                // Authors may add a license or a picture, but no more content.
+                let stray = PackFile {
+                    pack: self,
+                    path: path.clone(),
+                };
+                let known = path == info.path || !stray.is_json();
+                let reason = "expected this file in a directory of the pack";
+                stray.check([(known, ".", reason)])?;
                 continue;
             }
             let content = Self::CONTENT.contains(&&*name);
@@ -146,8 +167,27 @@ impl PackLoader {
                 return Err(info.invalid(".", reason));
             }
             filled |= content;
+            // Other files name each model, picture and sound, and the generator checks its
+            // own directory.
+            if content && !Self::NAMED.contains(&&*name) {
+                self.check_files(&path)?;
+            }
         }
         info.check([(filled, ".", "the pack has no content")])
+    }
+
+    /// Refuse everything in a directory of content that is no JSON file.
+    fn check_files(&self, directory: &Path) -> Result<(), ContentError> {
+        for path in Self::entries(directory)? {
+            let file = PackFile { pack: self, path };
+            let reason =
+                "expected nothing but .json files here, and no directories";
+            let plain = file.is_json() && file.path.is_file();
+            file.check([(plain, ".", reason)])?;
+            let stem = file.path.file_stem().unwrap_or_default();
+            file.check_name(".", &stem.to_string_lossy())?;
+        }
+        Ok(())
     }
 
     /// List the JSON files in one directory of all packs.
@@ -177,12 +217,58 @@ impl PackLoader {
         };
         Ok(files
             .into_iter()
-            .filter(|file| file.extension().is_some_and(|ext| ext == "json"))
             .map(|path| PackFile { pack: self, path })
+            .filter(PackFile::is_json)
             .collect())
     }
 
-    /// Propagate directory iteration failures so incomplete packs cannot load.
+    /// Sum up the rules of all packs, so that two peers can tell whether they agree. All of
+    /// them have to be loaded by now.
+    ///
+    /// The result depends on neither the place of the packs nor the names of their own
+    /// directories, and it is the same on every platform and in every build. Their order
+    /// counts, because the first of two meals that fit a pot is the one that comes out.
+    pub(super) fn fingerprint(packs: &[Self]) -> u64 {
+        // FNV-1a never changes, unlike the hashers of the standard library.
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut feed = |bytes: &[u8]| {
+            // Version control may have changed the ends of the lines.
+            let bytes = bytes.iter().filter(|&&byte| byte != b'\r');
+            // No text contains the closing zero, so that nothing can move into its neighbour.
+            for &byte in bytes.chain(&[0]) {
+                hash = (hash ^ u64::from(byte))
+                    .wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        for pack in packs {
+            // Whatever has been read counts, even if somebody has moved it since.
+            let texts = pack.texts.borrow();
+            let rules = texts.iter().filter_map(|(path, text)| {
+                let name = path.strip_prefix(&pack.root).ok()?;
+                let directory = name.iter().next()?.to_str()?;
+                let shared = Self::CONTENT.contains(&directory)
+                    && !Self::PRIVATE.contains(&directory);
+                shared.then_some((name, text))
+            });
+            let mut rules = rules.peekable();
+            // A pack with nothing but texts is nobody else's business.
+            if rules.peek().is_some() {
+                feed(pack.id.as_bytes());
+            }
+            for (name, text) in rules {
+                for part in name.components() {
+                    feed(part.as_os_str().as_encoded_bytes());
+                }
+                feed(text.as_bytes());
+            }
+        }
+        hash
+    }
+
+    /// List a directory in a fixed order, without what editors and version control keep there
+    /// for themselves.
+    ///
+    /// Propagate iteration failures so incomplete packs cannot load.
     fn entries(dir: &Path) -> Result<Vec<PathBuf>, ContentError> {
         let io_error = |source| ContentError::Io {
             file: dir.to_owned(),
@@ -193,6 +279,10 @@ impl PackLoader {
             .map_err(io_error)?
             .map(|entry| entry.map(|e| e.path()).map_err(io_error))
             .collect::<Result<Vec<_>, _>>()?;
+        entries.retain(|path| {
+            let name = path.file_name().unwrap_or_default();
+            !name.as_encoded_bytes().starts_with(b".")
+        });
         entries.sort_unstable();
         Ok(entries)
     }
@@ -207,12 +297,29 @@ pub(super) struct PackFile<'a> {
 }
 
 impl PackFile<'_> {
+    /// Require a real value where a key is present. Only its omission is left to Serde's
+    /// default, so an explicit null is malformed.
+    pub(super) fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<T>, D::Error> {
+        T::deserialize(deserializer).map(Some)
+    }
+
     /// Read the original text, so that a template can be expanded in it.
-    pub(super) fn text(&self) -> Result<String, ContentError> {
-        fs::read_to_string(&self.path).map_err(|source| ContentError::Io {
-            file: self.path.clone(),
-            source,
-        })
+    pub(super) fn text(&self) -> Result<Rc<str>, ContentError> {
+        if let Some(text) = self.pack.texts.borrow().get(&self.path) {
+            return Ok(Rc::clone(text));
+        }
+        let text = fs::read_to_string(&self.path);
+        let text: Rc<str> = text
+            .map_err(|source| ContentError::Io {
+                file: self.path.clone(),
+                source,
+            })?
+            .into();
+        let mut texts = self.pack.texts.borrow_mut();
+        texts.insert(self.path.clone(), Rc::clone(&text));
+        Ok(text)
     }
 
     /// Read a file without variants.
@@ -277,7 +384,37 @@ impl PackFile<'_> {
         }
     }
 
-    /// Name a definition of this file in the namespace of its pack.
+    /// Recognize the only kind of file that holds content.
+    fn is_json(&self) -> bool {
+        self.path.extension().is_some_and(|ext| ext == "json")
+    }
+
+    /// Require the alphabet of all codes, which leaves the colon to separate them from the
+    /// ID of their pack.
+    pub(super) fn check_name(
+        &self,
+        key: &str,
+        name: &str,
+    ) -> Result<(), ContentError> {
+        let letters = |c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-');
+        self.check([(
+            !name.is_empty() && name.chars().all(letters),
+            key,
+            format!("{name:?}: expected letters of a-z, digits, _ and -"),
+        )])
+    }
+
+    /// Name a new definition of this file by one of its keys.
+    pub(super) fn define(
+        &self,
+        key: &str,
+        name: &str,
+    ) -> Result<String, ContentError> {
+        self.check_name(key, name)?;
+        Ok(self.code(name))
+    }
+
+    /// Complete the code of a definition in this pack.
     pub(super) fn code(&self, name: &str) -> String {
         format!("{}:{name}", self.pack.id)
     }
@@ -401,5 +538,38 @@ impl PackFile<'_> {
             .all(|c| matches!(c, Component::Normal(_)))
             && path.is_file())
         .then_some(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever happens to the files while a pack loads, the sum tells what has been read.
+    #[test]
+    fn the_fingerprint_sums_up_what_has_been_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocks = dir.path().join("test/blocks");
+        fs::create_dir_all(&blocks).unwrap();
+        let info = dir.path().join("test/pack.json");
+        fs::write(info, r#"{"id":"test"}"#).unwrap();
+        let first = blocks.join("first.json");
+        fs::write(&first, "1").unwrap();
+        let load = || PackLoader::discover(dir.path()).unwrap();
+        let read = |packs: &[PackLoader]| {
+            for file in PackLoader::files(packs, "blocks").unwrap() {
+                file.text().unwrap();
+            }
+        };
+        let packs = load();
+        read(&packs);
+        let sum = PackLoader::fingerprint(&packs);
+        fs::remove_file(&first).unwrap();
+        fs::write(blocks.join("second.json"), "2").unwrap();
+        assert_eq!(PackLoader::fingerprint(&packs), sum);
+        // The next session reads other rules.
+        let later = load();
+        read(&later);
+        assert_ne!(PackLoader::fingerprint(&later), sum);
     }
 }

@@ -196,6 +196,7 @@ mod tests {
         collections::{BTreeMap, BTreeSet},
         path::Path,
         ptr,
+        sync::LazyLock,
     };
 
     use super::*;
@@ -218,15 +219,17 @@ mod tests {
     impl Bench {
         /// Set up each screen, with and without a basket on the back.
         fn all() -> impl Iterator<Item = Self> {
+            static PACK: LazyLock<Content> = LazyLock::new(|| {
+                Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                    .expect("base content")
+            });
             [(false, false), (false, true), (true, false), (true, true)]
                 .into_iter()
                 .map(|(open, worn)| {
-                    let content = Content::load(Path::new(
-                        BlockRegistry::BUNDLED_CONTENT,
-                    ))
-                    .expect("base content");
-                    let mut bench =
-                        Self::builder().content(content).open(open).build();
+                    let mut bench = Self::builder()
+                        .content(PACK.clone())
+                        .open(open)
+                        .build();
                     if worn {
                         bench.inventory.basket = bench.stack("basket", 1);
                     }

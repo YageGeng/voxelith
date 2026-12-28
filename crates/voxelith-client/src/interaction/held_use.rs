@@ -2,7 +2,9 @@
 use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::{BowDef, Gear, HeldSlot, Inventory, ItemStack, UseAction};
+use voxelith_core::{
+    BowDef, Gear, HeldSlot, Inventory, ItemRegistry, ItemStack, UseAction,
+};
 use voxelith_protocol::{Hold, HoldUse};
 use voxelith_server::ServerPlugin;
 
@@ -34,6 +36,22 @@ impl From<UsePress> for Hold {
                 UseAction::Ignite { pos, .. }
                 | UseAction::Process { pos, .. } => Some(pos),
             },
+        }
+    }
+}
+
+impl UsePress {
+    /// Tell how far the use has come. A bow is ready once it is fully drawn, however long it
+    /// stays so.
+    pub(super) fn share(self, elapsed: f32, items: &ItemRegistry) -> f32 {
+        match self.action {
+            UseAction::Draw(bow) => match bow.usable_gear(items) {
+                Some(Gear::Bow { bow, .. }) => {
+                    bow.power(Duration::from_secs_f32(elapsed))
+                },
+                _ => 0.,
+            },
+            action => elapsed / action.duration().as_secs_f32(),
         }
     }
 }
@@ -203,16 +221,7 @@ impl UseProgress {
             ring.display = Display::Flex;
             ring.left = left;
         }
-        // A bow is ready once it is fully drawn, however long it stays so.
-        let share = match press.action {
-            UseAction::Draw(bow) => match bow.usable_gear(&content.0.items) {
-                Some(Gear::Bow { bow, .. }) => {
-                    bow.power(Duration::from_secs_f32(elapsed))
-                },
-                _ => 0.,
-            },
-            action => elapsed / action.duration().as_secs_f32(),
-        };
+        let share = press.share(elapsed, &content.0.items);
         let angle = std::f32::consts::TAU * share;
         // Reuse the stop buffer without touching layout or repainting a paused ring.
         if let [Gradient::Conic(gradient)] =
@@ -1375,7 +1384,7 @@ mod tests {
             key: MouseButton::Right.into(),
         };
         world.insert_resource(UseProgress::Running(press, 0.));
-        world.insert_resource(ClientContent(Harness::layer_content()));
+        world.insert_resource(ClientContent(Harness::layer_content().into()));
         world.run_system_once(UseProgress::show).unwrap();
         assert_eq!(world.get::<Node>(ring).unwrap().display, Display::Flex);
         world.clear_trackers();

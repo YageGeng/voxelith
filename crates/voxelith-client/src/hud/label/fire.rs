@@ -149,6 +149,8 @@ impl Label<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use std::time::Duration;
 
     use bevy::prelude::*;
@@ -157,7 +159,7 @@ mod tests {
     use super::*;
     use crate::{
         ClientContent,
-        hud::{SelectionPanel, SelectionText},
+        hud::selection::{SelectionPanel, SelectionText},
         interaction::Aim,
     };
 
@@ -240,7 +242,7 @@ mod tests {
     fn pot_label_text() {
         let mut app = SelectionPanel::selection_app();
         app.update();
-        let content = app.world().resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&app.world().resource::<ClientContent>().0);
         let raw = |slots: [(&str, u16); 4], cooked_hours| Pot::Raw {
             slots: slots.map(|(code, count)| {
                 let item = content.items.id(&format!("base:{code}"))?;
@@ -349,7 +351,7 @@ mod tests {
     fn hearth_label_text() {
         let mut app = SelectionPanel::selection_app();
         app.update();
-        let content = app.world().resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&app.world().resource::<ClientContent>().0);
         let stack = |code: &str, count| {
             let item = content.items.id(&format!("base:{code}")).unwrap();
             ItemStack::fresh(item, count, &content).unwrap()
@@ -447,7 +449,7 @@ mod tests {
     fn kiln_label_text() {
         let mut app = SelectionPanel::selection_app();
         app.update();
-        let content = app.world().resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&app.world().resource::<ClientContent>().0);
         let stages = content.kiln.clone().unwrap().stages;
         let cover = |index: usize| KilnStep::Cover(stages[index]);
         let pos = BlockPos(IVec3::ZERO);

@@ -18,26 +18,22 @@ import math
 import random
 
 import numpy as np
+from canvas import blank_canvas, clear_border, paint_pixel
 from common import Output
 from flora.pack import (
     SHEET,
     check_stem,
-    clear_border,
     close_joints,
-    collect_into,
     crossed,
     draw_stem,
     flat_card,
     make_card,
-    new_canvas,
     paint_stem_sheets,
-    px,
     ring_place,
     rotate_point,
     save_tex,
     stalk_pair,
     upright,
-    write_model,
 )
 
 # ---------------------------------------------------------------------------
@@ -171,7 +167,7 @@ def paint_eelgrass_sheet(seed: int, ochre_index: int | None) -> np.ndarray:
     never shatter into loose floating squares.
     """
     rng = random.Random(seed)
-    img = new_canvas()
+    img = blank_canvas()
     # 6 bases across 32 px: 2 px blade + >=2 px empty gap between every pair of neighbours.
     # (base_x, top_y, curve_dx, tone_idx)
     ribbons = (
@@ -204,11 +200,11 @@ def paint_eelgrass_sheet(seed: int, ochre_index: int | None) -> np.ndarray:
                 col_a, col_b = (edge, lit) if t > 0.74 else (body, edge)
 
             if narrow:
-                px(img, xi, y, col_b)
+                paint_pixel(img, xi, y, col_b)
             else:
                 # Strictly 2 px wide ribbon.
-                px(img, xi, y, col_a)
-                px(img, xi + 1, y, col_b)
+                paint_pixel(img, xi, y, col_a)
+                paint_pixel(img, xi + 1, y, col_b)
     clear_border(img)
     return img
 
@@ -221,7 +217,7 @@ def paint_eelgrass_sheet(seed: int, ochre_index: int | None) -> np.ndarray:
 def paint_turtle_grass_sheet(seed: int) -> np.ndarray:
     """Paint short sabre-curved yellow-green strap blades (3-4 px wide, subtly browned round tips)."""
     rng = random.Random(seed)
-    img = new_canvas()
+    img = blank_canvas()
     # Four slimmer sabre straps leave more air near the sand while keeping a thick yellow-green lawn.
     # (base_x, height_px, curve_dx, width_px, tone_bias, browned_tip)
     straps = (
@@ -263,7 +259,7 @@ def paint_turtle_grass_sheet(seed: int) -> np.ndarray:
                         ),
                     )
                     rgb = TURTLE_GRASS_BLADE[body_i]
-                px(img, ox, y, rgb)
+                paint_pixel(img, ox, y, rgb)
     clear_border(img)
     return img
 
@@ -284,7 +280,7 @@ def draw_bladder(
 ) -> None:
     """Draw a round gas bladder of 2x2 pixels, lit from the upper left."""
     for dx, dy, tone in ((0, 0, 2), (1, 0, 1), (0, 1, 1), (1, 1, 0)):
-        px(img, x + dx, y + dy, palette[tone], bounds)
+        paint_pixel(img, x + dx, y + dy, palette[tone], bounds)
 
 
 def draw_kelp_blade(
@@ -350,7 +346,7 @@ def draw_kelp_blade(
                 else:
                     ci = 3 if wrinkle > 0.30 else (2 if wrinkle > -0.35 else 1)
             ripple = 0.55 * math.sin(u * 22.0 + 0.8) if (edge_top or edge_bot) else 0.0
-            px(img, mx, my + d + ripple, KELP_BLADE[ci])
+            paint_pixel(img, mx, my + d + ripple, KELP_BLADE[ci])
 
 
 def close_kelp_joints(img: np.ndarray, tip_row: int | None) -> None:
@@ -367,7 +363,7 @@ def paint_giant_kelp_strip(
 ) -> np.ndarray:
     """Paint one 32x32 giant-kelp stalk strip with staggered drooping 5-7u blades."""
     rng = random.Random(seed)
-    img = new_canvas()
+    img = blank_canvas()
     top = 0 if tip_row is None else tip_row
 
     # 2px stout golden-brown stipe centered at cols 15 and 16 (center = 16.0).
@@ -411,7 +407,7 @@ def paint_giant_kelp_strip(
             img, 15.5, float(top + 2), -start_side, 7.8, 3.2, 4.4, 1.4, young=True
         )
         for dx, dy, ci in ((0, 0, 5), (1, 0, 4), (-1, 1, 4), (0, 1, 5), (1, 1, 3)):
-            px(img, 15.5 + dx, top + dy, KELP_BLADE[ci])
+            paint_pixel(img, 15.5 + dx, top + dy, KELP_BLADE[ci])
 
     close_kelp_joints(img, tip_row)
     if tip_row is not None:
@@ -423,7 +419,7 @@ def paint_giant_kelp_strip(
 def paint_giant_kelp_canopy(seed: int) -> np.ndarray:
     """Paint two curving young golden kelp blades hanging from one top-center bladder nub."""
     rng = random.Random(seed)
-    img = new_canvas()
+    img = blank_canvas()
     # Attachment hub sits at top-center (15.5, 4) so the card hangs cleanly from a stalk end.
     draw_bladder(img, 14.5, 2.5, KELP_BLADDER)
     # Two asymmetric drooping blades fanning downward (never a flat 3-spoke windmill).
@@ -459,7 +455,7 @@ def paint_giant_kelp_canopy(seed: int) -> np.ndarray:
                     ci = 2 if wrinkle < -0.2 else 3
                 else:
                     ci = 4 if wrinkle > 0.0 else 3
-                px(img, mx + d * 0.72, my + d * 0.68, KELP_BLADE[ci])
+                paint_pixel(img, mx + d * 0.72, my + d * 0.68, KELP_BLADE[ci])
     clear_border(img, left=True, right=True, bottom=True)
     return img
 
@@ -485,7 +481,7 @@ def draw_sargassum_twig(
     for d in range(1, reach + 1):
         tx = cx + side * d
         ty = sy - d * slope
-        px(img, tx, ty, SARGASSUM_STEM[2 if young else 1], bounds)
+        paint_pixel(img, tx, ty, SARGASSUM_STEM[2 if young else 1], bounds)
         # Alternating narrow toothed leaves 2 to 3 px long angled upward off the twig.
         if d in (1, 3, 5) or (d == 2 and reach <= 3):
             up_sign = -1.0 if (d % 2 == 1) else 0.7
@@ -494,7 +490,7 @@ def draw_sargassum_twig(
                 lx = tx + side * (0.45 * step)
                 ly = ty + up_sign * step
                 ci = 2 if (young and step == leaf_len) else (1 if step >= 2 else 0)
-                px(img, lx, ly, SARGASSUM_LEAF[ci], bounds)
+                paint_pixel(img, lx, ly, SARGASSUM_LEAF[ci], bounds)
     # Single distinct warm amber berry nestled near the lower axil.
     bx = cx + side * max(1.0, min(2.0, reach - 2.0)) - (0.5 if side < 0 else 0.0)
     by = sy - 1.5
@@ -557,10 +553,10 @@ def paint_sargassum_stalk(
         # Rounded ascending crown plume (no flat horizontal top bar).
         draw_sargassum_twig(img, cx, top + 5, -1.0, 2, 1.25, bounds, rng, young=True)
         draw_sargassum_twig(img, cx, top + 4, 1.0, 2, 1.25, bounds, rng, young=True)
-        px(img, cx - 1, top + 2, SARGASSUM_LEAF[1], bounds)
-        px(img, cx + 1, top + 2, SARGASSUM_LEAF[2], bounds)
-        px(img, cx, top + 1, SARGASSUM_BERRY[2], bounds)
-        px(img, cx, top, SARGASSUM_LEAF[2], bounds)
+        paint_pixel(img, cx - 1, top + 2, SARGASSUM_LEAF[1], bounds)
+        paint_pixel(img, cx + 1, top + 2, SARGASSUM_LEAF[2], bounds)
+        paint_pixel(img, cx, top + 1, SARGASSUM_BERRY[2], bounds)
+        paint_pixel(img, cx, top, SARGASSUM_LEAF[2], bounds)
 
     close_joints(img, slot, SARGASSUM_STEM[1], tip_row)
 
@@ -568,22 +564,22 @@ def paint_sargassum_stalk(
 def paint_sargassum_spray(seed: int) -> np.ndarray:
     """Paint one airy curved sargassum sprig for the upper crown cards of sargassum-tip."""
     rng = random.Random(seed)
-    img = new_canvas()
+    img = blank_canvas()
     pts: list[tuple[float, float]] = []
     for i in range(25):
         u = i / 24.0
         sx = 15.5 + 3.8 * math.sin(u * 2.3)
         sy = 30.0 - u * 24.0
-        px(img, sx, sy, SARGASSUM_STEM[1 if u < 0.5 else 2])
+        paint_pixel(img, sx, sy, SARGASSUM_STEM[1 if u < 0.5 else 2])
         pts.append((sx, sy))
     for i in (5, 10, 15, 20):
         sx, sy = pts[i]
         side = -1.0 if i % 10 == 0 else 1.0
         reach = 5 if i < 15 else (3 if i == 15 else 2)
         draw_sargassum_twig(img, sx, sy, side, reach, 1.05, (0, 32), rng, young=True)
-    px(img, pts[-1][0], pts[-1][1] - 1.0, SARGASSUM_BERRY[2])
-    px(img, pts[-1][0] - 1.0, pts[-1][1], SARGASSUM_LEAF[2])
-    px(img, pts[-1][0] + 1.0, pts[-1][1] - 1.0, SARGASSUM_LEAF[1])
+    paint_pixel(img, pts[-1][0], pts[-1][1] - 1.0, SARGASSUM_BERRY[2])
+    paint_pixel(img, pts[-1][0] - 1.0, pts[-1][1], SARGASSUM_LEAF[2])
+    paint_pixel(img, pts[-1][0] + 1.0, pts[-1][1] - 1.0, SARGASSUM_LEAF[1])
     clear_border(img, left=True, right=True, bottom=True)
     return img
 
@@ -648,22 +644,22 @@ def paint_sugar_row(
     middle = center + 0.9 * math.sin(row * 0.22 + phase)
     for x in range(left, right + 1):
         rgb = shade_sugar_pixel(x, row, left, right, middle, is_tip, phase)
-        px(img, x, y, rgb)
+        paint_pixel(img, x, y, rgb)
 
 
 def paint_sugar_kelp_blade(
     max_half_w: float, phase: float, sway: float
 ) -> tuple[np.ndarray, np.ndarray]:
     """Paint the lower sheet with stalk and holdfast, and the upper one with the rounded tip."""
-    lower, upper = new_canvas(), new_canvas()
+    lower, upper = blank_canvas(), blank_canvas()
     # Short stout holdfast claw anchored to rock (rows 30 and 31), then a slender stipe.
     for dx in (-2, -1, 0, 1, 2):
-        px(lower, 15.5 + dx, 31, SUGAR_STIPE[0])
+        paint_pixel(lower, 15.5 + dx, 31, SUGAR_STIPE[0])
     for dx in (-1, 0, 1):
-        px(lower, 15.5 + dx, 30, SUGAR_STIPE[0 if dx == 0 else 1])
+        paint_pixel(lower, 15.5 + dx, 30, SUGAR_STIPE[0 if dx == 0 else 1])
     for y in range(26, 30):
-        px(lower, 15.0, y, SUGAR_STIPE[1])
-        px(lower, 16.0, y, SUGAR_STIPE[2])
+        paint_pixel(lower, 15.0, y, SUGAR_STIPE[1])
+        paint_pixel(lower, 16.0, y, SUGAR_STIPE[2])
     for y in range(26):
         t = (25 - y) / 25.0
         # Smoothly broaden from narrow stipe neck to full 5-7 u leathery blade (10-14 px).
@@ -721,7 +717,7 @@ def draw_wrack_segment(
             for d in range(-span, span + 1):
                 if abs(d) <= tip_hw + 0.1:
                     tone = 2 if (u > 0.68 and d <= 0) else (1 if abs(d) < 0.95 else 0)
-                    px(img, mx + nx * d, my + ny * d, WRACK_TIP[tone])
+                    paint_pixel(img, mx + nx * d, my + ny * d, WRACK_TIP[tone])
         else:
             span = math.ceil(width_half)
             for d in range(-span, span + 1):
@@ -730,15 +726,17 @@ def draw_wrack_segment(
                         rgb = WRACK_RIBBON[0]
                     else:
                         rgb = WRACK_RIBBON[2 if d < 0 else 1]
-                    px(img, mx + nx * d, my + ny * d, rgb)
+                    paint_pixel(img, mx + nx * d, my + ny * d, rgb)
         # Prominent paired oval golden bladders flanking the dark midrib.
         if depth >= 2 and i == int(steps * 0.48):
             for side in (-1.0, 1.0):
                 bx = mx + nx * side * 1.55
                 by = my + ny * side * 1.55
-                px(img, bx, by, WRACK_BLADDER[2])
-                px(img, bx + ca * 0.85, by + sa * 0.85, WRACK_BLADDER[1])
-                px(img, bx + nx * side * 0.55, by + ny * side * 0.55, WRACK_BLADDER[0])
+                paint_pixel(img, bx, by, WRACK_BLADDER[2])
+                paint_pixel(img, bx + ca * 0.85, by + sa * 0.85, WRACK_BLADDER[1])
+                paint_pixel(
+                    img, bx + nx * side * 0.55, by + ny * side * 0.55, WRACK_BLADDER[0]
+                )
 
     if depth <= 1:
         return
@@ -753,7 +751,7 @@ def draw_wrack_segment(
 def paint_bladderwrack_upright(seed: int) -> np.ndarray:
     """Paint an upright-fanning forked bladderwrack clump with paired bladders and rounded yellow tips."""
     rng = random.Random(seed)
-    img = new_canvas()
+    img = blank_canvas()
     draw_wrack_segment(img, 11.0, 30.5, 9.0, -math.pi / 2 - 0.16, 3, rng)
     draw_wrack_segment(img, 21.0, 30.5, 8.0, -math.pi / 2 + 0.18, 3, rng)
     clear_border(img)
@@ -763,7 +761,7 @@ def paint_bladderwrack_upright(seed: int) -> np.ndarray:
 def paint_bladderwrack_flat(seed: int) -> np.ndarray:
     """Paint a radial splayed top-down bladderwrack clump rich in paired bladders and rounded tips."""
     rng = random.Random(seed)
-    img = new_canvas()
+    img = blank_canvas()
     for i in range(4):
         ang = i * math.tau / 4.0 + rng.uniform(-0.20, 0.20)
         draw_wrack_segment(
@@ -776,7 +774,7 @@ def paint_bladderwrack_flat(seed: int) -> np.ndarray:
             rng,
         )
     for dx, dy in ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)):
-        px(img, 15.5 + dx, 15.5 + dy, WRACK_RIBBON[0])
+        paint_pixel(img, 15.5 + dx, 15.5 + dy, WRACK_RIBBON[0])
     clear_border(img, left=True, right=True, bottom=True)
     return img
 
@@ -800,7 +798,7 @@ def draw_red_fan(
     """Draw one palmate red-algae fan splitting cleanly into broad rounded spoon-like lobes."""
     stalk_h = int(3.0 * scale)
     for i in range(stalk_h):
-        px(img, bx + math.sin(tilt) * i, by - i, RED_ALGAE_PAL[0], bounds)
+        paint_pixel(img, bx + math.sin(tilt) * i, by - i, RED_ALGAE_PAL[0], bounds)
 
     hx = bx + math.sin(tilt) * stalk_h
     hy = by - stalk_h
@@ -856,13 +854,13 @@ def draw_red_fan(
                     ci = 2
                 else:
                     ci = 3
-                px(img, px_x, px_y, RED_ALGAE_PAL[ci], bounds)
+                paint_pixel(img, px_x, px_y, RED_ALGAE_PAL[ci], bounds)
 
 
 def paint_red_algae_sheet(seed: int) -> np.ndarray:
     """Paint two distinct 3- and 4-lobed palmate red-algae fans side by side at exact 2 px/unit."""
     rng = random.Random(seed)
-    img = new_canvas()
+    img = blank_canvas()
     three, four = (0.76, 1.08, 0.64), (0.62, 1.08, 0.84, 0.58)
     draw_red_fan(img, 8.0, 31.0, 1.02, -0.05, 1.55, three, (0, 16), rng)
     draw_red_fan(img, 24.0, 31.0, 0.92, 0.08, 1.85, four, (16, 32), rng)
@@ -875,14 +873,14 @@ def paint_red_algae_sheet(seed: int) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
-def make_textures() -> None:
+def make_textures(out: Output) -> None:
     """Paint and save all 32x32 RGBA textures of the seven sea plants."""
     # Exactly 1 ochre blade across 12 total blades (6 per sheet) -> ~1 in 12 in meadows.
-    save_tex(paint_eelgrass_sheet(101, ochre_index=2), "eelgrass_a")
-    save_tex(paint_eelgrass_sheet(137, ochre_index=None), "eelgrass_b")
+    save_tex(out, paint_eelgrass_sheet(101, ochre_index=2), "eelgrass_a")
+    save_tex(out, paint_eelgrass_sheet(137, ochre_index=None), "eelgrass_b")
 
-    save_tex(paint_turtle_grass_sheet(211), "turtle_grass_a")
-    save_tex(paint_turtle_grass_sheet(241), "turtle_grass_b")
+    save_tex(out, paint_turtle_grass_sheet(211), "turtle_grass_a")
+    save_tex(out, paint_turtle_grass_sheet(241), "turtle_grass_b")
 
     # Distinct node heights across the four strips prevent a ladder of level blades.
     kelp_nodes = (
@@ -893,16 +891,18 @@ def make_textures() -> None:
     )
     for i, (suffix, nodes) in enumerate(zip("abcd", kelp_nodes)):
         stem = paint_giant_kelp_strip(307 + i * 19, nodes, None)
-        save_tex(stem, f"giant_kelp_stem_{suffix}")
+        save_tex(out, stem, f"giant_kelp_stem_{suffix}")
         tip = paint_giant_kelp_strip(359 + i * 19, nodes, (7, 13, 10, 16)[i])
-        save_tex(tip, f"giant_kelp_tip_{suffix}")
-    save_tex(paint_giant_kelp_canopy(397), "giant_kelp_canopy")
+        save_tex(out, tip, f"giant_kelp_tip_{suffix}")
+    save_tex(out, paint_giant_kelp_canopy(397), "giant_kelp_canopy")
 
-    paint_stem_sheets("sargassum", paint_sargassum_stalk, (409, 457), (5, 11, 8, 14))
-    save_tex(paint_sargassum_spray(491), "sargassum_spray")
+    paint_stem_sheets(
+        out, "sargassum", paint_sargassum_stalk, (409, 457), (5, 11, 8, 14)
+    )
+    save_tex(out, paint_sargassum_spray(491), "sargassum_spray")
 
-    save_tex(paint_bladderwrack_upright(601), "bladderwrack_up")
-    save_tex(paint_bladderwrack_flat(643), "bladderwrack_flat")
+    save_tex(out, paint_bladderwrack_upright(601), "bladderwrack_up")
+    save_tex(out, paint_bladderwrack_flat(643), "bladderwrack_flat")
 
     # Two full 32x32 leathery sugar-kelp blades (large 6.2 u wide, small 4.4 u wide) + upper halves.
     for name, half_w, phase, sway in (
@@ -910,11 +910,11 @@ def make_textures() -> None:
         ("sugar_kelp_small", 4.4, 2.5, -1.0),
     ):
         lower, upper = paint_sugar_kelp_blade(half_w, phase, sway)
-        save_tex(lower, f"{name}_lo")
-        save_tex(upper, f"{name}_hi")
+        save_tex(out, lower, f"{name}_lo")
+        save_tex(out, upper, f"{name}_hi")
 
-    save_tex(paint_red_algae_sheet(701), "red_algae_a")
-    save_tex(paint_red_algae_sheet(739), "red_algae_b")
+    save_tex(out, paint_red_algae_sheet(701), "red_algae_a")
+    save_tex(out, paint_red_algae_sheet(739), "red_algae_b")
 
 
 # ---------------------------------------------------------------------------
@@ -922,7 +922,7 @@ def make_textures() -> None:
 # ---------------------------------------------------------------------------
 
 
-def build_eelgrass_models() -> None:
+def build_eelgrass_models(out: Output) -> None:
     """Build 3 flowing slender eelgrass tuft models (7 cards each, 19-24 units tall)."""
     sheets = {"a": "plant/eelgrass_a", "b": "plant/eelgrass_b"}
     for v in range(1, 4):
@@ -943,10 +943,10 @@ def build_eelgrass_models() -> None:
             roll = rng.uniform(-4.0, 4.0)
             uv, turn = (left, 0, right, 32), (pitch, yaw, roll)
             cards.append(upright(tex, x, z, width, height, uv, turn, shade=(0.76, 1.0)))
-        write_model(f"eelgrass-{v}", sheets, cards)
+        out.model(f"eelgrass-{v}", sheets, cards)
 
 
-def build_turtle_grass_models() -> None:
+def build_turtle_grass_models(out: Output) -> None:
     """Build 3 short thick turtle-grass lawn models (8 cards each, 8-10.5 u tall, exact 2 px/unit)."""
     sheets = {"a": "plant/turtle_grass_a", "b": "plant/turtle_grass_b"}
     for v in range(1, 4):
@@ -967,10 +967,10 @@ def build_turtle_grass_models() -> None:
             roll = rng.uniform(-5.0, 5.0)
             uv, turn = (left, top_uv, left + slice_w, 32), (pitch, yaw, roll)
             cards.append(upright(tex, x, z, width, height, uv, turn, shade=(0.78, 1.0)))
-        write_model(f"turtle-grass-{v}", sheets, cards)
+        out.model(f"turtle-grass-{v}", sheets, cards)
 
 
-def build_giant_kelp_models() -> None:
+def build_giant_kelp_models(out: Output) -> None:
     """Build three links with two stalks each, and tips that add two hanging crowns."""
     layouts = (
         [(4.2, 4.4, "a", "b", 18.0), (12.2, 11.8, "c", "d", 108.0)],
@@ -1003,10 +1003,10 @@ def build_giant_kelp_models() -> None:
                     )
                     for (x, z, _, _, yaw), (y, pitch, turn, roll) in zip(stalks, specs)
                 ]
-            write_model(name, sheets, cards)
+            out.model(name, sheets, cards)
 
 
-def build_sargassum_models() -> None:
+def build_sargassum_models(out: Output) -> None:
     """Build 3 airy sargassum stem pieces (6 cards) and matching tips (6 stalks + 2 crown sprays = 8)."""
     layouts = (
         [
@@ -1048,10 +1048,10 @@ def build_sargassum_models() -> None:
                     )
                     for (x, z, *_), (pitch, yaw) in zip(stalks, turns)
                 ]
-            write_model(f"sargassum{suffix}-{variant}", sheets, cards)
+            out.model(f"sargassum{suffix}-{variant}", sheets, cards)
 
 
-def build_sugar_kelp_models() -> None:
+def build_sugar_kelp_models(out: Output) -> None:
     """Build 3 sugar-kelp models: 2 large deeply bowing leathery blades + 1 smaller blade (6 cards)."""
     sheets = {
         "lo": "plant/sugar_kelp_lo",
@@ -1098,10 +1098,10 @@ def build_sugar_kelp_models() -> None:
             cards.append(
                 make_card(hi_key, low, high, SHEET, pivot, hi_rot, False, shade)
             )
-        write_model(f"sugar-kelp-{variant}", sheets, cards)
+        out.model(f"sugar-kelp-{variant}", sheets, cards)
 
 
-def build_bladderwrack_models() -> None:
+def build_bladderwrack_models(out: Output) -> None:
     """Build 3 low bushy bladderwrack models (8 cards each, 8-10 u tall, cushion-like from above)."""
     sheets = {"up": "plant/bladderwrack_up", "flat": "plant/bladderwrack_flat"}
     for variant in range(1, 4):
@@ -1123,10 +1123,10 @@ def build_bladderwrack_models() -> None:
             cards.append(
                 flat_card("flat", x, y, z, 15.5, SHEET, turn, shade=(0.82, 1.0))
             )
-        write_model(f"bladderwrack-{variant}", sheets, cards)
+        out.model(f"bladderwrack-{variant}", sheets, cards)
 
 
-def build_red_algae_models() -> None:
+def build_red_algae_models(out: Output) -> None:
     """Build 3 palmate red-algae undergrowth tufts (7 cards each, 7-9.5 u tall, exact 2 px/unit)."""
     sheets = {"a": "plant/red_algae_a", "b": "plant/red_algae_b"}
     for variant in range(1, 4):
@@ -1143,19 +1143,18 @@ def build_red_algae_models() -> None:
             yaw = i * 52.0 + variant * 29.0 + rng.uniform(-18.0, 18.0)
             turn = (pitch, yaw, rng.uniform(-7.0, 7.0))
             cards.append(upright(tex, x, z, 8.0, 16.0, uv, turn, shade=(0.76, 1.0)))
-        write_model(f"red-algae-{variant}", sheets, cards)
+        out.model(f"red-algae-{variant}", sheets, cards)
 
 
 def build(out: Output) -> None:
     """Rebuild all seven sea plants and verify every stem joint."""
-    collect_into(out)
-    make_textures()
-    build_eelgrass_models()
-    build_turtle_grass_models()
-    build_giant_kelp_models()
-    build_sargassum_models()
-    build_sugar_kelp_models()
-    build_bladderwrack_models()
-    build_red_algae_models()
-    check_stem("giant-kelp", 6)
-    check_stem("sargassum", 8)
+    make_textures(out)
+    build_eelgrass_models(out)
+    build_turtle_grass_models(out)
+    build_giant_kelp_models(out)
+    build_sargassum_models(out)
+    build_sugar_kelp_models(out)
+    build_bladderwrack_models(out)
+    build_red_algae_models(out)
+    check_stem(out, "giant-kelp", 6)
+    check_stem(out, "sargassum", 8)

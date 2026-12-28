@@ -1,8 +1,6 @@
 //! Meals from the ingredients in a pot to the player who eats them.
-use std::path::Path;
-
 use voxelith_core::{
-    BlockId, BlockRegistry, ChestSlots, Chunk,
+    BlockId, ChestSlots, Chunk,
     ClickButton::{self, Left, Right},
     ContainerMenu, Content, CookingPot, FireContent, FireState, FoodCategory,
     GameMode, Hearth, HearthView, HeldSlot, Inventory,
@@ -13,6 +11,8 @@ use voxelith_core::{
     Vitals,
 };
 
+use super::Shipped;
+
 /// The shipped items and meals.
 struct Kitchen(Content);
 
@@ -21,10 +21,7 @@ type Slots = [Option<ItemStack>; Pot::SLOTS];
 impl Kitchen {
     /// Cook with the same definitions as the game.
     fn load() -> Self {
-        Self(
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .expect("base content"),
-        )
+        Self(Shipped::content())
     }
 
     /// Take fresh pieces of one item.

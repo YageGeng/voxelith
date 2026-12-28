@@ -4,9 +4,7 @@ use voxelith_core::{
     BlockId, BlockPos, CellState, GameMode,
     HeldSlot::{self, Hotbar, Offhand},
 };
-use voxelith_protocol::{
-    BlockChanged, DroppedItem, InventorySnapshot, MiningTarget,
-};
+use voxelith_protocol::{BlockChanged, InventorySnapshot, MiningTarget};
 
 use super::harness::Harness;
 
@@ -27,16 +25,6 @@ impl Harness {
         self.stamp(BlockPos(pos.0 - IVec3::Y), self.id("base:granite"));
         self.stamp(pos, self.holding("base:flowerpot", plant));
         pos
-    }
-
-    /// Remove every item that lies around.
-    pub(super) fn clear_ground(&mut self) {
-        let world = self.server.world_mut();
-        let mut items = world.query_filtered::<Entity, With<DroppedItem>>();
-        let items: Vec<_> = items.iter(world).collect();
-        for item in items {
-            world.despawn(item);
-        }
     }
 
     /// Mine one cell to the end and list everything that came out of the world.

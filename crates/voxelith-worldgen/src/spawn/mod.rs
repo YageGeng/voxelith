@@ -219,7 +219,7 @@ mod tests {
         ] {
             let id = registry.id(code).unwrap();
             assert_eq!(
-                config.layers.spawn_passable[usize::from(id.0)],
+                config.spawn.passable[usize::from(id.0)],
                 allowed,
                 "{code}"
             );
@@ -390,7 +390,7 @@ mod tests {
         for column in (-edge..edge)
             .flat_map(|z| (-edge..edge).map(move |x| IVec2::new(x, z)))
         {
-            world.cached_column(column, || {
+            world.columns.get_or_build(column, || {
                 let surfaces = vec![cold; COLUMN_CELLS];
                 crate::ColumnTerrain::new(surfaces, Vec::new())
             });

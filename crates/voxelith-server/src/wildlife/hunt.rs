@@ -9,7 +9,11 @@ use voxelith_core::{
 use voxelith_protocol::Noise;
 
 use super::{Animal, Chore, Hunt, Mood, Threat, Voices, Wildlife, body::Body};
-use crate::{WorldClock, deeds::Did, movement::Movement, world::Registry};
+use crate::{
+    WorldClock,
+    reports::Reports,
+    world::{Registry, Terrain},
+};
 
 /// Everything that a weapon can hit besides players.
 #[derive(SystemParam)]
@@ -19,7 +23,8 @@ pub(crate) struct Beasts<'w, 's> {
     pub(super) animals: Query<'w, 's, (Entity, &'static mut Animal)>,
     pub(super) registry: Res<'w, Registry>,
     pub(super) clock: Res<'w, WorldClock>,
-    pub(super) deeds: MessageWriter<'w, Did>,
+    /// The only way to tell about anything in a system that also reaches for animals.
+    pub(crate) reports: Reports<'w>,
     pub(super) voices: Voices<'w, 's>,
 }
 
@@ -67,7 +72,7 @@ impl Beasts<'_, '_> {
     /// it.
     pub(crate) fn in_reach(
         &self,
-        world: &Movement<'_>,
+        world: &Terrain<'_>,
         sight: Ray,
         dead: bool,
     ) -> Option<Entity> {
@@ -154,10 +159,7 @@ impl Beasts<'_, '_> {
         self.voices.call(def, call, at);
         // Whatever lives with people is no prey.
         if unaware && animal.pack.wild {
-            self.deeds.write(Did {
-                player: who,
-                feat: Feat::Ambush,
-            });
+            self.reports.did(who, Feat::Ambush);
         }
     }
 
@@ -190,10 +192,7 @@ impl Beasts<'_, '_> {
         }
         self.commands.entity(carcass).despawn();
         tracing::debug!("{who} cut up a {}: {yields:?}", def.code);
-        self.deeds.write(Did {
-            player: who,
-            feat: Feat::Butcher,
-        });
+        self.reports.did(who, Feat::Butcher);
         Some((at, yields))
     }
 

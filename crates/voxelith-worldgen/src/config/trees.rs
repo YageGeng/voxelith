@@ -77,26 +77,54 @@ pub(crate) struct Stilts {
 }
 
 impl Growth {
-    /// Name the first field that would produce an empty or endless tree.
+    /// The longest limb and the widest clump of leaves, in blocks.
+    const LONGEST: f32 = 24.;
+    /// The tallest trunk. Leaves above the top of the world would be lost anyway.
+    const TALLEST: u8 = 96;
+    /// The most limbs of one whorl and the most stilts of one trunk.
+    const CROWDED: u8 = 16;
+    /// The least distance between two whorls. A smaller one would vanish in the rounding of
+    /// the height, and the crown would never end.
+    const CLOSEST: f32 = 0.25;
+    /// No tree may take a larger volume than this, nor look at more cells while it grows.
+    /// The largest shipped tree stays below a tenth of it.
+    pub(crate) const CELLS: f64 = (1 << 20) as f64;
+
+    /// Name the first field that would produce an empty, an endless or a huge tree.
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
-        let ordered = |(low, high): (u8, u8)| 0 < low && low <= high;
+        let ordered = |(low, high): (u8, u8), most: u8| {
+            0 < low && low <= high && high <= most
+        };
         let positive = |value: f32| value.is_finite() && value > 0.;
         // Bound every length so one pack cannot make each column scan the world.
-        let length = |value: f32| (0.0..=24.0).contains(&value);
+        let length = |value: f32| (0.0..=Self::LONGEST).contains(&value);
+        let angle = |value: f32| (-180.0..=180.0).contains(&value);
         let Self { limbs, pads, .. } = self;
+        let shortest = self.height.0;
         let checks = [
-            (ordered(self.height), "height must be positive and ordered"),
-            (length(self.tip), "tip must be in 0..=24"),
-            (positive(limbs.every), "limbs.every must be positive"),
             (
-                ordered(limbs.count),
-                "limbs.count must be positive and ordered",
+                ordered(self.height, Self::TALLEST),
+                "height must be positive, ordered and at most 96",
+            ),
+            (length(self.tip), "tip must be in 0..=24"),
+            // The scratch volume of a tree ends right above its crown.
+            (
+                self.flare <= shortest,
+                "flare must not be higher than the shortest trunk",
+            ),
+            (
+                limbs.every.is_finite() && limbs.every >= Self::CLOSEST,
+                "limbs.every must be at least 0.25",
+            ),
+            (
+                ordered(limbs.count, Self::CROWDED),
+                "limbs.count must be positive, ordered and at most 16",
             ),
             (
                 [limbs.pitch.0, limbs.pitch.1, limbs.bend]
                     .into_iter()
-                    .all(f32::is_finite),
-                "limbs.pitch and limbs.bend must be finite",
+                    .all(angle),
+                "limbs.pitch and limbs.bend must be in -180..=180",
             ),
             (
                 limbs.length.into_iter().all(length),
@@ -108,19 +136,30 @@ impl Growth {
                     && length(pads.radius.1),
                 "pads.radius must be positive, ordered and at most 24",
             ),
-            (positive(pads.flat), "pads.flat must be positive"),
+            (
+                positive(pads.flat) && pads.flat <= 4.,
+                "pads.flat must be positive and at most 4",
+            ),
             (positive(pads.every), "pads.every must be positive"),
             (
                 self.stilts.as_ref().is_none_or(|stilts| {
-                    ordered(stilts.count) && stilts.height > 0
+                    ordered(stilts.count, Self::CROWDED)
+                        && (1..=shortest).contains(&stilts.height)
                 }),
-                "stilts must have a positive height and an ordered count",
+                "stilts must have an ordered count of at most 16, and leave the shortest trunk",
             ),
         ];
-        checks
-            .into_iter()
-            .find(|(valid, _)| !valid)
-            .map_or(Ok(()), |(_, reason)| Err(reason))
+        if let Some((_, reason)) = checks.into_iter().find(|(valid, _)| !valid)
+        {
+            return Err(reason);
+        }
+        // Values that are harmless alone can still multiply.
+        if self.volume() > Self::CELLS || self.work() > Self::CELLS {
+            return Err(
+                "height, limbs and pads together make too large a tree",
+            );
+        }
+        Ok(())
     }
 }
 
@@ -364,15 +403,12 @@ impl Strands<String> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::{fs, path::Path};
-    use voxelith_core::{BlockRegistry, Content};
+    use std::fs;
 
     /// Reject invalid draw ranges and identify bad materials before generating columns.
     #[test]
     fn tree_rule_errors_identify_nested_fields() {
-        let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-            .unwrap()
-            .blocks;
+        let registry = crate::tests::Bundled::pack().blocks.clone();
         let dir = std::env::temp_dir()
             .join(format!("voxelith-tree-rules-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -410,8 +446,51 @@ mod tests {
             ("growth.tip", json!(-1), "growth.tip"),
             ("growth.stilts", json!({"count":[2,1],"height":3}), "stilts"),
             ("growth.limbs.from", json!(1.5), "growth.limbs.from"),
-            // A whorl without a distance to the next one would never end.
+            // A whorl without a distance to the next one would never end, and neither
+            // would one so small that the height stays the same after rounding.
             ("growth.limbs.every", json!(0), "growth.limbs.every"),
+            ("growth.limbs.every", json!(1e-8), "growth.limbs.every"),
+            ("growth.height", json!([9, 97]), "growth.height"),
+            ("growth.flare", json!(15), "growth.flare"),
+            ("growth.tip", json!(24.1), "growth.tip"),
+            ("growth.limbs.count", json!([1, 17]), "growth.limbs.count"),
+            ("growth.limbs.pitch", json!([10, 181]), "growth.limbs.pitch"),
+            ("growth.limbs.bend", json!(-181), "limbs.bend"),
+            ("growth.pads.radius", json!([2, 24.1]), "growth.pads.radius"),
+            ("growth.pads.flat", json!(4.1), "growth.pads.flat"),
+            ("growth.pads.flat", json!(1e30), "growth.pads.flat"),
+            (
+                "growth.stilts",
+                json!({"count":[1,17],"height":3}),
+                "stilts",
+            ),
+            // Roots would leave a trunk that ends below them.
+            (
+                "growth.stilts",
+                json!({"count":[1,2],"height":15}),
+                "stilts",
+            ),
+            // Each of these values is fine for a smaller tree.
+            (
+                "growth",
+                json!({
+                    "height":[96,96],
+                    "limbs":{"from":0,"every":0.25,"count":[16,16],
+                             "pitch":[0,0],"length":[8,8,8],"wood":1},
+                    "pads":{"radius":[4,4],"flat":1,"bare":0,"every":0.5}
+                }),
+                "too large a tree",
+            ),
+            (
+                "growth",
+                json!({
+                    "height":[96,96], "lean":1,
+                    "limbs":{"from":1,"every":2,"count":[1,1],
+                             "pitch":[0,0],"length":[24,24,24],"wood":1},
+                    "pads":{"radius":[1,1],"flat":1,"bare":0,"every":2}
+                }),
+                "too large a tree",
+            ),
             ("growth.limbs.count", json!([0, 1]), "growth.limbs.count"),
             (
                 "growth.limbs.length",

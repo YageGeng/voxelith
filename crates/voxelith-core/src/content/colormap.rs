@@ -137,29 +137,21 @@ struct Climate {
 #[derive(Deserialize)]
 struct Color(#[serde(deserialize_with = "Colormap::color")] [f32; 3]);
 
-// Decode fields directly so serde retains nested error paths for both forms.
+// Decode fields directly so serde retains nested error paths for both forms. Only missing
+// keys are optional, so explicit nulls cannot mix them.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ColormapFile {
-    #[serde(default, deserialize_with = "ColormapFile::present")]
+    #[serde(default, deserialize_with = "PackFile::present")]
     climate: Option<Climate>,
-    #[serde(default, deserialize_with = "ColormapFile::present")]
+    #[serde(default, deserialize_with = "PackFile::present")]
     season: Option<Vec<SeasonKey>>,
-    #[serde(default, deserialize_with = "ColormapFile::present")]
+    #[serde(default, deserialize_with = "PackFile::present")]
     frost: Option<Color>,
-    #[serde(default, deserialize_with = "ColormapFile::present")]
+    #[serde(default, deserialize_with = "PackFile::present")]
     temperature_stops: Option<Vec<(f32, Color)>>,
-    #[serde(default, deserialize_with = "ColormapFile::present")]
+    #[serde(default, deserialize_with = "PackFile::present")]
     sea_stops: Option<Vec<(f32, Color)>>,
-}
-
-impl ColormapFile {
-    /// Only missing keys are optional, so explicit nulls cannot mix map forms.
-    fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-        d: D,
-    ) -> Result<Option<T>, D::Error> {
-        T::deserialize(d).map(Some)
-    }
 }
 
 impl Colormap {
@@ -371,7 +363,7 @@ impl Colormaps {
                 .ok_or_else(|| {
                     file.invalid(".", "invalid colormap filename")
                 })?;
-            let code = file.code(stem);
+            let code = file.define(".", stem)?;
             let id = u16::try_from(colormaps.maps.len()).map_err(|error| {
                 file.invalid(".", format!("ID of {code}: {error}"))
             })?;
@@ -449,6 +441,7 @@ mod tests {
         let packs = ["test", "zextra"].map(|name| PackLoader {
             root: root.join(name),
             id: "test".into(),
+            texts: Default::default(),
         });
         let error = Colormaps::load(&packs).err();
         assert!(

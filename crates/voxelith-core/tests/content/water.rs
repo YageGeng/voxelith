@@ -371,9 +371,10 @@ fn loading_drops_what_water_cannot_hold() {
     );
     // An index beyond the code table cannot name any block. Only the empty tables
     // of blanks, signs and farms follow it.
-    let mut broken = bytes;
-    let last = broken.len() - 4;
-    broken[last] = 9;
+    let broken = Fixtures::forged(&bytes, |body| {
+        let last = body.len() - 4;
+        body[last] = 9;
+    });
     assert!(matches!(
         Chunk::from_saved_bytes(&broken, &content),
         Err(CodecError::Corrupt(_))

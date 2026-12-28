@@ -12,7 +12,7 @@ tarpaulin-report.html
 perf.data
 /flamegraph.svg
 
-# Python tooling (tools/texgen, tools/soundgen.py, scripts/)
+# Python tooling (tools/)
 __pycache__/
 *.py[cod]
 .venv/

@@ -282,6 +282,61 @@ mod tests {
 
     use crate::{ClientContent, ClientInventory, i18n::Lang};
 
+    /// One shader module that the CPU runs, to compare its numbers with those of the game.
+    pub(crate) struct ShaderCode(wesl::CompileResult);
+
+    impl ShaderCode {
+        /// Compile a module as the engine does, with what it imports from there.
+        pub(crate) fn new(source: &str) -> Self {
+            let mut modules = wesl::resolver::VirtualResolver::new();
+            for (path, source) in [
+                ("package::main", source),
+                ("constants", "const MATERIAL_BIND_GROUP = 3;"),
+                ("bevy_render::maths", "const PI_2: f32 = 6.283185307179586;"),
+            ] {
+                modules.add_module(path.parse().unwrap(), source.into());
+            }
+            let options = wesl::CompileOptions {
+                visibility: false,
+                strip: false,
+                ..default()
+            };
+            let main = "package::main".parse().unwrap();
+            Self(wesl::compile(&main, &options, &modules).unwrap())
+        }
+
+        /// Call a function and list the numbers of its result.
+        ///
+        /// `bound` names the binding of a storage buffer, its type and its content.
+        pub(crate) fn call(
+            &self,
+            call: &str,
+            bound: Option<(u32, &str, &[u8])>,
+        ) -> Vec<f32> {
+            use wesl::{eval, syntax};
+            let code = &self.0.syntax;
+            let mut context = eval::Context::new(code);
+            let bound = bound.map(|(binding, kind, bytes)| {
+                let kind = syntax::Ident::new(kind.into());
+                let kind = syntax::TypeExpression::new(kind);
+                let kind = eval::ty_eval_ty(&kind, &mut context).unwrap();
+                let content = eval::Instance::from_buffer(bytes, &kind);
+                let buffer = eval::RefInstance::new(
+                    content.unwrap(),
+                    syntax::AddressSpace::Storage,
+                    syntax::AccessMode::Read,
+                );
+                ((3, binding), buffer)
+            });
+            let call: syntax::Expression = call.parse().unwrap();
+            let bound = bound.into_iter().collect();
+            let (result, _) = wesl::exec(&call, code, bound, default());
+            let bytes = result.unwrap().unwrap().to_buffer().unwrap();
+            let words = bytes.as_chunks().0.iter();
+            words.map(|&word| f32::from_le_bytes(word)).collect()
+        }
+    }
+
     impl Harness {
         /// Run a session on the real UI stack, so layout and picking see every overlay.
         pub(crate) fn with_ui(mut app: App) -> Self {

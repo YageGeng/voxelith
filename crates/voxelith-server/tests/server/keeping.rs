@@ -12,19 +12,12 @@ use voxelith_protocol::{
     PlayerMove, PlayerName, PlayerPose, ReplicatedVitals, Respawn,
 };
 use voxelith_server::{
-    ChunkMap, DeathPenalty, PlayerVitals, ServerPlugin, WorldClock, WorldRules,
+    DeathPenalty, PlayerVitals, ServerPlugin, WorldClock, WorldRules,
 };
 
 use super::harness::{Harness, TestWorld};
 
 impl Harness {
-    /// Change a cell the way that the game does, so that every answer about rooms follows.
-    fn erect(&mut self, pos: BlockPos, code: &str) {
-        let id = self.id(code);
-        let world = self.server.world_mut();
-        assert!(ChunkMap::set_block(world, pos, id), "{pos:?} is loaded");
-    }
-
     /// Wait for all columns that this box touches. Before that, nobody can judge a space.
     fn await_box(&mut self, min: IVec3, max: IVec3) {
         let corners = [min, max.with_x(min.x), max.with_z(min.z), max];
@@ -32,21 +25,6 @@ impl Harness {
             |h| corners.iter().all(|&corner| h.is_loaded(BlockPos(corner))),
             300,
         );
-    }
-
-    /// Put walls of one block around a cell, with this many cells of air on each side of it.
-    pub(super) fn walls(&mut self, center: BlockPos, air: i32, code: &str) {
-        let wall = air + 1;
-        for x in -wall..=wall {
-            for y in -wall..=wall {
-                for z in -wall..=wall {
-                    let way = IVec3::new(x, y, z);
-                    if way.abs().max_element() == wall {
-                        self.erect(BlockPos(center.0 + way), code);
-                    }
-                }
-            }
-        }
     }
 
     /// Put a container down with one kind of food in its first slots.
@@ -64,16 +42,6 @@ impl Harness {
         let chests = &self.layer(pos).chests;
         let slots = chests.get(&pos.local()).expect("a container");
         slots.0.iter().flatten().filter_map(|it| it.spoil).collect()
-    }
-
-    /// Stand in the yard in a night of the first winter.
-    pub(super) fn winter_night() -> Self {
-        let mut h = Self::yard(1);
-        h.player(0).mode = GameMode::Creative;
-        // Two in the morning in the middle of January.
-        h.jump_to(108. * 24. + 5. * 24. + 2.);
-        h.player(0).mode = GameMode::Survival;
-        h
     }
 }
 
@@ -283,14 +251,7 @@ fn a_crash_loses_no_age_of_food() {
     let saved = |h: &mut Harness| {
         let hour = h.server.world().resource::<WorldClock>().time().total_hours;
         h.pump(Harness::ticks(ServerPlugin::AUTOSAVE));
-        let journal = h.save.journal();
-        h.pump_until(
-            |h| {
-                let written = h.save.metadata()["total_hours"].as_f64();
-                written >= Some(hour) && !journal.exists()
-            },
-            100,
-        );
+        h.pump_until(|h| h.save.is_younger(hour), 100);
     };
     saved(&mut h);
     let file = h.save.chunk_path(vessel.chunk());

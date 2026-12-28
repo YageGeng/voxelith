@@ -14,6 +14,7 @@ use bevy_hanabi::{
     OrientModifier, ParticleTextureModifier, ScalarType, SetAttributeModifier,
     SetPositionBoxModifier, ShapeDimension, SimulationSpace,
     SizeOverLifetimeModifier, SlotDimension, SpawnerSettings,
+    graph::expr::PropertyHandle,
 };
 use image::{Rgba, RgbaImage, imageops};
 use voxelith_core::{BlockRegistry, Particles};
@@ -114,78 +115,34 @@ impl<I> ParticleSheet<I> {
     ///
     /// The corner of the block is the origin, and lengths are blocks.
     pub(super) fn effect(&self, kind: &Particles) -> EffectAsset {
-        let w = ExprWriter::new();
+        let draft = EffectDraft {
+            kind,
+            w: ExprWriter::new(),
+        };
+        let w = &draft.w;
         let phase = w.add_property(ParticleSheet::PHASE, 0f32.into());
         let light = w.add_property(ParticleSheet::LIGHT, Vec4::ONE.into());
         let breeze = w.add_property(ParticleSheet::WIND, Vec3::ZERO.into());
-        let [x0, y0, z0, x1, y1, z1] = kind.space.map(|corner| corner / 16.);
-        let [low, high] = [Vec3::new(x0, y0, z0), Vec3::new(x1, y1, z1)];
-        let center = (low + high) / 2.;
-        let place = SetPositionBoxModifier {
-            center: w.lit(center).expr(),
-            extent: w.lit(high - low).expr(),
-            dimension: ShapeDimension::Volume,
-        };
-        // Every particle draws its own number between these two.
-        let between = |attribute, [least, most]: [f32; 2]| {
-            let value = w.lit(least).uniform(w.lit(most)).expr();
-            SetAttributeModifier::new(attribute, value)
-        };
+        let place = draft.place();
         let [slowest, fastest] = kind.speed.map(|speed| w.lit(speed));
         let speed = slowest.uniform(fastest).expr();
         let speed = SetAttributeModifier::new(Attribute::VELOCITY, speed);
         let age = SetAttributeModifier::new(Attribute::AGE, w.lit(0.).expr());
-        let life = between(Attribute::LIFETIME, kind.life);
+        let life = draft.between(Attribute::LIFETIME, kind.life);
         // The library shows pictures upside down, so turn them by half a circle.
         let angle = [-kind.turn, kind.turn].map(|turn| PI + turn.to_radians());
-        let angle = between(Attribute::F32_0, angle);
-
-        // The fire flickers as a whole, and the hot air draws it together.
-        let time = w.time() + w.prop(phase);
-        let wave = |rate: f32, shift: f32| {
-            (time.clone() * w.lit(rate) + w.lit(shift)).sin()
-        };
-        let flicker = (wave(4.1, 0.) + wave(11.3, 1.) * w.lit(0.6))
-            .vec3(w.lit(0.), wave(3.3, 2.) + wave(12.7, 4.) * w.lit(0.6));
-        let pull = (w.attr(Attribute::POSITION) - w.lit(center))
-            * w.lit(Vec3::new(kind.gather, 0., kind.gather));
-        let push = w.lit(kind.accel) + flicker * w.lit(kind.sway) - pull;
-        // Drag slows a particle down against the air, which moves with the wind.
-        let push = push + w.prop(breeze) * w.lit(kind.drag);
-        let push = AccelModifier::new(push.expr());
+        let angle = draft.between(Attribute::F32_0, angle);
+        let push = draft.push(phase, breeze);
         let drag = LinearDragModifier::new(w.lit(kind.drag).expr());
         let shine = w.prop(light).expr();
         let shine = SetAttributeModifier::new(Attribute::HDR_COLOR, shine);
-        // A strip plays exactly once in a life.
-        let frames = i32::from(kind.picture.frames().max(1));
         let first =
             self.places.get(kind.picture.path()).expect("packed frames");
-        let passed = w.attr(Attribute::AGE) / w.attr(Attribute::LIFETIME);
-        let sprite = (passed * w.lit(frames as f32))
-            .cast(ScalarType::Int)
-            .min(w.lit(frames - 1))
-            + w.lit(*first);
-        let sprite =
-            SetAttributeModifier::new(Attribute::SPRITE_INDEX, sprite.expr());
+        let sprite = draft.sprite(*first);
         let turned = w.attr(Attribute::F32_0).expr();
-        let mut module = w.finish();
+        let (sizes, colors) = (draft.sizes(), draft.colors());
+        let mut module = draft.w.finish();
         module.add_texture_slot("sheet", SlotDimension::D2);
-
-        // Spread the keys evenly over the life of a particle.
-        let at = |index: usize, count: usize| {
-            index as f32 / (count.max(2) - 1) as f32
-        };
-        let sizes = kind.size.iter().enumerate().map(|(index, &size)| {
-            (at(index, kind.size.len()), Vec3::splat(size))
-        });
-        let colors = kind.colors.iter().enumerate().map(|(index, color)| {
-            let [r, g, b, a] = color.0;
-            let light = LinearRgba::from(Srgba::rgba_u8(r, g, b, a));
-            // Added light covers nothing of what lies behind it.
-            let cover = light.alpha * (1. - kind.add);
-            let shown = light.to_vec3() * light.alpha;
-            (at(index, kind.colors.len()), shown.extend(cover))
-        });
         #[expect(
             clippy::cast_sign_loss,
             reason = "the loader admits only positive rates and lives"
@@ -207,12 +164,12 @@ impl<I> ParticleSheet<I> {
             .update(shine)
             .update(sprite)
             .render(ColorOverLifetimeModifier {
-                gradient: Gradient::from_keys(colors),
+                gradient: colors,
                 blend: ColorBlendMode::Modulate,
                 mask: ColorBlendMask::RGBA,
             })
             .render(SizeOverLifetimeModifier {
-                gradient: Gradient::from_keys(sizes),
+                gradient: sizes,
                 screen_space_size: false,
             })
             .render(
@@ -229,20 +186,116 @@ impl<I> ParticleSheet<I> {
     }
 }
 
+/// One kind of particle with the expressions that the GPU works out for it.
+struct EffectDraft<'a> {
+    kind: &'a Particles,
+    w: ExprWriter,
+}
+
+impl EffectDraft<'_> {
+    /// Find two opposite corners of the box that the particles come from, in blocks.
+    fn corners(&self) -> [Vec3; 2] {
+        let [x0, y0, z0, x1, y1, z1] =
+            self.kind.space.map(|corner| corner / 16.);
+        [Vec3::new(x0, y0, z0), Vec3::new(x1, y1, z1)]
+    }
+
+    /// Let a particle begin anywhere in its box.
+    fn place(&self) -> SetPositionBoxModifier {
+        let [low, high] = self.corners();
+        SetPositionBoxModifier {
+            center: self.w.lit((low + high) / 2.).expr(),
+            extent: self.w.lit(high - low).expr(),
+            dimension: ShapeDimension::Volume,
+        }
+    }
+
+    /// Every particle draws its own number between these two.
+    fn between(
+        &self,
+        attribute: Attribute,
+        [least, most]: [f32; 2],
+    ) -> SetAttributeModifier {
+        let value = self.w.lit(least).uniform(self.w.lit(most)).expr();
+        SetAttributeModifier::new(attribute, value)
+    }
+
+    /// Add up everything that pushes a particle around.
+    fn push(
+        &self,
+        phase: PropertyHandle,
+        breeze: PropertyHandle,
+    ) -> AccelModifier {
+        let Self { kind, w } = self;
+        let [low, high] = self.corners();
+        // The fire flickers as a whole, and the hot air draws it together.
+        let time = w.time() + w.prop(phase);
+        let wave = |rate: f32, shift: f32| {
+            (time.clone() * w.lit(rate) + w.lit(shift)).sin()
+        };
+        let flicker = (wave(4.1, 0.) + wave(11.3, 1.) * w.lit(0.6))
+            .vec3(w.lit(0.), wave(3.3, 2.) + wave(12.7, 4.) * w.lit(0.6));
+        let pull = (w.attr(Attribute::POSITION) - w.lit((low + high) / 2.))
+            * w.lit(Vec3::new(kind.gather, 0., kind.gather));
+        let push = w.lit(kind.accel) + flicker * w.lit(kind.sway) - pull;
+        // Drag slows a particle down against the air, which moves with the wind.
+        let push = push + w.prop(breeze) * w.lit(kind.drag);
+        AccelModifier::new(push.expr())
+    }
+
+    /// Play a strip exactly once in a life, from its first frame in the sheet on.
+    fn sprite(&self, first: i32) -> SetAttributeModifier {
+        let Self { kind, w } = self;
+        let frames = i32::from(kind.picture.frames().max(1));
+        let passed = w.attr(Attribute::AGE) / w.attr(Attribute::LIFETIME);
+        let sprite = (passed * w.lit(frames as f32))
+            .cast(ScalarType::Int)
+            .min(w.lit(frames - 1))
+            + w.lit(first);
+        SetAttributeModifier::new(Attribute::SPRITE_INDEX, sprite.expr())
+    }
+
+    /// Spread the keys of a gradient evenly over the life of a particle.
+    fn at(index: usize, count: usize) -> f32 {
+        index as f32 / (count.max(2) - 1) as f32
+    }
+
+    /// Let a particle grow and shrink.
+    fn sizes(&self) -> Gradient<Vec3> {
+        let sizes = &self.kind.size;
+        let keys = sizes.iter().enumerate().map(|(index, &size)| {
+            (Self::at(index, sizes.len()), Vec3::splat(size))
+        });
+        Gradient::from_keys(keys)
+    }
+
+    /// Let a particle change its color and how much it covers.
+    fn colors(&self) -> Gradient<Vec4> {
+        let colors = &self.kind.colors;
+        let keys = colors.iter().enumerate().map(|(index, color)| {
+            let [r, g, b, a] = color.0;
+            let light = LinearRgba::from(Srgba::rgba_u8(r, g, b, a));
+            // Added light covers nothing of what lies behind it.
+            let cover = light.alpha * (1. - self.kind.add);
+            let shown = light.to_vec3() * light.alpha;
+            (Self::at(index, colors.len()), shown.extend(cover))
+        });
+        Gradient::from_keys(keys)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::Harness;
     use bevy_hanabi::{EffectShaderSources, LayoutFlags};
-    use std::path::Path;
+    use std::sync::Arc;
     use voxelith_core::Content;
 
     impl ParticleSheet {
         /// Pack the pictures of the shipped fires.
-        fn bundled() -> (Content, Self) {
-            let content =
-                Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                    .unwrap();
+        fn bundled() -> (Arc<Content>, Self) {
+            let content = Harness::pack();
             let sheet = Self::try_from(&content.blocks).unwrap();
             (content, sheet)
         }

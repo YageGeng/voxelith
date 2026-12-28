@@ -1,5 +1,5 @@
 #!/usr/bin/env -S uv run python
-"""Generate the textures, icons and card models of Voxelith, or check the shipped ones.
+"""Generate the textures, icons, card models and some sounds of Voxelith, or check the shipped ones.
 
     uv run python tools/generate.py [--assets DIR] [--check] [module ...]
 
@@ -12,17 +12,33 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-import camp
-import era_one
-import firstday
 import garments
 import pottery
-import texgen
+import skin
+import sky
+import soundgen
 import ui
 from animals import bear, chicken, cow, deer, goat, pig, rabbit, sheep, wolf
-from blocks import granary, hives, pens, soil, traps, vessels, workbenches
+from blocks import (
+    baskets,
+    colored,
+    cracks,
+    doors,
+    furniture,
+    granary,
+    hives,
+    litter,
+    pens,
+    signs,
+    soil,
+    terrain,
+    traps,
+    vessels,
+    walls,
+    workbenches,
+)
 from common import PACK, TEXTURES, Output
-from flora import plants, reef, sea, trees, water
+from flora import berries, bolete, cactus, plants, reeds, reef, sea, trees, water
 from flora.crops import (
     beet,
     carrot,
@@ -34,21 +50,21 @@ from flora.crops import (
     soybean,
     sunflower,
 )
-from items import food, gear, models, produce
+from items import food, gear, models, produce, tools
 from references import References
 
 # Every module that draws assets, by the name that the command line takes
 MODULES: dict[str, Callable[[Output], None]] = {
     module.__name__.rpartition(".")[2]: module.build
     for module in (
-        texgen,
-        *(trees, plants, water, sea, reef),
+        *(terrain, soil, litter, cracks),
+        *(trees, plants, berries, bolete, cactus, reeds, water, sea, reef),
         *(beet, carrot, corn, flax, grain, potato, pumpkin, soybean, sunflower),
-        *(pottery, firstday, camp, era_one),
-        *(soil, granary, vessels, workbenches, pens, traps, hives),
-        *(produce, food, gear, models),
+        *(walls, colored, doors, signs, furniture, baskets, pottery),
+        *(granary, vessels, workbenches, pens, traps, hives),
+        *(produce, food, tools, gear, models),
         *(rabbit, chicken, pig, deer, wolf, sheep, goat, cow, bear),
-        *(garments, ui),
+        *(skin, garments, sky, ui, soundgen),
     )
 }
 

@@ -372,7 +372,8 @@ mod tests {
     fn deterministic_across_instances() {
         let sample = |seed| {
             let clock = ClimateClock::new(seed, CalendarConfig::default());
-            let time = CalendarConfig::default().new_world();
+            let time =
+                CalendarConfig::default().new_world_in(Default::default());
             let temp =
                 clock
                     .instant(&time)

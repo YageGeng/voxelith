@@ -5,6 +5,7 @@ use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, SEA_LEVEL};
 use crate::{
     ColumnRules, Generator, TreeSpecies, Trees, WorldSeed,
     column::{ColumnCells, ColumnPass, ColumnSites, Surface, SurfaceSite},
+    growth::Tree,
 };
 
 /// Inclusive horizontal bounds in world blocks, independent of Bevy.
@@ -20,6 +21,42 @@ pub(crate) struct TreeRoot {
     pub pos: IVec3,
     pub species: usize,
     pub seed: u64,
+}
+
+impl Generator {
+    /// Visit each contributing terrain once (3×3 for the bundled crowns).
+    /// Wider packs use the same calculation without a hard radius limit.
+    pub(crate) fn roots_near(&self, area: IRect) -> Vec<TreeRoot> {
+        let rules = self.rules();
+        let Some(radius) =
+            rules.trees.species.iter().map(|s| s.growth.reach()).max()
+        else {
+            return Vec::new();
+        };
+        let size = IVec2::splat(CHUNK_SIZE);
+        let reach = IVec2::splat(radius);
+        let bounds = rules.border.cells();
+        let min = (area.min - reach).max(IVec2::splat(bounds.start));
+        let max = (area.max + reach).min(IVec2::splat(bounds.end - 1));
+        let start = min.div_euclid(size);
+        let end = max.div_euclid(size);
+        let mut roots = Vec::new();
+        for z in start.y..=end.y {
+            for x in start.x..=end.x {
+                let terrain = self.terrain(IVec2::new(x, z));
+                roots.extend(terrain.roots.iter().copied().filter(|root| {
+                    // The global radius selects columns. Cull narrow trees before
+                    // growing their trunks, leaves and strands into individual cells.
+                    let p = root.pos.xz();
+                    (p - p.clamp(area.min, area.max)).abs().max_element()
+                        <= self.species(root).growth.reach()
+                }));
+            }
+        }
+        // Grid traversal does not order jittered positions; earlier leaves win ties.
+        roots.sort_unstable_by_key(|root| root.pos.to_array());
+        roots
+    }
 }
 
 impl ColumnPass<'_> {
@@ -38,40 +75,6 @@ impl ColumnPass<'_> {
                 )
             })
             .collect()
-    }
-
-    /// Visit each contributing terrain once (3×3 for the bundled crowns).
-    /// Wider packs use the same calculation without a hard radius limit.
-    pub(crate) fn roots_near(&self, area: IRect) -> Vec<TreeRoot> {
-        let rules = self.world.rules();
-        let Some(radius) =
-            rules.trees.species.iter().map(|s| s.growth.reach()).max()
-        else {
-            return Vec::new();
-        };
-        let size = IVec2::splat(CHUNK_SIZE);
-        let reach = IVec2::splat(radius);
-        let bounds = rules.border.cells();
-        let min = (area.min - reach).max(IVec2::splat(bounds.start));
-        let max = (area.max + reach).min(IVec2::splat(bounds.end - 1));
-        let start = min.div_euclid(size);
-        let end = max.div_euclid(size);
-        let mut roots = Vec::new();
-        for z in start.y..=end.y {
-            for x in start.x..=end.x {
-                let terrain = self.world.terrain(IVec2::new(x, z));
-                roots.extend(terrain.roots.iter().copied().filter(|root| {
-                    // The global radius selects columns. Cull narrow trees before
-                    // growing their trunks, leaves and strands into individual cells.
-                    let p = root.pos.xz();
-                    (p - p.clamp(area.min, area.max)).abs().max_element()
-                        <= self.world.species(root).growth.reach()
-                }));
-            }
-        }
-        // Grid traversal does not order jittered positions; earlier leaves win ties.
-        roots.sort_unstable_by_key(|root| root.pos.to_array());
-        roots
     }
 
     /// Sample the bed material and select an eligible species before its density roll.
@@ -110,7 +113,7 @@ impl ColumnPass<'_> {
                 .min(IVec2::splat(border.end - 1)),
         };
         let world = self.world;
-        TreeColumn { world, area, cells }.draw(self.roots_near(area));
+        TreeColumn { world, area, cells }.draw(world.roots_near(area));
     }
 }
 
@@ -168,6 +171,18 @@ impl ColumnPass<'_> {
     }
 }
 
+/// The cells that a tree grows into, whoever keeps them.
+pub(crate) trait TreeGround {
+    /// Locate a cell, clipping everything outside of the area, of the walls and of the world.
+    fn index(&self, p: IVec3) -> Option<usize>;
+
+    /// Read what stands in a located cell so far.
+    fn block(&mut self, p: IVec3, index: usize) -> BlockId;
+
+    /// Hand a located cell over to the tree.
+    fn put(&mut self, index: usize, id: BlockId);
+}
+
 /// A column owns all vertical conflicts for its cells, even for roots outside it.
 struct TreeColumn<'a> {
     world: &'a Generator,
@@ -182,11 +197,7 @@ impl TreeColumn<'_> {
         for root in roots {
             let species = self.world.species(&root);
             let tree = self.world.tree(&root);
-            for &(p, id) in &tree.blocks {
-                if let Some(index) = self.index(p) {
-                    self.place(species, index, id, p.y == root.pos.y);
-                }
-            }
+            species.settle(self.world.rules(), &root, &tree, self);
             let Some(strands) = &species.strands else {
                 continue;
             };
@@ -208,8 +219,10 @@ impl TreeColumn<'_> {
             }
         }
     }
+}
 
-    /// Locate a world position in this column's storage, clipping everything outside.
+impl TreeGround for TreeColumn<'_> {
+    /// Locate a world position in this column's storage.
     fn index(&self, p: IVec3) -> Option<usize> {
         let inside = p.xz().cmpge(self.area.min).all()
             && p.xz().cmple(self.area.max).all()
@@ -220,44 +233,57 @@ impl TreeColumn<'_> {
         })
     }
 
-    /// Preserve the first canopy and give wood priority over leaves and allowed water.
-    fn place(
-        &mut self,
-        tree: &TreeSpecies,
-        index: usize,
-        id: BlockId,
-        at_bed: bool,
-    ) {
-        let rules = self.world.rules();
-        if !tree.claims(rules, id, self.cells.at(index)) {
-            return;
-        }
+    /// Read the finished land with all trees before this one.
+    fn block(&mut self, _p: IVec3, index: usize) -> BlockId {
+        self.cells.at(index)
+    }
+
+    /// Replace the block of the column.
+    fn put(&mut self, index: usize, id: BlockId) {
         self.cells.put(index, id);
-        if at_bed && id != tree.leaves && tree.growth.stilts.is_some() {
-            // A neighbouring foot can cross a step down in the bed. Follow water
-            // to the first solid, without tunnelling through that solid into a cave.
-            for below in ColumnCells::down(index).skip(1) {
-                if !rules.layers.is_water(self.cells.at(below)) {
-                    break;
-                }
-                self.cells.put(below, id);
-            }
-        }
     }
 }
 
 impl TreeSpecies {
-    /// Tell whether this tree puts a block of its own in place of what is there already.
-    pub(crate) fn claims(
+    /// Let one tree of this species take its cells.
+    ///
+    /// The first canopy keeps its cells, while wood has priority over leaves and over water
+    /// that the species stands in. Generation and the search for the owner of a cell both
+    /// go through here, so they cannot disagree about any of that.
+    pub(crate) fn settle(
         &self,
         rules: &ColumnRules,
-        id: BlockId,
-        old: BlockId,
-    ) -> bool {
-        old == BlockId::AIR
-            || id != self.leaves
-                && (self.water_depth > 0 && rules.layers.is_water(old)
-                    || rules.trees.is_leaf(old))
+        root: &TreeRoot,
+        tree: &Tree,
+        ground: &mut impl TreeGround,
+    ) {
+        for &(p, id) in &tree.blocks {
+            let Some(index) = ground.index(p) else {
+                continue;
+            };
+            let wood = id != self.leaves;
+            let old = ground.block(p, index);
+            let free = old == BlockId::AIR
+                || wood
+                    && (self.water_depth > 0 && rules.layers.is_water(old)
+                        || rules.trees.is_leaf(old));
+            if !free {
+                continue;
+            }
+            ground.put(index, id);
+            if !wood || p.y != root.pos.y || self.growth.stilts.is_none() {
+                continue;
+            }
+            // A neighbouring foot can cross a step down in the bed. Follow water
+            // to the first solid, without tunnelling through that solid into a cave.
+            let mut below = p - IVec3::Y;
+            while let Some(index) = ground.index(below)
+                && rules.layers.is_water(ground.block(below, index))
+            {
+                ground.put(index, id);
+                below.y -= 1;
+            }
+        }
     }
 }
 
@@ -316,7 +342,6 @@ mod tests {
     use super::*;
     use crate::{
         LayerBlock,
-        growth::Tree,
         tests::{Bundled, Grove},
     };
     use voxelith_core::{CELL_COUNT, LocalIndex, SEA_LEVEL, WorldBorder};
@@ -656,7 +681,7 @@ mod tests {
             }
         }
         let world = grove.world(7);
-        let roots = ColumnPass::new(&world, IVec2::ZERO).roots_near(IRect {
+        let roots = world.roots_near(IRect {
             min: IVec2::ZERO,
             max: IVec2::ZERO,
         });

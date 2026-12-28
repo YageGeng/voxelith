@@ -144,8 +144,8 @@ mod tests {
     use bevy::{ecs::system::RunSystemOnce, math::IVec2};
     use voxelith_climate::{CalendarConfig, GameTime};
     use voxelith_core::{
-        CHUNK_LAYERS, CHUNK_SIZE, Chunk, Content, EnvOffset, FarmWater,
-        Fertility, WorldBorder,
+        CHUNK_LAYERS, CHUNK_SIZE, Chunk, EnvOffset, FarmWater, Fertility,
+        WorldBorder,
     };
     use voxelith_worldgen::{
         ColumnEnvironment, ColumnSurface, EnvironmentModel, Generator,
@@ -178,7 +178,7 @@ mod tests {
         /// Lay out the same farmland in a world with another calendar.
         fn under(calendar: CalendarConfig, column: IVec2, hour: u32) -> Self {
             let path = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            let content = Arc::new(Content::load(path).unwrap());
+            let content = crate::tests::Harness::pack();
             let config = WorldGenConfig::load(path, &content.blocks).unwrap();
             let border = WorldBorder::DEFAULT_RADIUS;
             let world = Arc::new(Generator::new(42, border, config));

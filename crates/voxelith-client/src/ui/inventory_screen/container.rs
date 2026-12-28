@@ -21,17 +21,12 @@ impl Bag {
         parent
             .spawn((
                 Self,
-                Frame,
-                Node {
+                Frame::side(Node {
                     display: Display::None,
-                    flex_direction: FlexDirection::Column,
                     margin: UiRect::right(px(12)),
                     padding: UiRect::all(px(16)),
-                    border: UiRect::all(px(2)),
                     ..default()
-                },
-                BorderColor::all(palette::EDGE),
-                BackgroundColor(palette::PANEL.with_alpha(0.95)),
+                }),
             ))
             .with_children(|bag| {
                 ContainerGrid::spawn(

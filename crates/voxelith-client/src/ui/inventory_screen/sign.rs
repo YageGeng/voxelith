@@ -55,7 +55,7 @@ impl Leaving<'_, '_> {
             return;
         };
         if keep && let Some(field) = &self.field {
-            let old = self.signs.get(pos).cloned().unwrap_or_default();
+            let old = self.signs.text(pos).cloned().unwrap_or_default();
             match SignText::try_from(field.0.value().to_string()) {
                 Ok(text) if text == old => {},
                 Ok(text) => {
@@ -122,7 +122,7 @@ impl SignEditor {
                 commands.entity(root).despawn();
             }
             if let Some(pos) = open {
-                let text = signs.get(pos).map_or("", SignText::as_str);
+                let text = signs.text(pos).map_or("", SignText::as_str);
                 Self::spawn(&mut commands, &font, pos, text);
             }
             return;

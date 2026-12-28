@@ -228,7 +228,9 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     saved.set_edited(kiln, covered);
     saved.set_edited(pot, planted);
     saved.set_edited(wild, h.id("base:flower-poppy"));
-    saved.saved_time = CalendarConfig::default().new_world().total_hours;
+    saved.saved_time = CalendarConfig::default()
+        .new_world_in(Default::default())
+        .total_hours;
     h.save.write_chunk(layer, &saved, &h.content);
     h.admit();
 

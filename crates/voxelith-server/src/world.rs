@@ -5,20 +5,21 @@ use std::{
 
 use bevy::{
     ecs::system::SystemParam,
+    math::DVec3,
     platform::collections::{HashMap, HashSet},
     prelude::*,
 };
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    Blank, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CellState,
+    Aabb, Blank, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CellState,
     ChestSlots, Chunk, ChunkPos, ChunkStorage, Content, FireContent, FireState,
-    LocalIndex, Pot, SignText, Vicinity,
+    LocalIndex, Pot, Ray, ShapeBox, SignText, Span, WorldBorder,
 };
 use voxelith_worldgen::PastWeather;
 
 use crate::{
-    ColumnLoader, Interest, WorldClock,
+    ColumnLoader, Interest, WorldClock, WorldRules,
     environment::{Environment, Simulation},
     fire::Fires,
     items::{ItemSnapshots, LiveItem},
@@ -36,7 +37,8 @@ pub(crate) struct Registry(pub Arc<Content>);
 /// Only completed chunks are visible to simulation and subscribers.
 ///
 /// Changing cells through the map skips fires, support, drops and clients.
-/// Use [`ChunkMap::set_block`] for gameplay edits.
+/// Use [`ChunkMap::set_block`] for gameplay edits. The layers are only open to everybody
+/// because the tests outside of this crate take some of them out of memory and put them back.
 #[derive(Resource, Default)]
 pub struct ChunkMap(pub HashMap<ChunkPos, Chunk>);
 
@@ -204,7 +206,7 @@ impl ChunkMap {
         wanted: impl Fn(BlockId) -> bool,
     ) -> Vec<(BlockPos, BlockId)> {
         let layer = |pos| Some(&self.0.get(&pos)?.cells);
-        Vicinity { center, reach }.find(layer, wanted)
+        Span::around(center, reach).find(layer, wanted)
     }
 
     /// Read a block together with whatever stands inside its snow or water.
@@ -369,14 +371,11 @@ impl ChunkMap {
             mut fires,
             mut herds,
         } = eviction;
-        let watched = |column| clients.iter().any(|it| it.covers(column));
-        // Moving within the retention ring often evicts nothing.
-        let leaving: HashSet<_> = chunks
-            .0
-            .keys()
-            .map(|pos| pos.0.xz())
-            .filter(|&column| !watched(column))
-            .collect();
+        // All layers of a column have the same answer. Moving within the retention ring
+        // often evicts nothing.
+        let mut leaving: HashSet<_> =
+            chunks.0.keys().map(|pos| pos.0.xz()).collect();
+        leaving.retain(|&at| !clients.iter().any(|it| it.covers(at)));
         // The food goes on aging, here or on the disk. Afterwards the walls may be gone, and
         // no answer about a cellar reaches farther. From one end of the longest one, the cell
         // behind a window at the other end lies in the column after the next.
@@ -408,6 +407,146 @@ impl ChunkMap {
         });
         jobs.retain(&clients);
         // Evicted snapshots cannot apply to a newly loaded column.
-        environment.retain(&chunks);
+        environment.retain(|column| !leaving.contains(&column));
+    }
+}
+
+impl ChunkMap {
+    /// Find the first thing that a player aims at along a line, by the rule of the
+    /// crosshair. Nobody can tell what is in terrain that is not there, so that stops every
+    /// line, also at its very beginning.
+    pub(crate) fn aim(
+        &self,
+        content: &Content,
+        line: &Ray,
+    ) -> Option<BlockPos> {
+        let cell = |at| self.cell(at);
+        self.first(line, |pos, out| {
+            content.selection_boxes(pos, self.blank(pos), cell, out)
+        })
+    }
+
+    /// Find the first thing along a line that stops a body, by the same rule.
+    pub(crate) fn wall(
+        &self,
+        content: &Content,
+        line: &Ray,
+    ) -> Option<BlockPos> {
+        self.first(line, |pos, out| {
+            if let Some(cell) = self.cell(pos) {
+                content.blocks.collision_boxes(cell, pos, out);
+            }
+            pos
+        })
+    }
+
+    /// Follow a line through these boxes, up to the end of the known terrain.
+    fn first(
+        &self,
+        line: &Ray,
+        boxes: impl Fn(BlockPos, &mut Vec<Aabb>) -> BlockPos,
+    ) -> Option<BlockPos> {
+        // A line skips whatever is around its own beginning.
+        let start = BlockPos::from(line.origin);
+        if start.in_world() && self.cell(start).is_none() {
+            return Some(start);
+        }
+        let hit = line.cast(|pos, out| {
+            if self.cell(pos).is_some() {
+                return boxes(pos, out);
+            }
+            out.push(ShapeBox::FULL.to_aabb(pos));
+            pos
+        });
+        hit.map(|hit| hit.pos)
+    }
+}
+
+/// The authoritative terrain with the definitions and rules that go with it, to look at.
+///
+/// Everything that moves, falls, aims or bites shares this one view.
+#[derive(SystemParam)]
+pub(crate) struct Terrain<'w> {
+    rules: Res<'w, WorldRules>,
+    chunks: Res<'w, ChunkMap>,
+    registry: Res<'w, Registry>,
+}
+
+impl Terrain<'_> {
+    /// Share immutable definitions without exposing the resource behind them.
+    pub(crate) fn content(&self) -> &Content {
+        &self.registry.0
+    }
+
+    /// Lend the same definitions to whoever changes something else at the same time.
+    pub(crate) fn shared(&self) -> &Arc<Content> {
+        &self.registry.0
+    }
+
+    /// Share the rules of the world with whatever moves in it.
+    pub(crate) fn rules(&self) -> &WorldRules {
+        &self.rules
+    }
+
+    /// Lend the terrain to whoever looks at many cells of it.
+    pub(crate) fn chunks(&self) -> &ChunkMap {
+        &self.chunks
+    }
+
+    /// Freeze drops over unknown terrain, including at vertical layer boundaries.
+    pub(crate) fn resident(&self, pos: DVec3) -> bool {
+        let cell = pos.floor().as_ivec3();
+        let here = BlockPos(cell).chunk();
+        let below = BlockPos(cell.saturating_sub(IVec3::Y)).chunk();
+        self.chunks.0.contains_key(&here)
+            && (here == below || self.chunks.0.contains_key(&below))
+    }
+
+    /// Resolve one live cell so sleeping drops can detect a removed support.
+    pub(crate) fn cell(&self, pos: BlockPos) -> Option<CellState> {
+        self.chunks.cell(pos)
+    }
+
+    /// Apply the fluid fall limit only inside known fluid cells.
+    pub(crate) fn is_fluid(&self, pos: BlockPos) -> bool {
+        self.chunks
+            .block(pos)
+            .is_some_and(|id| self.content().blocks.is_fluid(id))
+    }
+
+    /// Look for something to climb. Unknown terrain offers nothing.
+    pub(crate) fn is_climbable(&self, pos: BlockPos) -> bool {
+        self.chunks
+            .block(pos)
+            .is_some_and(|id| self.content().blocks.is_climbable(id))
+    }
+
+    /// Use only resident terrain because generation could undo a saved excavation.
+    pub(crate) fn collision_boxes(&self, pos: BlockPos, out: &mut Vec<Aabb>) {
+        if let Some(cell) = self.cell(pos) {
+            self.content().blocks.collision_boxes(cell, pos, out);
+        }
+    }
+
+    /// Find what a player aims at, see [`ChunkMap::aim`].
+    pub(crate) fn aim(&self, line: &Ray) -> Option<BlockPos> {
+        self.chunks.aim(self.content(), line)
+    }
+
+    /// Find what stops a hand or a look, see [`ChunkMap::wall`].
+    pub(crate) fn wall(&self, line: &Ray) -> Option<BlockPos> {
+        self.chunks.wall(self.content(), line)
+    }
+
+    /// Shorten the motion of a body that would leave the world.
+    pub(crate) fn confine(&self, body: &Aabb, motion: DVec3) -> DVec3 {
+        WorldBorder(self.rules.border).confine(body, motion)
+    }
+
+    /// Tell whether the terrain of a cell inside the world is not there yet.
+    pub(crate) fn is_missing(&self, pos: BlockPos) -> bool {
+        pos.in_world()
+            && WorldBorder(self.rules.border).contains_block(pos)
+            && self.cell(pos).is_none()
     }
 }

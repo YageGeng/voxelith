@@ -329,14 +329,16 @@ impl IconCell<'_> {
 mod tests {
     use super::*;
     use crate::{atlas::Atlas, tests::Harness};
-    use std::{fs, path::Path, sync::LazyLock};
-    use voxelith_core::{BlockRegistry, Face};
+    use std::{
+        fs,
+        sync::{Arc, LazyLock},
+    };
+    use voxelith_core::Face;
 
     // Share the real bake so pixel assertions need no per-test pack reloads.
-    static BUNDLED: LazyLock<(Content, IconAtlas)> = LazyLock::new(|| {
-        let content =
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
-        let atlas = Atlas::from(&content).pack().unwrap();
+    static BUNDLED: LazyLock<(Arc<Content>, IconAtlas)> = LazyLock::new(|| {
+        let content = crate::tests::Harness::pack();
+        let atlas = Atlas::from(&*content).pack().unwrap();
         let icons = IconAtlas::bake(&content, &atlas).unwrap();
         (content, icons)
     });

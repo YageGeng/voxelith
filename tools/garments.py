@@ -7,7 +7,6 @@ import random
 from blocks.pens import TIMBER_DARK, TIMBER_LIGHT, TIMBER_MID
 from canvas import (
     RGB,
-    RGBA,
     SKIN_SIZE,
     Grid,
     blank_canvas,
@@ -41,9 +40,7 @@ MINO_LOW: RGB = (142, 114, 58)
 MINO_DARK: RGB = (104, 78, 40)
 
 
-def fill_rect(
-    canvas: list[list[RGBA]], rect: tuple[int, int, int, int], rgb: RGB
-) -> None:
+def fill_rect(canvas: Grid, rect: tuple[int, int, int, int], rgb: RGB) -> None:
     """Fill a skin UV rectangle with a flat opaque color."""
     x0, y0, w, h = rect
     for y in range(y0, y0 + h):
@@ -103,9 +100,7 @@ def reed(
     return shift(col, rng.randint(-7, 7))
 
 
-def paint_hands(
-    canvas: list[list[RGBA]], arm: str, cuff_row: int, rng: random.Random
-) -> None:
+def paint_hands(canvas: Grid, arm: str, cuff_row: int, rng: random.Random) -> None:
     """Keep exposed wrist/hand skin and flat solid palm untouched by sleeve details."""
     for face in ("east", "north", "west", "south"):
         x0, y0, w, h = skin_face(arm, face, outer=False)
@@ -122,9 +117,7 @@ def paint_hands(
     fill_rect(canvas, skin_face(arm, "down", outer=False), SKIN_BASE)
 
 
-def paint_boots(
-    canvas: list[list[RGBA]], leg: str, start_row: int, rng: random.Random
-) -> None:
+def paint_boots(canvas: Grid, leg: str, start_row: int, rng: random.Random) -> None:
     """Paint traveler-matching leather boots cleanly on the lower segment of each leg."""
     for face in ("east", "north", "west", "south"):
         x0, y0, w, h = skin_face(leg, face, outer=False)
@@ -465,7 +458,7 @@ def reed_leggings(rng: random.Random) -> Grid:
 
 def hide_coat(rng: random.Random) -> Grid:
     """Paint rough-stitched cured animal hide coat with fur trim and hemp lacing."""
-    canvas = [[(0, 0, 0, 0)] * SKIN_SIZE for _ in range(SKIN_SIZE)]
+    canvas = blank_canvas(SKIN_SIZE, SKIN_SIZE)
     hide_hi: RGB = (162, 118, 78)
     hide_mid: RGB = (130, 92, 58)
     hide_low: RGB = (98, 68, 42)

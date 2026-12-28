@@ -420,10 +420,16 @@ fn unloaded_drops_spoil_on_load() {
     // Fractional save time must not advance food before the next hour.
     assert_eq!(
         chunk.saved_time.floor() as i64,
-        CalendarConfig::default().new_world().whole_hours()
+        CalendarConfig::default()
+            .new_world_in(Default::default())
+            .whole_hours()
     );
-    let mut h =
-        h.reopen_at(CalendarConfig::default().new_world().total_hours + 3.);
+    let mut h = h.reopen_at(
+        CalendarConfig::default()
+            .new_world_in(Default::default())
+            .total_hours
+            + 3.,
+    );
     let world = h.server.world_mut();
     let drop = world.query::<&DroppedItem>().single(world).unwrap();
     assert_eq!(drop.stack.spoil, Some(11 + 3 * 6));

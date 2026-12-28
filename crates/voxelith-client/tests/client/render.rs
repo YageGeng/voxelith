@@ -1,6 +1,6 @@
 use super::harness::Harness;
 use bevy::{math::DVec3, prelude::*};
-use voxelith_client::{Motion, TerrainMaterial, WorldCamera};
+use voxelith_client::{Motion, WorldCamera};
 use voxelith_core::{BlockId, ChunkPos, ChunkStorage};
 
 /// A grid arriving between submission and the first poll must also win.
@@ -22,37 +22,6 @@ fn climate_arriving_during_first_mesh_replaces_neutral_result() {
             )
         })
     });
-}
-
-impl Harness {
-    /// Observe the actual terrain asset without depending on the worker queue layout.
-    pub(super) fn wait_for_terrain(
-        &mut self,
-        ready: impl Fn(&Mesh) -> bool,
-    ) -> Entity {
-        use std::time::{Duration, Instant};
-        type TerrainLayer = With<MeshMaterial3d<TerrainMaterial>>;
-
-        let start = Instant::now();
-        loop {
-            self.0.update();
-            let world = self.0.world_mut();
-            let mut terrain =
-                world.query_filtered::<(Entity, &Mesh3d), TerrainLayer>();
-            if let Ok((entity, handle)) = terrain.single(world)
-                && let Some(mesh) =
-                    world.resource::<Assets<Mesh>>().get(&handle.0)
-                && ready(mesh)
-            {
-                return entity;
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "terrain did not reach expected state"
-            );
-            std::thread::yield_now();
-        }
-    }
 }
 
 /// A later worker completion must spawn directly in the already shifted frame.

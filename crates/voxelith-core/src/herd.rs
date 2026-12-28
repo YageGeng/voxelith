@@ -9,7 +9,7 @@ use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{AnimalDef, AnimalId, BlockPos, Content};
+use crate::{AnimalDef, AnimalId, BlockPos, Chunk, Content};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -165,7 +165,9 @@ pub struct Pregnancy {
 impl Pregnancy {
     /// Tell whether anybody can be born from this. The species limits the number further.
     fn is_valid(&self) -> bool {
-        self.due.is_finite() && self.father.traits.is_valid() && self.litter > 0
+        Herd::is_hour(self.due)
+            && self.father.traits.is_valid()
+            && self.litter > 0
     }
 }
 
@@ -222,7 +224,7 @@ impl Care {
             self.healed,
         ];
         let portions = [self.food, self.water, self.reserve, self.illness];
-        hours.iter().all(|hour| hour.is_finite())
+        hours.into_iter().all(Herd::is_hour)
             && portions.iter().all(|it| it.is_finite() && *it >= 0.)
     }
 }
@@ -484,12 +486,12 @@ impl Individual {
             Plight::Trapped { until, .. } => until,
             Plight::Dead { since } => since,
         };
-        since.is_finite()
+        Herd::is_hour(since)
             && self.pos.is_finite()
             && BlockPos::from(self.pos).in_world()
             && self.yaw.is_finite()
-            && self.born.is_finite()
-            && self.hour.is_finite()
+            && Herd::is_hour(self.born)
+            && Herd::is_hour(self.hour)
             && self.health.is_finite()
             && self.health >= 0.
             && (Self::LEAN..=1.).contains(&self.weight)
@@ -521,6 +523,12 @@ impl Herd {
     const GROWTH: f64 = 0.12;
     /// Strangers keep an empty place at this share of its room.
     const STRANGERS: f64 = 0.05;
+
+    /// Tell whether anything can have happened to an animal at this hour, which may lie as
+    /// far before the world began as that can ever last.
+    pub(crate) fn is_hour(hour: f64) -> bool {
+        hour.abs() <= *Chunk::HOURS.end()
+    }
 
     /// Tell whether it lives on the land. The others were put down by players, so nobody
     /// ever joins them, and they have no home to return to.

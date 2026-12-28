@@ -11,7 +11,7 @@ use voxelith_mesh::{ChunkMeshData, PackedTint, UvRect};
 use voxelith_protocol::MiningTarget;
 
 use super::{Interaction, Outline};
-use crate::{chunks::TerrainQuery, render::RenderOrigin};
+use crate::{atlas::PixelArt, chunks::TerrainQuery, render::RenderOrigin};
 
 /// Client-only animation clock. Server block changes remain authoritative.
 #[derive(Resource, Default, typed_builder::TypedBuilder)]
@@ -94,14 +94,10 @@ impl Cracks {
                 .join(format!("base/textures/misc/destroy_stage_{stage}.png"));
             let pixels = image::open(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            let mut image = Image::from_dynamic(
-                pixels,
-                true,
-                RenderAssetUsages::RENDER_WORLD,
-            );
-            image.sampler = bevy::image::ImageSampler::nearest();
-            let texture =
-                app.world_mut().resource_mut::<Assets<Image>>().add(image);
+            let texture = app
+                .world_mut()
+                .resource_mut::<Assets<Image>>()
+                .add(PixelArt(pixels));
             stages.push(
                 app.world_mut()
                     .resource_mut::<Assets<StandardMaterial>>()
@@ -231,7 +227,8 @@ impl Interaction<'_, '_> {
                 }
                 self.progress.elapsed += self.time.delta_secs();
                 // Somebody else may go on with the work while the player takes it apart.
-                if self.target.blanks.is_changed() {
+                let blanks = &self.target.blanks;
+                if blanks.is_changed() && blanks.get(input.pos).is_some() {
                     self.progress.sides = terrain.sides(input.pos);
                 }
             }
@@ -263,6 +260,8 @@ impl Interaction<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::super::{Aim, UseProgress};
     use super::*;
     use crate::{
@@ -507,7 +506,7 @@ mod tests {
     fn cracks_follow_the_work_of_others() {
         let mut session = Harness::click_scene();
         let world = session.0.world_mut();
-        let content = world.resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&world.resource::<ClientContent>().0);
         let mut state =
             SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
         // The scene has a started pot there.
@@ -515,7 +514,8 @@ mod tests {
         for layer in 1..4 {
             let blank = LiveBlank::pot(&content, layer, &[]).progress.unwrap();
             let change = BlankChanged { pos, blank };
-            world.resource_mut::<Blanks>().update(change, &content);
+            let mut blanks = world.resource_mut::<Blanks>();
+            Blanks::update(&mut blanks, change, &content);
             let (mut input, terrain) = state.get_mut(world).unwrap();
             input.mine(Some(pos), &terrain);
             let sides = input.progress.sides.iter();
@@ -525,6 +525,37 @@ mod tests {
         }
         assert_eq!(world.resource::<MiningProgress>().elapsed, 3.);
         assert_eq!(world.resource::<Messages<MiningTarget>>().len(), 1);
+    }
+
+    /// The cracks of one blank have nothing to do with the work on another one.
+    #[test]
+    fn cracks_ignore_other_blanks() {
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        let content = Arc::clone(&world.resource::<ClientContent>().0);
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
+        let started = BlockPos(IVec3::new(14, 4, 5));
+        // A raw pot has sides of its own, and the started one follows only its own work.
+        for (x, own) in [(15, false), (14, true)] {
+            let pos = BlockPos(IVec3::new(x, 4, 5));
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            input.mine(Some(pos), &terrain);
+            assert!(!input.progress.sides.is_empty(), "{x}");
+            input.progress.sides.clear();
+            let blank = LiveBlank::pot(&content, 2 + u8::from(own), &[]);
+            let blank = blank.progress.unwrap();
+            let change = BlankChanged {
+                pos: started,
+                blank,
+            };
+            let mut blanks = world.resource_mut::<Blanks>();
+            Blanks::update(&mut blanks, change, &content);
+            assert!(blanks.is_changed());
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            input.mine(Some(pos), &terrain);
+            assert_eq!(!input.progress.sides.is_empty(), own, "{x}");
+        }
     }
 
     /// Cracks lie on what a block shows, so none of them hangs over the opening of a pot.

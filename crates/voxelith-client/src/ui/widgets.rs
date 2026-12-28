@@ -1,7 +1,5 @@
 //! Buttons, text fields, scrollbars and pictures shared by menus and in-game screens.
 use bevy::{
-    asset::RenderAssetUsages,
-    image::ImageSampler,
     picking::hover::Hovered,
     prelude::*,
     text::{EditableText, TextCursorStyle},
@@ -13,19 +11,27 @@ use bevy::{
 };
 
 use super::{UiFont, palette};
+use crate::atlas::PixelArt;
 
 /// A small picture of the interface that is part of the program.
 pub(crate) struct Embedded(pub(crate) &'static [u8]);
 
 impl Embedded {
+    /// Lay out a small picture beside a line of text without scaling its pixels.
+    pub(crate) fn beside_text() -> Node {
+        Node {
+            width: px(16),
+            height: px(16),
+            flex_shrink: 0.,
+            ..default()
+        }
+    }
+
     /// Upload the picture without smoothing its pixels.
     pub(crate) fn load(self, images: &mut Assets<Image>) -> Handle<Image> {
         let image = image::load_from_memory(self.0)
             .expect("the embedded picture is valid");
-        let mut image =
-            Image::from_dynamic(image, true, RenderAssetUsages::RENDER_WORLD);
-        image.sampler = ImageSampler::nearest();
-        images.add(image)
+        images.add(PixelArt(image))
     }
 }
 
@@ -63,11 +69,11 @@ pub(crate) struct ScrollTrack;
 
 impl ScrollTrack {
     /// Put a bar with its thumb wherever the node says.
-    pub(crate) fn spawn(
-        parent: &mut ChildSpawnerCommands<'_>,
+    pub(crate) fn spawn<'a>(
+        parent: &'a mut ChildSpawnerCommands<'_>,
         target: Entity,
         node: Node,
-    ) {
+    ) -> EntityCommands<'a> {
         parent.spawn((
             Scrollbar::new(target, ControlOrientation::Vertical, 20.),
             Visibility::Hidden,
@@ -80,7 +86,7 @@ impl ScrollTrack {
                 ScrollbarThumb::default(),
                 BackgroundColor(palette::MUTED)
             )],
-        ));
+        ))
     }
 
     /// Let the measured overflow control each bar, including when its list collapses.

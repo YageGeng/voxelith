@@ -262,7 +262,7 @@ impl ItemRegistry {
         let mut standalone = Vec::new();
         for file in PackLoader::files(packs, Self::DIRECTORY)? {
             let raw: ItemFile = file.read()?;
-            let code = file.code(&raw.code);
+            let code = file.define("code", &raw.code)?;
             // A state without an item still owns its code.
             if blocks.id(&code).is_some() {
                 let reason = format!("{code} is a block already");

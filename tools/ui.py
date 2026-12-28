@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
-import io
 import math
 import random
-from collections.abc import Mapping
 
-import numpy as np
-from canvas import OPAQUE, RGB, Grid, blank_canvas, blend_rgb, encode, picture
+from canvas import (
+    OPAQUE,
+    RGB,
+    Grid,
+    blank_canvas,
+    blend_rgb,
+    encode,
+    picture,
+)
 from common import Output
-from PIL import Image
 
 # The dark rim of the warmth icons, and of the icons in panels
 WARMTH_OUTLINE: RGB = (14, 22, 28)
@@ -660,7 +664,7 @@ def trait_star(_rng: random.Random) -> Grid:
     """Paint a muted gold filled 24x24 star with crisp binary alpha and bevel shading."""
     mask = star_mask(UI_STAR_SIZE, outer_r=9.6, inner_r=4.2)
     edges = edge_pixels(mask)
-    rows: Grid = [[(0, 0, 0, 0)] * UI_STAR_SIZE for _ in range(UI_STAR_SIZE)]
+    rows = blank_canvas(UI_STAR_SIZE, UI_STAR_SIZE)
     for y in range(UI_STAR_SIZE):
         for x in range(UI_STAR_SIZE):
             if not mask[y][x]:
@@ -681,7 +685,7 @@ def trait_star_empty(_rng: random.Random) -> Grid:
     """Paint a dim outlined 24x24 empty star with crisp binary alpha."""
     mask = star_mask(UI_STAR_SIZE, outer_r=9.6, inner_r=4.2)
     edges = edge_pixels(mask)
-    rows: Grid = [[(0, 0, 0, 0)] * UI_STAR_SIZE for _ in range(UI_STAR_SIZE)]
+    rows = blank_canvas(UI_STAR_SIZE, UI_STAR_SIZE)
     for y in range(UI_STAR_SIZE):
         for x in range(UI_STAR_SIZE):
             if (x, y) in edges:
@@ -697,20 +701,88 @@ def trait_star_empty(_rng: random.Random) -> Grid:
     return rows
 
 
-def panel_png(pattern: list[str], palette: Mapping[str, RGB]) -> bytes:
-    """Encode an icon with Pillow, whose compression the shipped panel icons have."""
-    data = io.BytesIO()
-    rows = np.asarray(picture(pattern, palette), dtype=np.uint8)
-    Image.fromarray(rows, mode="RGBA").save(data, format="PNG")
-    return data.getvalue()
+# 24x24 white-plus-alpha silhouette for the empty basket slot (displayed 1:1 in UI).
+BASKET_SLOT_SIZE = 24
+BASKET_SLOT_ART: tuple[str, ...] = (
+    "                        ",
+    "                        ",
+    "                        ",
+    "        ########        ",
+    "       ##      ##       ",
+    "      ##        ##      ",
+    "      #          #      ",
+    "     ##          ##     ",
+    "     #            #     ",
+    "     #            #     ",
+    "   ##################   ",
+    "   ##################   ",
+    "   ##..##..##..##..##   ",
+    "   ####..##..##..####   ",
+    "    #..##..##..##..#    ",
+    "    ###..##..##..###    ",
+    "    #..##..##..##..#    ",
+    "     ##..##..##..##     ",
+    "     ####..##..####     ",
+    "      ############      ",
+    "       ##########       ",
+    "                        ",
+    "                        ",
+    "                        ",
+)
+
+
+def goal_checkbox(*, done: bool) -> Grid:
+    """Paint a 16x16 handbook goal checkbox matching the calm gold-and-slate palette."""
+    size = 16
+    edge: RGB = (146, 126, 86) if done else (94, 114, 122)
+    fill: RGB = (38, 48, 42) if done else (18, 28, 34)
+    inner_hi: RGB = (64, 78, 66) if done else (32, 46, 54)
+    tick: RGB = (255, 204, 102)
+    tick_shade: RGB = (196, 146, 62)
+
+    rows = blank_canvas(size, size)
+    for y in range(2, 14):
+        for x in range(2, 14):
+            if x in (2, 13) or y in (2, 13):
+                rows[y][x] = (*edge, OPAQUE)
+            elif x == 3 or y == 3:
+                rows[y][x] = (*inner_hi, OPAQUE)
+            else:
+                rows[y][x] = (*fill, OPAQUE)
+    if done:
+        for cx, cy in (
+            (5, 8),
+            (6, 9),
+            (7, 10),
+            (8, 9),
+            (9, 8),
+            (10, 7),
+            (11, 6),
+            (12, 5),
+        ):
+            rows[cy][cx] = (*tick, OPAQUE)
+            if cy + 1 < 13:
+                rows[cy + 1][cx] = (*tick_shade, OPAQUE)
+    return rows
+
+
+def basket_slot_icon(_: random.Random) -> Grid:
+    """Paint the 24x24 white-plus-alpha empty basket slot silhouette (displayed 1:1)."""
+    rows = blank_canvas(BASKET_SLOT_SIZE, BASKET_SLOT_SIZE)
+    rows[..., :3] = 255
+    for y, line in enumerate(BASKET_SLOT_ART):
+        for x, ch in enumerate(line):
+            if ch == "#":
+                rows[y][x] = (255, 255, 255, OPAQUE)
+            elif ch == ".":
+                rows[y][x] = (255, 255, 255, 110)
+    return rows
 
 
 def build(out: Output) -> None:
     """Collect the pictures of the interface."""
-    for name, (pattern, palette) in WARMTH_ICONS.items():
+    for name, (pattern, palette) in (WARMTH_ICONS | PANEL_ICONS).items():
         out.add(f"ui/{name}.png", encode(picture(pattern, palette)))
-    for name, (pattern, palette) in PANEL_ICONS.items():
-        out.add(f"ui/{name}.png", panel_png(pattern, palette))
     for name, pattern in SLOT_ICONS.items():
         out.add(f"ui/{name}.png", encode(picture(pattern, {"#": (255, 255, 255)})))
     out.paint("ui", "warm_ui", {"frost": frost})
@@ -718,4 +790,13 @@ def build(out: Output) -> None:
         "ui",
         "ecology_ui",
         {"trait_star": trait_star, "trait_star_empty": trait_star_empty},
+    )
+    out.paint(
+        "ui",
+        "gui",
+        {
+            "basket_slot": basket_slot_icon,
+            "goal_done": lambda _rng: goal_checkbox(done=True),
+            "goal_open": lambda _rng: goal_checkbox(done=False),
+        },
     )

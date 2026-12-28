@@ -3,6 +3,7 @@ mod aquatic;
 mod beds;
 mod landforms;
 mod layers;
+mod spawn;
 mod strata;
 mod trees;
 mod vegetation;
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 pub(crate) use aquatic::{Aquatic, Depth};
 pub(crate) use beds::{Bed, BedPatch, Reef, Rocks, SeaBed};
 pub(crate) use landforms::{ClimateRange, Landform};
+use layers::Grounds;
 pub(crate) use layers::{
     BlockLayers, Deposit, LayerBlock, LayerGate, MineralOutcrop, Shells,
 };
@@ -21,6 +23,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, Error},
 };
+pub(crate) use spawn::SpawnRules;
 pub(crate) use strata::{GenDirection, RockGroup, RockStrata, Stratum};
 use thiserror::Error;
 // A species now controls its entire form, including roots and hanging blocks.
@@ -32,7 +35,7 @@ pub(crate) use vegetation::{
 };
 use voxelith_core::{BlockId, BlockRegistry};
 
-use crate::seed::PatchSize;
+use crate::seed::{PatchSize, WorldSeed};
 
 #[derive(Debug, Error)]
 pub enum WorldGenError {
@@ -72,12 +75,22 @@ pub struct WorldGenConfig {
     pub(crate) deposits: Vec<Deposit>,
     pub(crate) lakebed: Bed,
     pub(crate) seabed: SeaBed,
+    pub(crate) spawn: SpawnRules,
     pub(crate) trees: Trees,
     // The final placement pass uses the same resolved IDs as trees and scatter.
     pub(crate) vegetation: Vegetation,
 }
 
 impl WorldGenConfig {
+    /// The only files that anybody reads.
+    const FILES: [&str; 5] = [
+        "blocklayers.json",
+        "landforms.json",
+        "rockstrata.json",
+        "trees.json",
+        "vegetation.json",
+    ];
+
     /// Expose the log, the branch and the leaves of every species for map previews.
     pub fn tree_blocks(&self) -> impl Iterator<Item = [BlockId; 3]> + '_ {
         self.trees
@@ -115,14 +128,20 @@ impl WorldGenConfig {
                 return Err(WorldGenError::MultiplePacks(names));
             },
         };
+        Self::check_files(&root)?;
         let file = |name: &str| ConfigFile {
             file: root.join(name),
             registry,
         };
         let (cover, forms) = file("landforms.json").landforms()?;
         // Packs without a default tree whitelist retain their own grass soils.
-        let (layers, deposits, lakebed, seabed) =
-            file("blocklayers.json").layers(&forms)?;
+        let Grounds {
+            layers,
+            deposits,
+            lakebed,
+            seabed,
+            spawn,
+        } = file("blocklayers.json").layers(&forms)?;
         let mut trees = file("trees.json").trees()?;
         if trees.ground.is_empty() {
             trees.ground = layers.grass.values().copied().collect();
@@ -135,10 +154,31 @@ impl WorldGenConfig {
             .deposits(deposits)
             .lakebed(lakebed)
             .seabed(seabed)
+            .spawn(spawn)
             .landforms(forms)
             .trees(trees)
             .vegetation(file("vegetation.json").vegetation()?)
             .build())
+    }
+
+    /// Refuse whatever nobody would ever read, such as a file with a misspelled name.
+    fn check_files(root: &Path) -> Result<(), WorldGenError> {
+        let io = |source| WorldGenError::Io {
+            file: root.to_owned(),
+            source,
+        };
+        for entry in fs::read_dir(root).map_err(io)? {
+            let name = entry.map_err(io)?.file_name();
+            let name = name.to_string_lossy();
+            // Editors and version control keep their own things there.
+            if !name.starts_with('.') && !Self::FILES.contains(&&*name) {
+                return Err(WorldGenError::Invalid {
+                    file: root.join(&*name),
+                    reason: format!("expected one of {:?}", Self::FILES),
+                });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -195,6 +235,17 @@ impl ConfigFile<'_> {
             .enumerate()
             .map(|(i, code)| self.block(code, &format!("{path}[{i}]")))
             .collect()
+    }
+
+    /// Check that each entry of a list still has noise channels of its own.
+    fn fits(&self, path: &str, entries: usize) -> Result<(), WorldGenError> {
+        if entries > WorldSeed::LIST as usize {
+            return Err(self.invalid(format!(
+                "{path} has {entries} entries, expected at most {}",
+                WorldSeed::LIST
+            )));
+        }
+        Ok(())
     }
 
     /// Check the size and the cover of the patches of one rule.
@@ -279,7 +330,7 @@ mod tests {
     #[test]
     fn loads_base_worldgen() {
         let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(&root).unwrap().blocks;
+        let registry = crate::tests::Bundled::pack().blocks.clone();
         // Count the cactus and all plants on land and in water, with their uppers.
         assert_eq!(
             Fixture { root, registry }.check_references(8, 9, 10),
@@ -341,7 +392,7 @@ mod tests {
                 ids.extend(forage.berries.iter().map(|berry| berry.green));
                 ids.extend(forage.ground);
             }
-            if let Some(camp) = layers.camp {
+            if let Some(camp) = config.spawn.camp {
                 ids.extend(camp.clay.into_iter().chain(camp.reeds));
             }
             // Count seasonal blocks alongside the permanent surface palette.

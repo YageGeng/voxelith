@@ -10,6 +10,7 @@ mod def;
 mod display;
 mod handbook;
 mod hearths;
+mod index;
 mod items;
 mod kilns;
 mod lang;
@@ -27,7 +28,7 @@ mod stables;
 mod traps;
 mod variants;
 
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 pub use animals::{
     AnimalBook, AnimalDef, AnimalId, Call, Gait, Habit, Husbandry, Laying,
@@ -81,19 +82,19 @@ use crate::{
 
 #[derive(Debug, Error)]
 pub enum ContentError {
-    #[error("{}: {source}", file.display())]
+    #[error("{}: {source}", Self::place(file))]
     Io {
         file: PathBuf,
         source: std::io::Error,
     },
-    #[error("{} at {path}: {source}", file.display())]
+    #[error("{} at {path}: {source}", Self::place(file))]
     Json {
         file: PathBuf,
         path: String,
         source: serde_json::Error,
     },
     // Semantic errors need the same field context as serde failures.
-    #[error("{} at {path}: {reason}", file.display())]
+    #[error("{} at {path}: {reason}", Self::place(file))]
     Invalid {
         file: PathBuf,
         path: String,
@@ -109,6 +110,13 @@ pub enum ContentError {
     MissingFire,
     #[error("invalid block registry: {0}")]
     InvalidRegistry(String),
+}
+
+impl ContentError {
+    /// Spell a path with slashes on every system, as packs and their documentation do.
+    fn place(file: &Path) -> String {
+        file.display().to_string().replace(MAIN_SEPARATOR, "/")
+    }
 }
 
 /// A single ID space for all references resolved during pack loading.
@@ -141,6 +149,9 @@ pub struct Content {
     pub fire: Option<FireContent>,
     /// The guides that packs have written. Pages about items need no file.
     pub handbook: Handbook,
+    /// Equal on two peers whose packs say the same about everything that both of them
+    /// decide.
+    pub fingerprint: u64,
 }
 
 impl Content {
@@ -200,6 +211,7 @@ impl Content {
             .stables(stables)
             .bees(bees)
             .handbook(handbook)
+            .fingerprint(PackLoader::fingerprint(&packs))
             .build())
     }
 
@@ -296,7 +308,8 @@ impl Content {
             .traps(self.traps.remapped(&ids))
             .stables(self.stables.remapped(&ids))
             .bees(self.bees.remapped(&ids))
-            .handbook(self.handbook.remapped(&ids));
+            .handbook(self.handbook.remapped(&ids))
+            .fingerprint(self.fingerprint);
         blocks.remap(&self.blocks, resolve, items.satiety());
         Ok(content.blocks(blocks).items(items).build())
     }

@@ -6,9 +6,9 @@ import math
 import random
 
 import numpy as np
-from canvas import RGB, shift
+from canvas import RGB, blank_canvas, clear_border, draw_line, paint_pixel, shift
 from common import Card, Output
-from flora.pack import clear_border, draw_line, make_card, new_canvas, px, upright
+from flora.pack import make_card, upright
 
 from .parts import CROP_SHADE, broad_leaf, collect_crop
 
@@ -32,7 +32,7 @@ SUN_SEED_GLINT: RGB = (74, 68, 62)
 
 def paint_stalk(dry: bool, rng: random.Random) -> np.ndarray:
     """Paint a sturdy slightly ridged sunflower stalk strip (used in 3-card round stalk)."""
-    c = new_canvas()
+    c = blank_canvas()
     pal = (
         (SUN_DRY_DARK, SUN_DRY_MID, SUN_DRY_LIT)
         if dry
@@ -47,14 +47,14 @@ def paint_stalk(dry: bool, rng: random.Random) -> np.ndarray:
             col = pal[0] if x < 15 else pal[2] if x > 16 else pal[1]
             if y % 6 == 0:
                 col = shift(col, -10)
-            px(c, x, y, shift(col, rng.randint(-4, 4)))
+            paint_pixel(c, x, y, shift(col, rng.randint(-4, 4)))
     clear_border(c)
     return c
 
 
 def paint_leaves(dry: bool, rng: random.Random) -> np.ndarray:
     """Paint rough broad heart-shaped sunflower leaves projecting off sturdy petioles."""
-    c = new_canvas()
+    c = blank_canvas()
     pal = (
         (SUN_DRY_DARK, SUN_DRY_MID, SUN_DRY_LIT)
         if dry
@@ -77,7 +77,7 @@ def paint_leaves(dry: bool, rng: random.Random) -> np.ndarray:
 
 def paint_head(mode: str, rng: random.Random) -> np.ndarray:
     """Paint sunflower head card ('bloom', 'disc_ripe', 'calyx', 'bud', 'dry_head')."""
-    c = new_canvas()
+    c = blank_canvas()
     cx, cy = 15.5, 15.5
     if mode == "calyx":
         for y in range(32):
@@ -94,7 +94,7 @@ def paint_head(mode: str, rng: random.Random) -> np.ndarray:
                         if r < 4.5
                         else SUN_STEM_MID
                     )
-                    px(c, x, y, shift(col, rng.randint(-4, 4)))
+                    paint_pixel(c, x, y, shift(col, rng.randint(-4, 4)))
         return c
     if mode == "bud":
         for y in range(32):
@@ -111,7 +111,7 @@ def paint_head(mode: str, rng: random.Random) -> np.ndarray:
                         if r > 6.5
                         else SUN_STEM_MID
                     )
-                    px(c, x, y, shift(col, rng.randint(-4, 4)))
+                    paint_pixel(c, x, y, shift(col, rng.randint(-4, 4)))
         return c
     if mode == "bloom":
         for y in range(32):
@@ -129,14 +129,14 @@ def paint_head(mode: str, rng: random.Random) -> np.ndarray:
                         if dy < 0
                         else SUN_PETAL_MID
                     )
-                    px(c, x, y, shift(col, rng.randint(-5, 5)))
+                    paint_pixel(c, x, y, shift(col, rng.randint(-5, 5)))
                 elif r < 6.4:
                     col = (
                         SUN_DISC_YOUNG
                         if (x + y) % 2 == 0
                         else shift(SUN_DISC_YOUNG, 16)
                     )
-                    px(c, x, y, shift(col, rng.randint(-4, 4)))
+                    paint_pixel(c, x, y, shift(col, rng.randint(-4, 4)))
         return c
     # 'dry_head': drooping dark charcoal-black seeded disc with ragged dry amber petals.
     for y in range(32):
@@ -153,12 +153,12 @@ def paint_head(mode: str, rng: random.Random) -> np.ndarray:
                     if (x + y) % 3 == 0
                     else SUN_PETAL_DRY_MID
                 )
-                px(c, x, y, shift(col, rng.randint(-5, 5)))
+                paint_pixel(c, x, y, shift(col, rng.randint(-5, 5)))
             elif r < 8.2:
                 # Crisp packed black seeds with faint pale ridges so disc reads richly dark.
                 seed = (x % 2 == 0) and (y % 2 == 0)
                 col = SUN_SEED_GLINT if (seed and r < 6.8) else SUN_DISC_RIPE
-                px(c, x, y, shift(col, rng.randint(-3, 3)))
+                paint_pixel(c, x, y, shift(col, rng.randint(-3, 3)))
     return c
 
 

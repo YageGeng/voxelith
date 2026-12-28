@@ -18,6 +18,7 @@ from blocks.hives import (
 from blocks.pens import EGG_CREAM, EGG_SHADE, EGG_SPECK, egg_shell
 from blocks.workbenches import FLOUR_DUST
 from canvas import (
+    ITEM_PALETTE,
     OPAQUE,
     RGB,
     SIZE,
@@ -25,10 +26,12 @@ from canvas import (
     Sprite,
     blank_canvas,
     blend_rgb,
+    color_at,
     mottled,
     paint_pixel,
     periodic_field,
     shift,
+    soft_field,
 )
 from common import TEXTURES, Output
 from pottery import CLAY_FIRED_BASE, CLAY_FIRED_DARK
@@ -92,7 +95,7 @@ def bread_top(rng: random.Random) -> Grid:
     rows = bread_crust(rng)
     for y in range(SIZE):
         for x in range(SIZE):
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             cross = abs(x - 15.5) < 1.8 or abs(y - 15.5) < 1.8
             if cross and 6 <= x <= 25 and 6 <= y <= 25:
                 col = (232, 198, 134)
@@ -202,7 +205,7 @@ def roasted_egg(rng: random.Random) -> Grid:
     field = periodic_field(rng, ((8, 0.7), (4, 0.55), (2, 0.35)))
     for y in range(SIZE):
         for x in range(SIZE):
-            col = rows[y][x][:3]
+            col = color_at(rows, x, y)
             v = field[y][x]
             # Soft warm roasting blush across shell with gentle scattered scorch flecks.
             toast_t = max(0.0, min(0.75, 0.28 + 0.36 * v))
@@ -1300,6 +1303,62 @@ HONEY_FISH_ICONS: dict[str, Sprite] = {
 }
 
 
+ROT_ICON_SPRITES: dict[str, Sprite] = {
+    "rot": (
+        2,
+        3,
+        [
+            "      gg",
+            "   g  mg  l",
+            "    mbbmg",
+            "  mmlggbbb",
+            " mbglgmbwwb",
+            " gmggmbbbmm",
+            "mbbbwmmlgggb",
+            "bbmmmggggmbb",
+            " bbbggmbbbb",
+            "   bbbbb",
+        ],
+    ),
+}
+
+
+def rot(rng: random.Random) -> Grid:
+    """Generate a sagging brownish-green decaying lump with olive and mold flecks.
+
+    Up faces map to pixel rows 8..22 and side faces map to rows 24..32 so the top
+    carries organic mold blotches while the sides ooze darker damp brown towards y=0.
+    """
+    brown = (94, 58, 34)
+    olive = (96, 88, 40)
+    moss = (68, 108, 44)
+    spore = (142, 180, 67)
+    field = soft_field(rng, coarse_amp=14, fine_amp=7)
+    mold_field = soft_field(rng, coarse_amp=16, fine_amp=8)
+    rows = blank_canvas()
+    for y in range(SIZE):
+        for x in range(SIZE):
+            m = mold_field[y][x]
+            if y < 24:
+                if m > 11:
+                    base = moss
+                elif m > 2:
+                    base = olive
+                else:
+                    base = brown
+                col = shift(base, field[y][x] // 2 + rng.randint(-6, 6))
+                # Scattered chartreuse mold flecks matching rot.png.
+                if rng.random() < 0.05:
+                    col = shift(spore, rng.randint(-8, 8))
+            else:
+                # Damp sagging sides darken towards the ground edge (rows 30..31).
+                drip = moss if (m > 10 and y < 28) else (olive if m > 2 else brown)
+                ground = -24 if y == 31 else (-14 if y == 30 else 0)
+                col = shift(drip, field[y][x] // 2 + ground + rng.randint(-6, 6))
+            paint_pixel(rows, x, y, col)
+    return rows
+
+
 def build(out: Output) -> None:
     """Collect the food."""
     out.paint(
@@ -1365,3 +1424,5 @@ def build(out: Output) -> None:
     out.icons(ROAST_ICONS, ROAST_PALETTE)
     out.icons(EGG_MILK_ICONS, EGG_MILK_PALETTE)
     out.icons(HONEY_FISH_ICONS, HONEY_FISH_PALETTE)
+    out.paint(f"{TEXTURES}/item3d", "item3d", {"rot": rot})
+    out.icons(ROT_ICON_SPRITES, ITEM_PALETTE)

@@ -57,6 +57,8 @@ impl Label<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use bevy::prelude::*;
     use voxelith_core::{BlockPos, Hearth};
     use voxelith_protocol::FirePit;
@@ -64,7 +66,7 @@ mod tests {
     use super::*;
     use crate::{
         ClientContent,
-        hud::{SelectionPanel, SelectionText},
+        hud::selection::{SelectionPanel, SelectionText},
     };
 
     impl SelectionPanel {
@@ -143,7 +145,7 @@ mod tests {
     fn column_label_text() {
         let mut app = SelectionPanel::selection_app();
         app.update();
-        let content = app.world().resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&app.world().resource::<ClientContent>().0);
         let scaffold = content.blocks.id("base:scaffold").unwrap();
         app.insert_resource(Aim::Column(scaffold));
         let world = app.world_mut();
@@ -171,7 +173,7 @@ mod tests {
     fn sign_label_text() {
         let mut app = SelectionPanel::selection_app();
         app.update();
-        let content = app.world().resource::<ClientContent>().0.clone();
+        let content = Arc::clone(&app.world().resource::<ClientContent>().0);
         let block = content.blocks.id("base:sign-west").unwrap();
         let pos = BlockPos(IVec3::ZERO);
         app.insert_resource(Aim::Sign { pos, block });

@@ -767,7 +767,7 @@ impl AnimalFile {
         });
         let husbandry = self.husbandry.map(|it| it.resolve(file, items));
         Ok(AnimalDef::builder()
-            .code(file.code(&self.code).into())
+            .code(file.define("code", &self.code)?.into())
             .health(self.health)
             .size(self.size)
             .speed(self.speed)

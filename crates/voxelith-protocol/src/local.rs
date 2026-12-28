@@ -1,4 +1,7 @@
-use std::sync::Mutex;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use async_channel::{Receiver, Sender, TryRecvError};
 use bevy::{ecs::system::SystemParam, prelude::*};
@@ -6,10 +9,37 @@ use bevy_replicon::{bytes::Bytes, prelude::*};
 
 type Packet = (usize, Bytes);
 
+/// The bytes on the way to one client, together with what it has put off.
+///
+/// The channels have no limit, because a full one would end the connection. The server
+/// holds back what can wait instead, once a client has fallen behind.
+#[derive(Component, Clone, Debug, Default)]
+pub struct Backlog(Arc<AtomicUsize>);
+
+impl Backlog {
+    /// Read the current amount. It may be out of date at once, so nobody can rely on it
+    /// for more than a rough limit.
+    pub fn bytes(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// Count something that the client still has to work off.
+    pub fn add(&self, bytes: usize) {
+        self.0.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// Forget as much as somebody has added before.
+    pub fn remove(&self, bytes: usize) {
+        self.0.fetch_sub(bytes, Ordering::Relaxed);
+    }
+}
+
 #[derive(Component)]
 struct Connection {
     outgoing: Sender<Packet>,
     incoming: Receiver<Packet>,
+    /// Both ends share the count of what goes to the client.
+    backlog: Backlog,
 }
 
 // Bevy retains plugins after build. Move each endpoint into the world exactly
@@ -35,14 +65,17 @@ impl LocalTransport {
     pub fn pair() -> (LocalEndpoint, LocalEndpoint) {
         let (to_client, from_server) = async_channel::unbounded();
         let (to_server, from_client) = async_channel::unbounded();
+        let backlog = Backlog::default();
         (
             LocalEndpoint(Mutex::new(Some(Connection {
                 outgoing: to_client,
                 incoming: from_client,
+                backlog: backlog.clone(),
             }))),
             LocalEndpoint(Mutex::new(Some(Connection {
                 outgoing: to_server,
                 incoming: from_server,
+                backlog,
             }))),
         )
     }
@@ -104,6 +137,7 @@ impl LocalServer {
                     ConnectedClient {
                         max_size: Self::MAX_PACKET_SIZE,
                     },
+                    connection.backlog.clone(),
                     connection,
                 ));
             }
@@ -148,9 +182,12 @@ impl ServerPackets<'_, '_> {
         mut disconnects: MessageReader<'_, '_, DisconnectRequest>,
     ) {
         for (client, channel, bytes) in packets.messages.drain_sent() {
-            if let Ok((_, connection)) = packets.clients.get(client)
-                && connection.outgoing.try_send((channel, bytes)).is_err()
-            {
+            let Ok((_, connection)) = packets.clients.get(client) else {
+                continue;
+            };
+            // Count first, because the other thread may take the packet at once.
+            connection.backlog.add(bytes.len());
+            if connection.outgoing.try_send((channel, bytes)).is_err() {
                 packets.commands.entity(client).try_despawn();
             }
         }
@@ -165,13 +202,14 @@ impl ServerPackets<'_, '_> {
 /// Install one set of pumps shared by all sessions in this client app.
 pub struct LocalClientPlugin;
 
+/// The connection, and the bytes that it has brought in this frame.
 #[derive(Resource)]
-pub struct LocalClient(Connection);
+pub struct LocalClient(Connection, usize);
 
 impl From<LocalEndpoint> for LocalClient {
     /// Give the active session exclusive ownership of this endpoint's channels.
     fn from(endpoint: LocalEndpoint) -> Self {
-        Self(endpoint.take())
+        Self(endpoint.take(), 0)
     }
 }
 
@@ -198,7 +236,7 @@ impl Plugin for LocalClientPlugin {
 
 #[derive(SystemParam)]
 struct ClientPackets<'w> {
-    client: Res<'w, LocalClient>,
+    client: ResMut<'w, LocalClient>,
     messages: ResMut<'w, ClientMessages>,
 }
 
@@ -215,6 +253,7 @@ impl ClientPackets<'_> {
         loop {
             match packets.client.0.incoming.try_recv() {
                 Ok((channel, bytes)) => {
+                    packets.client.1 += bytes.len();
                     packets.messages.insert_received(channel, bytes)
                 },
                 Err(TryRecvError::Empty) => break,
@@ -227,7 +266,12 @@ impl ClientPackets<'_> {
     }
 
     /// Transfer owned packets without blocking the app on the server thread.
+    ///
+    /// What has come in counts as work until the end of the frame. The server would
+    /// otherwise send more while the client is still decoding.
     fn send(mut packets: ClientPackets<'_>) {
+        let done = std::mem::take(&mut packets.client.1);
+        packets.client.0.backlog.remove(done);
         for packet in packets.messages.drain_sent() {
             if packets.client.0.outgoing.try_send(packet).is_err() {
                 // The server may have queued a final rejection since PreUpdate.
@@ -239,6 +283,11 @@ impl ClientPackets<'_> {
 }
 
 impl LocalClient {
+    /// Let the client count what it has received but put off, so that the server waits.
+    pub fn backlog(&self) -> &Backlog {
+        &self.0.backlog
+    }
+
     /// Trigger Replicon's cleanup after draining a closed connection.
     fn disconnect(mut state: ResMut<'_, NextState<ClientState>>) {
         state.set(ClientState::Disconnected);

@@ -326,3 +326,147 @@ fn two_players_fill_one_cell_once() {
         assert!(h.drops().is_empty());
     }
 }
+
+/// Whoever asks for far more than any hands can do gets only the first part of it, and hears
+/// what became of the rest. Nobody else has to wait for that.
+#[test]
+fn a_flood_of_requests_is_cut_off() {
+    /// More than one tick serves, but not twice as many.
+    const FLOOD: usize = 100;
+    const GATE: &str = "base:fence-gate";
+    let mut h = Harness::yard(2);
+    let feet = BlockPos::from(h.spawn).0;
+    let [mine, other] = [2, -2].map(|x| BlockPos(feet + IVec3::X * x));
+    for gate in [mine, other] {
+        h.put_up(gate, GATE);
+    }
+    h.pump(2);
+    let edits = h.received::<BlockChanged>(1).len();
+    let known = h.received::<InventorySnapshot>(0).len();
+    for _ in 0..FLOOD {
+        h.interact(0, mine, Hotbar(0));
+    }
+    h.interact(1, other, Hotbar(0));
+    h.pump(1);
+    let served = |h: &Harness, pos: BlockPos| {
+        let edits = h.received::<BlockChanged>(1).iter().skip(edits);
+        edits.filter(|it| it.pos == pos).count()
+    };
+    h.pump(1);
+    let count = served(&h, mine);
+    assert!((32..FLOOD).contains(&count), "{count} were served");
+    assert_eq!(served(&h, other), 1);
+    assert_eq!(h.received::<InventorySnapshot>(0).len(), known + 1);
+    // The next tick is a new one, and nothing of the rest is left.
+    h.interact(0, mine, Hotbar(0));
+    h.pump(2);
+    assert_eq!(served(&h, mine), count + 1);
+}
+
+/// All kinds of actions share one budget, or a forged client would only have to mix them.
+#[test]
+fn different_requests_share_one_budget() {
+    let mut h = Harness::yard(1);
+    let sign = h.plot();
+    h.put_up(sign, "base:sign");
+    h.pump(2);
+    for i in 0..60 {
+        h.interact(0, sign, Hotbar(0));
+        let text = SignText::try_from(format!("{i}")).expect("short");
+        h.send(0, WriteSign { pos: sign, text });
+    }
+    h.pump(2);
+    // The clicks come first in every tick, and nearly use it up.
+    let texts = h.received::<SignChanged>(0).len();
+    assert!((1..60).contains(&texts), "{texts} texts");
+}
+
+/// A prediction beyond the budget is answered as well, or the client would repeat it with
+/// every later snapshot.
+#[test]
+fn excess_predictions_are_retired() {
+    let mut h = Harness::yard(1);
+    h.in_hand(0, "base:stone", 64);
+    const FLOOD: u32 = 200;
+    for seq in 1..=FLOOD {
+        let action = InventoryAction::Drop { all: false };
+        h.send(
+            0,
+            InventoryRequest {
+                seq,
+                action,
+                chest: None,
+            },
+        );
+    }
+    h.pump(2);
+    let last = h
+        .received::<InventorySnapshot>(0)
+        .last()
+        .expect("an answer")
+        .clone();
+    assert_eq!(last.ack, FLOOD);
+    assert_eq!(last.inventory, h.player(0).inventory);
+}
+
+/// Thousands of moves in one tick get a single answer, and the next honest one counts.
+#[test]
+fn a_flood_of_moves_gets_one_answer() {
+    let mut h = Harness::yard(1);
+    let home = h.pose(0).position;
+    let before = h.received::<Correction>(0).len();
+    let pose = |x: f64| {
+        let pose = PlayerPose::builder().position(home + DVec3::X * x);
+        PlayerMove(pose.yaw(0.).pitch(0.).build())
+    };
+    // Each of them would be fine by itself.
+    for i in 0..2000 {
+        h.send(0, pose(f64::from(i % 2) * 0.001));
+    }
+    h.send(0, pose(0.5));
+    h.pump(2);
+    let answers = h.received::<Correction>(0).len();
+    assert_eq!(answers, before + 1);
+    assert!(h.pose(0).position.distance(home) < 0.01);
+    h.send(0, pose(0.1));
+    h.pump(2);
+    assert_eq!(h.received::<Correction>(0).len(), answers);
+    assert_eq!(h.pose(0).position, home + DVec3::X * 0.1);
+}
+
+/// Report how long a tick takes in which one client clicks on a large field again and again.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn the_cost_of_a_flood() {
+    let mut h = Harness::yard(1);
+    let origin = BlockPos(BlockPos::from(h.spawn).0 - IVec3::Y);
+    let corner = origin.column() * CHUNK_SIZE;
+    for x in 0..CHUNK_SIZE {
+        for z in 0..CHUNK_SIZE {
+            let at = IVec3::new(corner.x + x, origin.0.y, corner.y + z);
+            h.put_up(BlockPos(at), "base:farmland-medium");
+        }
+    }
+    h.pump(3);
+    for flood in [0, 64, 1000, 10_000] {
+        let mut times: Vec<_> = (0..9)
+            .map(|_| {
+                for _ in 0..flood {
+                    h.interact(0, origin, Hotbar(0));
+                }
+                // The client hands its requests over first.
+                h.clients[0].update();
+                let start = std::time::Instant::now();
+                h.server.update();
+                let time = start.elapsed();
+                h.pump(1);
+                time
+            })
+            .collect();
+        times.sort_unstable();
+        println!(
+            "{flood} clicks: median {:?}, least {:?}",
+            times[4], times[0]
+        );
+    }
+}

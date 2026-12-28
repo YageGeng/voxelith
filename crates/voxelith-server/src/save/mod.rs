@@ -28,7 +28,7 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
     BlockPos, BlockRegistry, Chunk, ChunkPos, Content, Deeds, Fauna, GameMode,
-    Herd, Individual, Plight, SavedInventory, Vitals,
+    Herd, Plight, SavedInventory, SavedItem, Vitals, WorldBorder,
 };
 use voxelith_protocol::PlayerPose;
 use voxelith_worldgen::{Generator, WorldGenConfig};
@@ -66,12 +66,15 @@ pub struct PlayerSave {
 }
 
 /// Files and terrain shared with background readers and writers.
-#[derive(Resource, Clone)]
+#[derive(Resource, Clone, TypedBuilder)]
 pub struct WorldSave {
     dir: PathBuf,
     // The generator caches the spawn and derives weather from the saved seed.
     pub(crate) generator: Arc<Generator>,
+    /// Everybody has to be inside of it.
+    border: WorldBorder,
     // Background writers share the lock, so the last one releases it.
+    #[builder(default)]
     lock: Option<Arc<WorldLock>>,
 }
 
@@ -91,6 +94,43 @@ struct Header {
     format_version: i64,
 }
 
+impl PlayerSave {
+    /// Find out whether anybody can go on from here, before the player gets into the world.
+    /// Out there no land ever loads, and some numbers would keep the server busy for good.
+    fn validate(&self, border: WorldBorder) -> Result<(), &'static str> {
+        let Self { pose, vitals, .. } = self;
+        let body = PlayerPose::bounds_at(pose.position);
+        if !pose.is_finite() || !border.contains_body(&body) {
+            return Err("the position is outside of the world");
+        }
+        if !vitals.is_valid() {
+            return Err("impossible vitals");
+        }
+        if !self.inventory.is_valid() {
+            return Err("invalid stack in the inventory");
+        }
+        let place =
+            |bed: BlockPos| bed.in_world() && border.contains_block(bed);
+        if !self.bed.is_none_or(place) {
+            return Err("the bed is outside of the world");
+        }
+        let hours = [self.born, self.last_spoil_hour as f64];
+        let mut hours = hours.into_iter().chain(self.winter);
+        if !hours.all(|hour| Chunk::HOURS.contains(&hour)) {
+            return Err("impossible world time");
+        }
+        let sound = |Carried { own, .. }: &Carried| {
+            own.is_valid()
+                && own.health > 0.
+                && matches!(own.plight, Plight::Free)
+        };
+        if !self.carried.as_ref().is_none_or(sound) {
+            return Err("invalid animal in the arms");
+        }
+        Ok(())
+    }
+}
+
 impl ServerError {
     /// Retain the failing save path for both codec and filesystem errors.
     fn at(path: &Path, error: impl std::fmt::Display) -> Self {
@@ -99,9 +139,6 @@ impl ServerError {
 }
 
 impl Metadata {
-    /// No world gets this old.
-    const LAST_HOUR: f64 = 1e12;
-
     /// Record the same header for initial creation and every journaled snapshot.
     fn new(rules: WorldRules, time: GameTime) -> Self {
         // Wall time orders saves even when the simulated clock is paused.
@@ -133,8 +170,7 @@ impl Metadata {
         meta.rules
             .validate()
             .map_err(|e| ServerError::at(path, e))?;
-        // Beyond that the hours get too coarse to count them one by one.
-        if !(0. ..=Self::LAST_HOUR).contains(&meta.total_hours) {
+        if !Chunk::HOURS.contains(&meta.total_hours) {
             return Err(ServerError::at(path, "impossible world time"));
         }
         Ok(meta)
@@ -202,11 +238,12 @@ impl OpenWorld {
         };
         let generator = Generator::new(rules.seed, rules.border, terrain)
             .starting_in(rules.start_season);
-        let save = WorldSave {
-            dir: dir.to_owned(),
-            generator: Arc::new(generator),
-            lock: lock.map(Arc::new),
-        };
+        let save = WorldSave::builder()
+            .dir(dir.to_owned())
+            .generator(Arc::new(generator))
+            .border(WorldBorder(rules.border))
+            .lock(lock.map(Arc::new))
+            .build();
         Ok(Self { save, rules, time })
     }
 
@@ -225,6 +262,7 @@ impl OpenWorld {
         } else {
             fs::create_dir_all(dir).map_err(|e| ServerError::at(dir, e))?;
             let lock = WorldLock::acquire(dir)?;
+            WorldSave::check_dirs(dir)?;
             let path = dir.join("world.json");
             // Another process may have created the same world in the meantime.
             if path.exists() {
@@ -254,6 +292,32 @@ impl OpenWorld {
 }
 
 impl WorldSave {
+    /// The drops that lie where no land is in memory.
+    pub(super) const STRAYS: &str = "drops.bin";
+    /// The longest name of a player. Every file system takes one of this length.
+    const NAME: usize = 32;
+
+    /// Refuse a world with a link in the place of one of its own directories. Whatever goes
+    /// in there would end up somewhere else. The notes on the players look after their own
+    /// place, because the game goes on without them.
+    fn check_dirs(dir: &Path) -> Result<(), ServerError> {
+        for name in Journal::DIRS {
+            let path = dir.join(name);
+            match path.symlink_metadata() {
+                Ok(meta) if meta.is_dir() => {},
+                // The next write creates it.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {},
+                Ok(_) => {
+                    tracing::error!("{} is no directory", path.display());
+                    let reason = "expected a real directory inside the world";
+                    return Err(ServerError::at(&path, reason));
+                },
+                Err(e) => return Err(ServerError::at(&path, e)),
+            }
+        }
+        Ok(())
+    }
+
     /// Copy the paths and generator for a job that only reads.
     ///
     /// Cancelled loads can outlive the server and must not keep the world locked.
@@ -362,7 +426,7 @@ impl WorldSave {
             let fauna = Fauna::from_saved_bytes(&bytes, column, content);
             return Ok(fauna
                 .inspect_err(|err| {
-                    tracing::error!("damaged animals in {column}: {err}");
+                    tracing::error!("damaged {}: {err}", path.display());
                 })
                 .ok());
         }
@@ -382,13 +446,19 @@ impl WorldSave {
         }))
     }
 
-    /// Give the damaged file of a column another name, where neither the next save nor the
-    /// next damage replaces it.
+    /// Keep the damaged file of a column out of the way of the next save.
     pub(crate) fn put_fauna_aside(
         &self,
         column: IVec2,
     ) -> Result<(), ServerError> {
-        let path = self.fauna_path(column);
+        // Somebody can have replaced a directory since the world was opened.
+        Self::check_dirs(&self.dir)?;
+        Self::put_aside(&self.fauna_path(column))
+    }
+
+    /// Give a damaged file another name, where neither the next save nor the next damage
+    /// replaces it.
+    fn put_aside(path: &Path) -> Result<(), ServerError> {
         let since = SystemTime::now().duration_since(UNIX_EPOCH);
         let seconds = since.unwrap_or_default().as_secs();
         let kept = (seconds..)
@@ -396,21 +466,50 @@ impl WorldSave {
             .find(|kept| !kept.exists())
             .expect("a name that is free");
         tracing::warn!("moving {} to {}", path.display(), kept.display());
-        fs::rename(&path, kept).map_err(|e| ServerError::at(&path, e))
+        fs::rename(path, kept).map_err(|e| ServerError::at(path, e))
     }
 
-    /// Apply the same single-component whitelist to every file of a player.
+    /// Read the drops that lay outside of all layers in memory at the last save.
+    ///
+    /// The world goes on without those that nobody can read, and keeps their file.
+    pub(crate) fn load_strays(
+        &self,
+        content: &Content,
+    ) -> Result<Vec<SavedItem>, ServerError> {
+        let path = self.dir.join(Self::STRAYS);
+        let Some(bytes) = Self::read(&path)? else {
+            return Ok(Vec::new());
+        };
+        SavedItem::from_saved_bytes(&bytes, content).or_else(|err| {
+            tracing::error!("damaged {}: {err}", path.display());
+            Self::put_aside(&path).map(|()| Vec::new())
+        })
+    }
+
+    /// Name the files of a player. Only names that can be the name of a file are any good,
+    /// because two of them that differ in anything else would share one. Small and large
+    /// letters are the same, as they are on some drives.
     pub(crate) fn file_name(name: &str) -> Result<String, ServerError> {
-        let safe: String = name
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-            .collect();
-        if safe.is_empty() {
-            return Err(ServerError::World(
-                "empty sanitized player name".into(),
-            ));
+        let plain = |c: char| c.is_ascii_alphanumeric() || "_-".contains(c);
+        if name.is_empty()
+            || name.len() > Self::NAME
+            || !name.chars().all(plain)
+        {
+            return Err(ServerError::World(format!(
+                "a player name has 1 to {} letters from a to z, digits, _ or -",
+                Self::NAME
+            )));
         }
-        Ok(safe)
+        Ok(name.to_ascii_lowercase())
+    }
+
+    /// Describe an error to a client, which has no business with the folders around the
+    /// world.
+    pub(crate) fn report(&self, err: &ServerError) -> String {
+        let folder = self.dir.file_name().unwrap_or_default();
+        let folder = folder.to_string_lossy();
+        err.to_string()
+            .replace(&self.dir.display().to_string(), &folder)
     }
 
     /// Locate the snapshot of a player.
@@ -438,16 +537,9 @@ impl WorldSave {
             .map(|bytes| {
                 let player: PlayerSave = serde_json::from_slice(&bytes)
                     .map_err(|e| ServerError::at(&path, e))?;
-                let carried = player.carried.as_ref();
-                let sound = |own: &Individual| {
-                    own.is_valid()
-                        && own.health > 0.
-                        && matches!(own.plight, Plight::Free)
-                };
-                if carried.is_some_and(|it| !sound(&it.own)) {
-                    let reason = "invalid animal in the arms";
-                    return Err(ServerError::at(&path, reason));
-                }
+                player
+                    .validate(self.border)
+                    .map_err(|e| ServerError::at(&path, e))?;
                 Ok(player)
             })
             .transpose()

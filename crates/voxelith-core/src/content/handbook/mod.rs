@@ -93,14 +93,14 @@ impl Goal {
 
 /// One column in a table about how long food keeps.
 #[derive(Clone, Debug)]
-pub struct Store {
+pub struct Larder {
     pub code: String,
     /// The block that holds the food.
     container: String,
     cellar: bool,
 }
 
-impl Store {
+impl Larder {
     /// Name its text among those of its guide.
     fn key(&self) -> String {
         format!("store.{}", self.code)
@@ -120,7 +120,7 @@ pub struct Guide {
     pub about: BTreeSet<String>,
     pub goals: Vec<Goal>,
     /// The guide ends with a table of all food if there is anything to compare.
-    pub table: Vec<Store>,
+    pub table: Vec<Larder>,
 }
 
 impl Guide {
@@ -196,7 +196,8 @@ impl GuideLoader<'_> {
                     let reason = format!("{container} stores nothing");
                     return Err(file.invalid(key, reason));
                 }
-                Ok(Store {
+                file.check_name(&format!("table[{index}].code"), &store.code)?;
+                Ok(Larder {
                     code: store.code,
                     container,
                     cellar: store.cellar,
@@ -204,7 +205,7 @@ impl GuideLoader<'_> {
             })
             .collect::<Result<_, _>>()?;
         Ok(Guide::builder()
-            .code(file.code(&raw.code))
+            .code(file.define("code", &raw.code)?)
             .order(raw.order)
             .icon(file.qualified(&raw.icon))
             .image(image.transpose()?)
@@ -246,6 +247,7 @@ impl GuideLoader<'_> {
 
     /// Resolve one goal, which nobody could miss or reach if it asked for nothing.
     fn goal(&self, raw: GoalFile, key: &str) -> Result<Goal, ContentError> {
+        self.file.check_name(&format!("{key}.code"), &raw.code)?;
         if raw.obtain.is_empty() && raw.feat.is_none() {
             return Err(self.file.invalid(key, "expected obtain or feat"));
         }

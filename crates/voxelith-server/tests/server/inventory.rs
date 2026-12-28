@@ -248,6 +248,8 @@ fn placement_charges_the_named_hand() {
     h.stamp(pos, BlockId::AIR);
     h.stamp(other, BlockId::AIR);
     h.stamp(BlockPos(pos.0 - IVec3::Y), planks);
+    // The rain would put the torch out.
+    h.stamp(BlockPos(pos.0 + IVec3::Y), planks);
     h.equip(0, granite);
     let stone = h.player(0).inventory.hotbar[0];
     h.player(0).inventory.offhand = stone;

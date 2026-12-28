@@ -5,7 +5,7 @@ use glam::{DVec3, Vec3};
 use voxelith_core::{
     BlockId, CELL_COUNT, CellState, ChestSlots, Chunk, ChunkCells,
     ChunkStorage, CodecError, Content, ContentError, EnvOffset, ItemStack,
-    LocalIndex, SavedItem,
+    LocalIndex, Meal, SavedItem,
 };
 
 use super::Fixtures;
@@ -161,19 +161,165 @@ fn chest_roundtrip_and_replacement() {
 fn saved_chunk_rejects_strict_prefixes_and_trailing_bytes() {
     let dir = Fixtures::plants();
     let (content, chunk) = Fixtures::chest_and_plants(dir.path());
-    let mut bytes = chunk.to_saved_bytes(&content);
-    for end in 0..bytes.len() {
-        assert!(
-            Chunk::from_saved_bytes(&bytes[..end], &content).is_err(),
-            "accepted a {end}-byte prefix of a {}-byte chunk",
-            bytes.len()
-        );
+    let bytes = chunk.to_saved_bytes(&content);
+    for end in 0..bytes.len() - 4 {
+        // Neither the checksum nor the layout may let a part of the file pass.
+        for part in [bytes[..end].to_vec(), Fixtures::sealed(&bytes[..end])] {
+            assert!(
+                Chunk::from_saved_bytes(&part, &content).is_err(),
+                "accepted a {end}-byte prefix of a {}-byte chunk",
+                bytes.len()
+            );
+        }
     }
-    bytes.push(0);
+    let longer = Fixtures::forged(&bytes, |body| body.push(0));
     assert!(matches!(
-        Chunk::from_saved_bytes(&bytes, &content),
+        Chunk::from_saved_bytes(&longer, &content),
         Err(CodecError::Corrupt(_))
     ));
+}
+
+/// A flipped bit can turn one block, one count or one letter into another valid one.
+#[test]
+fn every_flipped_bit_is_noticed() {
+    let dir = Fixtures::plants();
+    let (content, chunk) = Fixtures::chest_and_plants(dir.path());
+    let bytes = chunk.to_saved_bytes(&content);
+    for at in 0..bytes.len() {
+        let mut bytes = bytes.clone();
+        bytes[at] ^= 1 << (at % 8);
+        assert!(matches!(
+            Chunk::from_saved_bytes(&bytes, &content),
+            Err(CodecError::Checksum)
+        ));
+    }
+}
+
+/// A block that somebody took away again leaves nothing behind in the file, and one that an
+/// old palette still lists needs no pack.
+#[test]
+fn only_blocks_in_use_reach_the_disk() {
+    let content = Fixtures::bundled();
+    let torch = content.blocks.id("base:torch").unwrap();
+    let mut chunk = Chunk::uniform(BlockId::AIR);
+    let empty = chunk.to_saved_bytes(&content);
+    chunk.set_environment(LocalIndex(7), torch);
+    chunk.set_environment(LocalIndex(7), BlockId::AIR);
+    assert_eq!(chunk.cells.storage.palette().len(), 2);
+    assert_eq!(chunk.to_saved_bytes(&content), empty);
+    // Many kinds in passing also give their width back.
+    for id in 1..40 {
+        chunk.set_environment(LocalIndex(7), BlockId(id));
+    }
+    chunk.set_environment(LocalIndex(8), torch);
+    let bytes = chunk.to_saved_bytes(&content);
+    let restored = Chunk::from_saved_bytes(&bytes, &content).unwrap();
+    assert_eq!(restored.cells.storage.palette().len(), 3);
+    assert_eq!(restored.get(LocalIndex(7)), BlockId(39));
+    assert_eq!(restored.get(LocalIndex(8)), torch);
+
+    // The encoder writes no such file, so spell one out with the empty tables of another.
+    let (body, _) = empty.split_last_chunk::<4>().unwrap();
+    let uniform = postcard::to_allocvec(&(0u8, "core:air")).unwrap();
+    let tables = body.strip_prefix(&uniform[..]).unwrap();
+    let file = |last: u64| {
+        let mut words = vec![0u64; 2048];
+        words[0] = last;
+        let palette = ["core:air", "gone:lamp", "base:torch"];
+        let saved = (1u8, palette.as_slice(), 4u8, words);
+        let saved = postcard::to_allocvec(&saved).unwrap();
+        Fixtures::sealed(&[&saved, tables].concat())
+    };
+    let idle = Chunk::from_saved_bytes(&file(2), &content).unwrap();
+    assert_eq!(idle.cells.storage.palette(), [torch, BlockId::AIR]);
+    assert_eq!(idle.get(LocalIndex(0)), torch);
+    let idle = Chunk::from_saved_bytes(&file(0), &content).unwrap();
+    assert_eq!(*idle.cells.storage, ChunkStorage::Uniform(BlockId::AIR));
+    assert!(matches!(
+        Chunk::from_saved_bytes(&file(1), &content),
+        Err(CodecError::UnknownCode(code)) if code == "gone:lamp"
+    ));
+}
+
+/// Neither a time that nobody can count up from nor an impossible stack gets into the world.
+#[test]
+fn impossible_numbers_are_refused() {
+    let content = Fixtures::bundled();
+    let item = |code: &str| content.items.id(code).unwrap();
+    let chest = content.blocks.id("base:chest").unwrap();
+    let mut chunk = Chunk::uniform(chest);
+    let stick = ItemStack::fresh(item("base:stick"), 3, &content).unwrap();
+    let mut slots = ChestSlots::default();
+    slots.0[0] = Some(stick);
+    chunk.chests.insert(LocalIndex(0), slots);
+    chunk.items.push(
+        SavedItem::builder()
+            .pos(DVec3::splat(3.5))
+            .stack(stick)
+            .age(1.)
+            .build(),
+    );
+    chunk.saved_time = 1e12;
+    let read = |chunk: &Chunk| {
+        let bytes = chunk.to_saved_bytes(&content);
+        Chunk::from_saved_bytes(&bytes, &content)
+    };
+    read(&chunk).expect("the last hour of all");
+    let meal = |portions| {
+        let items = [None; 4];
+        let bowl = item("base:crock-meal");
+        let mut stack = ItemStack::fresh(bowl, 1, &content).unwrap();
+        stack.meal = Some(Meal { items, portions });
+        Some(stack)
+    };
+    let mut fed = chunk.clone();
+    fed.chests.get_mut(&LocalIndex(0)).unwrap().0[1] = meal(6);
+    read(&fed).expect("a full crock");
+    let bad: [&dyn Fn(&mut Chunk); 11] = [
+        &|it| it.saved_time = -1.,
+        &|it| it.saved_time = -1e300,
+        &|it| it.saved_time = 1e300,
+        &|it| it.saved_time = f64::NAN,
+        &|it| it.items[0].stack.count = 0,
+        &|it| it.items[0].pos.y = 1e9,
+        &|it| it.items[0].pos.y = -3.,
+        &|it| it.items[0].age = -1.,
+        &|it| it.items[0].stack = meal(255).unwrap(),
+        &|it| it.chests.get_mut(&LocalIndex(0)).unwrap().0[1] = meal(0),
+        &|it| it.chests.get_mut(&LocalIndex(0)).unwrap().0[1] = meal(7),
+    ];
+    for (i, harm) in bad.into_iter().enumerate() {
+        let mut chunk = chunk.clone();
+        harm(&mut chunk);
+        assert!(
+            matches!(read(&chunk), Err(CodecError::Corrupt(_))),
+            "case {i}"
+        );
+    }
+    // More than one slot takes is only odd, and must not overflow when somebody counts it.
+    let heap = |portions| {
+        let mut stack = meal(portions).unwrap();
+        stack.count = u16::MAX;
+        let mut slots = ChestSlots::default();
+        slots.0[0] = Some(stack);
+        slots
+    };
+    assert!(heap(6).gained_food(&heap(5)));
+    assert!(!heap(5).gained_food(&heap(5)));
+}
+
+/// What nobody can see any more belongs to the block that was there.
+#[test]
+fn a_new_block_takes_the_cellar_along() {
+    let mut chunk = Chunk::uniform(BlockId(1));
+    for index in [LocalIndex(4), LocalIndex(5)] {
+        chunk.cellars.insert(index, 0.25);
+    }
+    chunk.set_environment(LocalIndex(4), BlockId::AIR);
+    assert_eq!(
+        chunk.cellars.keys().copied().collect::<Vec<_>>(),
+        [LocalIndex(5)]
+    );
 }
 
 /// Unknown block codes must fail even when only a buried plant uses them.
@@ -286,6 +432,7 @@ fn corrupt_saved_chunk_rejected() {
     // Only the storage or the offsets are wrong, and valid empty tables follow.
     let empty = Chunk::uniform(BlockId::AIR).to_saved_bytes(&content);
     let uniform = postcard::to_allocvec(&(0u8, "core:air")).unwrap();
+    let (empty, _) = empty.split_last_chunk::<4>().unwrap();
     let tables = empty.strip_prefix(&uniform[..]).unwrap();
     let mut invalid_last = vec![0u64; 2048];
     invalid_last[2047] = 1 << 60;
@@ -298,7 +445,8 @@ fn corrupt_saved_chunk_rejected() {
         (4, 1, invalid_last),
         (4, 0, vec![0; 2048]),
         (4, 17, vec![0; 2048]),
-        (4, 2, vec![0; 2048]),
+        // The same block twice, both times in use.
+        (4, 2, [vec![1], vec![0; 2047]].concat()),
     ] {
         // Both formats use the same structural checks, with different palette types.
         let live = (1u8, vec![BlockId::AIR; count], bits, &words);
@@ -306,8 +454,9 @@ fn corrupt_saved_chunk_rejected() {
         postcard::from_bytes::<ChunkStorage>(&live).unwrap_err();
         let saved = (1u8, vec!["core:air"; count], bits, &words);
         let saved = postcard::to_allocvec(&saved).unwrap();
+        let saved = Fixtures::sealed(&[&saved, tables].concat());
         assert!(matches!(
-            Chunk::from_saved_bytes(&[&saved, tables].concat(), &content),
+            Chunk::from_saved_bytes(&saved, &content),
             Err(CodecError::Corrupt(_))
         ));
     }
@@ -315,8 +464,9 @@ fn corrupt_saved_chunk_rejected() {
     let offsets = postcard::to_allocvec(&offsets).unwrap();
     let (none, rest) = tables.split_first().unwrap();
     assert_eq!(*none, 0);
+    let saved = Fixtures::sealed(&[&uniform, &offsets, rest].concat());
     assert!(matches!(
-        Chunk::from_saved_bytes(&[&uniform, &offsets, rest].concat(), &content),
+        Chunk::from_saved_bytes(&saved, &content),
         Err(CodecError::Decode(_))
     ));
 }

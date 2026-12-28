@@ -2,7 +2,6 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::RangeInclusive,
-    path::Path,
     time::{Duration, Instant},
 };
 
@@ -10,8 +9,8 @@ use glam::{IVec2, IVec3};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{ClimateClock, StartSeason};
 use voxelith_core::{
-    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Content, ItemDef,
-    LocalIndex, WORLD_HEIGHT, WorldBorder,
+    BlockId, CHUNK_SIZE, COLUMN_CELLS, ItemDef, LocalIndex, WORLD_HEIGHT,
+    WorldBorder,
 };
 use voxelith_worldgen::Generator;
 
@@ -425,8 +424,7 @@ impl Larder {
 
     /// List what grows wild with its raw and its roasted satiety in one season.
     fn menu(start: StartSeason) -> HashMap<BlockId, [f32; 2]> {
-        let content = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-            .expect("bundled content");
+        let content = Terrain::pack();
         let satiety = |item| {
             let def = content.items.def(item).expect("an item");
             // Nobody can bite into what only goes into a pot.

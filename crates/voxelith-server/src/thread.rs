@@ -1,7 +1,7 @@
 use std::{
     sync::mpsc::{self, RecvTimeoutError, Sender},
     thread::{self, JoinHandle},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use bevy::ecs::system::RunSystemOnce;
@@ -19,12 +19,13 @@ pub struct ServerHandle {
 }
 
 impl ServerHandle {
-    /// Wait for startup so invalid saves are reported directly to the client.
+    /// Start the server without waiting for it, because loading a world takes many frames.
+    ///
+    /// A world that nobody can open ends the thread, and [`Self::join`] tells why.
     pub fn spawn(
         config: ServerConfig,
         transport: LocalEndpoint,
     ) -> Result<Self, ServerError> {
-        let (started, ready) = mpsc::channel();
         let (stop, requests) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("voxelith-server".into())
@@ -33,17 +34,15 @@ impl ServerHandle {
                 app.finish();
                 app.cleanup();
                 tracing::info!("server started");
-                let _ = started.send(());
                 // Account for update time and wake immediately on shutdown or handle drop.
-                loop {
+                // Whoever has already left during the start does not get a single tick.
+                let mut rest = Duration::ZERO;
+                while let Err(RecvTimeoutError::Timeout) =
+                    requests.recv_timeout(rest)
+                {
                     let tick = Instant::now();
                     app.update();
-                    match requests.recv_timeout(
-                        ServerPlugin::TICK.saturating_sub(tick.elapsed()),
-                    ) {
-                        Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
-                        Err(RecvTimeoutError::Timeout) => {},
-                    }
+                    rest = ServerPlugin::TICK.saturating_sub(tick.elapsed());
                 }
                 // The notes end with the session, whatever becomes of the save.
                 if let Err(err) =
@@ -63,14 +62,7 @@ impl ServerHandle {
             .map_err(|err| {
                 ServerError::World(format!("server thread: {err}"))
             })?;
-        let handle = Self { stop, worker };
-        if ready.recv().is_err() {
-            handle.join()?;
-            return Err(ServerError::World(
-                "server stopped during startup".into(),
-            ));
-        }
-        Ok(handle)
+        Ok(Self { stop, worker })
     }
 
     /// Request the final flush without giving up ownership of the running worker.

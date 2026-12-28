@@ -17,11 +17,8 @@ use voxelith_protocol::{Noise, PlayerPose};
 use super::{Chore, Packs, Voices, Wildlife};
 use crate::{
     ColumnLoader, PlayerInventory, PlayerVitals, WorldClock,
-    environment::Environment,
-    movement::{Gait, Movement},
-    vitals::Assault,
-    weather::Weather,
-    world::Registry,
+    environment::Environment, movement::Gait, vitals::Assault,
+    weather::Weather, world::Terrain,
 };
 
 /// Somebody has put up, emptied or broken a hive, or it is another one now by itself.
@@ -68,8 +65,7 @@ impl Packs {
 #[derive(SystemParam)]
 pub(crate) struct Hives<'w> {
     wildlife: ResMut<'w, Wildlife>,
-    registry: Res<'w, Registry>,
-    world: Movement<'w>,
+    world: Terrain<'w>,
     loader: Res<'w, ColumnLoader>,
     environment: Res<'w, Environment>,
     clock: Res<'w, WorldClock>,
@@ -92,7 +88,7 @@ impl Hives<'_> {
             return;
         }
         *last = elapsed;
-        let content = Arc::clone(&hives.registry.0);
+        let content = Arc::clone(hives.world.shared());
         let Some(bees) = &content.bees else {
             return;
         };
@@ -264,7 +260,7 @@ impl Wildlife {
     /// memory before the next roll call.
     pub(crate) fn notice_hives(
         mut wildlife: ResMut<'_, Self>,
-        world: Movement<'_>,
+        world: Terrain<'_>,
         clock: Res<'_, WorldClock>,
         mut changed: MessageReader<'_, '_, HiveChanged>,
     ) {
@@ -305,7 +301,7 @@ pub(crate) struct Stirred {
 /// Everything that decides whom angry bees sting.
 #[derive(SystemParam)]
 pub(crate) struct Swarm<'w, 's> {
-    world: Movement<'w>,
+    world: Terrain<'w>,
     weather: Weather<'w>,
     clock: Res<'w, WorldClock>,
     voices: Voices<'w, 's>,

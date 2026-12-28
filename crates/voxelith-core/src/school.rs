@@ -3,7 +3,8 @@ use glam::IVec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Angling, BlockId, BlockPos, BlockRegistry, Face, Herd, Ray, ShapeBox,
+    Angling, BlockId, BlockPos, BlockRegistry, COLUMN_CELLS, Face, Herd, Ray,
+    ShapeBox,
 };
 
 /// How many fish are left in a column, counted in parts so that they grow between two births.
@@ -114,9 +115,9 @@ impl School {
 
     /// Refuse a damaged file.
     pub(crate) fn is_valid(&self) -> bool {
-        self.room.is_finite()
+        (0. ..=Self::room(COLUMN_CELLS)).contains(&self.room)
             && (0. ..=self.room).contains(&self.stock)
-            && self.hour.is_finite()
+            && Herd::is_hour(self.hour)
     }
 }
 

@@ -19,9 +19,7 @@ impl Luck {
         let mut seed = Rng::with_seed(rules.seed.cast_unsigned());
         Self(Rng::with_seed(seed.u64(..) ^ time.total_hours.to_bits()))
     }
-}
 
-impl Luck {
     /// Draw which of the coming hours is the first in which something happens that has this
     /// chance in every single one of them.
     pub(crate) fn first_hour(&mut self, chance: f64) -> f64 {

@@ -1,4 +1,6 @@
 //! Predict owner-only inventory changes against the negotiated content.
+use std::sync::Arc;
+
 use crate::session::SessionResources;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use typed_builder::TypedBuilder;
@@ -16,8 +18,10 @@ use crate::{
 };
 
 /// Keep the full negotiated item and recipe tables available to gameplay and the UI.
+///
+/// The server of a local game reads the very same tables.
 #[derive(Resource)]
-pub struct ClientContent(pub Content);
+pub struct ClientContent(pub Arc<Content>);
 
 /// Keep requests in send order until the server acknowledges them, including rejections.
 #[derive(Resource, TypedBuilder)]

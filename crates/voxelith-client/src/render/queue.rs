@@ -13,11 +13,11 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use std::sync::Arc;
+use std::{cmp::Reverse, collections::BinaryHeap, sync::Arc};
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
-use voxelith_core::{ChunkPos, RenderLayer};
-use voxelith_mesh::{ChunkMeshes, ColumnTints, MeshInput};
+use voxelith_core::{ChunkPos, Face, RenderLayer};
+use voxelith_mesh::{ChunkMeshes, ColumnTints, MeshBlock, MeshInput};
 
 /// Read everything that a mesh depends on when submitting and validating jobs.
 #[derive(SystemParam)]
@@ -86,39 +86,38 @@ impl PreparedMeshes {
 }
 
 /// Return the exact snapshot alongside the geometry to detect climate races.
-type MeshTask = Task<(u64, Arc<ColumnTints>, PreparedMeshes)>;
+type MeshTask = Task<(Arc<ColumnTints>, PreparedMeshes)>;
 
-#[derive(Default)]
-struct PendingMesh {
-    revision: u64,
+/// A request for a new mesh.
+#[derive(Clone, Copy, Default)]
+struct MeshRequest {
     // A revision covers all layers so stale results are dropped together.
-    task: Option<MeshTask>,
+    revision: u64,
     /// Only the season or the distance changed, so the work can wait for others.
     cosmetic: bool,
 }
 
-impl PendingMesh {
-    // Geometry invalidations always take priority over a queued refresh.
-    const REFRESH: Self = Self {
-        revision: 0,
-        task: None,
-        cosmetic: true,
-    };
+/// A worker on one chunk with the request that it answers.
+struct RunningMesh {
+    request: MeshRequest,
+    task: MeshTask,
+}
 
+impl RunningMesh {
     /// Move immutable snapshots into a worker without retaining ECS borrows.
-    fn submit(
-        &mut self,
+    fn spawn(
+        request: MeshRequest,
         scene: &MeshScene<'_>,
         pos: ChunkPos,
         tables: Arc<BlockTables>,
         tints: Arc<ColumnTints>,
         distant: bool,
-    ) {
-        let revision = self.revision;
+    ) -> Self {
         // Corner samples cross edges and corners as well as face boundaries.
         let neighborhood = MeshInput::neighborhood(pos);
         let chunks = neighborhood.map(|neighbor| {
-            Some(Arc::clone(&scene.chunks.snapshot(neighbor)?.storage))
+            // The sides towards a damaged layer show like those towards air.
+            Some(Arc::clone(&scene.chunks.0.get(&neighbor)?.storage))
         });
         // Only the center chunk shows what stands in its snow and water.
         let center = scene.chunks.snapshot(pos);
@@ -126,7 +125,7 @@ impl PendingMesh {
         // Share both immutable neighborhoods in the same slot order.
         let levels = neighborhood
             .map(|neighbor| scene.light.levels.chunk(neighbor).map(Arc::clone));
-        self.task = Some(AsyncComputeTaskPool::get().spawn(async move {
+        let task = AsyncComputeTaskPool::get().spawn(async move {
             // All borrows stay inside the worker's immutable snapshots.
             let data = MeshInput::builder()
                 .chunks(chunks.each_ref().map(Option::as_deref))
@@ -138,15 +137,75 @@ impl PendingMesh {
                 .build()
                 .mesh_at(pos);
             // Only asset insertion and entity updates need the main thread.
-            (revision, tints, PreparedMeshes::new(data, distant))
-        }));
+            (tints, PreparedMeshes::new(data, distant))
+        });
+        Self { request, task }
+    }
+}
+
+/// The place of a chunk in the queue. Geometry goes first, then whatever is nearest.
+type Rank = (bool, i64, [i32; 3]);
+
+/// Requests and workers, apart from each other so that no frame looks at both.
+#[derive(Default)]
+struct MeshJobs {
+    // A chunk is in both maps only while its worker answers an outdated request.
+    waiting: HashMap<ChunkPos, MeshRequest>,
+    running: HashMap<ChunkPos, RunningMesh>,
+}
+
+impl MeshJobs {
+    /// Coalesce repeated invalidations until the current worker finishes.
+    fn invalidate(&mut self, pos: ChunkPos) {
+        let current = self.running.get(&pos).map(|job| job.request);
+        let request = self
+            .waiting
+            .entry(pos)
+            .or_insert(current.unwrap_or_default());
+        request.revision += 1;
+        // A geometry change must not wait behind cosmetic refreshes.
+        request.cosmetic = false;
+    }
+
+    /// Ask for new colors or details. Outstanding jobs check their own snapshots.
+    fn refresh(&mut self, pos: ChunkPos) {
+        if !self.running.contains_key(&pos) {
+            self.waiting.entry(pos).or_insert(MeshRequest {
+                revision: 0,
+                cosmetic: true,
+            });
+        }
+    }
+
+    /// Drop the request for a chunk together with its worker.
+    fn cancel(&mut self, pos: ChunkPos) {
+        self.waiting.remove(&pos);
+        self.running.remove(&pos);
+    }
+
+    /// Stop a worker, but keep asking for its mesh.
+    fn postpone(&mut self, pos: ChunkPos) {
+        if let Some(job) = self.running.remove(&pos) {
+            self.waiting.entry(pos).or_insert(job.request);
+        }
     }
 
     /// Take a finished mesh with its tints, unless the chunk has changed since.
-    fn poll(&mut self) -> Option<(Arc<ColumnTints>, PreparedMeshes)> {
-        let (revision, tints, data) = check_ready(self.task.as_mut()?)?;
-        self.task = None;
-        (revision == self.revision).then_some((tints, data))
+    fn poll(
+        &mut self,
+        pos: ChunkPos,
+    ) -> Option<(Arc<ColumnTints>, PreparedMeshes)> {
+        let job = self.running.get_mut(&pos)?;
+        let revision = job.request.revision;
+        let done = check_ready(&mut job.task)?;
+        self.running.remove(&pos);
+        let newer = self.waiting.get(&pos).map(|it| it.revision);
+        newer.is_none_or(|it| it == revision).then_some(done)
+    }
+
+    /// Tell whether every request has been answered.
+    fn is_empty(&self) -> bool {
+        self.waiting.is_empty() && self.running.is_empty()
     }
 }
 
@@ -231,7 +290,7 @@ impl MeshPublisher<'_, '_> {
 pub(crate) struct MeshQueue {
     tables: Arc<BlockTables>,
     #[builder(default, setter(skip))]
-    pending: HashMap<ChunkPos, PendingMesh>,
+    jobs: MeshJobs,
     #[builder(default, setter(skip))]
     published: HashMap<ChunkPos, PublishedChunk>,
     // Hitches cannot be noticed until the initial terrain is complete.
@@ -252,6 +311,10 @@ impl MeshQueue {
     // costs more than submitting its job because Bevy also extracts it.
     const SUBMIT_BUDGET: usize = 64;
     const PUBLISH_BUDGET: usize = 32;
+    // A refresh for a new season mixes the colors of its column on the main thread, which
+    // takes longer than all the rest of a frame's queue. Nobody sees whether it lasts a
+    // few frames or a second.
+    const REFRESH_COLUMNS: usize = 8;
     // Beyond this many chunks plants and leaves lose half of their cards, and plants
     // under water all of them.
     const DETAIL_RADIUS: i32 = 5;
@@ -261,22 +324,39 @@ impl MeshQueue {
         for pos in ChunkPos::column_layers(column) {
             let shown = self.published.get(&pos);
             if shown.is_some_and(|chunk| chunk.traits.tinted) {
-                self.pending.entry(pos).or_insert(PendingMesh::REFRESH);
+                self.jobs.refresh(pos);
             }
         }
     }
 
-    /// Coalesce repeated invalidations until the current worker finishes.
-    fn invalidate(&mut self, pos: ChunkPos) {
-        // A geometry change must not wait behind cosmetic refreshes.
-        let job = self.pending.entry(pos).or_default();
-        job.revision += 1;
-        job.cosmetic = false;
+    /// Recognize a chunk of solid blocks that others cover on all sides.
+    ///
+    /// Most of the ground is like that, and its mesh would come out empty. Whatever opens
+    /// a view into it invalidates it again: an edit next to it or the light of a neighbour
+    /// column. A neighbour that has yet to arrive can still be air.
+    fn is_buried(&self, pos: ChunkPos, chunks: &ClientChunks) -> bool {
+        let solid = |pos: ChunkPos| {
+            chunks.snapshot(pos).is_some_and(|cells| {
+                cells.storage.palette().iter().all(|id| {
+                    let block = self.tables.blocks.get(usize::from(id.0));
+                    block
+                        .and_then(Option::as_ref)
+                        .is_some_and(MeshBlock::is_solid)
+                })
+            })
+        };
+        solid(pos)
+            && chunks.snapshot(pos).is_some_and(|it| it.inner.is_empty())
+            && Face::ALL.into_iter().all(|face| {
+                let next = ChunkPos(pos.0 + face.normal());
+                // Nobody ever looks up through the floor of the world.
+                (face == Face::Down && !next.in_world()) || solid(next)
+            })
     }
 
     /// Drop any stale job and release all visible layers on unload.
     fn retire(&mut self, pos: ChunkPos, commands: &mut Commands<'_, '_>) {
-        self.pending.remove(&pos);
+        self.jobs.cancel(pos);
         if let Some(chunk) = self.published.remove(&pos) {
             chunk.despawn(commands);
         }
@@ -290,7 +370,7 @@ impl MeshQueue {
         let shown = self.published.get(&pos);
         let thinned = shown.is_some_and(|chunk| chunk.traits.distant);
         let radius = Self::DETAIL_RADIUS - i32::from(thinned);
-        pos.0.distance_squared(self.center.0) > radius * radius
+        Self::distance(self.center, pos) > i64::from(radius * radius)
     }
 
     /// Check whether published plants or leaves no longer suit their distance.
@@ -311,7 +391,7 @@ impl MeshQueue {
         self.center = center;
         for &pos in self.published.keys() {
             if self.is_outdated(pos) {
-                self.pending.entry(pos).or_insert(PendingMesh::REFRESH);
+                self.jobs.refresh(pos);
             }
         }
     }
@@ -324,7 +404,7 @@ impl MeshQueue {
         self.bucket = Some(next);
         for (&pos, chunk) in &self.published {
             if chunk.traits.tinted {
-                self.pending.entry(pos).or_insert(PendingMesh::REFRESH);
+                self.jobs.refresh(pos);
             }
         }
     }
@@ -340,11 +420,11 @@ impl MeshQueue {
             self.refresh_column(column);
         }
         for pos in changes.dirty.drain() {
-            // Half of every view is empty sky, which has nothing to mesh.
-            if chunks.is_air(pos) {
+            // Most of every view is empty sky or solid ground, which has nothing to mesh.
+            if chunks.is_air(pos) || self.is_buried(pos, chunks) {
                 self.retire(pos, commands);
             } else {
-                self.invalidate(pos);
+                self.jobs.invalidate(pos);
             }
         }
         for pos in changes.retired.drain() {
@@ -352,7 +432,7 @@ impl MeshQueue {
         }
     }
 
-    /// Poll only outstanding jobs and publish meshes from the latest revision.
+    /// Publish meshes from the latest revision, then hand out the most urgent requests.
     pub(super) fn update(
         mut changes: ResMut<'_, ChunkChanges>,
         bounds: Res<'_, WorldBounds>,
@@ -373,10 +453,14 @@ impl MeshQueue {
         queue.readiness.clear();
         let mut frame = queue.frame(midpoint);
         queue.follow(motion.chunk());
-        for pos in queue.nearest() {
-            queue.advance(pos, &mut scene, &mut frame, &mut publisher);
-        }
+        queue.collect(&mut scene, &mut frame, &mut publisher);
+        queue.submit(&mut scene, &frame);
         queue.finish_loading(&scene, &bounds);
+    }
+
+    /// Tell whether the first view has been complete once, so that a hitch would show.
+    pub(crate) fn playable(&self) -> bool {
+        !self.loading
     }
 
     /// Fill the first view at once, then keep every frame short.
@@ -394,70 +478,136 @@ impl MeshQueue {
     }
 
     /// Order geometry from the player outwards, so streaming cannot delay an edit.
-    fn nearest(&self) -> Vec<ChunkPos> {
-        let mut order: Vec<_> = self
-            .pending
-            .iter()
-            .map(|(&pos, job)| {
-                (job.cosmetic, pos.0.distance_squared(self.center.0), pos)
-            })
-            .collect();
-        order.sort_unstable_by_key(|&(late, distance, _)| (late, distance));
-        order.into_iter().map(|(_, _, pos)| pos).collect()
+    fn rank(center: ChunkPos, pos: ChunkPos, request: &MeshRequest) -> Rank {
+        let distance = Self::distance(center, pos);
+        (request.cosmetic, distance, pos.0.to_array())
     }
 
-    /// Move one pending mesh as far as its inputs and the frame's budget allow.
-    fn advance(
+    /// Measure the way between two chunks, squared. Nothing limits how high a player flies,
+    /// so the square needs the room.
+    fn distance(center: ChunkPos, pos: ChunkPos) -> i64 {
+        pos.0.as_i64vec3().distance_squared(center.0.as_i64vec3())
+    }
+
+    /// Check that nothing around a lit column is about to change its meshes. `None` drops
+    /// the work on an unlit one.
+    fn readiness(
         &mut self,
         pos: ChunkPos,
+        scene: &MeshScene<'_>,
+    ) -> Option<bool> {
+        // Lighting a column invalidates all of its layers again when they become meshable.
+        let column = pos.0.xz();
+        scene.light.levels.is_lit(column).then(|| {
+            *self.readiness.entry(column).or_insert_with(|| {
+                scene.light.column_ready(&scene.chunks, column)
+            })
+        })
+    }
+
+    /// Publish finished meshes from the nearest on, as far as the frame's budget allows.
+    fn collect(
+        &mut self,
         scene: &mut MeshScene<'_>,
         frame: &mut MeshFrame,
         publisher: &mut MeshPublisher<'_, '_>,
     ) {
-        let distant = self.is_distant(pos);
-        let Some(job) = self.pending.get_mut(&pos) else {
-            return;
-        };
-        // Drop stale workers as well as new requests. Lighting a column
-        // invalidates all of its layers again when they become meshable.
-        let column = pos.0.xz();
-        if !scene.light.levels.is_lit(column) {
-            self.pending.remove(&pos);
-            return;
-        }
-        let ready = self
-            .readiness
-            .entry(column)
-            .or_insert_with(|| scene.light.column_ready(&scene.chunks, column));
-        if !*ready {
-            // Keep the request in case a waiting neighbour leaves before it is lit
-            // and therefore never emits LightChanges.
-            job.task = None;
-            return;
-        }
-        // Leave finished work in its task until a later frame can upload it.
-        if frame.publishes == 0 && job.task.is_some() {
-            return;
-        }
-        let Some((tints, data)) = job.poll() else {
-            // Charge actual submissions, including rescheduled stale workers.
-            if job.task.is_none() && frame.submits > 0 {
-                frame.submits -= 1;
-                let tints = scene.tints(pos, frame.midpoint);
-                let tables = Arc::clone(&self.tables);
-                job.submit(scene, pos, tables, tints, distant);
+        let mut order: Vec<_> = self
+            .jobs
+            .running
+            .iter()
+            .map(|(&pos, job)| {
+                // An edit must not wait behind the refresh that it has made useless.
+                let newer = self.jobs.waiting.get(&pos);
+                Self::rank(self.center, pos, newer.unwrap_or(&job.request))
+            })
+            .collect();
+        order.sort_unstable();
+        for (_, _, pos) in order {
+            // Leave finished work in its task until a later frame can upload it.
+            if frame.publishes == 0 {
+                return;
             }
-            return;
-        };
-        self.pending.remove(&pos);
-        frame.publishes -= 1;
-        let recolor = data.traits.tinted
-            && !Arc::ptr_eq(&tints, &scene.tints(pos, frame.midpoint));
-        publisher.publish(&mut self.published, pos, data);
-        // The season or the player may have moved on while the worker was busy.
-        // Another refresh follows without holding this geometry back.
-        if recolor || self.is_outdated(pos) {
-            self.pending.insert(pos, PendingMesh::REFRESH);
+            let pos = ChunkPos(pos.into());
+            match self.readiness(pos, scene) {
+                None => {
+                    self.jobs.cancel(pos);
+                    continue;
+                },
+                // Keep the request in case a waiting neighbour leaves before it is lit
+                // and therefore never emits LightChanges.
+                Some(false) => {
+                    self.jobs.postpone(pos);
+                    continue;
+                },
+                Some(true) => {},
+            }
+            let Some((tints, data)) = self.jobs.poll(pos) else {
+                continue;
+            };
+            frame.publishes -= 1;
+            let recolor = data.traits.tinted
+                && !Arc::ptr_eq(&tints, &scene.tints(pos, frame.midpoint));
+            publisher.publish(&mut self.published, pos, data);
+            // The season or the player may have moved on while the worker was busy.
+            // Another refresh follows without holding this geometry back.
+            if recolor || self.is_outdated(pos) {
+                self.jobs.refresh(pos);
+            }
+        }
+    }
+
+    /// Give the most urgent requests to workers, as many as this frame can afford.
+    fn submit(&mut self, scene: &mut MeshScene<'_>, frame: &MeshFrame) {
+        // A heap sorts no more of a long queue than this frame takes from it.
+        let mut order: BinaryHeap<_> = self
+            .jobs
+            .waiting
+            .iter()
+            // An outdated worker finishes first, however often its chunk changes.
+            .filter(|(pos, _)| !self.jobs.running.contains_key(*pos))
+            .map(|(&pos, job)| Reverse(Self::rank(self.center, pos, job)))
+            .collect();
+        let mut slots = frame.submits;
+        let mut refreshed: Vec<IVec2> = Vec::new();
+        while slots > 0
+            && let Some(Reverse((cosmetic, _, pos))) = order.pop()
+        {
+            let pos = ChunkPos(pos.into());
+            let column = pos.0.xz();
+            let refreshes =
+                cosmetic && !self.loading && !refreshed.contains(&column);
+            // Nothing after the first refresh is any more urgent. Too many of them would
+            // also hold up the workers for the next edit.
+            if refreshes
+                && (refreshed.len() == Self::REFRESH_COLUMNS
+                    || self.jobs.running.len() >= Self::SUBMIT_BUDGET)
+            {
+                return;
+            }
+            match self.readiness(pos, scene) {
+                None => self.jobs.cancel(pos),
+                Some(false) => {},
+                Some(true) => {
+                    let Some(request) = self.jobs.waiting.remove(&pos) else {
+                        continue;
+                    };
+                    let tints = scene.tints(pos, frame.midpoint);
+                    let job = RunningMesh::spawn(
+                        request,
+                        scene,
+                        pos,
+                        Arc::clone(&self.tables),
+                        tints,
+                        self.is_distant(pos),
+                    );
+                    self.jobs.running.insert(pos, job);
+                    slots -= 1;
+                    if refreshes {
+                        refreshed.push(column);
+                    }
+                },
+            }
         }
     }
 
@@ -465,12 +615,12 @@ impl MeshQueue {
     fn finish_loading(&mut self, scene: &MeshScene<'_>, bounds: &WorldBounds) {
         // Read the current view, because a smaller one may never send the rest.
         if self.loading
-            && self.pending.is_empty()
+            && self.jobs.is_empty()
             && scene.light.idle()
             && bounds
                 .border
                 .columns(self.center.0.xz(), bounds.view_radius)
-                .all(|column| scene.chunks.started(column))
+                .all(|column| scene.chunks.complete(column))
         {
             tracing::info!(
                 "loaded {} chunks ({} nonempty chunks)",
@@ -488,7 +638,9 @@ mod tests {
     use crate::{render::TerrainMaterial, tests::Harness};
     use bevy::ecs::system::RunSystemOnce;
     use std::time::{Duration, Instant};
-    use voxelith_core::{BlockId, ChunkStorage, LocalIndex};
+    use voxelith_core::{
+        BlockId, BlockPos, CHUNK_SIZE, ChunkStorage, LocalIndex,
+    };
     use voxelith_protocol::{
         BlockChanged, ColumnUnload, TerrainEvent, TimeSync,
     };
@@ -538,7 +690,7 @@ mod tests {
                 self.0.update();
                 let world = self.0.world();
                 if world.resource::<ClientLight>().idle()
-                    && world.resource::<MeshQueue>().pending.is_empty()
+                    && world.resource::<MeshQueue>().idle()
                 {
                     return;
                 }
@@ -551,14 +703,15 @@ mod tests {
     impl MeshQueue {
         /// Expose the job state to mirror tests without opening production internals.
         pub(crate) fn job(&self, pos: ChunkPos) -> Option<(u64, bool)> {
-            self.pending
-                .get(&pos)
-                .map(|job| (job.revision, job.task.is_some()))
+            let MeshJobs { waiting, running } = &self.jobs;
+            let worker = running.get(&pos).map(|job| job.request);
+            let request = waiting.get(&pos).copied().or(worker)?;
+            Some((request.revision, worker.is_some()))
         }
 
         /// Check that no layer is awaiting either submission or publication.
         pub(crate) fn idle(&self) -> bool {
-            self.pending.is_empty()
+            self.jobs.is_empty()
         }
 
         /// Observe published layers from lighting and origin tests.
@@ -608,8 +761,8 @@ mod tests {
         mirror.settle();
         mirror.change_bucket();
         let queue = mirror.0.world().resource::<MeshQueue>();
-        assert_eq!(queue.pending.len(), 1);
-        assert!(queue.pending[&leaf].task.is_some());
+        assert!(queue.jobs.waiting.is_empty());
+        assert!(queue.jobs.running.keys().eq([&leaf]));
         mirror.settle();
         assert_ne!(mirror.leaf_color(leaf), spring);
     }
@@ -639,7 +792,7 @@ mod tests {
         assert!(queue.published.keys().eq([&grass]));
         for (x, waiting) in [(4, false), (5, true)] {
             queue.follow(ChunkPos(IVec3::X * x));
-            assert_eq!(queue.pending.contains_key(&grass), waiting, "{x}");
+            assert_eq!(queue.jobs.waiting.contains_key(&grass), waiting, "{x}");
         }
     }
 
@@ -667,28 +820,82 @@ mod tests {
         assert!(!mirror.0.world().resource::<MeshQueue>().loading);
     }
 
-    /// Count real worker submissions separately from queued seasonal work.
+    /// Streamed geometry starts many jobs in each frame, and a new season only those of a
+    /// few columns.
     #[test]
-    fn remesh_rate_limited_to_64_per_frame() {
+    fn frames_start_a_limited_number_of_jobs() {
         let mut mirror = Harness::new();
-        for x in 0..(2 * MeshQueue::SUBMIT_BUDGET + 2) as i32 {
-            mirror.block(ChunkPos(IVec3::X * x), BlockId(2));
+        let count = 2 * MeshQueue::SUBMIT_BUDGET + 2;
+        let chunks = (0..count as i32).map(|x| ChunkPos(IVec3::X * x));
+        for pos in chunks.clone() {
+            mirror.block(pos, BlockId(2));
+        }
+        mirror.settle();
+        mirror.0.world_mut().resource_mut::<MeshQueue>().loading = false;
+        let waiting = |mirror: &Harness| {
+            mirror.0.world().resource::<MeshQueue>().jobs.waiting.len()
+        };
+        mirror.change_bucket();
+        for frame in 1..=3 {
+            let started = frame * MeshQueue::REFRESH_COLUMNS;
+            assert_eq!(waiting(&mirror), count - started);
+            mirror.0.update();
+        }
+        mirror.settle();
+        for pos in chunks {
+            let cell = pos.block(LocalIndex::new(9, 9, 9));
+            let edit = Harness::edit(cell, BlockId(1));
+            mirror.0.world_mut().write_message(edit);
+        }
+        for left in [MeshQueue::SUBMIT_BUDGET + 2, 2, 0] {
+            mirror.0.update();
+            assert_eq!(waiting(&mirror), left);
+        }
+        mirror.settle();
+    }
+
+    /// An edit overtakes a change of season, even in a chunk whose refresh is on its way.
+    #[test]
+    fn edits_overtake_the_season() {
+        let mut mirror = Harness::new();
+        // The player stands near the first chunk, so the edited one is the last in line.
+        let count = 2 * MeshQueue::SUBMIT_BUDGET;
+        let chunk = |x: usize| ChunkPos(IVec3::X * x as i32);
+        for x in 0..count {
+            mirror.block(chunk(x), BlockId(2));
         }
         mirror.settle();
         mirror.0.world_mut().resource_mut::<MeshQueue>().loading = false;
         mirror.change_bucket();
-        for waiting in [MeshQueue::SUBMIT_BUDGET + 2, 2, 0] {
-            let queue = mirror.0.world().resource::<MeshQueue>();
-            assert_eq!(
-                queue
-                    .pending
-                    .values()
-                    .filter(|job| job.task.is_none())
-                    .count(),
-                waiting
-            );
-            mirror.0.update();
+        // One of them still waits, and a worker already refreshes the other.
+        let [idle, busy] =
+            [count - 1, MeshQueue::REFRESH_COLUMNS - 1].map(chunk);
+        for pos in [idle, busy] {
+            let cell = pos.block(LocalIndex::new(9, 9, 9));
+            let edit = Harness::edit(cell, BlockId(1));
+            mirror.0.world_mut().write_message(edit);
         }
+        let start = Instant::now();
+        let layer = RenderLayer::Opaque as usize;
+        let mut frames = 0;
+        loop {
+            mirror.0.update();
+            frames += 1;
+            let queue = mirror.0.world().resource::<MeshQueue>();
+            // Only the edits have opaque faces.
+            if [idle, busy]
+                .iter()
+                .all(|&it| queue.layers(it)[layer].is_some())
+            {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            // Give the workers time, so that only the order counts.
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let queue = mirror.0.world().resource::<MeshQueue>();
+        assert!(frames < 6, "{frames}");
+        assert!(!queue.jobs.waiting.is_empty());
         mirror.settle();
     }
 
@@ -705,8 +912,8 @@ mod tests {
         mirror.send_climate(pos.0.xz());
         mirror.0.update();
         let queue = mirror.0.world().resource::<MeshQueue>();
-        assert_eq!(queue.pending.len(), 1);
-        assert!(queue.pending.contains_key(&pos));
+        assert!(queue.jobs.waiting.is_empty());
+        assert!(queue.jobs.running.keys().eq([&pos]));
         mirror.settle();
         assert_eq!(mirror.leaf_color(pos), [0., 1., 0., 1.]);
         assert_eq!(mirror.leaf_color(other), [1.; 4]);
@@ -727,8 +934,8 @@ mod tests {
             mirror.0.update();
             let queue = mirror.0.world().resource::<MeshQueue>();
             if queue.published.contains_key(&pos) {
-                assert!(queue.pending[&pos].cosmetic);
-                assert!(queue.pending[&pos].task.is_none());
+                assert!(!queue.jobs.waiting.contains_key(&pos));
+                assert!(queue.jobs.running[&pos].request.cosmetic);
                 assert_eq!(mirror.leaf_color(pos), [1.; 4]);
                 break;
             }
@@ -740,10 +947,96 @@ mod tests {
         mirror.0.update();
         mirror.light(pos.0.xz());
         let queue = mirror.0.world().resource::<MeshQueue>();
-        assert!(!queue.pending[&pos].cosmetic);
-        assert!(queue.pending[&pos].task.is_some());
+        assert!(!queue.jobs.running[&pos].request.cosmetic);
         mirror.settle();
         assert!(!mirror.0.world().resource::<MeshQueue>().tinted(pos));
+    }
+
+    /// Solid ground costs no job until somebody opens a view into it from any side.
+    #[test]
+    fn buried_chunks_wait_for_an_opening() {
+        let mut mirror = Harness::new();
+        let center = ChunkPos(IVec3::Y);
+        let (rock, air) = (BlockId(1), BlockId::AIR);
+        let columns = ChunkPos::column_neighborhood(IVec2::ZERO);
+        for pos in columns.flat_map(ChunkPos::column_layers) {
+            let id = if pos.0.y < 3 { rock } else { air };
+            mirror.send_layer(pos, ChunkStorage::Uniform(id));
+        }
+        mirror.settle();
+        let shown = |mirror: &Harness, pos| {
+            let queue = mirror.0.world().resource::<MeshQueue>();
+            queue.published.contains_key(&pos)
+        };
+        // The floor of the world is solid ground as well, and the surface is not.
+        assert!(!shown(&mirror, center));
+        assert!(!shown(&mirror, ChunkPos(IVec3::ZERO)));
+        assert!(shown(&mirror, ChunkPos(IVec3::Y * 2)));
+        let dig = |mirror: &mut Harness, pos: BlockPos, id| {
+            mirror.0.world_mut().write_message(Harness::edit(pos, id));
+            mirror.0.update();
+            let running = mirror.0.world().resource::<MeshQueue>().job(center);
+            mirror.settle();
+            running.is_some()
+        };
+        let last = CHUNK_SIZE - 1;
+        for face in Face::ALL {
+            // The cell on the other side of the middle of this wall.
+            let middle = center.origin().0 + 9;
+            let wall = match face.normal() {
+                n if n.min_element() < 0 => middle + n * 10,
+                n => middle + n * (last - 9 + 1),
+            };
+            // A hollow deep inside the neighbour shows nothing of this chunk.
+            let deep = BlockPos(wall + face.normal() * 5);
+            assert!(!dig(&mut mirror, deep, air), "{face:?}");
+            assert!(!shown(&mirror, center), "{face:?}");
+            // The view opens in the very frame of the edit.
+            assert!(dig(&mut mirror, BlockPos(wall), air), "{face:?}");
+            let mesh = mirror.chunk_mesh(center, RenderLayer::Opaque);
+            assert_eq!(mesh.count_vertices(), 4, "{face:?}");
+            // Start over with a whole neighbour, which its new snapshot restores.
+            let next = ChunkPos(center.0 + face.normal());
+            mirror.send_layer(next, ChunkStorage::Uniform(rock));
+            mirror.settle();
+            assert!(!shown(&mirror, center), "{face:?}");
+        }
+        // A hole in the chunk itself has six walls of its own.
+        assert!(dig(&mut mirror, BlockPos(center.origin().0 + 9), air));
+        let mesh = mirror.chunk_mesh(center, RenderLayer::Opaque);
+        assert_eq!(mesh.count_vertices(), 6 * 4);
+    }
+
+    /// A chunk may only be left out while everything around it is known.
+    #[test]
+    fn missing_neighbours_bury_nothing() {
+        let mut mirror = Harness::new();
+        let center = ChunkPos(IVec3::Y);
+        let rock = ChunkStorage::Uniform(BlockId(1));
+        let check = |mirror: &Harness| {
+            let world = mirror.0.world();
+            let chunks = world.resource::<ClientChunks>();
+            world.resource::<MeshQueue>().is_buried(center, chunks)
+        };
+        let mut around: Vec<_> = Face::ALL
+            .map(|face| ChunkPos(center.0 + face.normal()))
+            .to_vec();
+        around.push(center);
+        for pos in around {
+            assert!(!check(&mirror), "{pos:?}");
+            mirror.send_layer(pos, rock.clone());
+            mirror.0.update();
+        }
+        assert!(check(&mirror));
+        // Glass and leaves let the eye through, and snow hides something else.
+        let east = ChunkPos(center.0 + IVec3::X);
+        for id in [2, 3, 4].map(BlockId) {
+            let mut mixed = rock.clone();
+            mixed.set(LocalIndex::new(9, 9, 9), id);
+            mirror.send_layer(east, mixed);
+            mirror.0.update();
+            assert!(!check(&mirror), "{id:?}");
+        }
     }
 
     /// Each visible layer owns one entity, with glass and water sharing only their atlas.
@@ -908,19 +1201,20 @@ mod tests {
             .0
             .world()
             .resource::<MeshQueue>()
-            .pending
+            .jobs
+            .running
             .values()
-            .all(|job| job.task.as_ref().is_some_and(Task::is_finished))
+            .all(|job| job.task.is_finished())
         {
             assert!(start.elapsed() < Duration::from_secs(5));
             std::thread::yield_now();
         }
         mirror.0.update();
-        let pending = &mirror.0.world().resource::<MeshQueue>().pending;
-        assert_eq!(pending.len(), WAITING);
+        let running = &mirror.0.world().resource::<MeshQueue>().jobs.running;
+        assert_eq!(running.len(), WAITING);
         // The player stands near the first chunk, so only the far end waits.
         assert!(
-            pending
+            running
                 .keys()
                 .all(|pos| pos.0.x >= MeshQueue::PUBLISH_BUDGET as i32)
         );

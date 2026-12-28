@@ -74,6 +74,7 @@ impl ConfigFile<'_> {
                 )));
             }
         }
+        self.fits("strata", data.strata.len())?;
         let mut strata = Vec::with_capacity(data.strata.len());
         for (i, s) in data.strata.into_iter().enumerate() {
             if !data.groups.contains_key(&s.group) {

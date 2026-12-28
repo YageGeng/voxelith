@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use glam::{DVec3, ivec3};
 use serde_json::{Value, json};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, BlockSupport,
-    CellState, Face, Partner, Ray, RayHit, Regrowth, RenderLayer, ShapeBox,
+    Aabb, BlockId, BlockPos, BlockShape, BlockSupport, CellState, Content,
+    Face, Partner, Ray, RayHit, Regrowth, RenderLayer, ShapeBox,
 };
 
 use super::Fixtures;
@@ -48,7 +48,7 @@ impl Fixtures {
     }
 
     /// Exercise hanging and selective plants against different supporting faces.
-    fn attachments() -> BlockRegistry {
+    fn attachments() -> Content {
         let dir = Self::plants();
         for (code, mut block) in [
             ("sand", json!({"solid": true})),
@@ -86,7 +86,7 @@ impl Fixtures {
             }
             Self::write_block(&dir, code, block);
         }
-        Self::load(dir.path()).expect("load attachments")
+        Self::content(dir.path()).expect("load attachments")
     }
 
     /// Build the shape of an ordinary plant on the ground.
@@ -223,15 +223,16 @@ fn plant_selection_drops_empty_intersections() {
 #[test]
 fn upper_pairs_resolve_both_ways() {
     let dir = Fixtures::plants();
-    let local = Fixtures::load(dir.path()).unwrap();
+    let content = Fixtures::content(dir.path()).unwrap();
+    let local = &content.blocks;
     let mut codes = local.codes();
     codes.swap(
         usize::from(local.id("test:plant-lower").unwrap().0),
         usize::from(local.id("test:plant-upper").unwrap().0),
     );
-    let reordered = local.reordered(&codes).unwrap();
+    let reordered = Fixtures::negotiated(&content, &codes).unwrap();
     assert_eq!(reordered.codes(), codes);
-    for reg in [&local, &reordered] {
+    for reg in [local, &reordered] {
         let lower_id = reg.id("test:plant-lower").unwrap();
         let upper_id = reg.id("test:plant-upper").unwrap();
         let lower = reg.def(lower_id).unwrap();
@@ -246,13 +247,8 @@ fn upper_pairs_resolve_both_ways() {
     }
     // A partial table must drop links to an absent partner to avoid stale IDs.
     for kept in ["test:plant-lower", "test:plant-upper"] {
-        let partial = local
-            .reordered(&[
-                "core:air".into(),
-                kept.into(),
-                "test:andesite".into(),
-            ])
-            .unwrap();
+        let codes = ["core:air", kept, "test:andesite"].map(String::from);
+        let partial = Fixtures::negotiated(&content, &codes).unwrap();
         let kept_id = partial.id(kept).unwrap();
         let def = partial.def(kept_id).unwrap();
         assert_eq!(def.partner(), None);
@@ -267,7 +263,7 @@ fn upper_pairs_resolve_both_ways() {
 /// Resolve all three declarations, including references to later files.
 #[test]
 fn support_kinds_parse() {
-    let reg = Fixtures::attachments();
+    let reg = Fixtures::attachments().blocks;
     let id = |code| reg.id(code).unwrap();
     let support = |code| &Fixtures::block(&reg, code).support;
     assert_eq!(support("test:andesite"), &None);
@@ -292,7 +288,7 @@ fn support_lists_follow_registry_order() {
         if include_sand {
             codes.push("test:sand".into());
         }
-        let reg = local.reordered(&codes).unwrap();
+        let reg = Fixtures::negotiated(&local, &codes).unwrap();
         let bush = reg.id("test:bush").unwrap();
         // Losing every allowed ID must leave a restricted, unsatisfied attachment.
         assert!(!reg.is_attached(
@@ -327,7 +323,7 @@ fn support_list_rejects_unknown_block() {
 /// Distinguish solid faces, exact block lists, hanging chains and paired plants.
 #[test]
 fn is_attached_by_kind() {
-    let reg = Fixtures::attachments();
+    let reg = Fixtures::attachments().blocks;
     let id = |code| reg.id(code).unwrap();
     let lower = id("test:plant-lower");
     let upper = id("test:plant-upper");
@@ -374,7 +370,7 @@ fn is_attached_by_kind() {
 /// Snow may only cover ground-attached plants that are not upper halves.
 #[test]
 fn buriable_follows_support() {
-    let reg = Fixtures::attachments();
+    let reg = Fixtures::attachments().blocks;
     for (code, expected) in [
         ("test:plant", true),
         ("test:bush", true),

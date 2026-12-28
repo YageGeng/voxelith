@@ -250,7 +250,7 @@ impl CropLoader<'_> {
             })
         });
         Ok(Crop::builder()
-            .code(self.file.code(&raw.code))
+            .code(self.file.define("code", &raw.code)?)
             .days(raw.days)
             .temperature(raw.temperature)
             .stages(stages)

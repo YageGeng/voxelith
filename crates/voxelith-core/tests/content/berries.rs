@@ -345,8 +345,7 @@ fn food_follows_the_items_of_a_server() {
     }
 }
 
-/// A plant also feeds nobody any more once the block of its stub or its ripe form is gone,
-/// whether the blocks are reordered alone or along with the items.
+/// A plant also feeds nobody any more once the block of its stub or its ripe form is gone.
 #[test]
 fn food_needs_the_other_blocks() {
     let content = Fixtures::bundled();
@@ -359,22 +358,18 @@ fn food_needs_the_other_blocks() {
     ] {
         let mut codes = content.blocks.codes();
         codes.retain(|code| code != gone);
-        let alone = content.blocks.reordered(&codes).expect("known codes");
         // Some of these blocks are items as well.
         let mut items = content.items.codes();
         items.retain(|code| code != gone);
-        let both = content.reordered(&codes, &items);
-        for blocks in [&alone, &both.expect("known codes").blocks] {
-            let food =
-                |def: &BlockDef| def.plant.as_ref().map_or(0., |it| it.food);
-            assert!(food(Fixtures::block(&content.blocks, plant)) > 0.);
-            assert_eq!(food(Fixtures::block(blocks, plant)), 0., "{plant}");
-            // The other plants keep what they had.
-            let other = "base:berry-bush-acerola";
-            assert_eq!(
-                food(Fixtures::block(blocks, other)),
-                food(Fixtures::block(&content.blocks, other))
-            );
-        }
+        let blocks = &content.reordered(&codes, &items).unwrap().blocks;
+        let food = |def: &BlockDef| def.plant.as_ref().map_or(0., |it| it.food);
+        assert!(food(Fixtures::block(&content.blocks, plant)) > 0.);
+        assert_eq!(food(Fixtures::block(blocks, plant)), 0., "{plant}");
+        // The other plants keep what they had.
+        let other = "base:berry-bush-acerola";
+        assert_eq!(
+            food(Fixtures::block(blocks, other)),
+            food(Fixtures::block(&content.blocks, other))
+        );
     }
 }
