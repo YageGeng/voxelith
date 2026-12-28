@@ -198,9 +198,7 @@ fn bundled_models_and_flora_textures_are_all_used() {
         .collect();
     let items = Fixtures::bundled().items;
     // A bow has another model for every stage of its draw.
-    let carried = items.iter().flat_map(|(_, item)| {
-        item.model.as_deref().into_iter().chain(&item.drawn)
-    });
+    let carried = items.iter().flat_map(|(_, item)| item.models());
     let carried = carried.filter(|model| model.cards.is_some()).count();
     // Each file belongs to exactly one block or item.
     assert_eq!(models.len() + carried, files("models").len());

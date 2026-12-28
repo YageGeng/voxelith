@@ -4,6 +4,7 @@
   "size": [0.7, 0.85],
   "speed": {"walk": 1.8, "run": 7},
   "sight": 28,
+  "night_vision": true,
   "herd": [2, 4],
   "spacing": 7,
   "chance": 0.7,
@@ -11,7 +12,18 @@
   "forest": [0, 1],
   "mature_days": 24,
   "yields": [{"item": "raw-hide", "count": 2}, {"item": "bone", "count": 2}],
-  "bite": {"damage": 2, "seconds": 1.5, "cause": "wolf"},
+  "predator": {
+    "damage": 2,
+    "seconds": 1.5,
+    "patience": 40,
+    "rests": 1,
+    "habit": {
+      "prowl": {"stalks": 6, "ring": 10, "searches": 40, "follows": 64, "company": 12}
+    }
+  },
+  "fights_back": true,
+  "shuns_fire": 8,
+  "carnivore": true,
   "model": "animal/wolf",
   "sounds": {
     "idle": ["wolf-idle"],

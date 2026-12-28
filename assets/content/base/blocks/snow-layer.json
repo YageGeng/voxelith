@@ -1,0 +1,23 @@
+{
+  "code": "snow-layer-{variant}",
+  "variants": {
+    "1": {},
+    "2": {"shape.boxes[0][4]": 4},
+    "3": {"shape.boxes[0][4]": 6},
+    "4": {"shape.boxes[0][4]": 8},
+    "5": {"shape.boxes[0][4]": 10},
+    "6": {"shape.boxes[0][4]": 12},
+    "7": {"shape.boxes[0][4]": 14},
+    "8": {"shape.boxes[0][4]": 16}
+  },
+  "tags": ["creative"],
+  "hardness": 0.1,
+  "tool": "shovel",
+  "tier": 0,
+  "drops": [],
+  "solid": true,
+  "buries": true,
+  "replaceable": true,
+  "shape": {"boxes": [[0, 0, 0, 16, 2, 16]]},
+  "textures": {"all": "block/snow"}
+}

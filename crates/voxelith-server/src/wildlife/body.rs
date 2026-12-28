@@ -5,9 +5,11 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, CellState, Content, FireContent, Hull,
+    Aabb, AnimalDef, BlockId, BlockPos, CellState, Content, FireContent, Hull,
 };
+use voxelith_protocol::AnimalAct;
 
+use super::Animal;
 use crate::{ChunkMap, movement::Movement};
 
 /// What a block means to feet, worked out once for every block of the session.
@@ -74,7 +76,7 @@ pub(super) struct Ground<'a> {
 
 impl Ground<'_> {
     /// Nobody jumps down this far of free will.
-    const DEEPEST: i32 = 2;
+    pub(super) const DEEPEST: i32 = 2;
 
     /// Read a cell. Nobody walks into terrain that is not there yet.
     pub(super) fn tread(&self, pos: BlockPos) -> Option<Tread> {
@@ -137,7 +139,7 @@ impl Ground<'_> {
         tall: i32,
         allowed: impl Fn(DVec3) -> bool,
     ) -> bool {
-        let mut feet = BlockPos((from + DVec3::Y * 0.1).floor().as_ivec3());
+        let mut feet = BlockPos::from(from + DVec3::Y * 0.1);
         let swims = self.tread(feet) == Some(Tread::Water);
         #[expect(clippy::cast_sign_loss, reason = "at least one step")]
         let steps = blocks.ceil().max(1.) as u32;
@@ -215,7 +217,7 @@ impl Body {
             |cell, out: &mut Vec<Aabb>| world.collision_boxes(cell, out);
         let hull = Hull::standing(feet, size);
         let middle = feet + DVec3::Y * (size[1] * 0.5);
-        let swims = world.is_fluid(BlockPos(middle.floor().as_ivec3()));
+        let swims = world.is_fluid(BlockPos::from(middle));
         self.fall = if swims {
             Self::FLOAT
         } else {
@@ -272,6 +274,90 @@ impl Body {
             })
         });
         (landed.y && !fenced).then_some(down)
+    }
+}
+
+impl Animal {
+    /// How fast an animal turns around, in radians per second.
+    const TURNING: f32 = 9.;
+
+    /// Turn and move for some time, and return the cover of a pit that gave way under it.
+    pub(super) fn go(
+        &mut self,
+        world: &Movement<'_>,
+        ground: Ground<'_>,
+        def: &AnimalDef,
+        dt: f64,
+    ) -> Option<BlockPos> {
+        #[expect(clippy::float_cmp, reason = "a turn ends exactly there")]
+        let turned = self.own.yaw == self.body.face;
+        if self.body.settled && turned {
+            return None;
+        }
+        if self.own.is_alive() {
+            let turn = Self::TURNING * dt as f32;
+            let off = self.body.face - self.own.yaw;
+            let off = (off + std::f32::consts::PI)
+                .rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            self.own.yaw = if off.abs() <= turn {
+                self.body.face
+            } else {
+                self.own.yaw + turn.copysign(off)
+            };
+        } else {
+            self.body.face = self.own.yaw;
+        }
+        // Nothing moves an animal in a trap. One that sleeps or sits on a nest has no wish to
+        // go anywhere, but it falls like all others.
+        if self.own.trap().is_some() {
+            return None;
+        }
+        let size = def.body(self.grown);
+        let from = self.own.pos;
+        self.own.pos = self.body.advance(world, ground, from, size, dt);
+        if def.light {
+            return None;
+        }
+        // The long steps of a far animal must not jump over a pit.
+        let traps = &world.content().traps;
+        let cover = [from.midpoint(self.own.pos), self.own.pos]
+            .into_iter()
+            .map(|feet| BlockPos::from(feet - DVec3::Y * 0.05))
+            .find(|&at| {
+                let block = world.chunks().block(at);
+                block.is_some_and(|id| traps.is_cover(id))
+            })?;
+        // It slips into the middle, or its sides would rest on the edges of a narrow pit.
+        self.body.wish = DVec2::ZERO;
+        self.own.pos = cover.footing().with_y(self.own.pos.y);
+        Some(cover)
+    }
+
+    /// Stand still.
+    pub(super) fn stay(&mut self, act: AnimalAct) {
+        self.body.wish = DVec2::ZERO;
+        self.act = act;
+    }
+
+    /// Look at a place.
+    pub(super) fn face(&mut self, at: DVec3) {
+        let way = at.xz() - self.own.pos.xz();
+        if way.length_squared() > 1e-6 {
+            self.body.face = (-way.x).atan2(-way.y) as f32;
+        }
+    }
+
+    /// Tell where it looks, on the level.
+    pub(super) fn sight(&self) -> DVec2 {
+        let yaw = f64::from(self.own.yaw);
+        DVec2::new(-yaw.sin(), -yaw.cos())
+    }
+
+    /// Tell the speed of an animal that runs as fast as it can.
+    pub(super) fn run(&self, def: &AnimalDef) -> f64 {
+        let limp = if self.is_weak(def) { Self::LIMP } else { 1. };
+        f64::from(def.speed.run * limp)
     }
 }
 

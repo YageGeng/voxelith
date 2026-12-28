@@ -15,8 +15,8 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     BlockDef, BlockId, BlockPos, BlockRegistry, CHUNK_BITS, CHUNK_LAYERS,
-    CHUNK_SIZE, ChunkCells, ChunkPos, ChunkStorage, Face, LocalIndex,
-    WORLD_HEIGHT,
+    CHUNK_SIZE, ChunkCells, ChunkPos, ChunkStorage, Face, FoodDef, LocalIndex,
+    WORLD_HEIGHT, content::Quotable,
 };
 
 /// The cells between two corners, both of them included.
@@ -109,6 +109,30 @@ pub struct Room {
     /// How many doors lead out. Both halves of one count once.
     #[builder(default)]
     pub doors: usize,
+}
+
+impl Quotable for Room {
+    /// Tell how large a room may be.
+    fn rule(field: &str) -> Option<f64> {
+        Some(match field {
+            "limit" => Self::LIMIT.into(),
+            _ => return None,
+        })
+    }
+}
+
+impl Quotable for CellarFlaw {
+    /// Tell what a cellar without any flaw is good for.
+    fn rule(field: &str) -> Option<f64> {
+        Some(match field {
+            "limit" => Room::CELLAR.into(),
+            "spoilage" => Room::CELLAR_SPOILAGE.into(),
+            "door" => Self::hundredths(Room::DRAFTY_DOOR),
+            "worst" => Room::WORST_CELLAR.into(),
+            "slowest" => Self::hundredths(FoodDef::SLOWEST),
+            _ => return None,
+        })
+    }
 }
 
 impl Room {
@@ -764,7 +788,7 @@ impl Rooms {
         blocks: &'a BlockRegistry,
         layer: impl Fn(ChunkPos) -> Option<&'a ChunkCells>,
     ) -> Arc<Survey> {
-        let known = self.columns.get(&pos.chunk().0.xz());
+        let known = self.columns.get(&pos.column());
         let mut known = known.into_iter().flatten().chain(&self.adrift);
         if let Some(survey) = known.find(|survey| survey.contains(pos)) {
             return Arc::clone(survey);
@@ -778,26 +802,29 @@ impl Rooms {
         survey
     }
 
-    /// Find the way out of a drafty space from this very cell. Any other space has none.
-    pub fn leak<'a>(
+    /// Describe the space around a cell, with the way out of a drafty one from this very cell.
+    pub fn inspect<'a>(
         &mut self,
         pos: BlockPos,
         blocks: &'a BlockRegistry,
         layer: impl Fn(ChunkPos) -> Option<&'a ChunkCells>,
-    ) -> Option<Leak> {
-        if self.survey(pos, blocks, &layer).space != Space::Drafty {
-            return None;
+    ) -> (Arc<Survey>, Option<Leak>) {
+        let survey = self.survey(pos, blocks, &layer);
+        if survey.space != Space::Drafty {
+            return (survey, None);
         }
         if let Some(known) = self.drafts.iter().find(|it| it.start == pos) {
-            return Some(known.leak);
+            return (survey, Some(known.leak));
         }
-        let draft = Draft::new(pos, blocks, layer)?;
+        let Some(draft) = Draft::new(pos, blocks, layer) else {
+            return (survey, None);
+        };
         let leak = draft.leak;
         if self.drafts.len() >= Self::DRAFTS {
             self.drafts.remove(0);
         }
         self.drafts.push(draft);
-        Some(leak)
+        (survey, Some(leak))
     }
 
     /// Drop the answers that these edits of one layer may change.

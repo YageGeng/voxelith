@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    Angling, BlockPos, BowDef, Container, Content, FireState, FoodDef,
-    GarmentSlot, ItemId, ItemRegistry, Pot, Shield, ToolKind, WeaponDef,
+    BlockId, BlockPos, BlockRole, BowDef, Container, Content, FireContent,
+    FireState, FoodDef, GarmentSlot, Gear, ItemId, ItemRegistry, Lighter, Pot,
+    ProcessId, ToolKind, WeaponDef, content::Quotable,
 };
 
 use area::Area;
@@ -101,8 +102,21 @@ pub enum UseAction {
     Process {
         pos: BlockPos,
         item: ItemId,
+        /// Goes on while a chain turns into its next block, but with nothing else.
+        process: ProcessId,
         duration: Duration,
     },
+}
+
+impl Quotable for UseAction {
+    /// Tell how long the work on an animal takes.
+    fn rule(field: &str) -> Option<f64> {
+        Some(match field {
+            "butchers" => Self::BUTCHERING.as_secs_f64(),
+            "milks" => Self::MILKING.as_secs_f64(),
+            _ => return None,
+        })
+    }
 }
 
 impl UseAction {
@@ -120,6 +134,73 @@ impl UseAction {
                 .animals
                 .is_milked_into(stack.item)
                 .then_some(Self::Milk(stack.item)),
+        }
+    }
+
+    /// Choose what a hand goes on doing with this stack while the button stays down, when
+    /// it is not about a block.
+    ///
+    /// Both ends of a session take the order from here. Whether an animal, water or an
+    /// arrow is there for it is another question.
+    pub fn bare(
+        stack: &ItemStack,
+        hungry: bool,
+        content: &Content,
+    ) -> Option<Self> {
+        if let Some(work) = Self::handling(stack, content) {
+            return Some(work);
+        }
+        // Grain needs a pot, so it is nothing to bite into.
+        let def = content.items.def(stack.item)?;
+        if hungry && def.edible().is_some() {
+            return Some(Self::Eat(stack.item));
+        }
+        match stack.usable_gear(&content.items)? {
+            Gear::Spear(_) => Some(Self::Throw(*stack)),
+            Gear::Bow { .. } => Some(Self::Draw(*stack)),
+            Gear::Rod(_) => Some(Self::Fish(*stack)),
+            _ => None,
+        }
+    }
+
+    /// Choose what a hand goes on doing with this stack at a block, whatever state a fire
+    /// or a kiln there is in.
+    pub fn at(
+        pos: BlockPos,
+        block: BlockId,
+        stack: &ItemStack,
+        content: &Content,
+        fires: &FireContent,
+    ) -> Option<Self> {
+        match content.role(block, fires) {
+            BlockRole::Hearth(..) | BlockRole::Kiln => {
+                match fires.lighter(stack, &content.items)? {
+                    Lighter::Drill(drill) => Some(Self::Ignite { pos, drill }),
+                    // A torch needs no time.
+                    Lighter::Torch => None,
+                }
+            },
+            BlockRole::Station => {
+                let processing = &content.processing;
+                let process =
+                    processing.find(block, Some(stack), &content.items)?;
+                Some(process.hold(pos, stack.item))
+            },
+            BlockRole::Berries
+            | BlockRole::Harvest
+            | BlockRole::Trap(_)
+            | BlockRole::Bed
+            | BlockRole::Sign
+            | BlockRole::Door
+            | BlockRole::Container
+            | BlockRole::Pot
+            | BlockRole::Blank
+            | BlockRole::Field
+            | BlockRole::Ground
+            | BlockRole::Hive
+            | BlockRole::Cutting
+            | BlockRole::Column
+            | BlockRole::Plain => None,
         }
     }
 
@@ -421,10 +502,15 @@ impl SavedStack {
             .items
             .def(item)
             .expect("saved code resolved to a registered item");
-        let meal = self
-            .meal
-            .filter(|_| def.food.is_some_and(|it| it.is_meal()));
-        let meal = meal.map(|meal| {
+        let is_meal = def.food.as_ref().is_some_and(FoodDef::is_meal);
+        if is_meal && self.meal.is_none() {
+            tracing::warn!(
+                "dropping a saved {} without any ingredients",
+                self.item
+            );
+            return None;
+        }
+        let meal = self.meal.filter(|_| is_meal).map(|meal| {
             meal.map(|code| {
                 let item = content.items.id(&code);
                 if item.is_none() {
@@ -532,34 +618,15 @@ impl ItemStack {
         )
     }
 
+    /// Lend what this tool is good for, unless it is worn out.
+    pub fn usable_gear<'a>(&self, items: &'a ItemRegistry) -> Option<&'a Gear> {
+        self.durability.filter(|&uses| uses > 0)?;
+        items.def(self.item)?.gear()
+    }
+
     /// Name the kind of tool in this stack unless it is worn out.
     pub fn usable_tool(&self, items: &ItemRegistry) -> Option<ToolKind> {
-        self.durability.filter(|&uses| uses > 0)?;
-        Some(items.def(self.item)?.tool?.kind)
-    }
-
-    /// Find the weapon in this stack unless it is worn out.
-    pub fn usable_weapon(&self, items: &ItemRegistry) -> Option<WeaponDef> {
-        self.usable_tool(items)?;
-        items.def(self.item)?.weapon
-    }
-
-    /// Find the bow in this stack unless it is worn out.
-    pub fn usable_bow(&self, items: &ItemRegistry) -> Option<BowDef> {
-        self.usable_tool(items)?;
-        items.def(self.item)?.bow
-    }
-
-    /// Find what the line of this rod brings up, unless it is worn out.
-    pub fn usable_rod(&self, items: &ItemRegistry) -> Option<Angling> {
-        self.usable_tool(items)?;
-        items.def(self.item)?.angling
-    }
-
-    /// Find the shield in this stack unless it is worn out.
-    pub fn usable_shield(&self, items: &ItemRegistry) -> Option<Shield> {
-        self.usable_tool(items)?;
-        items.def(self.item)?.shield
+        self.usable_gear(items).map(Gear::kind)
     }
 
     /// Only stacks with identical remaining wear can share a slot. Meals also need the
@@ -692,10 +759,13 @@ impl Inventory {
             front,
             raised,
         } = blow;
-        let shield = self
-            .offhand
-            .filter(|_| front)
-            .and_then(|stack| stack.usable_shield(&content.items));
+        let shield =
+            self.offhand.filter(|_| front).and_then(|stack| {
+                match stack.usable_gear(&content.items) {
+                    Some(Gear::Shield(shield)) => Some(*shield),
+                    _ => None,
+                }
+            });
         if let Some(shield) = shield {
             let stops = if raised {
                 shield.raised
@@ -789,6 +859,18 @@ impl Inventory {
         HeldSlot::Hotbar(self.selected)
     }
 
+    /// Name both hands in the order in which a click tries them.
+    pub fn hands(&self) -> [HeldSlot; 2] {
+        [self.main_hand(), HeldSlot::Offhand]
+    }
+
+    /// Tell whether both hands are free, as it takes to stroke or lift an animal.
+    pub fn is_empty_handed(&self) -> bool {
+        self.hands()
+            .into_iter()
+            .all(|hand| self.held(hand).is_none())
+    }
+
     /// Only the current hotbar selection and the off-hand may interact or start a hold.
     pub fn wields(&self, slot: HeldSlot) -> bool {
         match slot {
@@ -839,8 +921,14 @@ impl Inventory {
         }
     }
 
-    /// Tell whether there is anything to shoot with this bow.
-    pub fn has_arrow(&self, bow: &BowDef, items: &ItemRegistry) -> bool {
+    /// Tell whether an action has the arrow that it needs. Only a drawn bow needs one.
+    pub fn feeds(&self, action: UseAction, items: &ItemRegistry) -> bool {
+        let UseAction::Draw(bow) = action else {
+            return true;
+        };
+        let Some(Gear::Bow { bow, .. }) = bow.usable_gear(items) else {
+            return false;
+        };
         self.hotbar
             .iter()
             .chain([&self.offhand])

@@ -2,7 +2,7 @@
 use std::fs;
 
 use bevy::prelude::*;
-use voxelith_core::{BlockId, Chunk, ChunkPos, Content, GameMode, LocalIndex};
+use voxelith_core::{BlockId, Chunk, ChunkPos, GameMode, LocalIndex};
 use voxelith_protocol::{BlockBatch, BlockChanged, MiningTarget, PlayerPose};
 use voxelith_server::{ChunkMap, PlayerSave, WorldRules};
 
@@ -54,8 +54,7 @@ impl TestWorld {
         self.0.creation =
             Some(WorldRules::builder().name("winter".into()).seed(42).build());
         // Match the block IDs assigned at server startup.
-        let content =
-            Content::load(&self.0.content_root).expect("load shore blocks");
+        let content = self.content();
         let block = |code| content.blocks.id(code).expect(code);
         self.files().expect("create cold world");
         self.set_hour(hour);

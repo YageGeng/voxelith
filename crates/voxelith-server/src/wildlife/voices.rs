@@ -1,4 +1,6 @@
 //! Tell the players what they hear, each of them only as far as it carries.
+use std::sync::Arc;
+
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{AnimalDef, Call};
@@ -38,7 +40,7 @@ impl Voices<'_, '_> {
             self.calls.write(ToClients {
                 targets,
                 message: AnimalCall {
-                    species: def.code.clone(),
+                    species: Arc::clone(&def.code),
                     call,
                     position: at,
                 },

@@ -22,11 +22,9 @@ impl ItemStack {
             },
             (left, _) => left,
         };
-        let old = content.items.def(source.item)?;
-        self.spoil = def.food.map(|food| {
-            let spoil = source.spoil.unwrap_or_default();
-            old.food.map_or(0, |old| food.as_stale_as(&old, spoil))
-        });
+        self.spoil = def
+            .food
+            .map(|food| source.age_as(&food, content).unwrap_or_default());
         self.meal = source.meal;
         Some(self)
     }

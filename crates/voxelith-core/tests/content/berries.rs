@@ -188,7 +188,8 @@ fn shipped_berries_follow_the_table() {
         let fruit = content.items.def(berry.fruit).expect(name);
         assert_eq!(fruit.code, format!("base:{name}"));
         let food = fruit.food.expect("edible");
-        assert_eq!((food.satiety, food.fresh_hours), (satiety, 72.), "{name}");
+        let bite = food.plain().and_then(|food| food.satiety);
+        assert_eq!((bite, food.fresh_hours), (Some(satiety), 72.), "{name}");
 
         // Either form gives two cuttings to a knife, and otherwise at most a stick.
         let cutting = format!("base:{name}-cutting");

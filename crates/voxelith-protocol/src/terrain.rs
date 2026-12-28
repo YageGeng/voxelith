@@ -142,7 +142,8 @@ impl From<(IVec2, &ClimateGrid)> for ColumnClimate {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChunkData {
     pub pos: ChunkPos,
-    // ponytail: Keep the cells uncompressed until M5 adds network transport.
+    // ponytail: The cells stay uncompressed, because the only transport is within the
+    // process. Compress them once servers are far away.
     // The client must validate them against the session registry before use.
     // The sender's map has unique keys, and LocalIndex validates each cell on decode.
     pub cells: ChunkCells,

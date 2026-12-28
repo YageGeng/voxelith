@@ -73,18 +73,18 @@ fn eating_still_works_via_holduse() {
         1
     );
 
-    // Creative mode consumes food without restoring a deficit or requiring one.
+    // A builder plays the bite, but it neither feeds nor uses up anything.
     h.player(0).mode = GameMode::Creative;
     let before = h.survival().vitals.satiety;
     h.player(0).inventory.hotbar[0].as_mut().unwrap().count = 2;
     h.send(0, Harness::eat(0));
     h.pump(31);
-    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 2);
     assert_eq!(h.survival().vitals.satiety.to_bits(), before.to_bits());
     h.survival().vitals.satiety = Vitals::MAX_SATIETY;
     h.send(0, Harness::eat(0));
     h.pump(31);
-    assert!(h.player(0).inventory.hotbar[0].is_none());
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 2);
     assert_eq!(
         h.survival().vitals.satiety.to_bits(),
         Vitals::MAX_SATIETY.to_bits()
@@ -365,8 +365,8 @@ fn offline_inventory_spoils_on_rejoin() {
     // Independently sample the saved pose using the weather inputs from admission.
     let welcome = &h.received::<Welcome>(0)[0];
     let clock = ClimateClock::new(welcome.climate_seed, welcome.calendar);
-    let pos = BlockPos(welcome.pose.position.floor().as_ivec3());
-    let grid = h.generator().column_climate(pos.chunk().0.xz());
+    let pos = BlockPos::from(welcome.pose.position);
+    let grid = h.generator().column_climate(pos.column());
     let (x, _, z) = pos.local().xyz();
     let index = LocalIndex::column_index(x, z);
     // Every hour has its own weather and rounds on its own, as if the player had stayed.
@@ -392,7 +392,7 @@ fn offline_inventory_spoils_on_rejoin() {
 fn unloaded_drops_spoil_on_load() {
     let mut h = Harness::berries(11);
     let pos = DVec3::new(h.spawn.x, 380., h.spawn.z);
-    let layer = BlockPos(pos.floor().as_ivec3()).chunk();
+    let layer = BlockPos::from(pos).chunk();
     let stack = h.player(0).inventory.hotbar[0].unwrap();
     h.server.world_mut().write_message(
         DropSpawn::builder()
@@ -520,7 +520,7 @@ fn containers_set_the_pace_of_spoilage() {
         }
         let mut h = Harness::enter(save, 1);
         let start = h.server.world().resource::<WorldClock>().time();
-        let high = BlockPos(h.spawn.with_y(380.).floor().as_ivec3());
+        let high = BlockPos::from(h.spawn.with_y(380.));
         let sites = [
             (h.holding("base:chest", None), chest),
             (h.holding("base:water-fresh", Some("base:chest")), chest),
@@ -542,6 +542,8 @@ fn containers_set_the_pace_of_spoilage() {
             slots.0[7] = Some(food);
             h.layer_mut(pos).chests.insert(pos.local(), slots);
         }
+        // Nothing but the fixture has changed anything up there.
+        h.layer_mut(high).dirty = true;
         let ages = |h: &Harness| {
             [0, 1, 2, 3, 4].map(|x| {
                 let pos = BlockPos(high.0 + IVec3::X * 2 * x);
@@ -559,10 +561,8 @@ fn containers_set_the_pace_of_spoilage() {
             })
         };
         for hour in (1..=8).map(f64::from) {
-            h.layer_mut(high).dirty = false;
             h.jump_to(first + hour);
             assert_eq!(ages(&h), after(hour), "{pack:?} {hour}");
-            assert!(h.layer(high).dirty);
         }
         let left = h.server.world().resource::<WorldClock>().time();
         h.clients.clear();

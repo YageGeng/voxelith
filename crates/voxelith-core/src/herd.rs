@@ -2,6 +2,8 @@
 //!
 //! A herd costs nothing while nobody is near. Its numbers follow from the hours that have
 //! passed, however many those are.
+use std::time::Duration;
+
 use fastrand::Rng;
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
@@ -105,9 +107,7 @@ impl Traits {
 }
 
 /// Who an animal is, and whose young. That is all that tells close relatives apart.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kin {
     /// Drawn at the birth, and never seen by anybody.
     pub own: u64,
@@ -247,7 +247,6 @@ pub enum Plight {
     Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TypedBuilder,
 )]
 pub struct Individual {
-    #[builder(default)]
     pub kin: Kin,
     pub sex: Sex,
     /// The hour of its birth, which can lie before the world began.
@@ -256,17 +255,14 @@ pub struct Individual {
     /// since then, however long those were alone.
     pub hour: f64,
     /// How many generations of its ancestors were tame.
-    #[builder(default)]
     pub generation: u16,
     pub traits: Traits,
     /// Its parents were close relatives, so that it falls ill more easily.
-    #[builder(default)]
     pub inbred: bool,
     /// From half to all of what it weighs when it is well fed.
     pub weight: f32,
     pub health: f32,
     /// How used it is to people, from zero to one. It is apart from the generation.
-    #[builder(default)]
     pub tameness: f32,
     #[builder(default)]
     pub pregnancy: Option<Pregnancy>,
@@ -308,6 +304,9 @@ impl Individual {
         };
         Self::builder()
             .kin(Kin::stranger(rng))
+            .generation(0)
+            .inbred(false)
+            .tameness(0.)
             .sex(if rng.bool() { Sex::Female } else { Sex::Male })
             .born(now - age)
             .hour(now)
@@ -349,12 +348,20 @@ impl Individual {
         self.hour.max(self.care.joined)
     }
 
+    /// The weight of wild animals over the year: the mean, and how far it goes up and down.
+    const YEAR_WEIGHT: f64 = 0.8;
+    const YEAR_SWING: f64 = 0.2;
+    /// The weight at the end of the winter. Whoever lives where hardly anything grows never
+    /// weighs more.
+    pub const HUNGRY_WEIGHT: f32 =
+        (Self::YEAR_WEIGHT - Self::YEAR_SWING) as f32;
+
     /// Tell how fat wild animals are, by the part of the local year since January.
     ///
     /// They are heaviest at the end of September and leanest at the end of the winter.
     pub fn season_weight(year: f64) -> f32 {
         let phase = (year - 0.72) * std::f64::consts::TAU;
-        (0.8 + 0.2 * phase.cos()) as f32
+        (Self::YEAR_WEIGHT + Self::YEAR_SWING * phase.cos()) as f32
     }
 
     /// Catch up with this hour at once: wounds close, and the weight follows the season.
@@ -370,6 +377,23 @@ impl Individual {
         let kept = (-days / Self::FATTENING_DAYS).exp() as f32;
         self.weight =
             (season + (self.weight - season) * kept).clamp(Self::LEAN, 1.);
+    }
+
+    /// Get into a trap, and stay in there until this hour.
+    pub fn get_caught(&mut self, trap: BlockPos, until: f64) {
+        self.pos = trap.footing() + DVec3::Y * Self::TRAP_FLOOR;
+        self.plight = Plight::Trapped { trap, until };
+    }
+
+    /// How thick the floor of every trap is.
+    const TRAP_FLOOR: f64 = 1. / 16.;
+
+    /// Tell which trap it sits in.
+    pub fn trap(&self) -> Option<BlockPos> {
+        match self.plight {
+            Plight::Trapped { trap, .. } => Some(trap),
+            _ => None,
+        }
     }
 
     /// Get out of a trap, by itself in time or because somebody has opened it now. The time
@@ -394,10 +418,19 @@ impl Individual {
     pub const TAME: u16 = 10;
     /// The largest part of the missing trust that one learns in its own life.
     const HABIT: f32 = 0.8;
+    /// From this generation on it lets hands stroke it, because its mother has lived with
+    /// people.
+    pub const STROKED: u16 = 1;
     /// From this generation on it lets itself be led, milked and slaughtered without a
     /// fight.
     pub const LED: u16 = 2;
     pub const DOCILE: u16 = 3;
+    /// Whoever has bred so many generations has chosen the parents.
+    pub const LINEAGE: u16 = 3;
+    /// A rope slips off beyond this distance.
+    pub const ROPE: f64 = 10.;
+    /// An animal from the wild fights a rope for so long, and then it gets away.
+    pub const STRUGGLE: Duration = Duration::from_secs(90);
     /// Its young fit into a basket from this generation on.
     pub const CARRIED: u16 = 5;
     /// How much tamer a friendly hand makes it, once a day.
@@ -406,7 +439,7 @@ impl Individual {
     /// Stroke it, which only those let happen whose mother has lived with people. Tell
     /// whether it did.
     pub fn pat(&mut self, def: &AnimalDef, now: f64) -> bool {
-        if self.generation == 0 || def.husbandry.is_none() {
+        if self.generation < Self::STROKED || def.husbandry.is_none() {
             return false;
         }
         if now - self.care.patted >= 24. {
@@ -453,7 +486,7 @@ impl Individual {
         };
         since.is_finite()
             && self.pos.is_finite()
-            && BlockPos(self.pos.floor().as_ivec3()).in_world()
+            && BlockPos::from(self.pos).in_world()
             && self.yaw.is_finite()
             && self.born.is_finite()
             && self.hour.is_finite()

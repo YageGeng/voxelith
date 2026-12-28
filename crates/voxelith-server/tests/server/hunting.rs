@@ -1,249 +1,24 @@
 //! Hunt, trap and carry animals, and get through a night with wolves.
-use std::{
-    fs,
-    time::{Duration, Instant},
-};
+use std::{fs, time::Duration};
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    AnimalDef, BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE, Chunk,
-    ChunkPos, Content, DamageCause, Fauna, Feat, FireState, GameMode,
-    HeldSlot::Hotbar, Herd, Individual, InventoryAction, Kin, LocalIndex,
-    Plight, Pregnancy, Sex, Sire, Traits,
+    AnimalDef, BlockId, BlockPos, CHUNK_SIZE, ChunkPos, DamageCause, Feat,
+    FireState, GameMode, HeldSlot::Hotbar, Herd, InventoryAction, Kin, Plight,
+    Pregnancy, Sex, Sire, Traits,
 };
 use voxelith_protocol::{
-    AnimalAct, AnimalLook, AnimalPose, Carrying, Hello, Hold, HoldUse, Hurt,
-    InventoryRequest, MiningTarget, PROTOCOL_VERSION, Pause, PlayerName,
-    PlayerPose, Respawn, SetDown, Stab, Welcome,
+    AnimalAct, AnimalLook, Carrying, Hello, Hold, HoldUse, Hurt,
+    InventoryRequest, MiningTarget, PROTOCOL_VERSION, PlayerName, PlayerPose,
+    Respawn, SetDown, Stab, Welcome,
 };
-use voxelith_server::{ChunkMap, PlayerSave, PlayerVitals, ServerConfig};
+use voxelith_server::{ChunkMap, PlayerSave, PlayerVitals};
 
-use super::harness::{Harness, TestWorld};
+use super::harness::{Harness, NOON, Seen, TestWorld};
 
-/// Noon of the third day, and ten in the evening.
-pub(super) const NOON: f64 = 60.;
+/// Ten in the evening of the third day.
 const NIGHT: f64 = 70.;
-/// So many animals are awake at most.
-const CROWD: usize = 256;
-
-/// What a client can tell about one animal.
-#[derive(Clone, Debug)]
-pub(super) struct Seen {
-    pub(super) species: String,
-    pub(super) at: DVec3,
-    pub(super) act: AnimalAct,
-}
-
-impl TestWorld {
-    /// Locate the file with the herds of a column.
-    fn herd_path(&self, column: IVec2) -> std::path::PathBuf {
-        let IVec2 { x, y } = column;
-        self.0.world_dir.join(format!("wildlife/{x}_{y}.bin"))
-    }
-
-    /// Read the herds that the server has left in a file.
-    pub(super) fn herds(&self, column: IVec2, content: &Content) -> Vec<Herd> {
-        self.fauna(column, content).herds
-    }
-
-    /// Read everything alive that the server has left in a file.
-    pub(super) fn fauna(&self, column: IVec2, content: &Content) -> Fauna {
-        let bytes = fs::read(self.herd_path(column)).expect("saved animals");
-        Fauna::from_saved_bytes(&bytes, column, content).expect("valid")
-    }
-
-    /// Write a file with these herds and nothing else.
-    fn write_herds(&self, column: IVec2, herds: Vec<Herd>, content: &Content) {
-        let fauna = Fauna {
-            herds,
-            ..Fauna::default()
-        };
-        fs::write(self.herd_path(column), fauna.to_saved_bytes(content))
-            .expect("animals");
-    }
-}
-
 impl Harness {
-    /// Open a flat meadow with exactly these animals, each a number of blocks from the
-    /// spawn. The hour counts from the start of the world.
-    pub(super) fn meadow(
-        hour: f64,
-        players: usize,
-        herds: &[(&str, &[DVec3])],
-    ) -> Self {
-        Self::meadow_with(hour, players, herds, |_| {})
-    }
-
-    /// Open the same meadow after a last change of every animal.
-    pub(super) fn meadow_with(
-        hour: f64,
-        players: usize,
-        herds: &[(&str, &[DVec3])],
-        change: impl Fn(&mut Individual),
-    ) -> Self {
-        Self::meadow_of(hour, players, herds, |herd| {
-            herd.animals.iter_mut().for_each(&change);
-        })
-    }
-
-    /// Open the same meadow after a last change of every herd. A trap that holds somebody
-    /// is there, too, and the animal belongs to the column of the trap.
-    pub(super) fn meadow_of(
-        hour: f64,
-        players: usize,
-        herds: &[(&str, &[DVec3])],
-        change: impl Fn(&mut Herd),
-    ) -> Self {
-        let mut save = TestWorld::new();
-        save.0.view_radius = 2;
-        let content = Content::load(&save.0.content_root).expect("base pack");
-        let files = save.files().expect("new world");
-        let spawn = files.spawn();
-        drop(files);
-        let start = save
-            .metadata()
-            .get("total_hours")
-            .and_then(serde_json::Value::as_f64)
-            .expect("hour");
-        let now = start + hour;
-        save.set_hour(now);
-        let home = BlockPos(spawn.floor().as_ivec3());
-        let center = home.chunk().0;
-        let soil = content.blocks.id("base:soil-medium").expect("soil");
-        let reach = 7;
-        for x in -reach..=reach {
-            for z in -reach..=reach {
-                let column = center.xz() + IVec2::new(x, z);
-                save.write_herds(column, Vec::new(), &content);
-                if x.abs().max(z.abs()) > 2 {
-                    continue;
-                }
-                for y in 0..CHUNK_LAYERS {
-                    let layer = ChunkPos(IVec3::new(column.x, y, column.y));
-                    let block = if y < center.y { soil } else { BlockId::AIR };
-                    let mut chunk = Chunk::uniform(block);
-                    if y == center.y {
-                        for index in 0..CELL_COUNT {
-                            let index = LocalIndex(index as u16);
-                            if layer.block(index).0.y < home.0.y {
-                                chunk.set_edited(index, soil);
-                            }
-                        }
-                    }
-                    chunk.saved_time = now;
-                    save.write_chunk(layer, &chunk, &content);
-                }
-            }
-        }
-        let mut rng = fastrand::Rng::with_seed(7);
-        let mut herds: Vec<_> = herds
-            .iter()
-            .map(|(species, places)| {
-                let species = content.animals.id(species).expect(species);
-                let def = content.animals.def(species).expect("animal");
-                let animals = places.iter().map(|place| {
-                    let mut own = Individual::wild(
-                        def,
-                        spawn + *place,
-                        now,
-                        1.,
-                        &mut rng,
-                    );
-                    own.born = now - 10_000.;
-                    own.weight = 1.;
-                    own
-                });
-                let mut herd = Herd::builder()
-                    .species(species)
-                    .home(home)
-                    .room(places.len() as u8)
-                    .stock(places.len() as f64)
-                    .hour(now)
-                    .animals(animals.collect())
-                    .build();
-                change(&mut herd);
-                herd
-            })
-            .collect();
-        let shut = content.blocks.id("base:cage-trap-shut").expect("trap");
-        for own in herds.iter().flat_map(|herd| &herd.animals) {
-            if let Plight::Trapped { trap, .. } = own.plight {
-                let layer = trap.chunk();
-                let path = save.chunk_path(layer);
-                let bytes = fs::read(&path).expect("written above");
-                let mut chunk =
-                    Chunk::from_saved_bytes(&bytes, &content).expect("layer");
-                chunk.set_edited(trap.local(), shut);
-                fs::write(path, chunk.to_saved_bytes(&content)).expect("trap");
-            }
-        }
-        let count: usize = herds.iter().map(|herd| herd.animals.len()).sum();
-        let mut strays: Vec<Herd> = Vec::new();
-        for herd in &mut herds {
-            for own in std::mem::take(&mut herd.animals) {
-                let Plight::Trapped { trap, .. } = own.plight else {
-                    herd.animals.push(own);
-                    continue;
-                };
-                herd.room -= herd.room.min(1);
-                herd.lose_one();
-                let column = trap.chunk().0.xz();
-                let same = strays.iter_mut().find(|it| {
-                    it.species == herd.species
-                        && it.home.chunk().0.xz() == column
-                });
-                if let Some(same) = same {
-                    same.animals.push(own);
-                    continue;
-                }
-                let stray = Herd::builder()
-                    .species(herd.species)
-                    .home(trap)
-                    .room(0)
-                    .stock(0.)
-                    .hour(herd.hour)
-                    .animals(vec![own]);
-                strays.push(stray.build());
-            }
-        }
-        // Without any animal of its own the land would soon have others.
-        herds.retain(|herd| herd.is_wild() || !herd.animals.is_empty());
-        herds.extend(strays);
-        for x in -2..=2 {
-            for z in -2..=2 {
-                let column = center.xz() + IVec2::new(x, z);
-                let here = |herd: &&Herd| herd.home.chunk().0.xz() == column;
-                let here = herds.iter().filter(here).cloned().collect();
-                save.write_herds(column, here, &content);
-            }
-        }
-        for player in 0..players {
-            // Nobody minds a builder, so every test starts with calm animals.
-            let state = PlayerSave::builder()
-                .inventory(default())
-                .game_mode(Some(GameMode::Creative))
-                .born(0.)
-                .last_spoil_hour(now as i64)
-                .pose(
-                    PlayerPose::builder()
-                        .position(spawn)
-                        .yaw(0.)
-                        .pitch(0.)
-                        .build(),
-                )
-                .build();
-            let path = save.player_path(&format!("Player{player}"));
-            fs::write(path, serde_json::to_vec(&state).expect("player"))
-                .expect("player file");
-        }
-        let mut h = Self::enter(save, players);
-        // More are never awake at once.
-        if count <= CROWD {
-            h.pump_until(|h| h.animals().len() == count, 100);
-        }
-        h
-    }
-
     /// Open a meadow with so many rabbits, each in its own cage in front of the player.
     fn caged(rabbits: usize) -> (Self, Vec<BlockPos>) {
         let places: Vec<_> = (0..rabbits)
@@ -252,11 +27,10 @@ impl Harness {
         let herds = [("base:rabbit", places.as_slice())];
         let mut h = Self::meadow_with(NOON, 1, &herds, |own| {
             own.plight = Plight::Trapped {
-                trap: BlockPos(own.pos.floor().as_ivec3()),
+                trap: BlockPos::from(own.pos),
                 until: own.born + 11_000.,
             };
         });
-        h.server.world_mut().resource_mut::<ServerConfig>().pausable = true;
         h.player(0).mode = GameMode::Survival;
         let cell = |place: &DVec3| (h.spawn + *place).floor().as_ivec3();
         let cages: Vec<_> =
@@ -267,60 +41,11 @@ impl Harness {
         (h, cages)
     }
 
-    /// Pause until everything is on the disk, read the file of the first player, and go on.
-    pub(super) fn saved(&mut self) -> PlayerSave {
-        let player = self.save.player_path("Player0");
-        let journal = self.save.journal();
-        fs::remove_file(&player).expect("player file");
-        self.send(0, Pause(true));
-        self.pump(2);
-        self.pump_until(|_| player.is_file() && !journal.exists(), 300);
-        self.send(0, Pause(false));
-        self.pump(3);
-        let bytes = fs::read(player).expect("player file");
-        serde_json::from_slice(&bytes).expect("valid player")
-    }
-
-    /// Name the column where everything begins.
-    pub(super) fn center(&self) -> IVec2 {
-        BlockPos(self.spawn.floor().as_ivec3()).chunk().0.xz()
-    }
-
-    /// Read all herds around the spawn from the disk.
-    pub(super) fn herds_on_disk(&self) -> Vec<Herd> {
-        let near = (-2..=2).flat_map(|x| (-2..=2).map(move |z| (x, z)));
-        near.flat_map(|(x, z)| {
-            let column = self.center() + IVec2::new(x, z);
-            self.save.herds(column, &self.content)
-        })
-        .collect()
-    }
-
     /// List the kinds and the numbers of the herds on the disk around the spawn.
     fn on_disk(&self) -> Vec<(bool, usize)> {
         let herds = self.herds_on_disk().into_iter();
         herds
             .map(|herd| (herd.is_wild(), herd.animals.len()))
-            .collect()
-    }
-
-    /// List the animals as the server knows them.
-    pub(super) fn animals(&self) -> Vec<Seen> {
-        Self::seen_in(self.server.world())
-    }
-
-    /// List the animals that one app knows.
-    fn seen_in(world: &World) -> Vec<Seen> {
-        let mut query = world
-            .try_query::<(&AnimalLook, &AnimalPose, &AnimalAct)>()
-            .expect("replicated components");
-        query
-            .iter(world)
-            .map(|(look, pose, act)| Seen {
-                species: look.species.clone(),
-                at: pose.position,
-                act: *act,
-            })
             .collect()
     }
 
@@ -330,36 +55,10 @@ impl Harness {
         animals.def(animals.id(code).expect(code)).expect(code)
     }
 
-    /// Borrow where a player stands and looks.
-    pub(super) fn pose(&mut self, player: usize) -> Mut<'_, PlayerPose> {
-        let world = self.server.world_mut();
-        let name = format!("Player{player}");
-        let mut poses = world.query::<(&PlayerName, &mut PlayerPose)>();
-        let mut poses = poses.iter_mut(world);
-        poses.find(|(it, _)| it.0 == name).expect("player").1
-    }
-
     /// Ask to put the carried animal down along the present sight.
     fn set_down(&mut self) {
         let PlayerPose { yaw, pitch, .. } = *self.pose(0);
         self.send(0, SetDown { yaw, pitch });
-    }
-
-    /// Become somebody whom animals mind, on foot or low.
-    pub(super) fn hunter(&mut self, player: usize, sneaks: bool) {
-        self.pose(player).sneaking = sneaks;
-        // The speed has to be measured.
-        self.pump(12);
-        self.player(player).mode = GameMode::Survival;
-    }
-
-    /// Put the first player at this distance to the south of a place, with the eyes on it.
-    pub(super) fn face_from(&mut self, at: DVec3, distance: f64, fall: f64) {
-        let position = DVec3::new(at.x, self.spawn.y, at.z + distance);
-        self.face(0, position, 0.);
-        let mut pose = self.pose(0);
-        let rise = at.y + fall - pose.eye().y;
-        pose.pitch = rise.atan2(distance) as f32;
     }
 
     /// Creep up to an animal, and keep the distance until it can mind somebody.
@@ -368,57 +67,6 @@ impl Harness {
         // Every jump looks like a run, so the last one has to be long ago.
         self.follow(animal, 12, distance, 0.);
         self.player(0).mode = GameMode::Survival;
-    }
-
-    /// Stay behind an animal for some ticks, with the eyes this far above its feet.
-    /// Whatever flies there falls a little on its way.
-    pub(super) fn follow(
-        &mut self,
-        animal: usize,
-        ticks: usize,
-        distance: f64,
-        up: f64,
-    ) {
-        for _ in 0..ticks {
-            // A carcass is gone as soon as it is cut up.
-            if let Some(found) = self.animals().get(animal) {
-                self.face_from(found.at, distance, up);
-            }
-            self.pump(1);
-        }
-    }
-
-    /// Hold the button with the first hotbar slot for some ticks and let go, with an
-    /// animal in sight all the time.
-    pub(super) fn hold_at(
-        &mut self,
-        animal: usize,
-        ticks: usize,
-        distance: f64,
-        up: f64,
-    ) {
-        self.send(
-            0,
-            HoldUse::Start(Hold {
-                slot: Hotbar(0),
-                target: None,
-            }),
-        );
-        self.follow(animal, ticks, distance, up);
-        self.send(0, HoldUse::Release);
-        self.follow(animal, 5, distance, up);
-    }
-
-    /// Count the damage that the first player got from wolves.
-    fn bites(&self) -> usize {
-        let hurt = self.received::<Hurt>(0).iter();
-        hurt.filter(|it| it.cause == DamageCause::Wolf).count()
-    }
-
-    /// Put one block down with all consequences.
-    pub(super) fn put_up(&mut self, pos: BlockPos, code: &str) {
-        let id = self.id(code);
-        assert!(ChunkMap::set_block(self.server.world_mut(), pos, id));
     }
 
     /// Wall in the land around a trap, so that nobody strolls out of reach of the bait.
@@ -459,11 +107,11 @@ impl Harness {
         plight: impl Fn(f64) -> Plight,
     ) -> (Self, BlockPos, IVec2) {
         let (save, _) = Self::left_carrying();
-        let content = Content::load(&save.0.content_root).expect("base pack");
+        let content = save.content();
         let bytes = fs::read(save.player_path("Player0")).expect("player");
         let state: PlayerSave = serde_json::from_slice(&bytes).expect("player");
-        let at = BlockPos(state.pose.position.floor().as_ivec3());
-        let column = at.chunk().0.xz();
+        let at = BlockPos::from(state.pose.position);
+        let column = at.column();
         let now = state.last_spoil_hour as f64;
         let mut old = state.carried.expect("rabbit").own;
         old.pos = state.pose.position;
@@ -483,15 +131,11 @@ impl Harness {
             .build();
         save.write_herds(column, vec![herd], &content);
         let trap = BlockPos(at.0 + away);
-        let path = save.chunk_path(trap.chunk());
-        let bytes = fs::read(path).expect("layer");
-        let mut chunk =
-            Chunk::from_saved_bytes(&bytes, &content).expect("layer");
         let baited = content.blocks.id("base:cage-trap-baited").expect("trap");
-        chunk.set_edited(trap.local(), baited);
-        save.write_chunk(trap.chunk(), &chunk, &content);
+        save.edit_chunk(trap.chunk(), &content, |chunk| {
+            chunk.set_edited(trap.local(), baited);
+        });
         let mut h = Self::open(save, 1);
-        h.server.world_mut().resource_mut::<ServerConfig>().pausable = true;
         h.hello(0, PROTOCOL_VERSION);
         (h, trap, column)
     }
@@ -587,8 +231,8 @@ fn two_spears_from_hiding_fell_a_deer() {
     ];
     assert_eq!(yields, whole);
     let left = h.player(0).inventory.hotbar[0].expect("knife").durability;
-    let full = h.content.items.def(knife.item).unwrap().tool.unwrap();
-    assert_eq!(left, Some(full.durability - 1));
+    let full = h.content.items.def(knife.item).unwrap().durability();
+    assert_eq!(left, full.map(|full| full - 1));
     assert!(h.deeds().feats.contains(&Feat::Butcher));
 }
 
@@ -606,20 +250,33 @@ fn a_walker_scares_the_whole_herd() {
         assert!(h.animals().iter().all(calm), "{:?}", h.animals());
     }
     h.pose(0).sneaking = false;
-    let all = |h: &Harness, act| h.animals().iter().all(|it| it.act == act);
-    let mut stared = 0;
+    // The first tick in which any of them looks up or runs, and the first with all of them.
+    let [mut any, mut all] = [[None; 2]; 2];
     for step in 0..100 {
         // Pace up and down.
         let side = f64::from((step % 20 - 10_i32).abs()) * 0.2;
         h.face(0, h.spawn + DVec3::X * side, 0.);
         h.pump(1);
-        stared += usize::from(all(&h, AnimalAct::Alert));
-        if all(&h, AnimalAct::Flee) {
+        let animals = h.animals();
+        for (i, act) in [AnimalAct::Alert, AnimalAct::Flee].iter().enumerate() {
+            if animals.iter().any(|it| it.act == *act) {
+                any[i].get_or_insert(step);
+            }
+            if animals.iter().all(|it| it.act == *act) {
+                all[i].get_or_insert(step);
+            }
+        }
+        if all[1].is_some() {
             break;
         }
     }
-    assert!((30..=41).contains(&stared), "{stared}");
-    assert!(all(&h, AnimalAct::Flee), "{:?}", h.animals());
+    let ([Some(look), Some(run)], [Some(looked), Some(ran)]) = (any, all)
+    else {
+        panic!("{any:?} {all:?}: {:?}", h.animals());
+    };
+    // Each of them thinks every five ticks, and so does the herd. It stares for two seconds.
+    assert!(looked - look < 5 && ran - run < 5, "{any:?} {all:?}");
+    assert!((40..50).contains(&(run - look)), "{any:?} {all:?}");
 }
 
 /// Whoever claims to sneak but is fast gets noticed all the same.
@@ -761,7 +418,7 @@ fn a_chicken_goes_from_the_trap_into_the_arms() {
     h.interact(0, trap, Hotbar(0));
     h.pump(3);
     let load = h.load().expect("a chicken");
-    assert_eq!(load.look.species, "base:chicken");
+    assert_eq!(&*load.look.species, "base:chicken");
     assert!((88..=90).contains(&load.seconds), "{load:?}");
     assert_eq!(h.code(trap), "cage-trap");
     assert!(h.animals().is_empty());
@@ -802,6 +459,39 @@ fn a_chicken_goes_from_the_trap_into_the_arms() {
     h.pump(25);
     assert_eq!(h.load(), None);
     assert_eq!(h.animals()[0].act, AnimalAct::Flee, "{:?}", h.animals());
+}
+
+/// Another animal hides an empty trap from full arms, so theirs ends up on the ground.
+#[test]
+fn nobody_puts_an_animal_past_another_one() {
+    let places = [DVec3::new(0., 1. / 16., -2.), DVec3::new(0., 0., -5.)];
+    for blocked in [false, true] {
+        let sheep = if blocked { &places[1..] } else { &[] };
+        let herds = [("base:rabbit", &places[..1]), ("base:sheep", sheep)];
+        let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
+            for own in &mut herd.animals {
+                if own.pos.y.fract() > 0. {
+                    let until = herd.hour + 48.;
+                    let trap = BlockPos::from(own.pos);
+                    own.plight = Plight::Trapped { trap, until };
+                }
+            }
+        });
+        let cage = BlockPos::from(h.spawn + places[0]);
+        h.interact(0, cage, Hotbar(0));
+        h.pump(3);
+        assert!(h.load().is_some());
+        // Look over the back of the sheep at the trap behind it.
+        let at = h.animals().first().map_or(h.spawn + places[1], |it| it.at);
+        let trap = BlockPos::from(at - DVec3::Z * 1.2);
+        h.put_up(trap, "base:cage-trap");
+        h.face_from(at, 1.8, 0.8);
+        h.set_down();
+        h.pump(3);
+        assert_eq!(h.load(), None, "{blocked}");
+        let shut = h.code(trap) == "cage-trap-shut";
+        assert_eq!(shut, !blocked, "{:?}", h.animals());
+    }
 }
 
 /// An animal that is put down stays the only one, whatever the herds do in that tick.
@@ -877,7 +567,7 @@ fn a_carried_animal_survives_a_restart() {
     assert_eq!(animals.len(), 1, "{animals:?}");
     assert_eq!(animals[0].species, "base:rabbit");
     // It runs around, but its herd is the one of the column where it got out.
-    let center = BlockPos(h.spawn.floor().as_ivec3()).chunk().0.xz();
+    let center = BlockPos::from(h.spawn).column();
     let herds = [-1, 0, 1].into_iter().flat_map(|x| {
         [-1, 0, 1].map(|z| h.save.herds(center + IVec2::new(x, z), &h.content))
     });
@@ -886,7 +576,7 @@ fn a_carried_animal_survives_a_restart() {
     let bytes = fs::read(h.save.player_path("Player0")).expect("player");
     let player: PlayerSave = serde_json::from_slice(&bytes).expect("valid");
     let carried = player.carried.expect("the rabbit stays with its holder");
-    assert_eq!(carried.species, "base:rabbit");
+    assert_eq!(&*carried.species, "base:rabbit");
     assert_eq!((carried.own.generation, carried.own.tameness), (3, 0.75));
 }
 
@@ -1005,7 +695,7 @@ fn nobody_carries_an_animal_through_death() {
     let mut h =
         Harness::meadow_with(NOON, 2, &[("base:rabbit", &place)], |own| {
             own.plight = Plight::Trapped {
-                trap: BlockPos(own.pos.floor().as_ivec3()),
+                trap: BlockPos::from(own.pos),
                 until: own.born + 11_000.,
             };
         });
@@ -1015,7 +705,7 @@ fn nobody_carries_an_animal_through_death() {
     h.player(0).mode = GameMode::Survival;
     h.player(1).mode = GameMode::Survival;
     h.in_hand(0, "base:stone-spear", 1);
-    let cage = BlockPos((h.spawn + place[0]).floor().as_ivec3());
+    let cage = BlockPos::from(h.spawn + place[0]);
     h.interact(1, cage, Hotbar(0));
     h.pump(4);
     assert!(h.load().is_some());
@@ -1065,7 +755,6 @@ fn a_carcass_is_not_whole_again_after_a_save() {
             let since = own.born + 10_000.;
             own.plight = Plight::Dead { since };
         });
-    h.server.world_mut().resource_mut::<ServerConfig>().pausable = true;
     h.player(0).mode = GameMode::Survival;
     h.in_hand(0, "base:stone-knife", 1);
     let first = h.animals()[0].at;
@@ -1115,8 +804,6 @@ fn no_more_animals_are_awake_than_allowed() {
     });
     h.pump(60);
     assert_eq!(h.animals().len(), 252);
-    let config = &mut h.server.world_mut().resource_mut::<ServerConfig>();
-    config.pausable = true;
     h.saved();
     let kept: usize = h.on_disk().iter().map(|(_, heads)| heads).sum();
     assert_eq!(kept, 262);
@@ -1224,17 +911,15 @@ fn wolves_bite_nobody_in_the_first_night() {
     h.pose(0).sneaking = true;
     h.in_hand(0, "base:stone-spear", 1);
     h.pump(10);
-    let wolf = h.animals()[0].at;
-    h.face_from(wolf, 2., 0.5);
     h.player(0).mode = GameMode::Survival;
-    h.send(0, Stab);
+    h.act_on(0, [2., 0.5], |_| Stab);
     let mut fled = false;
     for _ in 0..100 {
         h.pump(1);
         fled |= h.animals()[0].act == AnimalAct::Flee;
     }
     assert!(fled);
-    assert_eq!(h.bites(), 0);
+    assert_eq!(h.bites("base:wolf"), 0);
 }
 
 /// An animal gets out of the arms after its time, and at once when its holder dies.
@@ -1351,7 +1036,7 @@ fn wolves_hunt_whoever_is_alone_at_night() {
     let mut h = Harness::meadow(NIGHT, 1, &[("base:wolf", &places)]);
     h.hunter(0, false);
     h.pump(100);
-    assert_eq!(h.bites(), 0, "five seconds are a fair warning");
+    assert_eq!(h.bites("base:wolf"), 0, "five seconds are a fair warning");
     assert!(h.animals().iter().any(|it| it.act == AnimalAct::Stalk));
     for _ in 0..1200 {
         h.pump(1);
@@ -1359,9 +1044,12 @@ fn wolves_hunt_whoever_is_alone_at_night() {
             break;
         }
     }
-    assert_eq!(h.survival().vitals.dead, Some(DamageCause::Wolf));
+    assert_eq!(
+        h.survival().vitals.dead,
+        Some(DamageCause::Bite("base:wolf".into()))
+    );
     // Fifteen points of health, two at a time.
-    assert!(h.bites() >= 7, "{}", h.bites());
+    assert!(h.bites("base:wolf") >= 7, "{}", h.bites("base:wolf"));
 }
 
 /// Fire, height, fences, company, daylight and the first night all keep wolves away.
@@ -1416,7 +1104,7 @@ fn everybody_can_stay_safe_from_wolves() {
         }
         h.pump(600);
         assert_eq!(
-            h.bites(),
+            h.bites("base:wolf"),
             0,
             "{case}: {:?} {:?}",
             h.animals(),
@@ -1469,8 +1157,8 @@ fn individuals_survive_a_restart() {
             litter: 6,
         });
     });
-    let content = Content::load(&h.save.0.content_root).unwrap();
-    let column = BlockPos(h.spawn.floor().as_ivec3()).chunk().0.xz();
+    let content = h.save.content();
+    let column = BlockPos::from(h.spawn).column();
     h.pump(60);
     // Force the player file, which the restart waits for.
     let kept: Vec<_> = {
@@ -1530,43 +1218,101 @@ fn far_animals_are_nobodys_business() {
     h.pump_until(|h| [known(h, 0), known(h, 1)] == [1, 1], 300);
 }
 
-/// Print what one tick of the server costs with ever more animals around one player.
+/// Nobody can read a damaged file of animals, but it is still there for whoever can repair
+/// it, and the land goes on without them.
 #[test]
-#[ignore = "a measurement for release builds"]
-fn measure_awake_animals() {
-    for (hour, wakes) in [(NOON, "a chase"), (NIGHT, "a wolf hunt")] {
-        for heads in [0, 48, 256] {
-            let places: Vec<_> = (0..heads)
-                .map(|n| {
-                    let (x, z) = (n % 32 - 16, n / 32 - 4);
-                    DVec3::new(f64::from(x) * 1.5, 0., f64::from(z) * 3. + 1.5)
-                })
-                .collect();
-            let (deer, wolves) = places.split_at(places.len() / 4 * 3);
-            let mut h = Harness::meadow(
-                hour,
-                1,
-                &[("base:deer", deer), ("base:wolf", wolves)],
-            );
-            let mut ticks = Vec::new();
-            for step in 0..600 {
-                // Everybody runs or bites as long as the player lives and moves.
-                let mut player = h.player(0);
-                player.mode = GameMode::Survival;
-                h.survival().vitals.health = 20.;
-                let side = f64::from((step % 80 - 40_i32).abs()) * 0.3;
-                h.face(0, h.spawn + DVec3::X * side, 0.);
-                h.clients[0].update();
-                let start = Instant::now();
-                h.server.update();
-                ticks.push(start.elapsed());
-            }
-            ticks.sort_unstable();
-            eprintln!(
-                "{wakes}, {heads} animals: median {:?}, p99 {:?}, worst {:?}",
-                ticks[300], ticks[594], ticks[599]
-            );
+fn damaged_animals_are_kept_for_repair() {
+    let mut h = Harness::meadow(NOON, 1, &[]);
+    h.pump(5);
+    let mut h = h.come_back();
+    let at = BlockPos::from(h.spawn - DVec3::Z * 2.);
+    let column = at.column();
+    let path = h.save.herd_path(column);
+    // Whatever comes after a valid state is damage as well.
+    let mut longer = fs::read(&path).expect("a file");
+    longer.push(7);
+    let damage = [b"no animals".to_vec(), longer];
+    for bytes in &damage {
+        drop(h.server);
+        h.save.wait_for_writer();
+        fs::write(&path, bytes).expect("damage");
+        h = Harness::enter(h.save, 1);
+        // Fish and hives write the file again.
+        h.put_up(at, "base:skep");
+        h.pump(45);
+        h = h.come_back();
+        let fauna = h.save.fauna(column, &h.content);
+        assert_eq!(fauna.hives.len(), 1);
+    }
+    let mut kept = Harness::put_aside(&path);
+    kept.sort_by_key(Vec::len);
+    let mut damage = damage.to_vec();
+    damage.sort_by_key(Vec::len);
+    assert_eq!(kept, damage);
+}
+
+/// If the disk does not give a file away right now, that says nothing about the file. Nobody
+/// moves it or writes another one in its place.
+#[test]
+fn an_unreadable_file_of_animals_stays_there() {
+    let mut h = Harness::meadow(NOON, 1, &[]);
+    h.pump(5);
+    let h = h.come_back();
+    let at = BlockPos::from(h.spawn - DVec3::Z * 2.);
+    let path = h.save.herd_path(at.column());
+    drop(h.server);
+    h.save.wait_for_writer();
+    // Nobody can read a folder like a file.
+    fs::remove_file(&path).expect("a file");
+    fs::create_dir(&path).expect("a folder");
+    let mut h = Harness::enter(h.save, 1);
+    h.put_up(at, "base:skep");
+    h.pump(45);
+    let h = h.come_back();
+    assert_eq!(h.code(at), "skep");
+    assert!(path.is_dir());
+    assert!(Harness::put_aside(&path).is_empty());
+}
+
+/// Whatever moves to a column that the disk must not hear of would be gone tomorrow. An animal
+/// that gets away as soon as its holder is back stays in the arms there.
+#[test]
+fn nobody_leaves_an_animal_where_it_gets_lost() {
+    for lost in [false, true] {
+        let (save, _) = Harness::left_carrying();
+        let bytes = fs::read(save.player_path("Player0")).expect("player");
+        let state: PlayerSave = serde_json::from_slice(&bytes).expect("player");
+        let column = BlockPos::from(state.pose.position).column();
+        let path = save.herd_path(column);
+        if lost {
+            fs::remove_file(&path).expect("a file");
+            fs::create_dir(&path).expect("a folder");
         }
+        let mut h = Harness::enter(save, 1);
+        h.pump(25);
+        assert_eq!(h.load().is_some(), lost);
+        assert_eq!(h.animals().len(), usize::from(!lost));
+        assert_eq!(h.saved().carried.is_some(), lost);
+        // Nobody has to stay dead for that. The animal is free in the first good place.
+        h.survival().vitals.dead = Some(DamageCause::Fall);
+        h.pump(3);
+        h.send(0, Respawn);
+        h.pump(5);
+        assert!(h.survival().vitals.dead.is_none());
+    }
+}
+
+impl Harness {
+    /// Read everything that the server has moved away from this path.
+    fn put_aside(path: &std::path::Path) -> Vec<Vec<u8>> {
+        let name = path.file_name().expect("a file").to_string_lossy();
+        let name = format!("{name}.damaged-");
+        let folder = path.parent().expect("a folder");
+        let files = fs::read_dir(folder).expect("a folder").flatten();
+        files
+            .filter(|it| it.file_name().to_string_lossy().starts_with(&name))
+            .map(|it| fs::read(it.path()).expect("kept"))
+            .collect()
     }
 }
 
@@ -1613,7 +1359,9 @@ fn late_hands_reach_no_trap() {
     h.pump_until(|h| there(h).is_some(), 200);
     h.hello(0, PROTOCOL_VERSION);
     h.send(0, look);
-    h.pump(40);
+    // The rabbit is out as soon as the player and the land around are there.
+    h.pump_until(|h| !h.animals().is_empty(), 300);
+    h.pump(5);
     assert_eq!(h.code(cage), "cage-trap");
     assert_eq!(h.animals().len(), 1);
 
@@ -1705,7 +1453,6 @@ fn the_longest_at_large_meets_the_trap() {
     animals.insert(0, young);
     h.save.write_herds(column, herds, &h.content);
     let mut h = Harness::open(h.save, 1);
-    h.server.world_mut().resource_mut::<ServerConfig>().pausable = true;
     h.hello(0, PROTOCOL_VERSION);
     h.pump_until(|h| !h.animals().is_empty(), 900);
     h.pump(1);
@@ -1720,7 +1467,7 @@ fn the_longest_at_large_meets_the_trap() {
 fn a_move_to_another_column_is_saved_on_both_sides() {
     let (mut h, trap, column) =
         Harness::stray_by_a_trap(false, IVec3::NEG_Z * 12, |_| Plight::Free);
-    let target = trap.chunk().0.xz();
+    let target = trap.column();
     assert_ne!(target, column);
     assert_eq!(h.code(trap), "cage-trap-shut");
     h.saved();
@@ -1740,7 +1487,7 @@ impl Harness {
     /// Fill the crowd with deer, so that two rabbits in their traps stay plain numbers. Their
     /// generations tell them apart.
     fn waiting_rabbits() -> (Self, [BlockPos; 2]) {
-        let deer = [DVec3::new(15., 0., 5.); CROWD];
+        let deer = [DVec3::new(15., 0., 5.); Harness::CROWD];
         let floor = 1. / 16.;
         let rabbits = [DVec3::new(0., floor, 2.), DVec3::new(2., floor, 2.)];
         let herds: [(&str, &[DVec3]); 2] =
@@ -1750,18 +1497,17 @@ impl Harness {
                 for (generation, own) in (11..).zip(&mut herd.animals) {
                     own.generation = generation;
                     own.plight = Plight::Trapped {
-                        trap: BlockPos(own.pos.floor().as_ivec3()),
+                        trap: BlockPos::from(own.pos),
                         until: herd.hour + 48.,
                     };
                 }
             }
             (herd.room, herd.stock) = (0, 0.);
         });
-        h.server.world_mut().resource_mut::<ServerConfig>().pausable = true;
         h.pump(64);
         assert!(h.animals().iter().all(|it| it.species == "base:deer"));
         let spawn = h.spawn;
-        let cages = rabbits.map(|at| BlockPos((spawn + at).floor().as_ivec3()));
+        let cages = rabbits.map(|at| BlockPos::from(spawn + at));
         (h, cages)
     }
 
@@ -1832,7 +1578,7 @@ fn a_herd_waits_for_the_land_around() {
         drop(h.server);
         h.save.wait_for_writer();
         // The loader waits at a pipe until somebody writes into it.
-        let next = h.save.herd_path(trap.chunk().0.xz());
+        let next = h.save.herd_path(trap.column());
         let bytes = fs::read(&next).expect("herds");
         fs::remove_file(&next).expect("herds");
         let pipe = std::process::Command::new("mkfifo").arg(&next).status();
@@ -1894,14 +1640,14 @@ fn nobody_reaches_through_unknown_land() {
         f64::from(origin.y),
     );
     let target = corner + DVec3::new(0.5, 0., -1.5);
-    let target = BlockPos(target.floor().as_ivec3());
+    let target = BlockPos::from(target);
     h.put_up(target, "base:cage-trap");
     let feet = corner + DVec3::new(-0.7, 0., 0.75);
     let way = target.0.as_dvec3() + DVec3::new(0.5, 0.25, 0.5)
         - feet
         - DVec3::Y * PlayerPose::EYE_HEIGHT;
     let gap = corner + DVec3::new(-0.2, 0.9, -0.2);
-    let gap = BlockPos(gap.floor().as_ivec3()).chunk();
+    let gap = BlockPos::from(gap).chunk();
     let world = h.server.world_mut();
     let mut poses = world.query::<&mut PlayerPose>();
     let mut pose = poses.single_mut(world).expect("one player");
@@ -1926,7 +1672,7 @@ fn nobody_aims_out_of_unknown_land() {
     h.interact(0, cage, Hotbar(0));
     h.pump(4);
     assert!(h.load().is_some());
-    let gap = BlockPos(h.pose(0).eye().floor().as_ivec3()).chunk();
+    let gap = BlockPos::from(h.pose(0).eye()).chunk();
     assert_ne!(gap, cage.chunk());
     let world = h.server.world_mut();
     let mut chunks = world.resource_mut::<ChunkMap>();
@@ -1947,12 +1693,10 @@ fn a_trap_and_its_prey_share_a_column() {
     let rabbit = [DVec3::new(0., 0., border + 2.5 - h.spawn.z)];
     drop(h);
     let mut h = Harness::meadow(NOON, 1, &[("base:rabbit", &rabbit)]);
-    let world = h.server.world_mut();
-    world.resource_mut::<ServerConfig>().pausable = true;
     // The bait lies on the other side of the border.
     let near = DVec3::new(h.spawn.x, h.spawn.y, border + 0.5);
-    let trap = BlockPos((near - DVec3::Z).floor().as_ivec3());
-    assert_ne!(trap.chunk().0.xz(), h.center());
+    let trap = BlockPos::from(near - DVec3::Z);
+    assert_ne!(trap.column(), h.center());
     h.pen(trap);
     h.put_up(trap, "base:cage-trap-baited");
     h.move_player(near + DVec3::X * 3.);
@@ -1960,7 +1704,7 @@ fn a_trap_and_its_prey_share_a_column() {
     h.pump_until(|h| h.animals().len() == 1, 20);
     assert_eq!(h.animals()[0].act, AnimalAct::Held);
     h.saved();
-    let caught = h.save.herds(trap.chunk().0.xz(), &h.content);
+    let caught = h.save.herds(trap.column(), &h.content);
     let caught: Vec<_> = caught.iter().flat_map(|it| &it.animals).collect();
     assert!(
         matches!(caught[..], [own] if matches!(own.plight, Plight::Trapped { trap: at, .. } if at == trap))
@@ -1996,22 +1740,22 @@ fn traps_open_behind_the_back() {
 #[test]
 fn a_crowd_does_not_lock_traps() {
     let rabbit = [DVec3::new(0., 1. / 16., 2.)];
-    let deer = [DVec3::new(15., 0., 5.); CROWD];
+    let deer = [DVec3::new(15., 0., 5.); Harness::CROWD];
     let herds = [("base:deer", &deer[..]), ("base:rabbit", &rabbit)];
     let open = || {
         let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
             if let [own] = &mut herd.animals[..] {
                 own.plight = Plight::Trapped {
-                    trap: BlockPos(own.pos.floor().as_ivec3()),
+                    trap: BlockPos::from(own.pos),
                     until: herd.hour + 48.,
                 };
             }
             (herd.room, herd.stock) = (0, 0.);
         });
         h.pump(60);
-        let cage = BlockPos((h.spawn + rabbit[0]).floor().as_ivec3());
+        let cage = BlockPos::from(h.spawn + rabbit[0]);
         h.face_from(cage.0.as_dvec3() + DVec3::new(0.5, 0.25, 0.5), 2., 0.);
-        assert_eq!(h.animals().len(), CROWD);
+        assert_eq!(h.animals().len(), Harness::CROWD);
         (h, cage)
     };
     let (mut h, cage) = open();
@@ -2030,9 +1774,9 @@ fn a_crowd_does_not_lock_traps() {
 /// the whole crowd wakes up in parts.
 #[test]
 fn even_large_herds_wake_up() {
-    let rabbits = [DVec3::X; CROWD + 1];
+    let rabbits = [DVec3::X; Harness::CROWD + 1];
     let herds = [("base:rabbit", &rabbits[..])];
-    for (dead, awake) in [(CROWD, 1), (0, CROWD)] {
+    for (dead, awake) in [(Harness::CROWD, 1), (0, Harness::CROWD)] {
         let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
             (herd.room, herd.stock) = (0, 0.);
             for own in &mut herd.animals[..dead] {
@@ -2057,7 +1801,7 @@ fn hurt_wolves_hunt_nobody() {
         });
     h.hunter(0, false);
     h.pump(400);
-    assert_eq!(h.bites(), 0);
+    assert_eq!(h.bites("base:wolf"), 0);
 }
 
 /// Two players who hit back in turn do not make a pack bite faster, even when the first
@@ -2209,4 +1953,36 @@ fn the_dead_lie_from_the_first_moment() {
         };
     });
     assert!(h.animals().iter().all(|it| it.act == AnimalAct::Dead));
+}
+
+/// A pack hunts as long as one of its wolves is near enough. A straggler neither calls the
+/// others off nor keeps them from starting.
+#[test]
+fn a_straggler_does_not_call_off_the_hunt() {
+    let places = [DVec3::new(0., 0., -20.), DVec3::new(-47., 0., -47.)];
+    let mut h = Harness::meadow(NIGHT, 1, &[("base:wolf", &places)]);
+    h.hunter(0, false);
+    h.pump_until(|h| h.bites("base:wolf") > 0, 900);
+}
+
+/// Whoever comes right out of the arms of somebody runs where that player looks, and not
+/// always east.
+#[test]
+fn an_animal_runs_where_it_is_put_down() {
+    for yaw in [0., 0.5, 1., 1.5] {
+        let (mut h, cages) = Harness::caged(1);
+        let cage = *cages.first().expect("a cage");
+        h.face_from(cage.0.as_dvec3() + DVec3::new(0.5, 0.2, 0.5), 2., 0.);
+        h.interact(0, cage, Hotbar(0));
+        h.pump(4);
+        assert!(h.load().is_some());
+        let place = h.spawn + DVec3::Z * 3.;
+        h.face(0, place, yaw * std::f32::consts::PI);
+        let ahead = h.pose(0).look();
+        h.set_down();
+        h.pump(25);
+        assert!(h.load().is_none());
+        let way = h.animals()[0].at - place;
+        assert!(way.dot(ahead) > 0.5, "{yaw}: {way} instead of {ahead}");
+    }
 }

@@ -184,7 +184,7 @@ impl SignFace {
         faces: Query<'_, '_, (Entity, &Self)>,
         mut queue: Local<'_, Queue>,
     ) {
-        let eye = BlockPos(motion.pose.eye().floor().as_ivec3());
+        let eye = BlockPos::from(motion.pose.eye());
         if signs.is_changed() || queue.eye != Some(eye) {
             queue.eye = Some(eye);
             let distance =

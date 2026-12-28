@@ -108,7 +108,7 @@ fn cooked_rack_never_changes() {
     let FireState::Pit { ash, .. } = &mut left else {
         unreachable!("a pit");
     };
-    *ash = 10. / f64::from(FireState::ASH_HOURS);
+    *ash = 10. / f64::from(hearth.fires().ash.hours);
     assert_eq!(pit, left);
 }
 
@@ -116,9 +116,7 @@ fn cooked_rack_never_changes() {
 #[test]
 fn torch_burns_out_after_48_hours() {
     let hearth = Fireside::load();
-    let mut torch = FireState::Torch {
-        hours_left: FireState::TORCH_HOURS,
-    };
+    let mut torch = FireState::Torch { hours_left: 48. };
     assert!(!torch.burn(47.5, &hearth.0).went_out);
     assert!(torch.burn(0.5, &hearth.0).went_out);
     assert!(!torch.burn(1., &hearth.0).went_out);
@@ -194,8 +192,11 @@ fn kiln_blocks_follow_the_fire() {
         assert_eq!(fires.kindled(cell).is_some(), cell == ready);
     }
     assert_eq!(fires.kindled(lit), None);
-    assert_eq!(fires.kindled(fires.pit.into()), Some(fires.lit.into()));
-    assert_eq!(fires.kindled(fires.spent.into()), None);
+    assert_eq!(
+        fires.kindled(fires.pit.cold.into()),
+        Some(fires.pit.lit.into())
+    );
+    assert_eq!(fires.kindled(fires.torch.spent.into()), None);
     for (cell, burning) in [
         (lit, Some(true)),
         (ready, Some(false)),
@@ -206,7 +207,7 @@ fn kiln_blocks_follow_the_fire() {
         assert_eq!(fires.hearth(cell.block), None);
         assert_eq!(fires.is_lit(cell.block), burning);
     }
-    for (pit, burning) in [(fires.pit, false), (fires.lit, true)] {
+    for (pit, burning) in [(fires.pit.cold, false), (fires.pit.lit, true)] {
         assert_eq!(fires.kiln_lit(pit), None);
         assert_eq!(fires.is_lit(pit), Some(burning));
     }
@@ -229,7 +230,7 @@ fn kiln_burns_on_while_the_chunk_is_away() {
         fires.on_load(&mut chunk, 1000. + away, content, |_, _, _| false);
         (
             chunk.cell(index),
-            chunk.fires.get(&index).map(FireState::hours_left),
+            chunk.fires.get(&index).map(|fire| fire.hours_left(&fires)),
         )
     };
     let lit = hearth.kiln("base:kiln-lit");
@@ -311,7 +312,7 @@ fn chunk_fires_roundtrip() {
         matches!(restored.fires[&LocalIndex(23)], FireState::Pit { top: Some(PitTop::Rack(rack)), .. } if rack.stack.item == raw)
     );
     assert_eq!(
-        other.items.def(raw).unwrap().cooks_into,
+        other.items.def(raw).unwrap().heat.cooks_into,
         other.items.id("base:roasted-bolete")
     );
     restored.set_edited(LocalIndex(23), BlockId::AIR);
@@ -365,6 +366,7 @@ fn a_fire_belongs_to_its_block() {
 #[test]
 fn an_oven_bakes_once_it_is_hot() {
     let hearth = Fireside::load();
+    let fires = hearth.fires();
     let item = |code: &str| hearth.0.items.id(code).unwrap();
     let dough = ItemStack::fresh(item("base:dough"), 12, &hearth.0).unwrap();
     let oven = |fuel_hours| FireState::Oven {
@@ -383,11 +385,11 @@ fn an_oven_bakes_once_it_is_hot() {
     let mut fire = oven(4.);
     assert!(!fire.burn(0.25, &hearth.0).cooked);
     assert_eq!(
-        (fire.heat_percent(), rack(&fire).cooked_hours),
+        (fire.heat_percent(&fires), rack(&fire).cooked_hours),
         (Some(50), 0.)
     );
     assert!(!fire.burn(0.5, &hearth.0).cooked);
-    assert_eq!(fire.heat_percent(), Some(100));
+    assert_eq!(fire.heat_percent(&fires), Some(100));
     assert!((rack(&fire).cooked_hours - 0.25).abs() < 1e-6);
     assert!(fire.burn(0.25, &hearth.0).cooked);
     let bread = rack(&fire).stack;
@@ -410,14 +412,18 @@ fn an_oven_bakes_once_it_is_hot() {
             steps.burn(1. / 600., &hearth.0);
         }
         let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{fuel}");
-        near(once.hours_left(), steps.hours_left());
-        assert_eq!(once.heat_percent(), steps.heat_percent(), "{fuel}");
+        near(once.hours_left(&fires), steps.hours_left(&fires));
+        assert_eq!(
+            once.heat_percent(&fires),
+            steps.heat_percent(&fires),
+            "{fuel}"
+        );
         let [a, b] = [&once, &steps].map(rack);
         assert_eq!(a.stack, b.stack, "{fuel}");
         near(a.cooked_hours as f32, b.cooked_hours as f32);
         // An oven that went out is cold again.
-        let out = once.hours_left() <= 0.;
-        assert_eq!(once.heat_percent(), Some(if out { 0 } else { 100 }));
+        let out = once.hours_left(&fires) <= 0.;
+        assert_eq!(once.heat_percent(&fires), Some(if out { 0 } else { 100 }));
         assert_eq!(a.stack.item == item("base:bread"), fuel >= 0.5);
     }
     // A pit bakes no bread, whatever it burns.
@@ -460,6 +466,7 @@ fn fires_leave_ash() {
 #[test]
 fn ticks_and_absence_leave_the_same_ash() {
     let hearth = Fireside::load();
+    let fires = hearth.fires();
     let pit = FireState::Pit {
         fuel_hours: 4.,
         top: None,
@@ -476,11 +483,11 @@ fn ticks_and_absence_leave_the_same_ash() {
         once.burn(48., &hearth.0);
         // 50 ms of a day with 48 minutes, corrected like on the server.
         let (tick, mut error) = (0.05 / 120., 0.);
-        while steps.hours_left() > 0. {
-            let before = steps.hours_left();
+        while steps.hours_left(&fires) > 0. {
+            let before = steps.hours_left(&fires);
             let due = tick + error;
             steps.burn(due as f32, &hearth.0);
-            error = due - f64::from(before - steps.hours_left());
+            error = due - f64::from(before - steps.hours_left(&fires));
         }
         assert_eq!((once.ash(), steps.ash()), (ash, ash), "{fire:?}");
     }

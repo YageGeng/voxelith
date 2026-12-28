@@ -1,5 +1,6 @@
 {
   "code": "wild-sunflower",
+  "tags": ["flower"],
   "hardness": 0.0,
   "drops": [
     {"item": "sunflower-seeds", "count": [1, 1], "chance": 1.0},

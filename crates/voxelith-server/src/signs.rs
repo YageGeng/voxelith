@@ -22,7 +22,12 @@ impl Edits<'_, '_> {
                     edits.inscribe(session.player, &request.message)
             {
                 let pos = Some(request.message.pos);
-                edits.refuse(session.player, "text of a sign", pos, reason);
+                edits.reports.refuse(
+                    session.player,
+                    "text of a sign",
+                    pos,
+                    reason,
+                );
             }
         }
     }
@@ -33,7 +38,7 @@ impl Edits<'_, '_> {
         player: Entity,
         WriteSign { pos, text }: &WriteSign,
     ) -> Result<(), &'static str> {
-        let block = self.target(player, *pos)?;
+        let block = self.reach().target(player, *pos)?;
         let def = self.content().blocks.def(block);
         if def.and_then(BlockDef::furniture) != Some(Furniture::Sign) {
             return Err("not a sign");

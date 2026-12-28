@@ -1,5 +1,6 @@
 {
   "holds": "mash",
+  "portions": 8,
   "levels": [
     "trough",
     "trough-mash-1",

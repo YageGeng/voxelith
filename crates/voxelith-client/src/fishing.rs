@@ -2,12 +2,13 @@
 use std::any::TypeId;
 
 use bevy::{math::DVec3, prelude::*};
-use voxelith_core::Plenty;
+use voxelith_core::{Plenty, ToolKind};
 use voxelith_protocol::{Angler, PlayerName};
 
 use crate::{
     ClientContent, ClientInventory, ClientSet, ClientState,
-    cord::{Cords, Hold, Slack},
+    avatar::{AvatarSet, Side},
+    cord::{Cords, Slack},
     i18n::Locale,
     session::SessionResources,
     view::WorldCamera,
@@ -32,6 +33,8 @@ impl Plugin for FishingPlugin {
             )
                 .chain()
                 .after(WorldCamera::follow)
+                // The line starts at the rod where this frame shows it.
+                .after(AvatarSet)
                 .in_set(ClientSet::Present),
         );
     }
@@ -48,8 +51,7 @@ impl OwnLine {
         local: Res<'_, LocalVitals>,
         anglers: Query<'_, '_, (&PlayerName, &Angler)>,
     ) {
-        let own = anglers.iter().find(|(name, _)| local.is(&name.0));
-        line.set_if_neq(Self(own.map(|(_, angler)| *angler)));
+        line.set_if_neq(Self(local.own(anglers).copied()));
     }
 
     /// Tell what to wait for, or that the time has come.
@@ -80,11 +82,6 @@ impl Tackle {
     const SEGMENTS: u8 = 14;
     const CORD: Vec3 = Vec3::new(0.62, 0.6, 0.52);
     const FLOAT: Vec3 = Vec3::new(0.55, 0.07, 0.04);
-    /// The tip of the rod.
-    const HOLD: Hold = Hold {
-        near: Vec3::new(0.33, 0.235, -1.25),
-        body: Vec3::new(0.35, 1.7, -1.2),
-    };
     /// Half of the edge of the float, and how far a fish pulls it down.
     const SIZE: f32 = 0.06;
     const SUNK: f32 = 0.14;
@@ -109,10 +106,13 @@ impl Tackle {
     ) {
         let Some(angler) = line.0 else { return };
         let bags = &player.inventory;
-        let main = bags.held(bags.main_hand());
-        let right =
-            main.is_some_and(|it| it.usable_rod(&content.0.items).is_some());
-        let tip = cords.hand(&Self::HOLD, right);
+        let rod = Side::ALL.into_iter().find_map(|side| {
+            let stack = bags.held(side.slot(bags))?;
+            let tool = stack.usable_tool(&content.0.items);
+            (tool == Some(ToolKind::Rod))
+                .then(|| cords.start(side, stack.item))?
+        });
+        let Some(tip) = rod else { return };
         let beat = time.elapsed_secs();
         let (dip, slack) = if angler.bites {
             (Self::SUNK + 0.04 * (beat * 25.).sin(), 0.02)

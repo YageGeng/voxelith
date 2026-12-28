@@ -347,42 +347,56 @@ impl WorldSave {
     }
 
     /// Restore the animals of a column, or settle those that its seed has always had.
+    ///
+    /// Returns nothing if the file is damaged, and an error if nobody can read it right now.
+    /// Workers can outlive the session, so they leave it to the owner of the world to
+    /// [put the file aside](Self::put_fauna_aside).
     pub(crate) fn fauna(
         &self,
         column: IVec2,
         content: &Content,
         now: GameTime,
-    ) -> Fauna {
+    ) -> Result<Option<Fauna>, ServerError> {
         let path = self.fauna_path(column);
-        let saved = Self::read(&path).and_then(|bytes| {
-            let fauna =
-                bytes.map(|it| Fauna::from_saved_bytes(&it, column, content));
-            fauna.transpose().map_err(|e| ServerError::at(&path, e))
-        });
-        match saved {
-            Ok(Some(fauna)) => fauna,
-            Ok(None) => {
-                let dens = self.generator.dens(&content.animals, column);
-                let herds = dens.map(|den| {
-                    Herd::builder()
-                        .species(den.species)
-                        .home(den.ground)
-                        .room(den.size)
-                        .stock(den.size.into())
-                        .hour(now.total_hours)
-                        .build()
-                });
-                Fauna {
-                    herds: herds.collect(),
-                    ..Fauna::default()
-                }
-            },
-            // Like damaged terrain, the column goes on without what nobody can read.
-            Err(err) => {
-                tracing::error!("cannot load the animals of {column}: {err}");
-                Fauna::default()
-            },
+        if let Some(bytes) = Self::read(&path)? {
+            let fauna = Fauna::from_saved_bytes(&bytes, column, content);
+            return Ok(fauna
+                .inspect_err(|err| {
+                    tracing::error!("damaged animals in {column}: {err}");
+                })
+                .ok());
         }
+        let dens = self.generator.dens(&content.animals, column);
+        let herds = dens.map(|den| {
+            Herd::builder()
+                .species(den.species)
+                .home(den.ground)
+                .room(den.size)
+                .stock(den.size.into())
+                .hour(now.total_hours)
+                .build()
+        });
+        Ok(Some(Fauna {
+            herds: herds.collect(),
+            ..Fauna::default()
+        }))
+    }
+
+    /// Give the damaged file of a column another name, where neither the next save nor the
+    /// next damage replaces it.
+    pub(crate) fn put_fauna_aside(
+        &self,
+        column: IVec2,
+    ) -> Result<(), ServerError> {
+        let path = self.fauna_path(column);
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        let seconds = since.unwrap_or_default().as_secs();
+        let kept = (seconds..)
+            .map(|name| path.with_added_extension(format!("damaged-{name}")))
+            .find(|kept| !kept.exists())
+            .expect("a name that is free");
+        tracing::warn!("moving {} to {}", path.display(), kept.display());
+        fs::rename(&path, kept).map_err(|e| ServerError::at(&path, e))
     }
 
     /// Apply the same single-component whitelist to every file of a player.

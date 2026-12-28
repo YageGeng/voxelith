@@ -133,6 +133,24 @@ fn contradictory_processes_are_rejected() {
     Fixtures::rejected(dir.path(), "processing/other", "input", &["another"]);
 }
 
+/// Nobody reaches through a wall into a trap, a hive, a nest or a trough. Querns and bins
+/// are for everybody who sees them.
+#[test]
+fn animals_are_out_of_reach_behind_a_wall() {
+    let content = Fixtures::bundled();
+    let bees = content.bees.as_ref().expect("bees");
+    let mut exposed = 0;
+    for process in content.processing.all() {
+        let station = process.station;
+        let holds = content.traps.of(station).is_some()
+            || bees.stage(station).is_some()
+            || content.stables.at(station).next().is_some();
+        assert_eq!(process.exposed, holds, "{process:?}");
+        exposed += usize::from(holds);
+    }
+    assert!(exposed > 0);
+}
+
 /// What a batch leaves behind goes to the player with the product, and a product is never
 /// fresher than what it is made of.
 #[test]
@@ -271,7 +289,8 @@ fn ears_age_like_grain() {
         (old.fresh_hours, old.rot_hours),
         (new.fresh_hours, new.rot_hours)
     );
-    assert!(old.cook_only && old.stew.is_none());
+    let raw = old.plain().unwrap();
+    assert!(raw.satiety.is_none() && raw.stew.is_none());
     let mut inventory = Inventory::default();
     let mut stack = ItemStack::fresh(ears, 2, &content).unwrap();
     stack.spoil = Some(400 * 60);

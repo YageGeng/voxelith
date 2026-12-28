@@ -265,15 +265,18 @@ impl Playlog {
             let Ok(mut log) = players.get_mut(*player) else {
                 continue;
             };
-            match *news {
+            match news {
                 News::Full => log.flow.full += 1,
                 News::Refused(action, reason) => {
                     log.search.refused = Some([action, reason]);
                 },
-                News::Satiety(change) => log.flow.satiety.book(change),
+                News::Satiety(change) => log.flow.satiety.book(*change),
                 News::Died(cause, pos) => {
-                    let cause = format!("{cause:?}").to_lowercase();
-                    let moment = Moment { date, pos };
+                    let cause = match cause {
+                        DamageCause::Bite(species) => format!("bite {species}"),
+                        other => format!("{other:?}").to_lowercase(),
+                    };
+                    let moment = Moment { date, pos: *pos };
                     log.sheet.add(Event::Death, &cause, None, moment);
                 },
             }

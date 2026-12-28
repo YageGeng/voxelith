@@ -3,15 +3,15 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy_replicon::prelude::*;
-use voxelith_core::{BlockPos, Ray, ShapeBox, WeaponDef};
+use voxelith_core::{BlockPos, Gear, Ray, WeaponDef};
 use voxelith_protocol::{Carrying, PlayerPose, Stab};
 
 use crate::{
     PlayerInventory, PlayerVitals, WorldClock,
-    movement::Movement,
+    movement::{Gait, Movement},
     playlog::{News, Note},
     session::Session,
-    wildlife::Prey,
+    wildlife::Beasts,
 };
 
 /// When a player may stab again, by the clock that stops with the world.
@@ -30,6 +30,7 @@ pub(crate) type Fighters<'w, 's> = Query<
         &'static mut PlayerInventory,
         &'static mut PlayerVitals,
         &'static mut Combat,
+        &'static Gait,
     ),
 >;
 
@@ -43,7 +44,7 @@ impl Combat {
             Query<'_, '_, (), With<Carrying>>,
         ),
         mut players: Fighters<'_, '_>,
-        mut prey: Prey<'_, '_>,
+        mut beasts: Beasts<'_, '_>,
         (mut requests, mut notes): (
             MessageReader<'_, '_, FromClient<Stab>>,
             MessageWriter<'_, Note>,
@@ -56,7 +57,7 @@ impl Combat {
                     Err("both arms carry an animal")
                 } else {
                     let now = clock.elapsed;
-                    Self::stab(player, &world, now, &mut players, &mut prey)
+                    Self::stab(player, &world, now, &mut players, &mut beasts)
                 }
             {
                 tracing::debug!("rejected stab of player {player}: {reason}");
@@ -74,7 +75,7 @@ impl Combat {
     ) -> Option<(f64, Entity)> {
         players
             .iter()
-            .filter(|(id, _, _, state, _)| {
+            .filter(|(id, _, _, state, ..)| {
                 *id != attacker && state.vitals.dead.is_none()
             })
             .filter_map(|(id, pose, ..)| {
@@ -90,19 +91,20 @@ impl Combat {
         world: &Movement<'_>,
         now: Duration,
         players: &mut Fighters<'_, '_>,
-        prey: &mut Prey<'_, '_>,
+        beasts: &mut Beasts<'_, '_>,
     ) -> Result<(), &'static str> {
-        let (_, pose, inventory, state, mut combat) =
+        let (_, pose, inventory, state, mut combat, _) =
             players.get_mut(player).map_err(|_gone| "player missing")?;
         if state.vitals.dead.is_some() {
             return Err("player dead");
         }
         let slot = inventory.inventory.main_hand();
-        let weapon = inventory
-            .inventory
-            .held(slot)
-            .and_then(|stack| stack.usable_weapon(&world.content().items))
-            .ok_or("no weapon in the main hand")?;
+        let held = inventory.inventory.held(slot);
+        let Some(Gear::Spear(weapon)) =
+            held.and_then(|stack| stack.usable_gear(&world.content().items))
+        else {
+            return Err("no weapon in the main hand");
+        };
         if now < combat.ready {
             return Err("too soon after the last one");
         }
@@ -110,15 +112,12 @@ impl Combat {
             max_dist: WeaponDef::REACH,
             ..pose.ray(pose.look())
         };
-        if world
-            .cell(BlockPos(sight.origin.floor().as_ivec3()))
-            .is_none()
-        {
+        if world.cell(BlockPos::from(sight.origin)).is_none() {
             return Err("chunk not loaded");
         }
         combat.ready = now + WeaponDef::STAB_INTERVAL;
         let person = Self::target(player, &sight, players);
-        let animal = prey.target(&sight);
+        let animal = beasts.target(&sight);
         let nearest = [person, animal]
             .into_iter()
             .flatten()
@@ -127,26 +126,19 @@ impl Combat {
             return Ok(());
         };
         // A spear goes through the bars of a trap.
-        let cage = prey.cage(target);
-        let wall = Ray { max_dist, ..sight }.cast(|pos, out| {
-            if world.cell(pos).is_some() {
-                return world.selection_boxes(pos, out);
-            }
-            // Nobody can tell what is there.
-            out.push(ShapeBox::FULL.to_aabb(pos));
-            pos
-        });
-        if wall.is_some_and(|hit| Some(hit.pos) != cage) {
+        let cage = beasts.cage(target);
+        let wall = world.aim(&Ray { max_dist, ..sight });
+        if wall.is_some_and(|at| Some(at) != cage) {
             return Err("a block is in the way");
         }
-        let hurt = if let Ok((_, pose, mut inventory, mut state, _)) =
+        let hurt = if let Ok((_, pose, mut inventory, mut state, _, gait)) =
             players.get_mut(target)
         {
             let blow = (weapon.stab, sight.origin);
-            let body = (pose, prey.is_low(target));
+            let body = (pose, gait.is_low());
             state.strike(blow, now, body, &mut inventory, world)
         } else {
-            prey.strike(target, player, weapon.stab);
+            beasts.strike(target, player, weapon.stab);
             true
         };
         if hurt {
@@ -215,8 +207,8 @@ mod tests {
                     .inventory(inventory)
                     .mode(GameMode::Survival)
                     .build(),
+                ReplicatedVitals::from(&vitals),
                 PlayerVitals::from(vitals),
-                ReplicatedVitals::from(vitals),
                 RespawnBed(None),
                 Record::builder().born(0.).build(),
             ));
@@ -224,7 +216,6 @@ mod tests {
             let session = Session {
                 player,
                 allowance: default(),
-                horizontal_motion: None,
             };
             world.spawn(session).id()
         });

@@ -10,8 +10,8 @@ use bevy::{
 use bevy_replicon::prelude::Replicated;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Aabb, BlockPos, CellState, Chunk, ChunkPos, Hull, ItemStack, Ray,
-    SavedItem, WORLD_HEIGHT,
+    Aabb, BlockPos, CellState, Chunk, ChunkPos, Gear, Hull, ItemDef, ItemStack,
+    Ray, SavedItem, WORLD_HEIGHT,
 };
 use voxelith_protocol::{
     DroppedItem, ItemHeading, ItemPosition, Noise, PlayerPose,
@@ -21,11 +21,12 @@ use crate::{
     DropSpawn, PlayerInventory, PlayerVitals, WorldClock,
     combat::{Combat, Fighters},
     deeds::Record,
+    luck::Luck,
     movement::Movement,
     playlog::{News, Note},
     session::Session,
     terrain::CellFilled,
-    wildlife::Prey,
+    wildlife::Beasts,
     world::Registry,
 };
 
@@ -111,8 +112,11 @@ impl ItemBody {
                 .y
                 .clamp(Self::HALF.y, f64::from(WORLD_HEIGHT) - Self::HALF.y);
             let def = registry.0.items.def(drop.stack.item);
-            let weapon = def.and_then(|def| def.weapon);
-            let damage = drop.damage.or(weapon.map(|it| it.thrown));
+            let thrown = match def.and_then(ItemDef::gear) {
+                Some(Gear::Spear(weapon)) => Some(weapon.thrown),
+                _ => None,
+            };
+            let damage = drop.damage.or(thrown);
             let flight = drop.thrower.zip(damage).map(|(thrower, damage)| {
                 Flight::builder()
                     .thrower(Some(thrower))
@@ -330,7 +334,7 @@ impl ItemBody {
                 pos = raised.place;
             }
         }
-        let cell = BlockPos(pos.floor().as_ivec3());
+        let cell = BlockPos::from(pos);
         // Commit velocity only if the entire step can enter resident terrain.
         let mut velocity = self.velocity;
         velocity.y -= Self::GRAVITY * dt;
@@ -457,8 +461,8 @@ pub(crate) struct ItemSimulation<'w, 's> {
 struct Targets<'w, 's> {
     clock: Res<'w, WorldClock>,
     players: Fighters<'w, 's>,
-    prey: Prey<'w, 's>,
-    rng: Local<'s, fastrand::Rng>,
+    beasts: Beasts<'w, 's>,
+    rng: Local<'s, Luck>,
 }
 
 impl Targets<'_, '_> {
@@ -489,7 +493,7 @@ impl Targets<'_, '_> {
             let stop = self.hit(world, thrower, *damage, [from, next]);
             *spent = stop.is_some() || body.resting.is_some();
             if *arrow && *spent {
-                self.prey.noise(Noise::ArrowHit, stop.unwrap_or(next));
+                self.beasts.noise(Noise::ArrowHit, stop.unwrap_or(next));
             }
             if let Some(stop) = stop {
                 body.broken = *arrow && self.rng.u8(..3) >= Self::SURVIVORS;
@@ -527,15 +531,15 @@ impl Targets<'_, '_> {
             max_dist: path.length(),
         };
         let person = Combat::target(thrower, &line, &self.players);
-        let (distance, target) = [person, self.prey.target(&line)]
+        let (distance, target) = [person, self.beasts.target(&line)]
             .into_iter()
             .flatten()
             .min_by(|(a, _), (b, _)| a.total_cmp(b))?;
-        if let Ok((_, pose, mut inventory, mut state, _)) =
+        if let Ok((_, pose, mut inventory, mut state, _, gait)) =
             self.players.get_mut(target)
         {
             let now = self.clock.elapsed;
-            let body = (pose, self.prey.is_low(target));
+            let body = (pose, gait.is_low());
             // What counts for a shield is the flight, not where it touches the body.
             let behind = pose.position - line.dir;
             let blow = (damage, behind);
@@ -544,7 +548,7 @@ impl Targets<'_, '_> {
                 "a weapon thrown by {thrower} hit {target}, hurting: {hurt}"
             );
         } else {
-            self.prey.strike(target, thrower, damage);
+            self.beasts.strike(target, thrower, damage);
         }
         Some(from + line.dir * distance)
     }
@@ -577,7 +581,7 @@ impl ItemSimulation<'_, '_> {
             // the containing and underlying chunks may be evicted independently.
             let sleeping = body.velocity == Vec3::ZERO
                 && body.resting.is_some_and(|(support, cell)| {
-                    let center = BlockPos(position.0.floor().as_ivec3());
+                    let center = BlockPos::from(position.0);
                     sim.world.cell(support) == Some(cell)
                         && ((support.chunk() == center.chunk()
                             && BlockPos(center.0 - IVec3::Y).chunk()
@@ -631,11 +635,7 @@ impl ItemSimulation<'_, '_> {
     fn make_room(&mut self) {
         for &CellFilled(cell) in self.filled.read() {
             for (_, mut position, _, mut body, _) in &mut self.items {
-                if BlockPos(position.0.floor().as_ivec3())
-                    .0
-                    .chebyshev_distance(cell.0)
-                    > 1
-                {
+                if BlockPos::from(position.0).0.chebyshev_distance(cell.0) > 1 {
                     continue;
                 }
                 let next = ItemBody::squeezed(&self.world, position.0, cell);
@@ -735,7 +735,7 @@ impl From<&Query<'_, '_, LiveItem<'_>>> for ItemSnapshots {
         let mut snapshots = Self::default();
         for (entity, pos, item, body, heading) in items {
             let stuck = heading.filter(|_| body.is_stuck());
-            let chunk = BlockPos(pos.0.floor().as_ivec3()).chunk();
+            let chunk = BlockPos::from(pos.0).chunk();
             snapshots.groups.entry(chunk).or_default().push((
                 entity,
                 SavedItem::builder()

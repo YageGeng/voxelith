@@ -142,7 +142,7 @@ impl Harness {
         let generator = self.generator();
         let calendar = self.server.world().resource::<WorldClock>().calendar();
         let clock = ClimateClock::new(generator.climate_seed(), calendar);
-        let column = pos.chunk().0.xz();
+        let column = pos.column();
         let grid =
             ColumnClimate::from((column, &generator.column_climate(column)));
         let rains = |start: f64, minutes: std::ops::Range<i32>| {
@@ -224,7 +224,7 @@ impl Harness {
         );
         Morning::builder()
             .hours(self.hours())
-            .vitals(self.survival().vitals)
+            .vitals(self.survival().vitals.clone())
             .food(food)
             .cells([open, dry, kiln, stub].map(|pos| self.cell(pos)))
             .fuel([open, dry].map(|pit| self.pit(pit).0))
@@ -308,7 +308,7 @@ fn nobody_starves_in_bed() {
         .build();
     h.lie_down(0, bed);
     h.sleep_in(0);
-    let vitals = h.survival().vitals;
+    let vitals = h.survival().vitals.clone();
     assert_eq!((vitals.health, vitals.satiety, vitals.dead), (3., 0., None));
     // The hours that are gone are no budget for a jump across the yard.
     let place = h.feet(0);

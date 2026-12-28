@@ -31,7 +31,7 @@ impl Harness {
         let generator = h.generator();
         let clock = ClimateClock::new(generator.climate_seed(), default());
         let sites = [exposed, sheltered, torch].map(|p| {
-            let col = p.chunk().0.xz();
+            let col = p.column();
             (
                 p,
                 ColumnClimate::from((col, &generator.column_climate(col))),
@@ -56,9 +56,8 @@ impl Harness {
             .expect("wet interval");
         for (p, _) in sites {
             // Clear the whole shaft, including any tree canopy in a higher layer.
-            for layer in
-                voxelith_core::ChunkPos::column_layers(p.chunk().0.xz())
-                    .filter(|layer| layer.0.y > p.chunk().0.y)
+            for layer in voxelith_core::ChunkPos::column_layers(p.column())
+                .filter(|layer| layer.0.y > p.chunk().0.y)
             {
                 h.seed_cell(layer.origin(), "core:air", None, now);
             }
@@ -133,7 +132,7 @@ fn rack_cooks_only_while_lit() {
             unreachable!("a rack in {replica:?}")
         };
         assert_eq!(shown.stack, rack.stack);
-        let percent = shown.percent(Hearth::Pit, &h.content.items);
+        let percent = shown.percent(Hearth::Pit, &h.content);
         assert_eq!(percent, if lit { 100 } else { 0 });
     }
 }
@@ -376,10 +375,7 @@ fn fires_survive_save() {
     };
     assert_eq!((fuel_hours, top), (fuel, rack.map(PitTop::Rack)));
     let burnt = 3. - fuel;
-    assert!(
-        (ash as f32 * FireState::ASH_HOURS - burnt).abs() < 1e-3,
-        "{ash}"
-    );
+    assert!((ash as f32 * 4. - burnt).abs() < 1e-3, "{ash}");
     let h = h.reopen_at(at_save);
     let elapsed =
         h.server.world().resource::<WorldClock>().time().total_hours - at_save;

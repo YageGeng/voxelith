@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::content::Quotable;
+
 /// Text that fits on a sign. It may be empty.
 ///
 /// Messages and saves are deserialized through the same check as typed text.
@@ -18,6 +20,17 @@ pub enum SignTextError {
     TooManyLines,
     #[error("a sign holds no control characters but line breaks")]
     Control,
+}
+
+impl Quotable for SignText {
+    /// Tell how much fits on a sign.
+    fn rule(field: &str) -> Option<f64> {
+        Some(match field {
+            "chars" => Self::MAX_CHARS as f64,
+            "lines" => Self::MAX_LINES as f64,
+            _ => return None,
+        })
+    }
 }
 
 impl SignText {

@@ -2,7 +2,7 @@
 use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::{InventoryAction, UseAction, Work};
+use voxelith_core::{Gear, InventoryAction, ToolKind, UseAction, Work};
 use voxelith_protocol::{
     Craft, CraftAction, HoldUse, Interact, InventoryRequest, PlaceBlock, Stab,
 };
@@ -57,8 +57,10 @@ impl HandActions<'_, '_> {
     fn guards(&self, side: Side) -> bool {
         let items = &self.content.0.items;
         let held = self.player.inventory.offhand;
-        let shield = held.and_then(|stack| stack.usable_shield(items));
-        side == Side::Left && shield.is_some() && self.motion.is_sneaking()
+        let tool = held.and_then(|stack| stack.usable_tool(items));
+        side == Side::Left
+            && tool == Some(ToolKind::Shield)
+            && self.motion.is_sneaking()
     }
 
     /// Keep mining on the break clock while one-shot actions and bites remain independent.
@@ -173,13 +175,14 @@ impl HandActions<'_, '_> {
                 hand.swing = (elapsed / Swing::STROKE).min(1.) % 1.;
             },
             UseAction::Draw(stack) => {
-                let items = &self.content.0.items;
-                let bow = stack.usable_bow(items);
-                let power = bow.map_or(0., |bow| {
-                    bow.power(Duration::from_secs_f32(elapsed))
-                });
-                let models =
-                    items.def(stack.item).map_or(0, |def| def.drawn.len());
+                let (power, models) =
+                    match stack.usable_gear(&self.content.0.items) {
+                        Some(Gear::Bow { bow, drawn }) => {
+                            let elapsed = Duration::from_secs_f32(elapsed);
+                            (bow.power(elapsed), drawn.len())
+                        },
+                        _ => (0., 0),
+                    };
                 hand.item = Some(ItemLook::drawn(stack.item, models, power));
                 let raise = (elapsed / Swing::RAISE).min(1.);
                 hand.grasp = Some(Grasp::Draw { raise, pull: None });

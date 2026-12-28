@@ -1,8 +1,8 @@
 //! Cover raw pottery in its pit, until only fire is missing.
 use bevy::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, FireState, GameMode, HeldSlot, ItemStack,
-    KilnAction, KilnStage, Lighter,
+    BlockId, BlockPos, CellState, FireState, HeldSlot, ItemStack, KilnAction,
+    KilnStage, Lighter,
 };
 
 use crate::{Edits, PlayerInventory};
@@ -32,7 +32,11 @@ impl Edits<'_, '_> {
         match self.kiln_action(pos, inventory.inventory.held(slot)) {
             // Every cover is higher than the last one and would hold the feet of a player.
             Some(KilnAction::Cover(stage))
-                if self.overlaps_player(pos, stage.block, BlockId::AIR) =>
+                if self.reach().overlaps_player(
+                    pos,
+                    stage.block,
+                    BlockId::AIR,
+                ) =>
             {
                 tracing::debug!(
                     "{player} cannot cover the kiln at {pos:?}: player overlap"
@@ -63,10 +67,7 @@ impl Edits<'_, '_> {
             count: stage.count,
             ..held
         };
-        if inventory.mode == GameMode::Survival {
-            inventory.inventory.take_held_count(slot, stage.count);
-            inventory.queue_snapshot();
-        }
+        inventory.spend(slot, stage.count);
         let covered = CellState {
             block: stage.block,
             inner: Some(cell.occupant()),

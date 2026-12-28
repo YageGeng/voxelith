@@ -13,7 +13,10 @@ use voxelith_protocol::{
     Carrying, ChestView, InventoryRequest, InventorySnapshot, PlayerPose,
 };
 
-use crate::{ChunkMap, Edits, HeldUse, deeds::Record, session::Session};
+use crate::{
+    ChunkMap, Edits, HeldUse, PlayerVitals, WorldClock, deeds::Record,
+    edits::Reach, session::Session, spoilage::SettledHour, world::Registry,
+};
 
 /// Only the owning session receives this component's contents.
 #[derive(Component, TypedBuilder)]
@@ -75,6 +78,45 @@ impl PlayerInventory {
         self.pending
     }
 
+    /// Take what an action uses up out of this hand, and return as much of it as was there.
+    ///
+    /// Everything that costs something goes through here, because creative players pay for
+    /// nothing and keep what they hold.
+    pub(crate) fn spend(
+        &mut self,
+        slot: HeldSlot,
+        count: u16,
+    ) -> Option<ItemStack> {
+        if self.mode == GameMode::Survival {
+            self.queue_snapshot();
+            return self.inventory.take_held_count(slot, count);
+        }
+        let held = self.inventory.held(slot).copied();
+        held.map(|held| ItemStack {
+            count: held.count.min(count),
+            ..held
+        })
+        .filter(|used| used.count > 0)
+    }
+
+    /// Turn one piece in this hand into something else, and return that if there is no
+    /// room. Creative players get it on top.
+    pub(crate) fn exchange(
+        &mut self,
+        slot: HeldSlot,
+        stack: ItemStack,
+        content: &Content,
+    ) -> Result<Option<ItemStack>, &'static str> {
+        let left = match self.mode {
+            GameMode::Survival => {
+                self.inventory.exchange(slot, stack, content)?
+            },
+            GameMode::Creative => self.inventory.insert(stack, content),
+        };
+        self.queue_snapshot();
+        Ok(left)
+    }
+
     /// Charge a survival player for one use of the tool in this hand.
     pub(crate) fn wear(&mut self, slot: HeldSlot, content: &Content) {
         if self.mode != GameMode::Survival {
@@ -112,8 +154,7 @@ impl PlayerInventory {
         mut full: ItemStack,
         content: &Content,
     ) -> Option<ItemStack> {
-        let empty = self.inventory.take_held_count(slot, full.count)?;
-        full.count = empty.count;
+        full.count = self.spend(slot, full.count)?.count;
         self.queue_snapshot();
         self.inventory.insert(full, content)
     }
@@ -140,8 +181,30 @@ impl PlayerInventory {
         result
     }
 
+    /// Wear down the clothes on every living body at the turn of an hour, also in a night
+    /// that passes in one tick.
+    pub(crate) fn wear_hourly(
+        clock: Res<'_, WorldClock>,
+        settled: Res<'_, SettledHour>,
+        registry: Res<'_, Registry>,
+        mut players: Query<'_, '_, (&mut Self, &PlayerVitals)>,
+    ) {
+        let passed = clock.time().whole_hours() - settled.0;
+        // Nothing gets any newer after somebody has set the clock back.
+        if passed <= 0 {
+            return;
+        }
+        let hours = u16::try_from(passed).unwrap_or(u16::MAX);
+        for (mut player, state) in &mut players {
+            // Nobody wears anything out while waiting for a new life.
+            if state.vitals.dead.is_none() {
+                player.wear_garments(hours, &registry.0);
+            }
+        }
+    }
+
     /// Wear down the clothes on a survival player's body by some hours.
-    pub(crate) fn wear_garments(&mut self, hours: u16, content: &Content) {
+    fn wear_garments(&mut self, hours: u16, content: &Content) {
         if self.mode != GameMode::Survival {
             return;
         }
@@ -279,18 +342,23 @@ impl PlayerInventory {
             player.ack = request.seq;
             player.queue_snapshot();
             // Retire predicted input even when death forbids the transition.
-            if edits.is_dead(session.player) {
+            if edits.reach().is_dead(session.player) {
                 continue;
             }
             let InventoryRequest { action, chest, .. } = &request.message;
             // Hands with an animal in them move nothing else.
             if carries && action.needs_hands() {
-                let reason = "both arms carry an animal";
-                edits.refuse(session.player, "inventory action", None, reason);
+                let reason = Reach::LADEN;
+                edits.reports.refuse(
+                    session.player,
+                    "inventory action",
+                    None,
+                    reason,
+                );
                 continue;
             }
             if action.uses_container() && *chest != player.chest {
-                edits.refuse(
+                edits.reports.refuse(
                     session.player,
                     "container action",
                     *chest,
@@ -310,7 +378,12 @@ impl PlayerInventory {
                     Ok(edited) => edited,
                     Err(reason) => {
                         let action = "inventory action";
-                        edits.refuse(session.player, action, None, reason);
+                        edits.reports.refuse(
+                            session.player,
+                            action,
+                            None,
+                            reason,
+                        );
                         continue;
                     },
                 };
@@ -345,7 +418,7 @@ impl PlayerInventory {
             let Some(pos) = player.chest else { continue };
             let reason = if lost.contains(&pos) {
                 "it left its cell"
-            } else if let Err(reason) = edits.container(id, pos) {
+            } else if let Err(reason) = edits.reach().container(id, pos) {
                 reason
             } else {
                 continue;
@@ -370,7 +443,7 @@ impl PlayerInventory {
         edits: &mut Edits<'_, '_>,
     ) -> Result<Option<BlockPos>, &'static str> {
         if let InventoryAction::OpenChest(pos) = *action {
-            edits.container(id, pos)?;
+            edits.reach().container(id, pos)?;
             tracing::debug!("opened the container at {pos:?} for {id}");
             self.chest = Some(pos);
             return Ok(None);
@@ -379,7 +452,7 @@ impl PlayerInventory {
         // moves nothing into or out of a chest, so it needs none of the slots.
         let container = match self.chest {
             Some(pos) if *action != InventoryAction::Close => {
-                Some(edits.container(id, pos)?)
+                Some(edits.reach().container(id, pos)?)
             },
             _ => None,
         };
@@ -417,7 +490,7 @@ impl PlayerInventory {
                 slot.is_some_and(Option::is_some)
             };
             if GarmentSlot::CLOTHES.into_iter().all(worn) {
-                edits.did(id, Feat::Dress);
+                edits.reports.did(id, Feat::Dress);
             }
         }
         let edited = self.chest.filter(|_| slots != before);

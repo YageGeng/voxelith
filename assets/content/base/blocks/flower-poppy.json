@@ -1,7 +1,7 @@
 {
   "code": "flower-poppy",
   "hardness": 0.0,
-  "tags": ["potted"],
+  "tags": ["flower", "potted"],
   "solid": false,
   "replaceable": true,
   "support": "below",

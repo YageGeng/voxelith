@@ -47,20 +47,21 @@ pub use chunk::{
 };
 // Share model geometry and grip metadata without exposing the pack parser.
 pub use content::{
-    Angling, AnimalBook, AnimalDef, AnimalId, Armor, Berry, Bite, BlockArt,
+    Angling, AnimalBook, AnimalDef, AnimalId, Armor, Berry, BlockArt,
     BlockAttachments, BlockCraft, BlockDef, BlockMining, BlockModel,
-    BlockPlant, BlockRegistry, BlockState, BlockSupport, BlockTint, BowDef,
-    Call, Climate, Colormap, ColormapId, Container, Content, ContentError,
-    Crop, DisplayScale, DisplaySize, DropEntry, FoodCategory, FoodDef,
-    Furniture, Gait, Garment, GarmentSlot, Goal, Guide, GuideText, GuideWriter,
-    Habitat, Handbook, Husbandry, Ingredient, ItemDef, ItemDisplay, ItemGrip,
-    ItemId, ItemModel, ItemRegistry, Laying, MealBook, MealRecipe, MealVessel,
-    Milk, MixError, ModelCard, Page, Paragraph, ParticleColor, Particles,
-    Partner, PatternBook, Process, ProcessBook, Recipe, RecipeBook,
-    RecipeInput, RecipeShape, Regrowth, RenderLayer, SeasonTint, Shield, Shot,
-    Sickness, StableBook, Step, StoreKind, TagId, Territory, TextureRef,
-    TintSample, ToolDef, ToolKind, Translations, Trap, TrapBook, WaterUse, Way,
-    Ways, WeaponDef, WildCrop, WindMode, Yield,
+    BlockPlant, BlockRegistry, BlockRole, BlockState, BlockSupport, BlockTint,
+    BowDef, Call, Climate, Colormap, ColormapId, Container, Content,
+    ContentError, Crop, DisplayScale, DisplaySize, DropEntry, FoodCategory,
+    FoodDef, FoodKind, Furniture, Gait, Garment, GarmentSlot, Gear, Goal,
+    Guide, GuideText, GuideWriter, Habit, Habitat, Handbook, Heat, Husbandry,
+    Ingredient, ItemDef, ItemDisplay, ItemGrip, ItemId, ItemModel,
+    ItemRegistry, Laying, MealBook, MealRecipe, MealVessel, Milk, MixError,
+    ModelCard, Page, Paragraph, ParticleColor, Particles, Partner, PatternBook,
+    PlainFood, Predator, Process, ProcessBook, ProcessId, Prowl, Recipe,
+    RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer, SeasonTint,
+    Shield, Shot, Sickness, StableBook, Step, StoreKind, TagId, Territory,
+    TextureRef, TintSample, ToolDef, ToolKind, Translations, Trap, TrapBook,
+    WaterUse, Way, Ways, WeaponDef, WildCrop, WindMode, Yield,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -74,8 +75,9 @@ pub use farm::{
 };
 pub use fauna::Fauna;
 pub use fire::{
-    Brine, CookingPot, FireContent, FireEvents, FireState, Hearth, HearthView,
-    KilnFire, Lighter, Oven, PitAction, PitTop, Pot, Rack,
+    Ash, Brine, CookingPot, FireContent, FireEvents, FireState, Hearth,
+    HearthDef, HearthView, KilnFire, Lighter, PitAction, PitTop, Pot, Rack,
+    Torch,
 };
 pub use herd::{
     Care, Herd, Individual, Kin, Plight, Pregnancy, Sex, Sire, Traits,
@@ -89,7 +91,7 @@ pub use inventory::{
 pub use kiln::{Kiln, KilnAction, KilnStage, KilnStep};
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use night::Night;
-pub use pen::{Pen, Spell, Store};
+pub use pen::{Neighbour, Outcome, Pen, Spell, Store};
 pub use raycast::{Ray, RayHit};
 pub use room::{
     AirSide, CellarFlaw, Draft, Leak, Room, Rooms, Space, Span, Survey,

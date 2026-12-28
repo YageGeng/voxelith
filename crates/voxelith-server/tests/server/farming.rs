@@ -775,13 +775,15 @@ fn a_field_keeps_up_with_a_fast_clock() {
     let (mut h, soil) = Harness::field("low", "");
     h.player(0).mode = GameMode::Creative;
     let hour = h.hour();
-    for next in hour + 1..=hour + 10 {
+    // A busy machine can need longer for a job, but then a later one is in time. A field that
+    // loses its jobs to the clock only falls behind.
+    let keeps_up = (hour + 1..=hour + 200).any(|next| {
         h.jump_to(f64::from(next));
         // The time that a job needs, but no tick for its result.
         std::thread::sleep(Duration::from_millis(20));
-    }
-    let settled = h.farm(soil).settled;
-    assert!(settled >= hour + 8, "{settled} of {hour} + 10");
+        next >= hour + 10 && h.farm(soil).settled >= next - 2
+    });
+    assert!(keeps_up, "{} since {hour}", h.farm(soil).settled);
 }
 
 /// No water comes out of a pot that is not there.

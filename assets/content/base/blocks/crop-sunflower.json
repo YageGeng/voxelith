@@ -1,0 +1,36 @@
+{
+  "code": "crop-sunflower-{variant}",
+  "variants": {
+    "1": {"shape.plant[4]": 5, "wind": null},
+    "2": {"shape.plant[4]": 10, "wind": null},
+    "3": {},
+    "4": {"shape.plant[4]": 16},
+    "5": {
+      "drops": [
+        {"item": "sunflower-seeds", "count": [1, 2], "chance": 0.9},
+        {"item": "sunflower-seeds", "count": [1, 1], "seed": true, "chance": 0.95}
+      ],
+      "shape.plant[4]": 16
+    },
+    "6": {
+      "tags": ["flower"],
+      "drops": [
+        {"item": "sunflower-seeds", "count": [3, 5], "chance": 1.0},
+        {"item": "sunflower-seeds", "count": [1, 1], "seed": true, "chance": 1.0},
+        {"item": "sunflower-seeds", "count": [1, 1], "seed": true, "chance": 0.5}
+      ],
+      "shape.plant[4]": 16
+    }
+  },
+  "hardness": 0.0,
+  "drops": [
+    {"item": "sunflower-seeds", "count": [1, 1], "seed": true, "chance": 0.7}
+  ],
+  "no_item": true,
+  "support": {"below_tag": "farmland"},
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 15, 15]},
+  "wind": "tall",
+  "models": ["crop-sunflower-{variant}-1", "crop-sunflower-{variant}-2", "crop-sunflower-{variant}-3"]
+}

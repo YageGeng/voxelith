@@ -12,12 +12,14 @@ struct Wind {
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var<storage, read> wind: Wind;
 
-// Match Wind::REPEAT, Wind::WAVES, Wind::CONTRAST, Wind::EDDIES and Wind::SHELTER.
+// Match Wind::REPEAT, Wind::WAVES, Wind::CONTRAST, Wind::PUSH, Wind::EDDIES and
+// Wind::SHELTER.
 const repeat = 768.0;
 const waves_x = vec4(17.0, -9.0, 23.0, 6.0);
 const waves_z = vec4(5.0, 20.0, -14.0, 30.0);
 const parts = vec4(0.35, 0.3, 0.2, 0.15);
 const contrast = 1.8;
+const push = vec2(0.34, 0.215);
 const eddy_x = vec2(5.0, -3.0);
 const eddy_z = vec2(3.0, 6.0);
 const eddy_turns = vec2(0.3, 0.25);
@@ -66,7 +68,7 @@ fn sway(mode: u32, steps: u32, position: vec3<f32>, sky: f32) -> Sway {
     let sum = dot(parts, sin(PI_2 * (waves_x * drifted.x + waves_z * drifted.y)));
     let gust = clamp(contrast * sum, -1.0, 1.0);
     // Even the best gust of the worst storm only just reaches the full way.
-    let force = min(wind.flow.z * (0.34 + 0.215 * gust), 1.0) * open;
+    let force = min(wind.flow.z * (push.x + push.y * gust), 1.0) * open;
     if (mode == leaves) {
         // Neighbouring twigs tremble out of step, by at most 0.03 blocks. All
         // factors fit the common repetition and the 100 blocks of LocalWind::STOREY.

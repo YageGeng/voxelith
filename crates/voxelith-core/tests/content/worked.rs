@@ -4,8 +4,8 @@ use std::time::Duration;
 use glam::IVec3;
 use serde_json::json;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Content, ItemStack, ToolKind, WORLD_HEIGHT,
-    WaterUse,
+    BlockId, BlockPos, CellState, Content, Gear, ItemStack, ToolKind,
+    WORLD_HEIGHT, WaterUse,
 };
 
 use super::Fixtures;
@@ -207,10 +207,13 @@ fn worked_blocks_are_checked() {
 fn weapons_are_tools_that_mine_nothing() {
     let content = Fixtures::bundled();
     let spear = Fixtures::item(&content.items, "base:stone-spear");
-    let weapon = spear.weapon.expect("spear");
+    let Some(Gear::Spear(weapon)) = spear.gear() else {
+        panic!("no spear");
+    };
     assert_eq!((weapon.stab, weapon.thrown), (3., 5.));
     for (_, def) in content.items.iter() {
-        assert_eq!(def.weapon.is_some(), def.code == "base:stone-spear");
+        let spear = matches!(def.gear(), Some(Gear::Spear(_)));
+        assert_eq!(spear, def.code == "base:stone-spear");
     }
     let dir = Fixtures::crafting();
     for tool in ["firestarter", "hoe", "hammer", "spear"] {
@@ -219,6 +222,24 @@ fn weapons_are_tools_that_mine_nothing() {
     }
     let dir = Fixtures::crafting();
     let damage = |stab: f32, throw: f32| json!({"stab": stab, "throw": throw});
+    let tool =
+        |kind| json!({"kind": kind, "tier": 1, "speed": 1, "durability": 5});
+    // No other tool could use the numbers, and a spear without them would hurt nobody.
+    Fixtures::change(&dir, "items/axe", "weapon", damage(1., 1.));
+    Fixtures::rejected(&dir, "items/axe", "weapon", &["a spear"]);
+    Fixtures::change(&dir, "items/axe", "tool", tool("spear"));
+    Fixtures::load(dir.path()).unwrap();
+    for (kind, key) in [
+        ("spear", "weapon"),
+        ("bow", "bow"),
+        ("shield", "shield"),
+        ("rod", "angling"),
+    ] {
+        Fixtures::change(&dir, "items/axe", "weapon", json!(null));
+        Fixtures::change(&dir, "items/axe", "tool", tool(kind));
+        Fixtures::rejected(&dir, "items/axe", key, &[]);
+    }
+    Fixtures::change(&dir, "items/axe", "tool", tool("spear"));
     Fixtures::change(&dir, "items/axe", "weapon", damage(0., 1.));
     Fixtures::rejected(&dir, "items/axe", "weapon", &["positive"]);
     Fixtures::change(&dir, "items/axe", "weapon", damage(1., -1.));
@@ -226,7 +247,7 @@ fn weapons_are_tools_that_mine_nothing() {
     let stick =
         json!({"code": "axe", "texture": "rock", "weapon": damage(1., 1.)});
     Fixtures::write(&dir, "items/axe", stick);
-    Fixtures::rejected(&dir, "items/axe", "weapon", &["wears"]);
+    Fixtures::rejected(&dir, "items/axe", "weapon", &["a spear"]);
 }
 
 /// A longer draw shoots harder, faster and straighter, up to the end of the draw.
@@ -234,7 +255,9 @@ fn weapons_are_tools_that_mine_nothing() {
 fn bows_reward_patience() {
     let content = Fixtures::bundled();
     let def = Fixtures::item(&content.items, "base:simple-bow");
-    let bow = def.bow.as_ref().expect("bow");
+    let Some(Gear::Bow { bow, .. }) = def.gear() else {
+        panic!("no bow");
+    };
     assert!(bow.release(Duration::from_millis(299)).is_none());
     let held = [0.3, 0.8, 1.1].map(Duration::from_secs_f32);
     let shots = held.map(|it| bow.release(it).expect("shot"));

@@ -15,7 +15,8 @@ use voxelith_worldgen::WorldGenError;
 
 use crate::{
     ServerPlugin, WorldClock, WorldRules, environment::Environment,
-    fire::Fires, save::OpenWorld, spoilage::SpoilageHour, world::Registry,
+    fire::Fires, luck::Luck, save::OpenWorld, spoilage::SettledHour,
+    world::Registry,
 };
 
 #[derive(Resource, TypedBuilder, Clone)]
@@ -79,8 +80,9 @@ impl ServerConfig {
                 .build(),
         )
         // Preserve a boundary crossed on the very first online tick.
-        .insert_resource(SpoilageHour(time.whole_hours()))
+        .insert_resource(SettledHour(time.whole_hours()))
         .insert_resource(environment)
+        .insert_resource(Luck::new(&rules, time))
         .insert_resource(self)
         // Both gameplay and the save queue need the rules chosen by OpenWorld.
         .insert_resource(rules)

@@ -1,6 +1,6 @@
 //! Read the model file of a species: rigid parts, their boxes and the clips that move them.
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     path::{self, Path, PathBuf},
 };
@@ -186,11 +186,13 @@ pub(super) struct Part {
     #[builder(default)]
     pub(super) parent: Option<usize>,
     pivot: Vec3,
+    /// The angles at rest, which every clip adds to, and the same as a rotation.
     rotation: Vec3,
+    rest: Quat,
     #[builder(default)]
     only: Option<Only>,
     /// Heads of young animals keep their size, which makes them look young.
-    head: bool,
+    pub(super) head: bool,
     boxes: Vec<(SkinBox, Vec3, Vec3)>,
 }
 
@@ -198,7 +200,8 @@ pub(super) struct Part {
 #[derive(TypedBuilder)]
 pub(super) struct AnimalModel {
     pub(super) parts: Vec<Part>,
-    clips: HashMap<Clip, Movement>,
+    /// The movements in the order of [`Clip::ALL`].
+    clips: Vec<Movement>,
     young_scale: f32,
     /// The sides of the square sheets.
     sheet: f32,
@@ -263,7 +266,7 @@ impl AnimalModel {
     }
 
     /// Resolve all names and refuse whatever would show up as a broken animal.
-    fn link(file: ModelFile, sheet: u32) -> Result<Self, String> {
+    fn link(mut file: ModelFile, sheet: u32) -> Result<Self, String> {
         if !(file.young_scale > 0. && file.young_scale <= 1.) {
             return Err("young_scale: must lie between 0 and 1".into());
         }
@@ -309,6 +312,7 @@ impl AnimalModel {
                     .parent(parent.transpose()?)
                     .pivot(part.pivot)
                     .rotation(part.rotation)
+                    .rest(Self::turn(part.rotation))
                     .only(part.only)
                     .head(part.name == Self::HEAD)
                     .boxes(boxes.collect::<Result<_, _>>()?)
@@ -321,25 +325,27 @@ impl AnimalModel {
         if !places.contains_key(Self::HEAD) {
             return Err(format!("parts: no part {}", Self::HEAD));
         }
-        let missing: HashSet<_> = Clip::ALL
-            .into_iter()
-            .filter(|clip| !file.clips.contains_key(clip))
-            .collect();
-        if !missing.is_empty() {
-            return Err(format!("clips: {missing:?} missing"));
-        }
-        let clips = file.clips.into_iter().map(|(clip, it)| {
-            let motion = it.link(&places);
-            let motion =
-                motion.map_err(|reason| format!("clips.{clip:?}.{reason}"))?;
-            Ok::<_, String>((clip, motion))
+        let clips = Clip::ALL.into_iter().map(|clip| {
+            let clip_file = file
+                .clips
+                .remove(&clip)
+                .ok_or_else(|| format!("clips: {clip:?} missing"))?;
+            clip_file
+                .link(&places)
+                .map_err(|reason| format!("clips.{clip:?}.{reason}"))
         });
         Ok(Self::builder()
-            .clips(clips.collect::<Result<_, _>>()?)
+            .clips(clips.collect::<Result<_, String>>()?)
             .parts(parts)
             .young_scale(file.young_scale)
             .sheet(sheet as f32)
             .build())
+    }
+
+    /// Turn a joint by the angles of the file.
+    fn turn(degrees: Vec3) -> Quat {
+        let [x, y, z] = degrees.to_array().map(f32::to_radians);
+        Quat::from_euler(EulerRot::YXZ, y, x, z)
     }
 
     /// Scale the whole body with its age.
@@ -367,7 +373,7 @@ impl AnimalModel {
         seconds: f32,
         blocks: f32,
     ) -> f32 {
-        let Some(motion) = self.clips.get(&clip) else {
+        let Some(motion) = self.clips.get(clip as usize) else {
             return phase;
         };
         let next = phase
@@ -393,21 +399,30 @@ impl AnimalModel {
         let Some(part) = self.parts.get(index) else {
             return Transform::IDENTITY;
         };
-        let track = self.clips.get(&clip);
+        let track = self.clips.get(clip as usize);
         let track = track.and_then(|motion| motion.tracks.get(index));
-        let [turn, shift] = track.map_or([Vec3::ZERO; 2], |track| {
-            [&track.rotation, &track.position]
-                .map(|frames| Track::at(frames, phase))
-        });
-        // The file adds up angles, not rotations.
-        let [x, y, z] = (part.rotation + turn).to_array().map(f32::to_radians);
+        let (shift, rotation) =
+            track.map_or((Vec3::ZERO, part.rest), |track| {
+                // The file adds up angles, not rotations. Most parts of most clips turn nowhere.
+                let turned = !track.rotation.is_empty();
+                let angles =
+                    || part.rotation + Track::at(&track.rotation, phase);
+                (
+                    Track::at(&track.position, phase),
+                    if turned {
+                        Self::turn(angles())
+                    } else {
+                        part.rest
+                    },
+                )
+            });
         let scale = if part.head {
             self.scale(grown).recip()
         } else {
             1.
         };
         Transform::from_translation((part.pivot + shift) * Self::UNIT)
-            .with_rotation(Quat::from_euler(EulerRot::YXZ, y, x, z))
+            .with_rotation(rotation)
             .with_scale(Vec3::splat(scale))
     }
 
@@ -460,6 +475,7 @@ impl ClipFile {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+    use std::sync::Arc;
     use voxelith_core::{BlockRegistry, Content};
 
     /// A pack with one tiny animal, ready to be broken in one place at a time.
@@ -534,7 +550,7 @@ mod tests {
         for (_, def) in content.animals.iter() {
             let (model, _) = AnimalModel::load(&def.model).unwrap();
             let look = AnimalLook {
-                species: def.code.clone(),
+                species: Arc::clone(&def.code),
                 sex: Sex::Male,
                 grown: true,
             };
@@ -623,7 +639,7 @@ mod tests {
         let mut file = Pack::beast();
         file["clips"].as_object_mut().unwrap().remove("graze");
         let reason = pack.load(&file).err().unwrap();
-        assert!(reason.ends_with("clips: {Graze} missing"), "{reason}");
+        assert!(reason.ends_with("clips: Graze missing"), "{reason}");
     }
 
     /// Clips move joints away from their rest pose, by way or by time.
@@ -661,7 +677,7 @@ mod tests {
             (Sex::Male, false, false),
             (Sex::Female, true, false),
         ] {
-            let species = "beast".to_owned();
+            let species = "beast".into();
             let look = AnimalLook {
                 species,
                 sex,

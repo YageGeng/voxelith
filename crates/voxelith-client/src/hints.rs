@@ -544,7 +544,7 @@ mod tests {
         fn new() -> Self {
             let mut camp = Self(Harness::bundled(None));
             camp.0.0.update();
-            for chunk in ChunkPos::column_layers(Self::PIT.chunk().0.xz()) {
+            for chunk in ChunkPos::column_layers(Self::PIT.column()) {
                 camp.0
                     .send_layer(chunk, ChunkStorage::Uniform(BlockId::AIR));
             }

@@ -18,7 +18,6 @@
   },
   "max_stack": 4,
   "food": {
-    "satiety": 0,
     "fresh_hours": 72,
     "rot_hours": 48,
     "rots_into": "bowl"

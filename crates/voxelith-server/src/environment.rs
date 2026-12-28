@@ -10,7 +10,7 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, GameTime};
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
-    Chunk, ChunkPos, Content, ContentError, EnvOffset, LocalIndex,
+    Chunk, ChunkPos, Content, ContentError, EnvOffset, Farm, LocalIndex,
     WORLD_HEIGHT,
 };
 use voxelith_protocol::{BlockBatch, FarmView, TerrainEvent};
@@ -19,7 +19,7 @@ use voxelith_worldgen::{
 };
 
 use crate::{
-    ChunkMap, Interest, WorldClock, fields::FarmChange, loader::LoadedLayers,
+    ChunkMap, Interest, WorldClock, loader::LoadedLayers,
     terrain::TerrainWriter,
 };
 
@@ -96,6 +96,33 @@ impl LayerChanges {
     }
 }
 
+/// What some hours have made of one cell of farmland.
+#[derive(TypedBuilder)]
+pub(crate) struct FarmChange {
+    index: LocalIndex,
+    expected: Farm,
+    new: Farm,
+    /// A reload could not work this out again from the last record on the disk.
+    durable: bool,
+}
+
+impl FarmChange {
+    /// Write the record, unless somebody was faster, and tell what players see of it now.
+    pub(crate) fn apply(
+        &self,
+        chunk: &mut Chunk,
+    ) -> Option<(LocalIndex, FarmView)> {
+        let farm = chunk.farms.get_mut(&self.index)?;
+        if *farm != self.expected {
+            return None;
+        }
+        *farm = self.new;
+        chunk.dirty |= self.durable;
+        let view = FarmView::from(&self.new);
+        (view != FarmView::from(&self.expected)).then_some((self.index, view))
+    }
+}
+
 /// Keep each layer's checked changes with the potentials that produced them.
 pub(crate) struct ColumnUpdate {
     pub potentials: Arc<ColumnEnvironment>,
@@ -104,6 +131,23 @@ pub(crate) struct ColumnUpdate {
 }
 
 impl Simulation {
+    /// How many hours a crash can leave to work out again.
+    const CHECKPOINT: u32 = 12;
+
+    /// Tell whether the time from one hour to a later one includes one in which a column is
+    /// saved even if nothing but the age of its farmland and its food has changed. The
+    /// columns take turns, so that not all of them need the disk in the same hour.
+    pub(crate) fn is_checkpoint(
+        column: IVec2,
+        before: i64,
+        after: i64,
+    ) -> bool {
+        let turn = i64::from(column.x + column.y * 5);
+        let period =
+            |hour: i64| (hour + turn).div_euclid(Self::CHECKPOINT.into());
+        period(before) != period(after)
+    }
+
     /// Materialize before publication, without inferring surfaces across corrupt layers.
     pub(crate) fn materialize(
         &self,
@@ -410,7 +454,7 @@ impl Environment {
         let ice = old.block == blocks.ice;
         let snow = blocks.is_snow_layer(old.block);
         if (ice || snow)
-            && let Some(env) = self.cache.get(&pos.chunk().0.xz())
+            && let Some(env) = self.cache.get(&pos.column())
         {
             let cell = index.column();
             // A player can mine an older visible snapshot just after New Year.

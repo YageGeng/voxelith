@@ -14,7 +14,6 @@
   "textures": {"all": "item3d/pumpkin_side", "up": "item3d/pumpkin_top", "down": "item3d/pumpkin_top"},
   "tags": ["mash", "bait", "pickling"],
   "food": {
-    "satiety": 0,
     "stew": 220,
     "cook_only": true,
     "category": "vegetable",

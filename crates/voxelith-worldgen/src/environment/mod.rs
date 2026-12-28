@@ -2,7 +2,9 @@
 mod series;
 
 use std::{
-    ops::Range,
+    cell::RefCell,
+    collections::HashMap,
+    ops::{Range, RangeInclusive},
     sync::{Arc, Mutex},
 };
 
@@ -185,11 +187,16 @@ pub struct EnvironmentModel {
     calendar: CalendarConfig,
     pub blocks: EnvironmentBlocks,
     corners: LruCache<IVec2, Mutex<CornerSeries>>,
+    /// Past snow by region, first hour and end, for columns that come back together.
+    histories: LruCache<(RegionPos, i64, i64), Vec<[CornerProfile; 4]>>,
 }
 
 impl EnvironmentModel {
     pub const MAX_SNOW_LAYERS: u8 = 8;
     const CORNER_CAPACITY: usize = 256;
+    /// Columns that load together lie in at most four regions. One entry holds up to two
+    /// years of hours, about a third of a megabyte with the default calendar.
+    const HISTORY_CAPACITY: usize = 4;
     pub(crate) const SNOW_CAP: f32 = 9.6;
     pub(crate) const ICE_CAP: f32 = 48.;
     pub(crate) const FREEZE_THRESHOLD: f32 = 24.;
@@ -207,6 +214,7 @@ impl EnvironmentModel {
             .calendar(calendar)
             .generator(generator)
             .corners(LruCache::new(Self::CORNER_CAPACITY))
+            .histories(LruCache::new(Self::HISTORY_CAPACITY))
             .build())
     }
 
@@ -236,21 +244,12 @@ impl EnvironmentModel {
         )
     }
 
-    /// Follow the weather at a cell on the stroke of every hour.
-    pub fn temperatures(
-        &self,
-        pos: voxelith_core::BlockPos,
-        hours: impl IntoIterator<Item = i64>,
-    ) -> impl Iterator<Item = (i64, f32)> {
-        let [x, y, z] = pos.0.to_array();
-        // Only the clock differs from one hour to the next.
-        let cell = self.generator.region((x, z).into()).climate(x, z);
-        let (mean, latitude) = (cell.temperature_at(y), Latitude::at(z));
-        hours.into_iter().map(move |hour| {
-            let total_hours = hour as f64;
-            let instant = self.clock.instant(&GameTime { total_hours });
-            (hour, instant.temperature(mean, cell.rainfall, &latitude))
-        })
+    /// Prepare to follow the weather at many cells over the same hours.
+    pub fn past_weather(&self) -> PastWeather<'_> {
+        PastWeather {
+            model: self,
+            instants: RefCell::default(),
+        }
     }
 
     /// Interpolate the same hourly snapshot at independent snow and lake heights.
@@ -306,17 +305,55 @@ impl EnvironmentModel {
         let origin = column * CHUNK_SIZE;
         let region = RegionPos::from((origin.x, origin.y));
         // The hourly pass needs only the present, which all columns share.
-        let corners = if hours.end - hours.start == 1 {
-            vec![self.sample(region, hours.start)]
+        let (first, corners) = if hours.end - hours.start == 1 {
+            let present = self.sample(region, hours.start);
+            (hours.start, Arc::new(vec![present]))
         } else {
-            self.replay(region, hours.clone())
+            // The replay passes all hours since New Year on its way. With these in the
+            // answer, neighbours that have settled other hours last can share it.
+            let year = self.calendar.hours_per_year() as i64;
+            let first = hours.start.div_euclid(year) * year;
+            let key = (region, first, hours.end);
+            let replay = || self.replay(region, first..hours.end);
+            (first, self.histories.get_or_build(key, replay))
         };
         SnowHistory::builder()
             .region(region)
-            .first(hours.start)
+            .first(first)
             .corners(corners)
             .seed(self.generator.rules().seed)
             .build()
+    }
+}
+
+/// The weather on the stroke of every hour.
+///
+/// Whatever is the same everywhere in the world is worked out once for each hour, and only
+/// if somebody asks for it. Food can wait for ages, but looks at no hour after it is rotten.
+pub struct PastWeather<'a> {
+    model: &'a EnvironmentModel,
+    instants: RefCell<HashMap<i64, WeatherInstant<'a>>>,
+}
+
+impl PastWeather<'_> {
+    /// Follow the temperature at a cell.
+    pub fn temperatures(
+        &self,
+        pos: BlockPos,
+        hours: RangeInclusive<i64>,
+    ) -> impl Iterator<Item = (i64, f32)> {
+        let [x, y, z] = pos.0.to_array();
+        // Only the clock differs from one hour to the next.
+        let cell = self.model.generator.region((x, z).into()).climate(x, z);
+        let (mean, latitude) = (cell.temperature_at(y), Latitude::at(z));
+        hours.map(move |hour| {
+            let mut instants = self.instants.borrow_mut();
+            let instant = instants.entry(hour).or_insert_with(|| {
+                let total_hours = hour as f64;
+                self.model.clock.instant(&GameTime { total_hours })
+            });
+            (hour, instant.temperature(mean, cell.rainfall, &latitude))
+        })
     }
 }
 
@@ -326,13 +363,33 @@ impl EnvironmentModel {
 pub struct SnowHistory {
     region: RegionPos,
     first: i64,
-    corners: Vec<[CornerProfile; 4]>,
+    corners: Arc<Vec<[CornerProfile; 4]>>,
     seed: WorldSeed,
 }
 
+/// Everything about the snow on one block that no hour changes.
+#[derive(Clone, Copy)]
+pub struct SnowSpot {
+    y: i32,
+    /// The shares of the western and eastern corners, and of the northern and southern ones.
+    weights: [[f32; 2]; 2],
+    jitter: f32,
+}
+
 impl SnowHistory {
-    /// Check whether snow covered whatever stands on this block, which is the highest one
-    /// of its cells.
+    /// Look at a block that is the highest one of its cells.
+    pub fn spot(&self, ground: BlockPos) -> SnowSpot {
+        let p = ground.0.xz();
+        let local = p - self.region.0 * RegionPos::SIZE;
+        SnowSpot {
+            y: ground.0.y,
+            weights: [local.x, local.y]
+                .map(|axis| RegionPos::axis(axis, RegionPos::SIZE)),
+            jitter: ColumnEnvironment::snow_jitter(self.seed, p),
+        }
+    }
+
+    /// Check whether snow covered whatever stands on this block.
     ///
     /// `shoveled` is what a player has taken away there, as in [`EnvOffset::snow`]. It thaws
     /// together with the snow, so the hours have to come in their order.
@@ -340,7 +397,7 @@ impl SnowHistory {
     /// [`EnvOffset::snow`]: voxelith_core::EnvOffset::snow
     pub fn buries(
         &self,
-        ground: BlockPos,
+        spot: &SnowSpot,
         hour: i64,
         shoveled: &mut f32,
     ) -> bool {
@@ -350,13 +407,9 @@ impl SnowHistory {
         else {
             return false;
         };
-        let p = ground.0.xz();
-        let local = p - self.region.0 * RegionPos::SIZE;
-        let [x, z] = [local.x, local.y]
-            .map(|axis| RegionPos::axis(axis, RegionPos::SIZE));
-        let level = nw.blend(ne, x).blend(sw.blend(se, x), z).at(ground.0.y).x;
-        let jitter = ColumnEnvironment::snow_jitter(self.seed, p);
-        let layers = ColumnEnvironment::layers(level - jitter - *shoveled);
+        let [x, z] = spot.weights;
+        let level = nw.blend(ne, x).blend(sw.blend(se, x), z).at(spot.y).x;
+        let layers = ColumnEnvironment::layers(level, spot.jitter, *shoveled);
         *shoveled = shoveled.min(level);
         layers > 0
     }
@@ -469,11 +522,10 @@ impl ColumnEnvironment {
         (seed.at(p, 0).hash(channel) >> 40) as f32 / 16_777_216.
     }
 
-    /// Draw a fixed number for one cell of this column.
-    fn jitter(&self, cell: usize, channel: u32) -> f32 {
+    /// Locate one cell of this column in the world.
+    fn place(&self, cell: usize) -> IVec2 {
         let (x, _, z) = LocalIndex::from_column(cell, 0).xyz();
-        let p = self.column * CHUNK_SIZE + IVec2::new(x.into(), z.into());
-        Self::draw(self.seed, p, channel)
+        self.column * CHUNK_SIZE + IVec2::new(x.into(), z.into())
     }
 
     /// Tell how much more snow this place needs than others, so that it does not fall in one
@@ -482,31 +534,31 @@ impl ColumnEnvironment {
         Self::draw(seed, p, WorldSeed::SNOW_JITTER) * Self::SNOW_JITTER
     }
 
-    /// Quantize remaining potential into eighths of a block.
+    /// Quantize what a player has left of the snow into eighths of a block.
     #[expect(
         clippy::cast_sign_loss,
         reason = "layer count is clamped to zero or higher"
     )]
-    fn layers(level: f32) -> u8 {
-        ((level - Self::FIRST_LAYER).floor() + 1.)
+    fn layers(level: f32, jitter: f32, shoveled: f32) -> u8 {
+        ((level - jitter - shoveled - Self::FIRST_LAYER).floor() + 1.)
             .clamp(0., f32::from(EnvironmentModel::MAX_SNOW_LAYERS))
             as u8
     }
 
     /// Tell how many layers lie on a cell after player removal.
     pub fn snow_layers(&self, cell: usize, offset: f32) -> u8 {
-        let level = self.snow.get(cell).expect("column cell")
-            - self.jitter(cell, WorldSeed::SNOW_JITTER) * Self::SNOW_JITTER
-            - offset;
-        Self::layers(level)
+        let level = *self.snow.get(cell).expect("column cell");
+        let jitter = Self::snow_jitter(self.seed, self.place(cell));
+        Self::layers(level, jitter, offset)
     }
 
     /// Apply the independent local freeze threshold after player ice removal.
     pub fn frozen(&self, cell: usize, offset: f32) -> bool {
-        self.ice.get(cell).expect("column cell") - offset
-            >= EnvironmentModel::FREEZE_THRESHOLD
-                + self.jitter(cell, WorldSeed::ICE_JITTER)
-                    * EnvironmentModel::FREEZE_JITTER
+        let ice = self.ice.get(cell).expect("column cell") - offset;
+        let jitter =
+            Self::draw(self.seed, self.place(cell), WorldSeed::ICE_JITTER);
+        ice >= EnvironmentModel::FREEZE_THRESHOLD
+            + jitter * EnvironmentModel::FREEZE_JITTER
     }
 }
 
@@ -514,6 +566,7 @@ impl ColumnEnvironment {
 mod tests {
     use super::*;
     use crate::tests::Bundled;
+    use glam::IVec3;
     use voxelith_core::WorldBorder;
 
     /// A small scan fixture with a water surface at the top of a chunk.
@@ -557,6 +610,74 @@ mod tests {
             upper.set(LocalIndex::new(2, 1, 0), stone);
             Self { blocks, layers }
         }
+    }
+
+    impl EnvironmentModel {
+        /// Follow the seasons of the shipped world.
+        fn bundled() -> Self {
+            let pack = Bundled::load();
+            let world = Arc::new(pack.world(42));
+            Self::new(world, &pack.registry, CalendarConfig::default()).unwrap()
+        }
+    }
+
+    /// Whoever shares the weather of past hours feels exactly the same as alone.
+    #[test]
+    fn past_weather_is_the_same_for_everybody() {
+        let model = EnvironmentModel::bundled();
+        let past = model.past_weather();
+        for (pos, first, last) in [
+            (IVec3::new(5, 70, 9), 2990, 2995),
+            (IVec3::new(-40, 120, -3800), 2980, 3000),
+            (IVec3::new(5, 90, 9), 0, 40),
+            (IVec3::new(700, 64, 9000), 2900, 3000),
+        ] {
+            let mut expected = first..=last;
+            for (hour, shared) in past.temperatures(BlockPos(pos), first..=last)
+            {
+                assert_eq!(Some(hour), expected.next());
+                let time = GameTime {
+                    total_hours: hour as f64,
+                };
+                let alone = model.temperature(BlockPos(pos), time);
+                assert_eq!(shared.to_bits(), alone.to_bits(), "{pos} {hour}");
+            }
+            assert_eq!(expected.next(), None);
+        }
+    }
+
+    /// Neighbours share one look at past snow, whichever hour each of them has seen last.
+    #[test]
+    fn neighbours_share_the_past_snow() {
+        let model = EnvironmentModel::bundled();
+        let end = 2592 + 700;
+        let column = IVec2::new(3, -120);
+        let first = model.snow_history(column, 2592 + 40..end);
+        let mut snowy = 0;
+        for (step, start) in [(0, 2592 + 40), (1, 2592 + 600), (1, 1800)] {
+            let column = column + IVec2::X * step;
+            let shared = model.snow_history(column, start..end);
+            let same_year = start >= 2592;
+            assert_eq!(Arc::ptr_eq(&first.corners, &shared.corners), same_year);
+            // The same hours without anything around them.
+            let alone = SnowHistory::builder()
+                .region(shared.region)
+                .first(start)
+                .corners(Arc::new(model.replay(shared.region, start..end)))
+                .seed(shared.seed)
+                .build();
+            let ground = BlockPos((column * CHUNK_SIZE).extend(70).xzy());
+            let mut left = [1.5; 2];
+            for hour in start..end {
+                let [ours, theirs] = &mut left;
+                let ours = shared.buries(&shared.spot(ground), hour, ours);
+                let theirs = alone.buries(&alone.spot(ground), hour, theirs);
+                assert_eq!(ours, theirs, "{column} at {hour}");
+                assert_eq!(left[0].to_bits(), left[1].to_bits());
+                snowy += usize::from(ours);
+            }
+        }
+        assert!(snowy > 100, "{snowy}");
     }
 
     /// Floating pads expose fresh water across a seam and never support snow.

@@ -165,8 +165,7 @@ fn main() {
                 let mut rooms = Rooms::default();
                 for &cell in &cells {
                     let pos = black_box(BlockPos(cell));
-                    black_box(rooms.survey(pos, &blocks, layer));
-                    black_box(rooms.leak(pos, &blocks, layer));
+                    black_box(rooms.inspect(pos, &blocks, layer));
                 }
             })
         });

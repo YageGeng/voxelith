@@ -30,7 +30,7 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockPos, RenderLayer, TextureRef};
-use voxelith_mesh::{ChunkMeshData, UvRect};
+use voxelith_mesh::{ChunkMeshData, Sway, UvRect};
 
 pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainLight>;
 
@@ -63,7 +63,7 @@ pub struct TerrainKey {
     pub(crate) projection: TerrainProjection,
     // Plants sway, and water hides what lies deep below it.
     layer: RenderLayer,
-    // Animals carry their light in the tag of each mesh, so no mesh is ever rebuilt for it.
+    // Whatever moves carries its light in the tag of each mesh, so none is ever rebuilt for it.
     tagged: bool,
 }
 
@@ -124,7 +124,9 @@ impl MaterialExtension for TerrainLight {
 #[derive(Resource, TypedBuilder)]
 pub struct Terrain {
     materials: [Handle<TerrainMaterial>; RenderLayer::ALL.len()],
-    // Match the layer order so switching an item never allocates a material.
+    // Items in the world and in the hands take their light from a `MeshTag`. Match the
+    // layer order so switching an item never allocates a material.
+    items: [Handle<TerrainMaterial>; RenderLayer::ALL.len()],
     hands: [Handle<TerrainMaterial>; RenderLayer::ALL.len()],
     lightmap: Handle<ShaderBuffer>,
     // The rows of `LocalWind::rows`.
@@ -152,9 +154,6 @@ impl Terrain {
     // travellers lie within two blocks and need finer steps for close layers.
     const CHUNK_STEPS: (f32, f32) = (1024., 8.);
     const MODEL_STEPS: (f32, f32) = (16_384., 2.);
-
-    /// The farthest that the wind or the current moves a corner, in blocks.
-    const LEAN: f32 = 0.16;
 
     /// Upload both sheets and resolve each layer's frame stride.
     pub fn install(app: &mut App, atlas: PackedAtlas) -> AtlasLayout {
@@ -208,12 +207,19 @@ impl Terrain {
                     .build(),
             })
         });
-        let hands = world.each_ref().map(|source| {
+        let items = world.each_ref().map(|source| {
+            let source = materials.get(source).expect("installed material");
+            let mut item = source.clone();
+            item.extension.key.tagged = true;
+            materials.add(item)
+        });
+        let hands = items.each_ref().map(|source| {
             Self::hand_copy(&mut materials, source, TerrainProjection::Hand)
         });
         app.insert_resource(
             Self::builder()
                 .materials(world)
+                .items(items)
                 .hands(hands)
                 .atlases(atlases)
                 .lightmap(lightmap)
@@ -244,7 +250,7 @@ impl Terrain {
         let source = app
             .world()
             .resource::<Self>()
-            .materials
+            .items
             .get(RenderLayer::Cutout as usize)
             .expect("cutout layer")
             .clone();
@@ -273,12 +279,11 @@ impl Terrain {
         texture: Handle<Image>,
     ) -> [Handle<TerrainMaterial>; 2] {
         let cutout = self
-            .materials
+            .items
             .get(RenderLayer::Cutout as usize)
             .and_then(|cutout| materials.get(cutout));
         let mut hide = cutout.expect("installed terrain").clone();
         hide.base.base_color_texture = Some(texture);
-        hide.extension.key.tagged = true;
         let hide = materials.add(hide);
         let hand = Self::hand_copy(materials, &hide, TerrainProjection::Hand);
         [hide, hand]
@@ -400,18 +405,22 @@ impl Terrain {
         layer: RenderLayer,
         mesh: Mesh3d,
     ) -> Entity {
-        let mut entity = commands.spawn((
+        let material = self.materials.get(layer as usize);
+        let material = material.expect("terrain layer").clone();
+        let entity = commands.spawn((
             // No scene geometry may survive a world switch.
             DespawnOnExit(crate::AppState::Session),
             mesh,
+            MeshMaterial3d(material),
             // A worker may have started before the last origin change.
             origin.pin(pos),
         ));
-        self.bind(&mut entity, layer, false);
         entity.id()
     }
 
-    /// Bind a terrain layer for chunks, drops, racks or held items, using the hand projection only in first person.
+    /// Bind a layer of an item, using the hand projection only in first person.
+    ///
+    /// Its mesh needs a `MeshTag` with its packed light level.
     pub(crate) fn bind(
         &self,
         entity: &mut EntityCommands<'_>,
@@ -424,7 +433,7 @@ impl Terrain {
             entity.insert((NoFrustumCulling, NoAutomaticBatching));
             &self.hands
         } else {
-            &self.materials
+            &self.items
         };
         let handle = materials.get(layer as usize).expect("terrain layer");
         entity.insert(MeshMaterial3d(handle.clone()));
@@ -515,6 +524,10 @@ impl Terrain {
                 moves |= motion > 0;
                 // Six bits hold a sum of four light levels. The corners of a card
                 // share one level, which leaves two bits for the kind of its motion.
+                debug_assert!(
+                    motion < 8 || sky.is_multiple_of(4),
+                    "a card with motion {motion} mixes sky levels: {sky}"
+                );
                 let flags = u16::from(sky | motion >> 3)
                     | u16::from(block) << 6
                     | u16::from(motion & 7) << 12
@@ -529,7 +542,7 @@ impl Terrain {
             .collect();
         // Culling must not hide a plant that leans into the view.
         let bounds = bounds.map(|Aabb3d { min, max }| {
-            let reach = if moves { Self::LEAN } else { 0. };
+            let reach = if moves { Sway::MOST } else { 0. };
             Aabb3d {
                 min: min - reach,
                 max: max + reach,
@@ -737,7 +750,7 @@ mod tests {
             assert!(shown.eq(light));
             let bounds = mesh.final_aabb.unwrap();
             for corner in corners.into_iter().map(Vec3A::from) {
-                let [low, high] = [corner - 0.16, corner + 0.16];
+                let [low, high] = [corner - Sway::MOST, corner + Sway::MOST];
                 assert!(low.cmpge(bounds.min - 1e-5).all());
                 assert!(high.cmple(bounds.max + 1e-5).all());
             }
@@ -829,7 +842,7 @@ mod tests {
             assert_eq!(b, TerrainKey { projection, ..a });
         };
         compare(&body, &hand, TerrainProjection::Sleeve);
-        for (base, hand) in terrain.materials.iter().zip(&terrain.hands) {
+        for (base, hand) in terrain.items.iter().zip(&terrain.hands) {
             compare(base, hand, TerrainProjection::Hand);
         }
     }

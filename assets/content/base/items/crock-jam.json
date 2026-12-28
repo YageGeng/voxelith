@@ -23,5 +23,5 @@
   },
   "textures": {"all": "block/clay_fired", "sides": "block/crock_fired", "up": "block/crock_top"},
   "max_stack": 1,
-  "food": {"satiety": 0, "fresh_hours": 1296, "rot_hours": 240, "rots_into": "crock"}
+  "food": {"fresh_hours": 1296, "rot_hours": 240, "rots_into": "crock"}
 }

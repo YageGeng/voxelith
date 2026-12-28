@@ -2,12 +2,13 @@
 use std::f32::consts::{PI, TAU};
 
 use bevy::{
-    camera::visibility::NoFrustumCulling, prelude::*,
+    camera::visibility::NoFrustumCulling, mesh::MeshTag, prelude::*,
     render::batching::NoAutomaticBatching,
 };
+use typed_builder::TypedBuilder;
 
 use super::{
-    Avatar, AvatarInput, AvatarMeshes, AvatarPart, AvatarSkin, Grasp, Hand,
+    Avatar, AvatarInput, AvatarItems, AvatarPart, AvatarSkin, Grasp, Hand,
     HandInput, LocalAvatar, Side, pose::AvatarPose,
 };
 use crate::{
@@ -21,10 +22,17 @@ use crate::{
 // material, but even with the off-hand visible there are at most two. Skipping
 // automatic batching avoids preparing a separate multidraw set for them each frame.
 #[require(NoFrustumCulling, NoAutomaticBatching)]
+#[derive(TypedBuilder)]
 pub(super) struct Arm {
     side: Side,
+    #[builder(default)]
     item: Option<ItemLook>,
+    #[builder(default)]
     remaining: f32,
+    /// Where the string of the bow in the other hand is, from the palm of that hand and in
+    /// the space of a right arm. Only a hand that draws needs it.
+    #[builder(default)]
+    nock: Vec3,
 }
 
 impl Arm {
@@ -40,7 +48,10 @@ impl Arm {
     pub(super) fn sync(
         mut commands: Commands<'_, '_>,
         (view, vitals): (Res<'_, Perspective>, Res<'_, LocalVitals>),
-        skin: Res<'_, AvatarSkin>,
+        (skin, body): (
+            Res<'_, AvatarSkin>,
+            Query<'_, '_, (&AvatarPart, &Mesh3d)>,
+        ),
         input: Single<'_, '_, &AvatarInput, With<LocalAvatar>>,
         camera: Single<'_, '_, Entity, With<WorldCamera>>,
         arms: Query<'_, '_, Entity, With<Self>>,
@@ -56,16 +67,21 @@ impl Arm {
         }
         // Re-enter the view with the current item even if F5 interrupted an equip.
         for side in Side::ALL {
+            // The sleeve shares its mesh with the same arm of the body.
+            let sleeve = body
+                .iter()
+                .find(|(part, _)| **part == AvatarPart::Arm(side))
+                .map(|(_, mesh)| mesh.clone());
             commands.spawn((
                 ChildOf(*camera),
                 DespawnOnExit(ClientState::Playing),
-                Self {
-                    side,
-                    item: side.select(input.hands).item,
-                    remaining: 0.,
-                },
+                Self::builder()
+                    .side(side)
+                    .item(side.select(input.hands).item)
+                    .build(),
                 Visibility::Hidden,
-                Mesh3d::default(),
+                sleeve.unwrap_or_default(),
+                MeshTag::default(),
                 MeshMaterial3d(skin.hand.clone()),
             ));
         }
@@ -87,22 +103,29 @@ impl Arm {
         (PI * self.remaining / Self::EQUIP).sin().max(0.)
     }
 
+    /// Turn a right arm inward and up by these degrees from pointing straight ahead.
+    fn turned(angles: Vec2) -> Quat {
+        Quat::from_rotation_y(angles.x.to_radians())
+            * Quat::from_rotation_x((90. + angles.y).to_radians())
+    }
+
     /// Hold the bow a little beside the crosshair, and bring the drawing palm to the nock.
     ///
     /// Returns the share of the way, the place of the palm, and how far the arm turns
     /// inward and up in degrees.
-    fn draw(&self, raise: f32, pull: Option<f32>) -> (f32, Vec3, Vec2) {
+    fn draw(&self, raise: f32, string: bool) -> (f32, Vec3, Vec2) {
         /// The bow palm sits right of the crosshair and close enough to hide the sleeve end.
         const BOW: Vec3 = Vec3::new(0.36, -0.18, -0.98);
-        /// Camera-space offset from the bow palm to the string nock at slack and full draw.
-        const NOCK_SLACK: Vec3 = Vec3::new(0.23, 0.055, 0.235);
-        const NOCK_FULL: Vec3 = Vec3::new(0.33, 0.055, 0.302);
+        /// How far the arm with the bow turns inward and up, in degrees.
+        const TURN: Vec2 = Vec2::new(34., 24.);
+        /// The string lies on the fingers and not in the middle of the palm.
+        const FINGERS: Vec3 = Vec3::new(-0.033, -0.047, -0.018);
         let side = self.side.sign();
-        let Some(pull) = pull else {
-            return (raise, BOW * Vec3::new(side, 1., 1.), Vec2::new(34., 24.));
-        };
+        if !string {
+            return (raise, BOW * Vec3::new(side, 1., 1.), TURN);
+        }
         // Bring the drawing arm in from the bow's outer edge so the two sleeves never cross.
-        let nock = BOW + NOCK_SLACK.lerp(NOCK_FULL, pull);
+        let nock = BOW + Self::turned(TURN) * self.nock + FINGERS;
         (raise, nock * Vec3::new(-side, 1., 1.), Vec2::new(-32., 14.))
     }
 
@@ -131,7 +154,9 @@ impl Arm {
         // Raising the wrist by itself keeps the shoulder below the screen.
         let (mut inward, mut raised) = (30_f32.to_radians(), 0.);
         let reach = match input.grasp {
-            Some(Grasp::Draw { raise, pull }) => Some(self.draw(raise, pull)),
+            Some(Grasp::Draw { raise, pull }) => {
+                Some(self.draw(raise, pull.is_some()))
+            },
             Some(Grasp::Carry) => Some((
                 1.,
                 Vec3::new(side * 0.36, -0.42, -1.),
@@ -168,12 +193,12 @@ pub(super) type ViewArms<'w, 's> = Query<
         &'static mut Arm,
         &'static mut Transform,
         &'static mut Visibility,
-        &'static mut Mesh3d,
+        &'static mut MeshTag,
     ),
     (Without<Avatar>, Without<AvatarPart>),
 >;
 
-impl AvatarMeshes<'_, '_> {
+impl AvatarItems<'_, '_> {
     /// Move the palm in camera space, sharing the body's stride, chest light and action phases.
     pub(super) fn animate_hands(
         &mut self,
@@ -194,7 +219,8 @@ impl AvatarMeshes<'_, '_> {
             let range = Arm::FULL_HEIGHT - crate::Settings::MIN_UI_SIZE.y;
             Arm::MAX_LIFT * ((Arm::FULL_HEIGHT - height) / range).clamp(0., 1.)
         });
-        for (entity, mut arm, mut transform, mut visibility, mesh) in arms {
+        for (entity, mut arm, mut transform, mut visibility, mut light) in arms
+        {
             let side = arm.side;
             let sample = side.select(input.hands);
             let item = sample.item;
@@ -218,8 +244,15 @@ impl AvatarMeshes<'_, '_> {
                 continue;
             }
             visibility.set_if_neq(Visibility::Inherited);
-            // Palm items and tools share the same unarticulated sleeve and hand.
-            self.bind(AvatarPart::Arm(side), level, mesh);
+            light.set_if_neq(MeshTag::new(level.into()));
+            if let Some(Grasp::Draw {
+                pull: Some(pull), ..
+            }) = sample.grasp
+                && let Some(bow) = side.other().select(input.hands).item
+                && let Some(nock) = self.items.nock(bow.item, pull)
+            {
+                arm.nock = nock;
+            }
             let mut wrist = arm.pose(step, lower, sample);
             // The empty sleeve already sits higher. Keep the bottom of the equip stroke
             // fixed so even a large HUD cannot reveal the exchange below the frame.
@@ -250,6 +283,7 @@ mod tests {
         camera::visibility::NoFrustumCulling,
         ecs::system::RunSystemOnce,
         math::DVec3,
+        mesh::MeshTag,
         prelude::*,
         render::{batching::NoAutomaticBatching, view::NoIndirectDrawing},
         time::TimeUpdateStrategy,
@@ -923,6 +957,45 @@ mod tests {
         }
     }
 
+    /// The palm of the free hand lies at the string of the bow, wherever its models have it.
+    #[test]
+    fn drawing_hand_holds_the_string() {
+        use super::{Arm, Hand};
+        use crate::{interaction::UseProgress, items::HeldItems};
+        let mut session = Harness::bundled(None);
+        session.equip("base:simple-bow");
+        session.0.insert_resource(AvatarSkin::default()).update();
+        let content = &session.0.world().resource::<ClientContent>().0;
+        let bow = content.items.id("base:simple-bow").unwrap();
+        // The first bent model and the last one.
+        for seconds in [0.4, 5.] {
+            let mut using = UseProgress::drawn(&session);
+            if let UseProgress::Running(_, elapsed) = &mut using {
+                *elapsed = seconds;
+            }
+            session.0.insert_resource(using).update();
+            session.0.update();
+            let world = session.0.world_mut();
+            let gap =
+                move |held: HeldItems<'_, '_>,
+                      arms: Query<'_, '_, (Entity, &Arm)>| {
+                    let hand = Hand {
+                        side: Side::Right,
+                        first_person: true,
+                    };
+                    let string = held.cord(hand, bow).unwrap();
+                    let mut arms = arms.iter();
+                    let (arm, _) =
+                        arms.find(|(_, arm)| arm.side == Side::Left).unwrap();
+                    let arm = held.place(arm).unwrap();
+                    string.distance(arm.transform_point(Side::Left.palm()))
+                };
+            let gap = world.run_system_once(gap).unwrap();
+            // The fist is almost a quarter of a block wide.
+            assert!(gap < 0.1, "{seconds}: {gap}");
+        }
+    }
+
     /// Nothing shrinks or grows when it falls out of a hand.
     #[test]
     fn hands_and_the_ground_show_the_same_size() {
@@ -1303,7 +1376,7 @@ mod tests {
         }
     }
 
-    /// Light changes relight both glass layers and the sleeve in place and preserve their masks.
+    /// Light changes relight both glass layers and the sleeve by their tags alone.
     #[test]
     fn held_items_follow_light() {
         let mut session = Harness::bundled(None);
@@ -1338,12 +1411,10 @@ mod tests {
             let world = session.0.world();
             for (e, old) in [arm, a, b].into_iter().zip(&original) {
                 let handle = world.get::<Mesh3d>(e).unwrap();
-                assert_eq!(handle == old, block == BlockId::AIR);
-                let mesh =
-                    world.resource::<Assets<Mesh>>().get(handle).unwrap();
-                let light = Terrain::unpack(mesh).light;
-                let emission = if block == torch { 56 } else { 0 };
-                assert!(light.iter().all(|v| v[..2] == [60, emission]));
+                assert_eq!(handle, old);
+                let level = if block == torch { 0xef } else { 0x0f };
+                let light = world.get::<MeshTag>(e).unwrap();
+                assert_eq!(*light, MeshTag::new(level));
             }
         }
     }

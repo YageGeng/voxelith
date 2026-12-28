@@ -9,16 +9,18 @@ from __future__ import annotations
 import math
 import random
 
-from common import RGB, TEXTURES, Grid, Output
-from texgen import (
-    ITEM_PALETTE,
+from canvas import (
+    RGB,
     SIZE,
+    Grid,
     blank_canvas,
     blend_rgb,
     paint_pixel,
     paint_wrap,
     shift,
 )
+from common import TEXTURES, Output
+from texgen import ITEM_PALETTE
 
 # ---------------------------------------------------------------------------
 # Palettes (muted, handmade Vintage Story tones matching existing wood & soil)
@@ -90,7 +92,7 @@ ICON_PALETTE: dict[str, RGB] = {
     "i": (56, 42, 30),  # ink line marks on sign icon
 }
 
-# 16x16 sprites scaled 2x with (46, 37, 35) outline by texgen.item_icon.
+# 16x16 sprites scaled 2x with (46, 37, 35) outline by canvas.item_icon.
 ICON_SPRITES: dict[str, tuple[int, int, list[str]]] = {
     # Mirrors knapping/stone-hoe-head.json cell for cell (rows 2..8, cols 1..8).
     "stone_hoe_head": (

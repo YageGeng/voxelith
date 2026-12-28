@@ -1,7 +1,7 @@
 {
   "code": "crock-meal",
   "max_stack": 1,
-  "food": {"satiety": 0, "fresh_hours": 72, "rot_hours": 48, "rots_into": "crock"},
+  "food": {"fresh_hours": 72, "rot_hours": 48, "rots_into": "crock"},
   "texture": "item/crock_meal",
   "model": {
     "boxes": [

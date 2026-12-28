@@ -1,0 +1,33 @@
+{
+  "code": "crop-beet-{variant}",
+  "variants": {
+    "1": {"shape.plant[4]": 4},
+    "2": {"shape.plant[4]": 6},
+    "3": {},
+    "4": {"shape.plant[4]": 9},
+    "5": {
+      "drops": [
+        {"item": "beet", "count": [1, 1], "chance": 1.0},
+        {"item": "beet-seeds", "count": [1, 1], "seed": true, "chance": 0.95}
+      ],
+      "shape.plant[4]": 10
+    },
+    "6": {
+      "drops": [
+        {"item": "beet", "count": [2, 3], "chance": 1.0},
+        {"item": "beet-seeds", "count": [1, 1], "seed": true, "chance": 1.0},
+        {"item": "beet-seeds", "count": [1, 1], "seed": true, "chance": 0.5}
+      ],
+      "shape.plant[4]": 10
+    }
+  },
+  "hardness": 0.0,
+  "drops": [{"item": "beet-seeds", "count": [1, 1], "seed": true, "chance": 0.7}],
+  "no_item": true,
+  "support": {"below_tag": "farmland"},
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 7, 15]},
+  "wind": "weak",
+  "models": ["crop-beet-{variant}-1", "crop-beet-{variant}-2", "crop-beet-{variant}-3"]
+}

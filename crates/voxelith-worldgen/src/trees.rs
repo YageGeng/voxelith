@@ -689,8 +689,7 @@ mod tests {
                     let tree =
                         Tree::new(&grove.pack.config.trees.species[0], root);
                     tree.blocks.iter().any(|&(p, _)| {
-                        BlockPos(p).chunk().0.xz()
-                            != BlockPos(root.pos).chunk().0.xz()
+                        BlockPos(p).column() != BlockPos(root.pos).column()
                     })
                 });
                 assert!(crossed, "no crossing for {kind}, seed {seed}");
@@ -867,7 +866,7 @@ mod tests {
             pack.config.trees.nests = None;
             let bare = pack.world(seed);
             let spawn = world.spawn_point().floor().as_ivec3();
-            let center = BlockPos(spawn).chunk().0.xz();
+            let center = BlockPos(spawn).column();
             for step in 0..9 {
                 let column = center + IVec2::new(step % 3, step / 3) * 9;
                 let after = world.generate_column(column);
@@ -914,7 +913,7 @@ mod tests {
         for seed in 0..16 {
             let world = pack.world(seed);
             let spawn = world.spawn_point().floor().as_ivec3();
-            let center = BlockPos(spawn).chunk().0.xz();
+            let center = BlockPos(spawn).column();
             let mut best = f32::INFINITY;
             let mut count = 0;
             for step in 0..33 * 33 {

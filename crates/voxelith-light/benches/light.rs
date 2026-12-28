@@ -1,7 +1,7 @@
 use std::{collections::HashMap, hint::black_box, path::Path};
 
 use criterion::{BatchSize, Criterion};
-use glam::{IVec2, Vec3Swizzles, ivec3};
+use glam::{IVec2, ivec3};
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, ChunkCells, ChunkPos,
     ChunkStorage, Content, WORLD_HEIGHT, WorldBorder,
@@ -27,8 +27,8 @@ fn main() {
     let config =
         WorldGenConfig::load(root, &registry).expect("bundled terrain");
     let world = Generator::new(0, WorldBorder::DEFAULT_RADIUS, config);
-    let spawn = BlockPos(world.spawn_point().floor().as_ivec3());
-    let center = spawn.chunk().0.xz();
+    let spawn = BlockPos::from(world.spawn_point());
+    let center = spawn.column();
     let mut blocks = Terrain::default();
     // Match production attenuation and covered-face rules for every block.
     let mut sky = WorldLight::new(LightTables::from(&registry));

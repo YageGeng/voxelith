@@ -6,6 +6,7 @@
   "tier": 0,
   "drops": [],
   "solid": true,
+  "ground": "barren",
   "textures": {
     "all": "block/snow"
   }

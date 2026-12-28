@@ -2,5 +2,6 @@
   "chain": ["water-trough", "water-trough-1", "water-trough-2", "water-trough-3", "water-trough-4"],
   "input": {"item": "cooking-pot-water", "count": 1},
   "outputs": [{"item": "cooking-pot", "count": 1}],
-  "seconds": 0.6
+  "seconds": 0.6,
+  "exposed": true
 }

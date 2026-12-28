@@ -17,31 +17,24 @@ impl Edits<'_, '_> {
         slot: HeldSlot,
         inventory: &PlayerInventory,
     ) -> Result<&Process, &'static str> {
-        let station = self.target(player, pos)?;
-        self.unhidden(pos)?;
+        let station = self.reach().target(player, pos)?;
+        self.reach().unhidden(pos)?;
         let content = self.content();
-        // Nor does anybody reach through a wall for eggs or honey, or into a trough.
-        let bees = content.bees.as_ref();
-        if content.traps.of(station).is_some()
-            || bees.is_some_and(|bees| bees.stage(station).is_some())
-            || content.stables.at(station).next().is_some()
-        {
-            self.exposed(player, pos)?;
-        }
         let held = inventory.inventory.held(slot);
         let process = content
             .processing
             .find(station, held, &content.items)
             .ok_or("the hand holds nothing for this station")?;
+        if process.exposed {
+            self.reach().exposed(player, pos)?;
+        }
         // A full bin has a lid, which must not close on somebody inside.
-        if process
-            .becomes
-            .is_some_and(|next| self.overlaps_player(pos, next, station))
-        {
+        if process.becomes.is_some_and(|next| {
+            self.reach().overlaps_player(pos, next, station)
+        }) {
             return Err(Self::CROWDED);
         }
-        let needed = process.input.map_or(0, |input| input.count);
-        if held.map_or(0, |stack| stack.count) < needed {
+        if !process.is_fed_by(held) {
             return Err("too little in the hand for one batch");
         }
         Ok(process)
@@ -60,7 +53,7 @@ impl Edits<'_, '_> {
         let process = match self.batch(player, pos, slot, inventory) {
             Ok(process) => process,
             Err(reason) => {
-                self.refuse(player, "process", Some(pos), reason);
+                self.reports.refuse(player, "process", Some(pos), reason);
                 return;
             },
         };
@@ -70,7 +63,7 @@ impl Edits<'_, '_> {
             process.products(inventory.inventory.held(slot), content);
         tracing::debug!("{player} made {products:?} at {pos:?}");
         if let Some(input) = process.input {
-            inventory.inventory.take_held_count(slot, input.count);
+            inventory.spend(slot, input.count);
         }
         let rest: Vec<_> = products
             .into_iter()
@@ -79,9 +72,8 @@ impl Edits<'_, '_> {
         inventory.queue_snapshot();
         if let Some(becomes) = becomes {
             let blocks = &content.blocks;
-            let ripens = blocks
-                .def(becomes)
-                .is_some_and(|def| def.regrows().is_some());
+            let ripens =
+                blocks.def(becomes).is_some_and(|def| def.timed().is_some());
             self.apply(pos, becomes.into());
             if ripens {
                 self.tend(pos);

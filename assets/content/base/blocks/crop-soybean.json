@@ -1,0 +1,33 @@
+{
+  "code": "crop-soybean-{variant}",
+  "variants": {
+    "1": {"shape.plant[4]": 4},
+    "2": {"shape.plant[4]": 6},
+    "3": {},
+    "4": {"shape.plant[4]": 10},
+    "5": {
+      "drops": [
+        {"item": "soybean", "count": [1, 1], "chance": 0.85},
+        {"item": "soybean", "count": [1, 1], "seed": true, "chance": 0.95}
+      ],
+      "shape.plant[4]": 11
+    },
+    "6": {
+      "drops": [
+        {"item": "soybean", "count": [2, 3], "chance": 1.0},
+        {"item": "soybean", "count": [1, 1], "seed": true, "chance": 1.0},
+        {"item": "soybean", "count": [1, 1], "seed": true, "chance": 0.5}
+      ],
+      "shape.plant[4]": 12
+    }
+  },
+  "hardness": 0.0,
+  "drops": [{"item": "soybean", "count": [1, 1], "seed": true, "chance": 0.7}],
+  "no_item": true,
+  "support": {"below_tag": "farmland"},
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 8, 15]},
+  "wind": "weak",
+  "models": ["crop-soybean-{variant}-1", "crop-soybean-{variant}-2", "crop-soybean-{variant}-3"]
+}

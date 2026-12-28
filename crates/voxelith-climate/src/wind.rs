@@ -105,6 +105,9 @@ impl Wind {
     ];
     /// Makes room for calm and gusty places, because the waves seldom agree.
     pub const CONTRAST: f32 = 1.8;
+    /// The part of its whole way that a wind of strength one bends a plant, and how much
+    /// more or less a gust makes of it.
+    pub const PUSH: (f32, f32) = (0.34, 0.215);
     /// Eddies that stand on the ground and bend the wind: how often they fit into one
     /// repetition along X and Z, and by how much they turn it, in radians.
     pub const EDDIES: [(f32, f32, f32); 2] = [(5., 3., 0.3), (-3., 6., 0.25)];

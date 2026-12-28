@@ -51,6 +51,59 @@ fn variants_expand_every_string() {
     }
 }
 
+/// A variant can change any value of the template, and add one after the last of a list.
+#[test]
+fn variants_change_single_values() {
+    let dir = Fixtures::crafting();
+    let shelf = json!({
+        "code": "shelf-{variant}", "solid": true, "textures": {"all": "rock"},
+        "variants": {
+            "bare": {},
+            "full": {
+                "hardness": 2, "tags": ["{variant}"],
+                "drops[0].count": [4, 4],
+                "drops[1]": {"item": "axe", "count": [1, 1], "chance": 1}
+            }
+        },
+        "drops": [{"item": "andesite", "count": [2, 2], "chance": 1}]
+    });
+    Fixtures::write(&dir, "blocks/shelf", &shelf);
+    let content = Content::load(dir.path()).unwrap();
+    for (code, hardness, counts) in
+        [("bare", 1., &[2][..]), ("full", 2., &[4, 1])]
+    {
+        let def =
+            Fixtures::block(&content.blocks, &format!("test:shelf-{code}"));
+        assert_eq!(def.mining.hardness, hardness);
+        let drops = def.mining.drops.iter().map(|it| *it.count.start());
+        assert_eq!(drops.collect::<Vec<_>>(), counts);
+    }
+    assert!(content.items.tag("full").is_some());
+
+    // Wherever the template has nothing to change, the key is a mistake.
+    for (key, value, place, word) in [
+        (
+            "shape.boxes[7]",
+            json!([0, 0, 0, 1, 1, 1]),
+            "variants.full",
+            "no place",
+        ),
+        ("drops[2]", json!({}), "variants.full", "no place drops[2]"),
+        ("solid", json!("yes"), "solid", "boolean"),
+        ("sold", json!(true), "sold", "unknown field"),
+    ] {
+        let mut shelf = shelf.clone();
+        shelf["variants"]["full"] = json!({key: value});
+        Fixtures::write(&dir, "blocks/shelf", &shelf);
+        let error = Content::load(dir.path()).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("blocks/shelf.json#full at {place}: "))
+                && error.contains(word),
+            "{error}"
+        );
+    }
+}
+
 /// Reject invalid templates at the original file and the exact offending field.
 #[test]
 fn variant_errors_name_their_field() {

@@ -2,11 +2,11 @@
 use std::{collections::HashMap, f32::consts::TAU, mem};
 
 use crate::session::SessionResources;
-use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
+use bevy::{ecs::system::SystemParam, math::DVec3, mesh::MeshTag, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, BlockShape, Content, DisplayScale, ItemDef, ItemGrip, ItemId,
-    RenderLayer, ShapeBox, WeaponDef,
+    BlockPos, BlockShape, Content, DisplayScale, Gear, ItemDef, ItemGrip,
+    ItemId, RenderLayer, ShapeBox, WeaponDef,
 };
 use voxelith_mesh::{ChunkMeshData, ChunkMeshes, ColumnTints};
 use voxelith_protocol::{DroppedItem, ItemHeading, ItemPosition};
@@ -34,12 +34,12 @@ impl Plugin for ItemPlugin {
     }
 }
 
-/// Reuse immutable geometry across all replicas of the same item and packed light levels.
+/// Reuse immutable geometry across all replicas of the same item, in whatever light.
 #[derive(Resource)]
 pub(crate) struct ItemVisuals {
     shapes: HashMap<ItemLook, ItemShape>,
     // Left-handed geometry needs its own winding, but both views share each upload.
-    meshes: HashMap<(ItemLook, u8, Side), ItemLayers<Handle<Mesh>>>,
+    meshes: HashMap<(ItemLook, Side), ItemLayers<Handle<Mesh>>>,
 }
 
 /// An item and how far it is drawn, since a bow bends with its string.
@@ -91,6 +91,9 @@ struct ItemShape {
     grip: Grip,
     /// The point that the hand holds, in the units of the uploaded mesh.
     anchor: Vec3,
+    /// Where a cord leaves the item, in the same units: the middle of the string of a bow,
+    /// and the highest point of everything else, such as a rod or a coil of rope.
+    cord: Vec3,
     /// The factors that give the uploaded mesh its size in blocks.
     size: Vec3,
     /// Corrects the size for each place.
@@ -115,10 +118,13 @@ struct Frame {
 type ItemLayers<T> = [Option<T>; RenderLayer::ALL.len()];
 
 /// Keep motion and inherited visibility on the replica after moving its meshes to children.
-#[derive(Component)]
+#[derive(Component, TypedBuilder)]
 #[require(Transform, Visibility)]
 struct ItemMesh {
     look: ItemLook,
+    /// The hand that holds it, unless it lies in the world.
+    #[builder(default)]
+    hand: Option<Hand>,
     level: u8,
     layers: ItemLayers<Entity>,
 }
@@ -252,7 +258,8 @@ impl ItemVisuals {
             // A drawn bow stays in the same hand, so it only needs its other models. They
             // share one frame, which keeps the bow from shrinking while its limbs bend.
             let drawn: Vec<_> = def
-                .drawn
+                .gear()
+                .map_or(&[][..], Gear::drawn)
                 .iter()
                 .map(|stage| {
                     let mut mesh =
@@ -350,7 +357,7 @@ impl ItemRenderer<'_, '_> {
                 (_, Some(resting)) => resting.item,
                 _ => continue,
             };
-            let cell = BlockPos(position.0.floor().as_ivec3());
+            let cell = BlockPos::from(position.0);
             // The transform already lives on the parent.
             renderer.display(entity, Some(id.into()), light.sample(cell), None);
         }
@@ -366,7 +373,7 @@ impl ItemRenderer<'_, '_> {
     ) {
         let previous = self.attached.get(entity).ok();
         let Some(look) = item else {
-            // An empty hand keeps its sleeve but no stale item or light cache key.
+            // An empty hand keeps its sleeve but no stale item.
             if let Some(old) = previous {
                 for child in old.layers.into_iter().flatten() {
                     self.commands.entity(child).despawn();
@@ -375,7 +382,20 @@ impl ItemRenderer<'_, '_> {
             }
             return;
         };
-        if previous.is_some_and(|old| (old.look, old.level) == (look, level)) {
+        let light = MeshTag::new(level.into());
+        if let Some(old) = previous.filter(|old| old.look == look) {
+            if old.level != level {
+                // Only the tags change, so nothing is built or placed again.
+                for child in old.layers.into_iter().flatten() {
+                    self.commands.entity(child).insert(light.clone());
+                }
+                let relit = ItemMesh::builder()
+                    .look(look)
+                    .hand(old.hand)
+                    .level(level)
+                    .layers(old.layers);
+                self.commands.entity(entity).insert(relit.build());
+            }
             return;
         }
         let ItemVisuals {
@@ -391,27 +411,17 @@ impl ItemRenderer<'_, '_> {
         let side = hand.map_or(Side::Right, |hand| hand.side);
         let first_person = hand.is_some_and(|hand| hand.first_person);
         let handles = cache
-            .entry((look, level, side))
-            .or_insert_with(|| shape.meshes(level, side, &mut self.meshes));
-        // A relight never changes the grip. Compute it lazily only when a layer needs placement.
-        let relight = previous.is_some_and(|old| old.look == look);
-        let transform = || {
-            hand.map_or(Transform::IDENTITY, |hand| {
-                let size = shape.size * shape.scale.held;
-                hand.grip(shape.grip, shape.anchor, size)
-            })
-        };
+            .entry((look, side))
+            .or_insert_with(|| shape.meshes(side, &mut self.meshes));
+        let transform = hand.map_or(Transform::IDENTITY, |hand| {
+            let size = shape.size * shape.scale.held;
+            hand.grip(shape.grip, shape.anchor, size)
+        });
         let mut layers = previous.map(|old| old.layers).unwrap_or_default();
         for ((layer, handle), slot) in
             RenderLayer::ALL.into_iter().zip(handles).zip(&mut layers)
         {
             if let Some(handle) = handle {
-                let mesh = Mesh3d(handle.clone());
-                if relight && let Some(child) = *slot {
-                    // Re-inserting an equal transform would still dirty Bevy's transform tree.
-                    self.commands.entity(child).insert(mesh);
-                    continue;
-                }
                 let child = slot.get_or_insert_with(|| {
                     let mut child = self.commands.spawn(ChildOf(entity));
                     // The hand projection and its culling override belong to every mesh.
@@ -419,16 +429,71 @@ impl ItemRenderer<'_, '_> {
                     child.id()
                 });
                 // Even a reused layer can change between a palm item and a tool.
-                self.commands.entity(*child).insert((mesh, transform()));
+                let mesh = Mesh3d(handle.clone());
+                self.commands.entity(*child).insert((
+                    mesh,
+                    light.clone(),
+                    transform,
+                ));
             } else if let Some(child) = slot.take() {
                 self.commands.entity(child).despawn();
             }
         }
-        self.commands.entity(entity).insert(ItemMesh {
-            look,
-            level,
-            layers,
+        let mesh = ItemMesh::builder()
+            .look(look)
+            .hand(hand)
+            .level(level)
+            .layers(layers);
+        self.commands.entity(entity).insert(mesh.build());
+    }
+
+    /// Find the string of a bow that is drawn this far, from the palm of the right hand that
+    /// holds it, in the space of its arm. The bow in the left hand is a mirror image.
+    pub(crate) fn nock(&self, item: ItemId, pull: f32) -> Option<Vec3> {
+        const HAND: Hand = Hand {
+            side: Side::Right,
+            first_person: true,
+        };
+        let shapes = &self.visuals.shapes;
+        let last = (1..)
+            .take_while(|&stage| shapes.contains_key(&ItemLook { item, stage }))
+            .last()?;
+        let [slack, full] = [1, last].map(|stage| {
+            let shape = &shapes[&ItemLook { item, stage }];
+            let size = shape.size * shape.scale.held;
+            let grip = HAND.grip(shape.grip, shape.anchor, size);
+            grip.transform_point(shape.cord) - HAND.side.palm()
         });
+        // The string moves evenly, although the bow has only a few models.
+        Some(slack.lerp(full, pull))
+    }
+}
+
+/// The items in the hands of the player as they are shown right now.
+#[derive(SystemParam)]
+pub(crate) struct HeldItems<'w, 's> {
+    visuals: Option<Res<'w, ItemVisuals>>,
+    joints: Query<'w, 's, &'static ItemMesh, Without<ItemPosition>>,
+    places: TransformHelper<'w, 's>,
+}
+
+impl HeldItems<'_, '_> {
+    /// Find where a cord leaves an item in render space, unless this hand shows another one.
+    pub(crate) fn cord(&self, hand: Hand, item: ItemId) -> Option<Vec3> {
+        let held = self
+            .joints
+            .iter()
+            .find(|mesh| mesh.hand == Some(hand) && mesh.look.item == item)?;
+        let shape = self.visuals.as_ref()?.shapes.get(&held.look)?;
+        let layer = held.layers.into_iter().flatten().next()?;
+        // Follow the real joints, so that no motion of an arm can leave the cord behind.
+        let place = self.place(layer)?;
+        Some(place.transform_point(shape.cord * hand.side.mirror()))
+    }
+
+    /// Place an entity by the joints of this very frame, which nothing has propagated yet.
+    pub(crate) fn place(&self, entity: Entity) -> Option<GlobalTransform> {
+        self.places.compute_global_transform(entity).ok()
     }
 }
 
@@ -497,7 +562,7 @@ impl ItemShape {
         frame: Frame,
     ) -> Self {
         let grip = match def.grip {
-            _ if def.bow.is_some() => Grip::Bow,
+            _ if matches!(def.gear(), Some(Gear::Bow { .. })) => Grip::Bow,
             ItemGrip::Palm => Grip::Palm,
             ItemGrip::Handle => Grip::Handle,
         };
@@ -513,11 +578,16 @@ impl ItemShape {
                 ShapeBox::FULL.max[2] - part.min[2]
             }),
         };
+        let cord = Self::end(
+            &model,
+            if grip == Grip::Bow { Vec3::Z } else { Vec3::Y },
+        );
         Self::builder()
             .model(model)
             .frame(frame)
             .grip(grip)
             .anchor(frame.apply(anchor))
+            .cord(frame.apply(cord))
             .size(def.display_factors(frame.edges) * frame.unit)
             .scale(def.display.scale)
             .build()
@@ -542,6 +612,24 @@ impl ItemShape {
             .with_scale(Vec3::splat(self.frame.unit))
     }
 
+    /// Find the middle of what reaches farthest this way.
+    fn end(model: &ChunkMeshes, way: Vec3) -> Vec3 {
+        let points = || {
+            let layers = RenderLayer::ALL.into_iter();
+            let points = layers.flat_map(|layer| &model[layer].positions);
+            points.copied().map(Vec3::from)
+        };
+        let farthest = points()
+            .map(|point| point.dot(way))
+            .fold(f32::MIN, f32::max);
+        let (sum, count) = points()
+            .filter(|point| farthest - point.dot(way) < 1e-4)
+            .fold((Vec3::ZERO, 0.), |(sum, count), point| {
+                (sum + point, count + 1.)
+            });
+        sum / f32::max(count, 1.)
+    }
+
     /// Find the best piece at a height in sixteenths without letting the head pull an
     /// asymmetric tool off centre.
     fn shaft(
@@ -563,15 +651,12 @@ impl ItemShape {
         Vec3::new(x, f32::from(height), z) / 16.
     }
 
-    /// Upload one mesh per occupied layer for this shared item and light level.
+    /// Upload one mesh per occupied layer of this shared item, which a tag lights later.
     fn meshes(
         &self,
-        level: u8,
         side: Side,
         meshes: &mut Assets<Mesh>,
     ) -> ItemLayers<Handle<Mesh>> {
-        // Match the sleeve and body lighting without resampling terrain per vertex.
-        let [sky, block] = ChunkMeshData::light_channels(level);
         RenderLayer::ALL.map(|layer| {
             let source = &self.model[layer];
             if source.indices.is_empty() {
@@ -586,7 +671,7 @@ impl ItemShape {
             let light = source
                 .light
                 .iter()
-                .map(|&[_, _, shade, motion]| [sky, block, shade, motion])
+                .map(|&[_, _, shade, motion]| [0, 0, shade, motion])
                 .collect();
             let mut data = ChunkMeshData::builder()
                 .positions(positions)
@@ -920,7 +1005,7 @@ mod tests {
         assert!(modes.contains(&AlphaMode::Mask(0.5)));
     }
 
-    /// Relight both glass meshes in place without flattening the face shades.
+    /// Relight both layers of glass by their tags alone, whatever the light.
     #[test]
     fn drop_layers_follow_light() {
         let mut session = Harness::bundled(None);
@@ -929,8 +1014,14 @@ mod tests {
         session.light(IVec2::ZERO);
         let (drop, layers) = session.spawn_drop::<2>("base:glass");
         let world = session.0.world();
-        let original = layers.map(|e| world.get::<Mesh3d>(e).unwrap().clone());
-        // An equal Transform reinserted alongside a new mesh still triggers propagation.
+        let uploads = world.resource::<Assets<Mesh>>().len();
+        let tag = MeshTag::new;
+        assert!(
+            layers.iter().all(|&layer| {
+                world.get::<MeshTag>(layer) == Some(&tag(0x0f))
+            })
+        );
+        // An equal Transform reinserted alongside a new tag still triggers propagation.
         let ticks = |world: &World| {
             layers.map(|id| {
                 let entity = world.entity(id);
@@ -940,6 +1031,7 @@ mod tests {
                         .get_ref::<MeshMaterial3d<TerrainMaterial>>()
                         .unwrap()
                         .last_changed(),
+                    entity.get_ref::<Mesh3d>().unwrap().last_changed(),
                 )
             })
         };
@@ -957,17 +1049,16 @@ mod tests {
         session.0.update();
         let world = session.0.world();
         assert_eq!(world.get::<Children>(drop).unwrap()[..], layers);
-        let expected =
-            [100, 50, 80, 80, 60, 60].map(|shade| [[60, 52, shade, 0]; 4]);
-        for (&layer, old) in layers.iter().zip(&original) {
-            assert_ne!(world.get::<Mesh3d>(layer).unwrap(), old);
+        let shades =
+            [100, 50, 80, 80, 60, 60].map(|shade| [[0, 0, shade, 0]; 4]);
+        for &layer in &layers {
+            assert_eq!(world.get::<MeshTag>(layer), Some(&tag(0xdf)));
             assert_eq!(
                 Terrain::unpack(session.layer_mesh(layer)).light,
-                expected.as_flattened()
+                shades.as_flattened()
             );
         }
         assert_eq!(ticks(world), stable, "relighting rewrote a layer");
-        // Removing the torch must restore both original cached meshes.
         session.0.world_mut().write_message(beside(BlockId::AIR));
         session.0.update();
         assert_eq!(
@@ -975,9 +1066,12 @@ mod tests {
             stable,
             "restoring light rewrote a layer"
         );
-        for (layer, old) in layers.into_iter().zip(original) {
-            assert_eq!(session.0.world().get::<Mesh3d>(layer).unwrap(), &old);
+        let world = session.0.world();
+        for layer in layers {
+            assert_eq!(world.get::<MeshTag>(layer), Some(&tag(0x0f)));
         }
+        // No light may leave a mesh behind.
+        assert_eq!(world.resource::<Assets<Mesh>>().len(), uploads);
     }
 
     /// Server pickup and merging both remove the replica without a final render tick.
@@ -1016,7 +1110,7 @@ mod tests {
         for layer in [RenderLayer::Opaque, RenderLayer::Foliage] {
             // Collect the triangles of both hands with their facing directions.
             let [right, left] = [Side::Right, Side::Left].map(|side| {
-                let layers = shape.meshes(0, side, &mut meshes);
+                let layers = shape.meshes(side, &mut meshes);
                 let handle = layers[layer as usize].as_ref().unwrap();
                 let mesh = Terrain::unpack(meshes.get(handle).unwrap());
                 let triangles = mesh.indices.as_chunks::<3>().0.iter();
@@ -1068,7 +1162,8 @@ mod tests {
         let size = world.get::<Transform>(drop).unwrap().scale;
         assert_eq!(size, Vec3::splat(0.45));
         assert_eq!(slab.uvs[..4], [[u, t], [s, t], [s, v], [u, v]]);
-        assert_eq!(slab.light[..8], [[60, 0, 100, 0]; 8]);
+        assert_eq!(slab.light[..8], [[0, 0, 100, 0]; 8]);
+        assert_eq!(world.get::<MeshTag>(layer), Some(&MeshTag::new(0x0f)));
         assert!(slab.colors.iter().all(|&color| color == PackedTint::WHITE));
         for [_, _, z] in &slab.positions {
             assert_eq!(z.abs(), front);
@@ -1121,10 +1216,9 @@ mod tests {
         let atlas = &world.resource::<crate::ClientAssets>().atlas;
         let mut stalks = 0;
         let models = items.iter().flat_map(|(item, def)| {
-            let models = def.model.as_deref().into_iter().chain(&def.drawn);
             let looks = (0..).map(move |stage| ItemLook { item, stage });
             looks
-                .zip(models)
+                .zip(def.models())
                 .map(move |(look, model)| (look, model, def))
         });
         for (look, model, def) in models {
@@ -1164,6 +1258,73 @@ mod tests {
             }
         }
         assert!(stalks > 0);
+    }
+
+    /// A line starts at the tip of the rod as the eye sees it, with every lens, in every view
+    /// and also where a low window lifts both arms.
+    #[test]
+    fn lines_start_at_the_tip_of_the_rod() {
+        use crate::{
+            Settings, WorldCamera, avatar::AvatarSkin, cord::Cords,
+            view::Perspective,
+        };
+        use bevy::{camera::RenderTargetInfo, ecs::system::RunSystemOnce};
+        let mut session = Harness::bundled(None);
+        session.equip("base:fishing-rod");
+        session.0.insert_resource(AvatarSkin::default()).update();
+        let content = &session.0.world().resource::<ClientContent>().0;
+        let rod = content.items.id("base:fishing-rod").unwrap();
+        // The middle of the upper face of its topmost box, in the units of its mesh.
+        let tip = session.mesh_point(rod, Vec3::new(7.5, 15., 3.) / 16.);
+        for (fov, height, view) in [
+            (50_f32, 1080, Perspective::First),
+            (70., 1080, Perspective::First),
+            (110., 1080, Perspective::First),
+            (110., 480, Perspective::First),
+            (110., 480, Perspective::Back),
+        ] {
+            let world = session.0.world_mut();
+            world.resource_mut::<Settings>().fov = fov;
+            let mut cameras =
+                world.query_filtered::<&mut Camera, With<WorldCamera>>();
+            let mut camera = cameras.single_mut(world).unwrap();
+            camera.computed.target_info = Some(RenderTargetInfo {
+                physical_size: UVec2::new(1920, height),
+                ..default()
+            });
+            session.0.insert_resource(view).update();
+            session.0.update();
+            let first_person = view == Perspective::First;
+            let find = move |cords: Cords<'_, '_>,
+                             held: HeldItems<'_, '_>,
+                             camera: Single<
+                '_,
+                '_,
+                &Transform,
+                With<WorldCamera>,
+            >| {
+                let hand = Hand {
+                    side: Side::Right,
+                    first_person,
+                };
+                let shown = held.joints.iter().find(|it| it.hand == Some(hand));
+                let layers = shown.unwrap().layers;
+                let layer = layers.into_iter().flatten().next().unwrap();
+                let tip = held.place(layer).unwrap().transform_point(tip);
+                let start = cords.start(Side::Right, rod).unwrap();
+                let eye = camera.compute_affine().inverse();
+                [tip, start].map(|at| eye.transform_point3(at))
+            };
+            let world = session.0.world_mut();
+            let [tip, start] = world.run_system_once(find).unwrap();
+            // The shader shows hands with a lens of their own.
+            let lens = if first_person { 70. } else { fov };
+            let screen = |at: Vec3, lens: f32| {
+                at.truncate() / -at.z / (lens.to_radians() * 0.5).tan()
+            };
+            let gap = screen(tip, lens).distance(screen(start, fov));
+            assert!(gap < 1e-4, "{fov} {height} {view:?}: {gap}");
+        }
     }
 
     /// A water drop must retain the full animation strip, unlike a baked icon.

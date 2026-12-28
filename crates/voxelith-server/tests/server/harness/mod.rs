@@ -1,10 +1,11 @@
 //! The server with its clients over the local transport, one tick at a time.
 mod cells;
 mod disk;
+mod meadow;
 mod player;
 mod shore;
 
-use std::{cell::OnceCell, time::Duration};
+use std::{cell::OnceCell, sync::Arc, time::Duration};
 
 use bevy::{
     ecs::{
@@ -27,6 +28,7 @@ use voxelith_server::{
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
 pub use disk::TestWorld;
+pub use meadow::{NOON, Seen};
 
 /// Retain the complete message history across Bevy's message cleanup.
 #[derive(Resource)]
@@ -104,7 +106,7 @@ pub struct Harness {
     pub server: App,
     pub clients: Vec<App>,
     // Persistence needs both tables from the same content load.
-    pub content: Content,
+    pub content: Arc<Content>,
     pub save: TestWorld,
     #[builder(default)]
     generator: OnceCell<Generator>,
@@ -213,7 +215,7 @@ impl Harness {
     pub fn open(save: TestWorld, count: usize) -> Self {
         let config = save.0.clone();
         // Keep harness and server IDs in sync through the shared loader.
-        let content = Content::load(&config.content_root).expect("base pack");
+        let content = save.content();
         let (end, first) = LocalTransport::pair();
         let mut server = config.build_app(end).expect("headless server");
         // Read the actual world spawn even before a greeting or a saved pose.

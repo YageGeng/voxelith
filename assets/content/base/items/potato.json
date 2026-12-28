@@ -7,7 +7,6 @@
   "places": "crop-potato-1",
   "cooks_into": "roasted-potato",
   "food": {
-    "satiety": 0,
     "stew": 140,
     "cook_only": true,
     "category": "vegetable",

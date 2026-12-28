@@ -1,9 +1,10 @@
 //! Fuel, flames and cooking.
 use glam::IVec3;
-use serde_json::json;
+use serde_json::{Value, json};
 use voxelith_core::{
-    BlockPos, Content, DropEntry, FireState, FoodCategory, ItemStack, PitTop,
-    Rack, RenderLayer, TextureRef, ToolKind,
+    Ash, BlockPos, Brine, Content, DropEntry, FireContent, FireState,
+    FoodCategory, Hearth, HearthDef, ItemStack, PitTop, Rack, RenderLayer,
+    TextureRef, ToolKind,
 };
 
 use super::Fixtures;
@@ -35,22 +36,22 @@ fn fire_content_loads() {
     let content = Fixtures::bundled();
     let items = &content.items;
     let item = |code| Fixtures::item(items, code);
-    let drill = item("base:bow-drill").tool.unwrap();
-    assert_eq!((drill.kind, drill.durability), (ToolKind::Firestarter, 10));
+    let drill = item("base:bow-drill").tool.as_ref().unwrap();
     assert_eq!(
-        item("base:bolete").cooks_into,
+        (drill.kind(), drill.durability),
+        (ToolKind::Firestarter, 10)
+    );
+    assert_eq!(
+        item("base:bolete").heat.cooks_into,
         items.id("base:roasted-bolete")
     );
     let food = item("base:roasted-bolete").food.unwrap();
+    let plain = food.plain().unwrap();
     assert_eq!(
-        (
-            food.satiety,
-            food.fresh_hours,
-            food.rot_hours,
-            food.category
-        ),
-        (200., 96., 48., Some(FoodCategory::Vegetable))
+        (plain.satiety, plain.category),
+        (Some(200.), FoodCategory::Vegetable)
     );
+    assert_eq!((food.fresh_hours, food.rot_hours), (96., 48.));
     assert_eq!(item("base:stick").fuel_hours, None);
     assert_eq!(items.id("base:fire-pit-lit"), None);
     for (_, block) in content.blocks.iter() {
@@ -196,6 +197,18 @@ fn chained_cooking_splits_heat_between_stages() {
         });
         Fixtures::write(&dir, &format!("items/{code}"), &food);
     }
+    for code in ["pit", "pit-lit", "torch", "torch-out"] {
+        let block = json!({"solid": false, "no_item": code == "pit-lit",
+                           "textures": {"all": "rock"}});
+        Fixtures::write_block(&dir, code, block);
+    }
+    let fires = json!({
+        "pit": {"cold": "pit", "lit": "pit-lit", "batch": 1, "cook_hours": 0.25},
+        "fuel_hours": 12,
+        "ash": {"hours": 4, "most": 8},
+        "torch": {"lit": "torch", "spent": "torch-out", "stick": "axe", "hours": 48}
+    });
+    Fixtures::write(&dir, "hearths/fire", fires);
     let content = Content::load(dir.path()).unwrap();
     let stack = |code| {
         ItemStack::fresh(content.items.id(code).unwrap(), 1, &content).unwrap()
@@ -227,4 +240,228 @@ fn chained_cooking_splits_heat_between_stages() {
         }
         assert_eq!(once, steps, "{eighths} eighths");
     }
+}
+
+/// Pin what the shipped fires do, because players plan their fuel by these numbers.
+#[test]
+fn shipped_fires_keep_their_numbers() {
+    let content = Fixtures::bundled();
+    let item = |code: &str| content.items.id(code).expect(code);
+    let block = |code: &str| content.blocks.id(code).expect(code);
+    let fires = content.fire.expect("fires");
+    let hearth = |code: &str| {
+        HearthDef::builder()
+            .cold(block(code))
+            .lit(block(&format!("{code}-lit")))
+    };
+    let pit = hearth("base:fire-pit").batch(4).cook_hours(0.25);
+    let pit = pit.preheat_hours(0.).fuel_rate(1.).build();
+    let oven = hearth("base:oven").batch(12).cook_hours(0.5);
+    let oven = oven.preheat_hours(0.5).fuel_rate(0.5).build();
+    assert_eq!((fires.pit, fires.oven), (pit, Some(oven)));
+    assert_eq!((fires.fuel_hours, fires.torch.hours), (12., 48.));
+    let ash = Ash {
+        item: Some(item("base:ash")),
+        hours: 4.,
+        most: 8,
+    };
+    assert_eq!(fires.ash, ash);
+    let pot = fires.pot.expect("a pot");
+    assert_eq!((pot.hours, pot.portion_hours), (1., 0.1));
+    let brine = Brine::builder()
+        .pot(item("base:cooking-pot-brine"))
+        .salt(item("base:salt"));
+    let brine = brine.count(2).hours(1.).build();
+    assert_eq!(pot.brine, Some(brine));
+    assert_eq!(Some(fires.kiln.expect("a kiln").hours), {
+        content.kiln.as_ref().map(|kiln| kiln.hours)
+    });
+}
+
+/// Each mistake in the file of the fires names its field, and most parts can be missing.
+#[test]
+fn fire_files_are_checked() {
+    let file = "hearths/fire";
+    let with = |field: &str, value: Value| {
+        Fixtures::shipped_with(&[(file, field, value)])
+    };
+    for (field, value) in [
+        ("pit.cold", json!("nothing")),
+        ("pit.lit", json!("fire-pit")),
+        ("pit.batch", json!(0)),
+        // Anybody could put these down, and they would burn without fuel.
+        ("pit.lit", json!("planks")),
+        ("pit.lit", json!("kiln-lit")),
+        ("pit.lit", json!("sign-east")),
+        ("pit.lit", json!("sign")),
+        ("oven.lit", json!("door-upper")),
+        ("oven.lit", json!("fence-gate-open")),
+        // It is the unit in which fuel counts.
+        ("pit.fuel_rate", json!(2)),
+        ("oven.fuel_rate", json!(0)),
+        ("oven.fuel_rate", json!(1e100)),
+        ("pit.cook_hours", json!(0)),
+        ("pit.preheat_hours", json!(1)),
+        ("oven.cold", json!("fire-pit-lit")),
+        ("oven.preheat_hours", json!(-1)),
+        ("fuel_hours", json!(0)),
+        ("ash.item", json!("nothing")),
+        ("ash.hours", json!(0)),
+        ("ash.most", json!(256)),
+        ("torch.spent", json!("oven")),
+        // Nobody can hold this one.
+        ("torch.lit", json!("kiln-lit")),
+        ("torch.stick", json!("nothing")),
+        ("torch.hours", json!(1e100)),
+        ("pot.empty", json!("nothing")),
+        // The pot takes its water from the world.
+        ("pot.water", json!("cooking-pot-water")),
+        ("pot.hours", json!(0)),
+        ("pot.portion_hours", json!(0)),
+        ("pot.brine.salt", json!("stew")),
+        ("pot.brine.count", json!(0)),
+        // More would not fit into the pot when somebody reads it from the disk.
+        ("pot.brine.count", json!(25)),
+        ("pot.brine.smoke", json!(true)),
+    ] {
+        let message = with(field, value).expect_err(field).to_string();
+        assert!(
+            message.contains(&format!("{file}.json at {field}: ")),
+            "{field}: {message}"
+        );
+    }
+    let second = json!({
+        "pit": {"cold": "oven", "lit": "oven-lit", "batch": 1, "cook_hours": 1},
+        "fuel_hours": 1,
+        "ash": {"hours": 1, "most": 1},
+        "torch": {"lit": "torch", "spent": "torch-out", "stick": "stick", "hours": 1}
+    });
+    let twice = Fixtures::shipped_with(&[("hearths/second", "", second)]);
+    let message = twice.expect_err("a second file").to_string();
+    assert!(message.contains("hearths/second.json at .: "), "{message}");
+    with("pot.brine.count", json!(24)).unwrap();
+    // Food that turns into itself would keep a fire busy forever.
+    let around = [
+        ("items/raw-meat", "cooks_into", json!("bolete")),
+        ("items/bolete", "cooks_into", json!("raw-meat")),
+    ];
+    let around = Fixtures::shipped_with(&around).expect_err("a circle");
+    let around = around.to_string();
+    assert!(around.contains("never gets done"), "{around}");
+    // Without an oven its blocks are only blocks.
+    let content = with("oven", Value::Null).unwrap();
+    let fires = FireContent::try_from(&content).unwrap();
+    let id = |code| content.blocks.id(code).unwrap();
+    assert_eq!(fires.def(Hearth::Oven), None);
+    assert_eq!(fires.hearth(id("base:oven")), None);
+    assert!(fires.hearth(id("base:fire-pit")).is_some());
+    assert_eq!(with("pot", Value::Null).unwrap().fire.unwrap().pot, None);
+    let pot = with("pot.brine", Value::Null).unwrap().fire.unwrap().pot;
+    assert_eq!(pot.expect("a pot").brine, None);
+}
+
+/// A longer time in the file changes the fire, with nothing to change in the code.
+#[test]
+fn fires_follow_their_file() {
+    let content =
+        Fixtures::shipped_with(&[("hearths/fire", "pit.cook_hours", json!(2))])
+            .unwrap();
+    let item = |code| content.items.id(code).expect(code);
+    let stack = ItemStack::fresh(item("base:bolete"), 1, &content).unwrap();
+    let mut pit = FireState::Pit {
+        ash: 0.,
+        fuel_hours: 4.,
+        top: Some(PitTop::Rack(Rack {
+            stack,
+            cooked_hours: 0.,
+        })),
+    };
+    assert!(!pit.burn(1.5, &content).cooked);
+    assert!(pit.burn(0.5, &content).cooked);
+}
+
+/// Without an item for the ash, nothing is left that a click could take.
+#[test]
+fn fires_can_leave_no_ash() {
+    let gone = [("hearths/fire", "ash.item", Value::Null)];
+    let content = Fixtures::shipped_with(&gone).unwrap();
+    let mut pit = FireState::Pit {
+        ash: 0.,
+        fuel_hours: 12.,
+        top: None,
+    };
+    pit.burn(12., &content);
+    assert_eq!(pit.ash(), 0);
+}
+
+/// An oven takes the first heat for itself, however short its food needs.
+#[test]
+fn cold_ovens_bake_nothing() {
+    let quick = [("hearths/fire", "oven.cook_hours", json!(0.000_001))];
+    let content = Fixtures::shipped_with(&quick).unwrap();
+    let raw = content.items.id("base:bolete").unwrap();
+    let mut oven = FireState::Oven {
+        ash: 0.,
+        heat: 0.,
+        fuel_hours: 4.,
+        top: Some(PitTop::Rack(Rack {
+            stack: ItemStack::fresh(raw, 1, &content).unwrap(),
+            cooked_hours: 0.,
+        })),
+    };
+    assert!(!oven.burn(0.25, &content).cooked);
+    assert!(oven.burn(0.5, &content).cooked);
+}
+
+/// Fires follow the server's order. Without its blocks nothing burns at all.
+#[test]
+fn fires_survive_reordering() {
+    let content = Fixtures::bundled();
+    let fires = content.fire.expect("fires");
+    let mut blocks = content.blocks.codes();
+    let mut items = content.items.codes();
+    blocks[1..].reverse();
+    // The items of blocks come before all others.
+    let placed = content.items.iter();
+    let placed = placed.take_while(|(_, def)| def.block.is_some()).count();
+    items[..placed].reverse();
+    items[placed..].reverse();
+    let other = content.reordered(&blocks, &items).unwrap();
+    let moved = other.fire.expect("fires");
+    assert_ne!(moved.pit, fires.pit);
+    let block = |id| content.blocks.def(id).unwrap().code.clone();
+    let moved_block = |id| other.blocks.def(id).unwrap().code.clone();
+    let item = |id| content.items.def(id).unwrap().code.clone();
+    let moved_item = |id| other.items.def(id).unwrap().code.clone();
+    let (oven, moved_oven) = (fires.oven.unwrap(), moved.oven.unwrap());
+    let (pot, moved_pot) = (fires.pot.unwrap(), moved.pot.unwrap());
+    let (brine, moved_brine) = (pot.brine.unwrap(), moved_pot.brine.unwrap());
+    let kilns = (fires.kiln.unwrap(), moved.kiln.unwrap());
+    for (old, new) in [
+        (fires.pit.cold, moved.pit.cold),
+        (fires.pit.lit, moved.pit.lit),
+        (oven.cold, moved_oven.cold),
+        (oven.lit, moved_oven.lit),
+        (fires.torch.lit, moved.torch.lit),
+        (fires.torch.spent, moved.torch.spent),
+        (pot.water, moved_pot.water),
+        (kilns.0.lit, kilns.1.lit),
+    ] {
+        assert_eq!(block(old), moved_block(new));
+    }
+    for (old, new) in [
+        (fires.ash.item.unwrap(), moved.ash.item.unwrap()),
+        (fires.torch.item, moved.torch.item),
+        (fires.torch.spent_item, moved.torch.spent_item),
+        (fires.torch.stick, moved.torch.stick),
+        (pot.filled, moved_pot.filled),
+        (pot.empty, moved_pot.empty),
+        (brine.pot, moved_brine.pot),
+        (brine.salt, moved_brine.salt),
+    ] {
+        assert_eq!(item(old), moved_item(new));
+    }
+    let partial = content.reordered(&blocks[..1], &[]).unwrap();
+    assert!(partial.fire.is_none());
+    FireContent::try_from(&partial).unwrap_err();
 }

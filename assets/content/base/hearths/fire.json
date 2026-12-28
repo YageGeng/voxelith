@@ -1,0 +1,27 @@
+{
+  "pit": {
+    "cold": "fire-pit",
+    "lit": "fire-pit-lit",
+    "batch": 4,
+    "cook_hours": 0.25
+  },
+  "oven": {
+    "cold": "oven",
+    "lit": "oven-lit",
+    "batch": 12,
+    "cook_hours": 0.5,
+    "preheat_hours": 0.5,
+    "fuel_rate": 0.5
+  },
+  "fuel_hours": 12,
+  "ash": {"item": "ash", "hours": 4, "most": 8},
+  "torch": {"lit": "torch", "spent": "torch-out", "stick": "stick", "hours": 48},
+  "pot": {
+    "filled": "cooking-pot-water",
+    "empty": "cooking-pot",
+    "water": "water-fresh",
+    "hours": 1,
+    "portion_hours": 0.1,
+    "brine": {"pot": "cooking-pot-brine", "salt": "salt", "count": 2, "hours": 1}
+  }
+}

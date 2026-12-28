@@ -73,7 +73,7 @@ fn main() {
     let config =
         WorldGenConfig::load(root, &registry).expect("bundled terrain");
     let world = Generator::new(0, WorldBorder::DEFAULT_RADIUS, config);
-    let spawn = BlockPos(world.spawn_point().floor().as_ivec3()).chunk();
+    let spawn = BlockPos::from(world.spawn_point()).chunk();
     // Pin a seed-0 meadow with both halves of tall plants in the same layer.
     let grassland = ChunkPos(IVec3::new(68, 5, 4));
     // This seed-0 lake is ten blocks deep, so most of its water touches only water.

@@ -10,8 +10,7 @@
     "crop-pumpkin-5",
     "crop-pumpkin-6"
   ],
-  "dead": "crop-dead",
   "seed": "pumpkin-seeds",
   "needs": {"potassium": 20},
-  "wild": {"ripe": "wild-pumpkin", "young": "wild-pumpkin-young", "days": [9, 6]}
+  "wild": {"ripe": "wild-pumpkin", "young": "wild-pumpkin-young"}
 }

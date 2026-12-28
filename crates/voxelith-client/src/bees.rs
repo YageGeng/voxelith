@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use bevy::{math::DVec3, prelude::*, time::common_conditions::on_timer};
 use voxelith_core::{BlockPos, Vicinity};
-use voxelith_protocol::{Noise, WorldNoise};
 
 use crate::{
     ClientContent, ClientSet, ClientState, Paused, chunks::ClientChunks,
@@ -12,10 +11,14 @@ use crate::{
 
 pub(crate) struct BeesPlugin;
 
+/// The hum of a calm colony, which every client hears by itself in the blocks around.
+#[derive(Message)]
+pub(crate) struct Hum(pub(crate) DVec3);
+
 impl Plugin for BeesPlugin {
     /// Listen as often as a hum lasts.
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.add_message::<Hum>().add_systems(
             Update,
             Self::listen
                 .in_set(ClientSet::Present)
@@ -36,10 +39,10 @@ impl BeesPlugin {
         content: Res<'_, ClientContent>,
         chunks: Res<'_, ClientChunks>,
         motion: Res<'_, Motion>,
-        mut noises: MessageWriter<'_, WorldNoise>,
+        mut hums: MessageWriter<'_, Hum>,
     ) {
         let Some(bees) = &content.0.bees else { return };
-        let ear = BlockPos(motion.pose.position.floor().as_ivec3());
+        let ear = BlockPos::from(motion.pose.position);
         let around = Vicinity {
             center: ear,
             reach: Self::REACH,
@@ -49,10 +52,7 @@ impl BeesPlugin {
             .into_iter()
             .min_by_key(|(at, _)| at.0.distance_squared(ear.0));
         if let Some((at, _)) = near {
-            noises.write(WorldNoise {
-                noise: Noise::BeesHum,
-                position: at.0.as_dvec3() + DVec3::splat(0.5),
-            });
+            hums.write(Hum(at.0.as_dvec3() + DVec3::splat(0.5)));
         }
     }
 }

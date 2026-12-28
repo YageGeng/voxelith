@@ -19,7 +19,7 @@ use crate::{
     input::{Action, Fact, Input},
     interaction::Pointer,
     signs::Signs,
-    ui::{Style, UiFont, palette},
+    ui::{Shown, Style, UiFont, palette},
 };
 
 /// The whole editor, which exists only while its sign is open.
@@ -174,11 +174,9 @@ impl SignEditor {
             text.value().to_string()
         };
         // The letters of an input method take the place of the hint before they count.
-        hint.set_if_neq(if value.is_empty() && !text.is_composing() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        hint.set_if_neq(Visibility::shown(
+            value.is_empty() && !text.is_composing(),
+        ));
         let (mut label, mut color) = counter.into_inner();
         let (words, tone) = Self::count(&value);
         *label = words;
@@ -295,11 +293,7 @@ impl SignEditor {
                 font.at(SIZE),
                 LineHeight::RelativeToFont(1.4),
                 TextColor(Self::HINT),
-                if text.is_empty() {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                },
+                Visibility::shown(text.is_empty()),
                 Node {
                     position_type: PositionType::Absolute,
                     // Right behind the caret, inside the border of the field.

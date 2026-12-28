@@ -3,11 +3,11 @@ use std::{collections::BTreeSet, fmt::Display, ops::RangeInclusive};
 
 use voxelith_core::{
     AnimalId, BlockDef, BlockId, Content, FoodCategory, FoodDef, Furniture,
-    GarmentSlot, Hearth, Ingredient, ItemDef, ItemId, Nutrient, Step, ToolKind,
-    Translations, Way, Work,
+    Gear, Hearth, Ingredient, ItemDef, ItemId, Nutrient, Step, ToolKind, Way,
+    Work,
 };
 
-use crate::i18n::Lang;
+use crate::i18n::Words;
 
 /// What stands beside the picture of one way: what to do, and what else matters.
 pub(super) struct Caption {
@@ -18,42 +18,31 @@ pub(super) struct Caption {
 /// Write in one language.
 pub(super) struct Scribe<'a> {
     pub(super) content: &'a Content,
-    pub(super) lang: &'a Translations,
-    pub(super) locale: &'a str,
+    pub(super) words: Words<'a>,
 }
 
-impl Scribe<'_> {
+impl<'a> Scribe<'a> {
     /// More blocks than this in one line are only counted.
     const NAMES: usize = 4;
 
-    /// Show a missing key as itself, like every other label.
-    pub(super) fn text<'a>(&'a self, key: &'a str) -> &'a str {
-        self.lang.get(self.locale, key).unwrap_or(key)
-    }
-
-    /// Put values into a text.
-    fn format(&self, key: &str, args: &[(&str, String)]) -> String {
-        Lang::fill(self.text(key), args)
-    }
-
     /// Name an item. Every ID on a page comes from the same content.
-    pub(super) fn item(&self, id: ItemId) -> &str {
+    pub(super) fn item(&self, id: ItemId) -> &'a str {
         let def = self.content.items.def(id);
-        def.map_or("", |def| self.lang.item_name(self.locale, def))
+        def.map_or("", |def| self.words.item(def))
     }
 
     /// Name a species for a text about it.
     fn animal(&self, id: AnimalId) -> (&'static str, String) {
         let def = self.content.animals.def(id);
         let name = def.map_or_else(String::new, |def| {
-            self.text(&def.name_key()).to_owned()
+            self.words.text(&def.name_key()).to_owned()
         });
         ("animal", name)
     }
 
     /// Name a kind of tool, whatever it is made of.
     fn tool(&self, kind: ToolKind) -> &str {
-        self.text(match kind {
+        self.words.text(match kind {
             ToolKind::Pickaxe => "handbook.pickaxe",
             ToolKind::Axe => "handbook.axe",
             ToolKind::Shovel => "handbook.shovel",
@@ -76,14 +65,14 @@ impl Scribe<'_> {
             Ingredient::Tool(kind) => self.tool(kind).to_owned(),
             Ingredient::Tag(tag) => {
                 let name = self.content.items.tag_name(tag).unwrap_or_default();
-                self.text(&format!("tag.{name}")).to_owned()
+                self.words.text(&format!("tag.{name}")).to_owned()
             },
         }
     }
 
     /// Join names the way the language does.
     fn list(&self, names: Vec<String>) -> String {
-        names.join(self.text("handbook.comma"))
+        names.join(self.words.text("handbook.comma"))
     }
 
     /// Name some blocks, each kind once.
@@ -91,7 +80,7 @@ impl Scribe<'_> {
         let defs = ids.iter().filter_map(|&id| self.content.blocks.def(id));
         let mut names: Vec<String> = Vec::new();
         for def in defs {
-            let name = self.lang.block_name(self.locale, def);
+            let name = self.words.block(def);
             if !names.iter().any(|known| known == name) {
                 names.push(name.to_owned());
             }
@@ -102,7 +91,7 @@ impl Scribe<'_> {
         }
         names.truncate(Self::NAMES);
         let args = [("names", self.list(names)), ("count", count.to_string())];
-        self.format("handbook.many", &args)
+        self.words.format("handbook.many", &args)
     }
 
     /// Write a range as one number if both ends are the same.
@@ -125,18 +114,18 @@ impl Scribe<'_> {
         };
         let month = |month: &u32| {
             let key = format!("month.{month}");
-            self.text(&key).to_owned()
+            self.words.text(&key).to_owned()
         };
         let [coldest, warmest] = berry.habitat.temperature;
         vec![
-            self.format(
+            self.words.format(
                 "handbook.season",
                 &[
                     ("first", month(berry.months.start())),
                     ("last", month(berry.months.end())),
                 ],
             ),
-            self.format(
+            self.words.format(
                 "handbook.climate",
                 &[
                     ("coldest", coldest.to_string()),
@@ -148,69 +137,141 @@ impl Scribe<'_> {
 
     /// Describe one way in words. The cells beside it show its items.
     pub(super) fn way(&self, way: &Way) -> Caption {
+        Caption {
+            action: self.action(way),
+            details: self.details(way),
+        }
+    }
+
+    /// Say in one sentence what to do.
+    fn action(&self, way: &Way) -> String {
         let blocks = || ("blocks", self.blocks(&way.blocks));
-        let hours = |hours: f32| [("hours", hours.to_string())];
+        let timed = |key: &str, hours: f32| {
+            self.words.format(key, &[("hours", hours.to_string())])
+        };
+        let plain = |key: &str| self.words.text(key).to_owned();
+        match &way.step {
+            Step::Mine { .. } => match way.inputs.iter().flatten().next() {
+                Some(tool) => {
+                    let tool = ("tool", self.ingredient(tool.item));
+                    self.words.format("handbook.mine_with", &[blocks(), tool])
+                },
+                None => self.words.format("handbook.mine", &[blocks()]),
+            },
+            Step::Pick { .. } => {
+                self.words.format("handbook.pick", &[blocks()])
+            },
+            Step::Plant { days: [min, max] } => {
+                let days = ("days", Self::range(&(*min..=*max)));
+                self.words.format("handbook.plant", &[blocks(), days])
+            },
+            Step::Sow { days, .. } => {
+                let days = ("days", days.to_string());
+                self.words.format("handbook.sow", &[blocks(), days])
+            },
+            Step::Craft => plain("handbook.craft"),
+            Step::Work(Work::Knapping) => plain("handbook.knap"),
+            Step::Work(Work::Clay) => plain("handbook.mold"),
+            Step::Fire { hours } => timed("handbook.fire", *hours),
+            Step::Process { seconds, .. } => {
+                let seconds = ("seconds", seconds.to_string());
+                self.words.format("handbook.process", &[blocks(), seconds])
+            },
+            Step::Cook { hearth, hours } => {
+                let key = match hearth {
+                    Hearth::Pit => "handbook.cook",
+                    Hearth::Oven => "handbook.bake",
+                };
+                timed(key, *hours)
+            },
+            Step::Fill => plain("handbook.fill_pot"),
+            Step::Reduce { hours } => timed("handbook.reduce", *hours),
+            Step::Ash { hours } => {
+                let time = ("hours", hours.to_string());
+                self.words.format("handbook.ash", &[blocks(), time])
+            },
+            Step::Stew { base, .. } => {
+                // Each of the two takes a slot of its own.
+                let base = base.chunk_by(PartialEq::eq).filter_map(|same| {
+                    let name = self.words.text(same.first()?.key());
+                    Some(match same.len() {
+                        1 => name.to_owned(),
+                        count => format!("{name} ×{count}"),
+                    })
+                });
+                let base = [("base", self.list(base.collect()))];
+                self.words.format("handbook.stew", &base)
+            },
+            Step::Ladle { portions } => {
+                let args = [("portions", portions.to_string())];
+                self.words.format("handbook.ladle", &args)
+            },
+            Step::Light => self.words.format("handbook.light", &[blocks()]),
+            Step::BurnOut { hours } => timed("handbook.burn_out", *hours),
+            Step::Change => self.words.format("handbook.change", &[blocks()]),
+            Step::Rot => plain("handbook.rot"),
+            Step::Fish => plain("handbook.fish"),
+            Step::Milk(animal) => {
+                self.words.format("handbook.milk", &[self.animal(*animal)])
+            },
+            Step::Lay(animal) => {
+                self.words.format("handbook.lay", &[self.animal(*animal)])
+            },
+            Step::Butcher(animal) => self
+                .words
+                .format("handbook.butcher", &[self.animal(*animal)]),
+        }
+    }
+
+    /// List what else matters on one way.
+    fn details(&self, way: &Way) -> Vec<String> {
+        let output = way.output.as_ref().map(|(_, count)| count);
+        let count = |key: &str| {
+            let count = ("count", Self::range(output?));
+            Some(self.words.format(key, &[count]))
+        };
+        let season = || {
+            let bush = way.blocks.first();
+            bush.map_or_else(Vec::new, |&bush| self.season(bush))
+        };
         let mut details = Vec::new();
-        let action = match &way.step {
+        match &way.step {
             Step::Mine {
                 chance,
                 faster,
                 unless,
             } => {
-                let needed = way.inputs.iter().flatten().next();
-                let count = way.output.as_ref().map(|(_, count)| count);
                 if *chance < 1. {
                     let percent = format!("{:.0}", chance * 100.);
                     let args = [("percent", percent)];
-                    details.push(self.format("handbook.chance", &args));
-                } else if let Some(count) =
-                    count.filter(|count| **count != (1..=1))
-                {
-                    let args = [("count", Self::range(count))];
-                    details.push(self.format("handbook.count", &args));
+                    details.push(self.words.format("handbook.chance", &args));
+                } else if output.is_some_and(|count| *count != (1..=1)) {
+                    details.extend(count("handbook.count"));
                 }
                 for (tool, key) in
                     [(faster, "handbook.faster"), (unless, "handbook.unless")]
                 {
                     if let Some(kind) = tool {
                         let tool = self.tool(*kind).to_owned();
-                        details.push(self.format(key, &[("tool", tool)]));
+                        details.push(self.words.format(key, &[("tool", tool)]));
                     }
                 }
                 details.extend(self.regrowth(&way.blocks));
-                match needed {
-                    Some(tool) => {
-                        let tool = self.ingredient(tool.item);
-                        let args = [blocks(), ("tool", tool)];
-                        self.format("handbook.mine_with", &args)
-                    },
-                    None => self.format("handbook.mine", &[blocks()]),
-                }
             },
             Step::Pick { .. } => {
-                if let Some((_, count)) = &way.output {
-                    let args = [("count", Self::range(count))];
-                    details.push(self.format("handbook.count", &args));
-                }
-                let bush = way.blocks.first();
-                details.extend(bush.into_iter().flat_map(|&b| self.season(b)));
-                self.format("handbook.pick", &[blocks()])
+                details.extend(count("handbook.count"));
+                details.extend(season());
             },
-            Step::Plant { days: [min, max] } => {
-                let bush = way.blocks.first();
-                details.extend(bush.into_iter().flat_map(|&b| self.season(b)));
-                let days = Self::range(&(*min..=*max));
-                self.format("handbook.plant", &[blocks(), ("days", days)])
-            },
+            Step::Plant { .. } => details.extend(season()),
             Step::Sow {
-                days,
                 temperature: [coldest, warmest],
+                ..
             } => {
                 let args = [
                     ("coldest", coldest.to_string()),
                     ("warmest", warmest.to_string()),
                 ];
-                details.push(self.format("handbook.grows", &args));
+                details.push(self.words.format("handbook.grows", &args));
                 let ripe = way.blocks.first();
                 let ripe = ripe.and_then(|&id| self.content.blocks.def(id));
                 let crop = ripe.and_then(BlockDef::crop);
@@ -218,111 +279,48 @@ impl Scribe<'_> {
                 details.extend(changes.and_then(|changes| {
                     self.nutrients("handbook.nutrients", changes)
                 }));
-                let days = ("days", days.to_string());
-                self.format("handbook.sow", &[blocks(), days])
             },
-            Step::Craft => {
+            Step::Craft | Step::Work(_) | Step::Fire { .. } => {
                 details.push(self.inputs(way));
-                self.text("handbook.craft").to_owned()
             },
-            Step::Work(work) => {
+            Step::Process { days, .. } => {
                 details.push(self.inputs(way));
-                let key = match work {
-                    Work::Knapping => "handbook.knap",
-                    Work::Clay => "handbook.mold",
-                };
-                self.text(key).to_owned()
-            },
-            Step::Fire { hours: time } => {
-                details.push(self.inputs(way));
-                self.format("handbook.fire", &hours(*time))
-            },
-            Step::Process { seconds, days } => {
-                details.push(self.inputs(way));
-                if let Some([min, max]) = days {
-                    let days = [("days", Self::range(&(*min..=*max)))];
-                    details.push(self.format("handbook.process_days", &days));
-                }
-                let seconds = ("seconds", seconds.to_string());
-                self.format("handbook.process", &[blocks(), seconds])
-            },
-            Step::Cook(hearth) => {
-                let key = match hearth {
-                    Hearth::Pit => "handbook.cook",
-                    Hearth::Oven => "handbook.bake",
-                };
-                self.format(key, &hours(hearth.cook_hours()))
-            },
-            Step::Fill => self.text("handbook.fill_pot").to_owned(),
-            Step::Reduce { hours: time } => {
-                self.format("handbook.reduce", &hours(*time))
-            },
-            Step::Ash { hours: time } => {
-                let time = ("hours", time.to_string());
-                self.format("handbook.ash", &[blocks(), time])
+                details.extend(days.map(|[min, max]| {
+                    let days = [("days", Self::range(&(min..=max)))];
+                    self.words.format("handbook.process_days", &days)
+                }));
             },
             Step::Stew {
-                base,
-                extras,
-                seasonings,
+                extras, seasonings, ..
             } => {
-                let name = |group: &FoodCategory| self.text(group.key());
+                let name = |group: &FoodCategory| self.words.text(group.key());
                 let mut extras: Vec<_> =
                     extras.iter().map(|it| name(it).to_owned()).collect();
                 extras.dedup();
                 let extras = [("extras", self.list(extras))];
-                details.push(self.format("handbook.extras", &extras));
+                details.push(self.words.format("handbook.extras", &extras));
                 if !seasonings.is_empty() {
                     let names = seasonings.iter();
-                    let names = names.map(|&id| self.item(id).to_owned());
+                    let names = names.map(|&item| self.ingredient(item));
                     let names = [("names", self.list(names.collect()))];
-                    details.push(self.format("handbook.seasonings", &names));
+                    details
+                        .push(self.words.format("handbook.seasonings", &names));
                 }
-                // Each of the two takes a slot of its own.
-                let base = base.chunk_by(PartialEq::eq).filter_map(|same| {
-                    let name = name(same.first()?);
-                    Some(match same.len() {
-                        1 => name.to_owned(),
-                        count => format!("{name} ×{count}"),
-                    })
-                });
-                let base = [("base", self.list(base.collect()))];
-                self.format("handbook.stew", &base)
             },
-            Step::Ladle { portions } => {
-                let args = [("portions", portions.to_string())];
-                self.format("handbook.ladle", &args)
+            Step::Butcher(_) => {
+                details.extend(count("handbook.butcher_count"));
             },
-            Step::Light => self.format("handbook.light", &[blocks()]),
-            Step::BurnOut { hours: time } => {
-                self.format("handbook.burn_out", &hours(*time))
-            },
-            Step::Change => self.format("handbook.change", &[blocks()]),
-            Step::Rot => self.text("handbook.rot").to_owned(),
-            Step::Milk(animal) => {
-                self.format("handbook.milk", &[self.animal(*animal)])
-            },
-            Step::Fish => self.text("handbook.fish").to_owned(),
-            Step::Lay(animal) => {
-                self.format("handbook.lay", &[self.animal(*animal)])
-            },
-            Step::Butcher(animal) => {
-                if let Some((_, count)) = &way.output {
-                    let args = [("count", Self::range(count))];
-                    details.push(self.format("handbook.butcher_count", &args));
-                }
-                self.format("handbook.butcher", &[self.animal(*animal)])
-            },
-        };
+            _ => {},
+        }
         if !way.also.is_empty() {
             let names = way.also.iter().map(|&(id, count)| match count {
                 1 => self.item(id).to_owned(),
                 count => format!("{} ×{count}", self.item(id)),
             });
             let names = [("names", self.list(names.collect()))];
-            details.push(self.format("handbook.also", &names));
+            details.push(self.words.format("handbook.also", &names));
         }
-        Caption { action, details }
+        details
     }
 
     /// Name what goes into the soil or comes out of it, if there is anything.
@@ -330,10 +328,12 @@ impl Scribe<'_> {
         let changes = Nutrient::ALL.into_iter().zip(changes);
         let names: Vec<_> = changes
             .filter(|(_, change)| *change != 0.)
-            .map(|(it, change)| format!("{} {change:+}", self.text(it.key())))
+            .map(|(it, change)| {
+                format!("{} {change:+}", self.words.text(it.key()))
+            })
             .collect();
         (!names.is_empty())
-            .then(|| self.format(key, &[("names", self.list(names))]))
+            .then(|| self.words.format(key, &[("names", self.list(names))]))
     }
 
     /// Tell when a plant comes back after it was cut.
@@ -344,7 +344,7 @@ impl Scribe<'_> {
             .find_map(|&id| registry.def(id)?.plant.as_ref()?.cut_into)?;
         let [min, max] = registry.def(stub)?.regrows()?.days;
         let days = Self::range(&(min..=max));
-        Some(self.format("handbook.regrows", &[("days", days)]))
+        Some(self.words.format("handbook.regrows", &[("days", days)]))
     }
 
     /// Add up everything that a way takes, in the order in which it appears.
@@ -375,85 +375,73 @@ impl Scribe<'_> {
             return Vec::new();
         };
         let mut facts = Vec::new();
-        if let Some(tool) = def.tool {
+        if let Some(tool) = &def.tool {
             let args = [("uses", tool.durability.to_string())];
-            facts.push(self.format("handbook.tool", &args));
+            facts.push(self.words.format("handbook.tool", &args));
         }
         if let Some(food) = def.food {
-            // A sealed crock multiplies both times.
-            let rate = FoodDef::decay(FoodDef::MILD.0, None, food.keeps);
-            let hours = |hours: f32| (hours / rate).round().to_string();
-            let args = [
-                ("satiety", food.satiety.to_string()),
-                ("fresh", hours(food.fresh_hours)),
-                ("rot", hours(food.rot_hours)),
-            ];
-            // Neither a meal nor an ingredient has a number of its own.
-            let key = if food.is_meal() {
-                "handbook.meal"
-            } else if food.cook_only {
-                "handbook.cook_only"
-            } else {
-                "handbook.food"
-            };
-            facts.push(self.format(key, &args));
-            if let Some(group) = food.category {
-                let group = [("group", self.text(group.key()).to_owned())];
-                facts.push(self.format("handbook.group", &group));
-            }
-            if let Some(stew) = food.stew {
-                let stew = [("satiety", stew.to_string())];
-                facts.push(self.format("handbook.stewed", &stew));
-            }
+            facts.extend(self.food(&food));
         }
-        if let Some(satiety) = def.seasoning {
-            let args = [("satiety", satiety.to_string())];
-            facts.push(self.format("handbook.seasoning", &args));
-        }
+        facts.extend(self.words.seasoning(def));
         if let Some(fertilizer) = &def.fertilizer {
             let feed = fertilizer.feed;
             facts.extend(self.nutrients("handbook.fertilizer", feed));
             if fertilizer.ash > 0. {
                 let args = [("amount", fertilizer.ash.to_string())];
-                facts.push(self.format("handbook.potash", &args));
+                facts.push(self.words.format("handbook.potash", &args));
             }
         }
-        if let Some(shield) = def.shield {
-            let args = [
-                ("lowered", shield.lowered.to_string()),
-                ("raised", shield.raised.to_string()),
-            ];
-            facts.push(self.format("shield.tip", &args));
-        }
-        if let Some(garment) = &def.garment {
-            let armor = garment.armor;
-            let share = armor.map_or(0., |it| (it.share * 100.).round());
-            let args = [
-                ("warmth", garment.warmth.to_string()),
-                ("hours", garment.life.to_string()),
-                ("flat", armor.map_or(0., |it| it.flat).to_string()),
-                ("share", share.to_string()),
-            ];
-            let key = match garment.slot {
-                GarmentSlot::Upper => "handbook.upper",
-                GarmentSlot::Lower => "handbook.lower",
-                GarmentSlot::Armor => "handbook.armor",
-            };
-            facts.push(self.format(key, &args));
-        }
+        facts.extend(self.words.shield(def));
+        let garment = def.garment.as_ref();
+        facts.extend(garment.map(|it| self.words.garment(it, None)));
         if let Some(hours) = def.fuel_hours {
             let args = [("hours", hours.to_string())];
-            facts.push(self.format("handbook.fuel", &args));
+            facts.push(self.words.format("handbook.fuel", &args));
         }
-        let Some(block) = def.placed().and_then(|id| blocks.def(id)) else {
-            return facts;
+        let block = def.placed().and_then(|id| blocks.def(id));
+        facts.extend(block.into_iter().flat_map(|block| self.block(block)));
+        facts
+    }
+
+    /// Tell what a meal or an ingredient is worth, and how long it keeps.
+    fn food(&self, food: &FoodDef) -> Vec<String> {
+        // A sealed crock multiplies both times.
+        let rate = FoodDef::decay(FoodDef::MILD.0, None, food.keeps);
+        let hours = |hours: f32| (hours / rate).round().to_string();
+        let plain = food.plain();
+        let satiety = plain.and_then(|food| food.satiety);
+        let args = [
+            ("satiety", satiety.unwrap_or_default().to_string()),
+            ("fresh", hours(food.fresh_hours)),
+            ("rot", hours(food.rot_hours)),
+        ];
+        // Neither a meal nor an ingredient has a number of its own.
+        let key = if food.is_meal() {
+            "handbook.meal"
+        } else if satiety.is_none() {
+            "handbook.cook_only"
+        } else {
+            "handbook.food"
         };
+        let mut facts = vec![self.words.format(key, &args)];
+        if let Some(food) = plain {
+            let group = self.words.text(food.category.key()).to_owned();
+            facts
+                .push(self.words.format("handbook.group", &[("group", group)]));
+            facts.extend(self.words.stewed("food.stew", &food));
+        }
+        facts
+    }
+
+    /// Tell what a block is good for once it stands.
+    fn block(&self, block: &BlockDef) -> Vec<String> {
+        let mut facts = Vec::new();
         if let Some(container) = block.container {
             let args = [("slots", container.slots.to_string())];
-            facts.push(self.format("handbook.slots", &args));
+            facts.push(self.words.format("handbook.slots", &args));
             if container.spoilage < 1. {
                 let args = [("spoilage", container.spoilage.to_string())];
-                facts.push(self.format("handbook.spoilage", &args));
+                facts.push(self.words.format("handbook.spoilage", &args));
             }
         }
         for (holds, key) in [
@@ -466,7 +454,7 @@ impl Scribe<'_> {
             (block.light_emission > 0, "handbook.shines"),
         ] {
             if holds {
-                facts.push(self.text(key).to_owned());
+                facts.push(self.words.text(key).to_owned());
             }
         }
         facts
@@ -475,12 +463,13 @@ impl Scribe<'_> {
     /// Say what an item without any use in the rules is still good for.
     pub(super) fn idle(&self, id: ItemId) -> String {
         let def = self.content.items.def(id);
-        if let Some(weapon) = def.and_then(|def| def.weapon) {
+        let gear = def.and_then(ItemDef::gear);
+        if let Some(Gear::Spear(weapon)) = gear {
             let args = [
                 ("stab", weapon.stab.to_string()),
                 ("throw", weapon.thrown.to_string()),
             ];
-            return self.format("handbook.weapon", &args);
+            return self.words.format("handbook.weapon", &args);
         }
         let key = def.map_or("handbook.useless", |def| {
             if def.edible().is_some() {
@@ -491,22 +480,19 @@ impl Scribe<'_> {
                 } else {
                     "handbook.wears"
                 }
-            } else if def.bow.is_some() {
+            } else if matches!(gear, Some(Gear::Bow { .. })) {
                 "handbook.shoots"
             } else if self.flies(def) {
                 "handbook.flies"
             } else if def.fertilizer.is_some() {
                 "handbook.fertilizes"
-            } else if def
-                .tool
-                .is_some_and(|it| it.kind == ToolKind::Firestarter)
-            {
+            } else if let Some(Gear::Firestarter) = gear {
                 "handbook.lights"
-            } else if def.tool.is_some_and(|it| it.kind == ToolKind::Rope) {
+            } else if let Some(Gear::Rope) = gear {
                 "handbook.leads"
-            } else if def.angling.is_some() {
+            } else if let Some(Gear::Rod(_)) = gear {
                 "handbook.fishes"
-            } else if def.shield.is_some() {
+            } else if let Some(Gear::Shield(_)) = gear {
                 "handbook.protects"
             } else if def.placed().is_some() {
                 "handbook.places"
@@ -514,13 +500,15 @@ impl Scribe<'_> {
                 "handbook.useless"
             }
         });
-        self.text(key).to_owned()
+        self.words.text(key).to_owned()
     }
 
     /// Tell whether some bow shoots this.
     fn flies(&self, def: &ItemDef) -> bool {
-        let mut bows = self.content.items.iter().filter_map(|(_, it)| it.bow);
-        bows.any(|bow| def.tags.contains(&bow.arrows))
+        self.content.items.iter().any(|(_, it)| {
+            matches!(it.gear(), Some(Gear::Bow { bow, .. })
+                if def.tags.contains(&bow.arrows))
+        })
     }
 
     /// Collect the names of all blocks and ingredients of a way, for the search.
@@ -528,7 +516,7 @@ impl Scribe<'_> {
         let registry = &self.content.blocks;
         let blocks = way.blocks.iter().filter_map(|&id| registry.def(id));
         blocks
-            .map(|def| self.lang.block_name(self.locale, def).to_owned())
+            .map(|def| self.words.block(def).to_owned())
             .chain(way.inputs.iter().flatten().map(|i| self.ingredient(i.item)))
             .chain(way.outputs().map(|id| self.item(id).to_owned()))
             .collect()
@@ -542,6 +530,7 @@ mod tests {
     use voxelith_core::BlockRegistry;
 
     use super::*;
+    use crate::i18n::Lang;
 
     /// A meal names both slots of its base, and every group of extras once.
     #[test]
@@ -573,8 +562,10 @@ mod tests {
         ] {
             let scribe = Scribe {
                 content: &content,
-                lang: &lang.0,
-                locale,
+                words: Words {
+                    lang: &lang.0,
+                    code: locale,
+                },
             };
             let extra = vec![Protein, Grain, Grain];
             let step = Step::Stew {
@@ -596,8 +587,10 @@ mod tests {
         let lang = Lang::bundled();
         let scribe = Scribe {
             content: &content,
-            lang: &lang.0,
-            locale: "zh_cn",
+            words: Words {
+                lang: &lang.0,
+                code: "zh_cn",
+            },
         };
         for (code, hours) in [
             ("base:crock-meal", "新鲜 72 小时，再过 48 小时"),
@@ -617,8 +610,10 @@ mod tests {
         let lang = Lang::bundled();
         let scribe = Scribe {
             content: &content,
-            lang: &lang.0,
-            locale: "zh_cn",
+            words: Words {
+                lang: &lang.0,
+                code: "zh_cn",
+            },
         };
         for (code, use_) in [
             ("base:bread", "可以直接吃。"),
@@ -634,7 +629,8 @@ mod tests {
         let ways = voxelith_core::Ways::from(&content);
         for (id, def) in content.items.iter() {
             let used = ways.uses(id).next().is_some();
-            let useless = scribe.idle(id) == scribe.text("handbook.useless");
+            let useless =
+                scribe.idle(id) == scribe.words.text("handbook.useless");
             assert!(used || !useless, "{}", def.code);
         }
     }

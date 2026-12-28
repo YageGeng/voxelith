@@ -54,8 +54,9 @@ impl CellRules<'_> {
                 GarmentSlot::ALL.get(index) == Some(&garment.slot)
             }),
             Area::Chest if self.pot => {
-                let stews = def.food.and_then(|food| food.stew).is_some()
-                    || def.boils_into.is_some();
+                let stews =
+                    def.food.and_then(|food| food.plain()?.stew).is_some()
+                        || def.heat.boils_into.is_some();
                 // Oil and sugar make no meal on their own.
                 let flavors = def.seasoning.is_some() && index >= Pot::BASE;
                 return Ok(if (stews || flavors) && !basket {
@@ -100,6 +101,11 @@ impl<'c> ContainerMenu<'c> {
                 }
                 if self.inventory.overloads(item, self.content) {
                     return Err("one basket too many");
+                }
+                let def = self.content.items.def(item);
+                if def.is_some_and(|it| it.food.is_some_and(|it| it.is_meal()))
+                {
+                    return Err("a meal needs a pot");
                 }
                 self.inventory.cursor =
                     ItemStack::fresh(item, self.limit(item)?, self.content);

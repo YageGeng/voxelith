@@ -1,17 +1,21 @@
 //! Mirror the fire pits of the loaded world and show their food and pots.
 mod effects;
 mod flames;
+mod pot;
 
 use std::collections::HashMap;
 
 use bevy::{math::DVec3, prelude::*};
+use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, Content, ContentError, FireContent, PitTop, Pot,
+    BlockPos, BlockShape, Content, ContentError, FireContent, PitTop, Pot,
+    ShapeBox,
 };
 use voxelith_protocol::{FirePit, ItemPosition};
 
 pub(crate) use effects::ParticleSheet;
 pub(crate) use flames::FlamePlugin;
+pub(crate) use pot::PotNews;
 
 use crate::{
     ClientSet, ClientState,
@@ -41,13 +45,16 @@ impl Plugin for FirePlugin {
 }
 
 /// The negotiated fire blocks, and where things stand on a pit.
-#[derive(Resource)]
+#[derive(Resource, TypedBuilder)]
 pub(crate) struct ClientFire {
     pub content: FireContent,
     /// The place of the food above the corner.
     rack: DVec3,
     /// The middle of the cell of a pot, which stands on the logs.
     pot: DVec3,
+    /// The food in an oven and the room for it between the walls, if there are ovens.
+    #[builder(default)]
+    chamber: Option<(DVec3, f32)>,
 }
 
 impl ClientFire {
@@ -58,11 +65,46 @@ impl ClientFire {
     /// How far whatever has boiled down lies above the middle of its pot, in full view.
     const DREGS: f64 = 1. / 16.;
 
-    /// The middle of the food in an oven, on its glowing floor and in sight from both ends.
-    const BAKING: DVec3 = DVec3::new(0.5, 5. / 16., 0.5);
-
-    /// The room for the food between the walls of the oven.
-    const CHAMBER: f32 = 6. / 16.;
+    /// Measure the hollow of an oven: food lies in the middle of its floor, in sight from both
+    /// ends, and between two walls.
+    fn chamber(shape: &BlockShape) -> (DVec3, f32) {
+        /// The middle of the cell in sixteenths of a block.
+        const MIDDLE: u8 = 8;
+        let covers = |[low, high]: [u8; 2], at: u8| (low..high).contains(&at);
+        // How far a box reaches along each axis.
+        let spans = |part: &ShapeBox| {
+            let ([west, bottom, north], [east, top, south]) =
+                (part.min, part.max);
+            [[west, east], [bottom, top], [north, south]]
+        };
+        let floor = shape
+            .collision_boxes()
+            .filter(|part| {
+                let [x, _, z] = spans(part);
+                covers(x, MIDDLE) && covers(z, MIDDLE)
+            })
+            .map(|part| part.max[1])
+            .max()
+            .unwrap_or_default();
+        let walls = shape.collision_boxes().filter(|part| {
+            let [_, y, z] = spans(part);
+            covers(y, floor) && covers(z, MIDDLE)
+        });
+        let [west, east] = walls.fold([0, 16], |[west, east], part| {
+            let [[low, high], ..] = spans(part);
+            if high <= MIDDLE {
+                [west.max(high), east]
+            } else {
+                [west, east.min(low)]
+            }
+        });
+        let middle = DVec3::new(
+            f64::from(west + east) / 32.,
+            f64::from(floor) / 16. + ItemPosition::HALF,
+            0.5,
+        );
+        (middle, f32::from(east - west) / 16.)
+    }
 
     /// Tell how far the block of a pot is moved from the corner of its pit.
     fn standing(&self) -> DVec3 {
@@ -78,11 +120,11 @@ impl ClientFire {
         match pit.top {
             Some(PitTop::Rack(rack)) => {
                 // Only an oven has a heat of its own.
-                let (room, spot) = if pit.heat.is_some() {
-                    (RestingPlace::Between(Self::CHAMBER), Self::BAKING)
-                } else {
-                    (RestingPlace::Open, self.rack)
-                };
+                let chamber = self.chamber.filter(|_| pit.heat.is_some());
+                let (room, spot) = chamber.map_or(
+                    (RestingPlace::Open, self.rack),
+                    |(spot, width)| (RestingPlace::Between(width), spot),
+                );
                 [Some(place(rack.stack.item, room, spot)), None]
             },
             Some(PitTop::Pot(pot)) => {
@@ -115,7 +157,7 @@ impl TryFrom<&Content> for ClientFire {
     /// Resolve the blocks and the rack once per handshake, in the server's block order.
     fn try_from(content: &Content) -> Result<Self, Self::Error> {
         let fire = FireContent::try_from(content)?;
-        let pit = content.blocks.def(fire.pit).expect("resolved pit");
+        let pit = content.blocks.def(fire.pit.cold).expect("resolved pit");
         let logs = pit.shape.collision_boxes();
         let surface = logs
             .map(|part| part.to_aabb(BlockPos(IVec3::ZERO)))
@@ -124,11 +166,13 @@ impl TryFrom<&Content> for ClientFire {
                 // Rest a quarter of the way along the top log, beside the flames.
                 log.min + (log.max - log.min) * DVec3::new(0.25, 1., 0.5)
             });
-        Ok(Self {
-            content: fire,
-            rack: surface + DVec3::Y * ItemPosition::HALF,
-            pot: DVec3::new(0.5, surface.y + 0.5, 0.5),
-        })
+        let oven = fire.oven.and_then(|oven| content.blocks.def(oven.lit));
+        Ok(Self::builder()
+            .chamber(oven.map(|oven| Self::chamber(&oven.shape)))
+            .content(fire)
+            .rack(surface + DVec3::Y * ItemPosition::HALF)
+            .pot(DVec3::new(0.5, surface.y + 0.5, 0.5))
+            .build())
     }
 }
 

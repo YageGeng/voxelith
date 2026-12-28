@@ -4,7 +4,9 @@ use std::time::Duration;
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, Content, Feat, MiningTool};
+use voxelith_core::{
+    BlockId, BlockPos, Content, Feat, Gear, ItemDef, MiningTool,
+};
 use voxelith_protocol::MiningTarget;
 
 use crate::{Edits, PlayerInventory, session::Session};
@@ -28,8 +30,8 @@ impl Mining {
         player: Entity,
         pos: BlockPos,
     ) -> Result<BlockId, &'static str> {
-        let block = edits.target(player, pos)?;
-        edits.unhidden(pos)?;
+        let block = edits.reach().target(player, pos)?;
+        edits.reach().unhidden(pos)?;
         Ok(block)
     }
 
@@ -62,7 +64,7 @@ impl Mining {
             let block = match Self::target(&edits, id, pos) {
                 Ok(block) => block,
                 Err(reason) => {
-                    edits.refuse(id, "mining", Some(pos), reason);
+                    edits.reports.refuse(id, "mining", Some(pos), reason);
                     continue;
                 },
             };
@@ -85,7 +87,7 @@ impl Mining {
                 );
             } else {
                 let reason = "the held tool is too weak";
-                edits.refuse(id, "mining", Some(pos), reason);
+                edits.reports.refuse(id, "mining", Some(pos), reason);
             }
         }
     }
@@ -117,10 +119,10 @@ impl Mining {
                 tracing::debug!("{id} broke {} at {:?}", def.code, mining.pos);
             }
             let held = mining.tool.def(&edits.content().items);
-            let tool = held.and_then(|item| item.tool).map(|tool| tool.kind);
+            let tool = held.and_then(ItemDef::gear).map(Gear::kind);
             // The harvest depends on what the crop is by now, not when the mining began.
             edits.catch_up(mining.pos);
-            let Ok(block) = edits.target(id, mining.pos) else {
+            let Ok(block) = edits.reach().target(id, mining.pos) else {
                 continue;
             };
             let blocks = &edits.content().blocks;
@@ -130,7 +132,7 @@ impl Mining {
                 begun.zip(crop).is_some_and(|(a, b)| std::ptr::eq(a, b));
             if block != mining.block && !grown {
                 let reason = "something else stands there by now";
-                edits.refuse(id, "mining", Some(mining.pos), reason);
+                edits.reports.refuse(id, "mining", Some(mining.pos), reason);
                 continue;
             }
             let harvest = crop.is_some_and(|crop| crop.is_ripe(block));
@@ -147,7 +149,7 @@ impl Mining {
             }
             if harvest {
                 tracing::debug!("{id} harvested {:?}", mining.pos);
-                edits.did(id, Feat::Harvest);
+                edits.reports.did(id, Feat::Harvest);
             }
             mining.complete(edits.content(), &mut player);
         }

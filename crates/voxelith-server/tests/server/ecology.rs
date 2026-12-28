@@ -2,23 +2,17 @@
 use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::{GameTime, Latitude, Season};
 use voxelith_core::{
-    BlockPos, Care, DamageCause, Feat, GameMode, HeldSlot::Hotbar, Hive,
-    HiveStage, Plenty,
+    BlockId, BlockPos, Care, DamageCause, Feat, GameMode, HeldSlot::Hotbar,
+    Hive, HiveStage, Plenty,
 };
 use voxelith_protocol::{
-    Angler, AnimalAct, Hold, HoldUse, Hurt, PlayerPose, Respawn,
+    Angler, AnimalAct, AnimalCare, Hold, HoldUse, PlayerPose, Respawn,
 };
-use voxelith_server::WorldClock;
+use voxelith_server::{ChunkMap, WorldClock};
 
-use super::{harness::Harness, hunting::NOON};
+use super::harness::{Harness, NOON};
 
 impl Harness {
-    /// Count the hits of one kind that the first player has heard of.
-    fn hits(&self, cause: DamageCause) -> usize {
-        let hurt = self.received::<Hurt>(0).iter();
-        hurt.filter(|it| it.cause == cause).count()
-    }
-
     /// Read what everybody can see of the line of the first player.
     fn angler(&self) -> Option<Angler> {
         let world = self.server.world();
@@ -49,7 +43,7 @@ impl Harness {
     }
 
     /// Press or release the button with the first hotbar slot in the hand.
-    fn rod(&mut self, down: bool) {
+    pub(super) fn rod(&mut self, down: bool) {
         let hold = Hold {
             slot: Hotbar(0),
             target: None,
@@ -65,15 +59,15 @@ impl Harness {
 
     /// Dig a pond of this size into the column of the spawn, stand at its edge with a rod,
     /// and look at the water.
-    fn pond(size: i32) -> Self {
+    pub(super) fn pond(size: i32) -> Self {
         let mut h = Self::meadow(NOON, 1, &[]);
-        let ground = BlockPos((h.spawn - DVec3::Y * 0.5).floor().as_ivec3());
+        let ground = BlockPos::from(h.spawn - DVec3::Y * 0.5);
         let corner = ground.chunk().origin().0.with_y(ground.0.y);
         for (x, z) in (0..size).flat_map(|x| (0..size).map(move |z| (x, z))) {
             let at = BlockPos(corner + IVec3::new(x, 0, z));
             h.put_up(at, "base:water-fresh");
         }
-        h.hold("base:fishing-rod", 1);
+        h.in_hand(0, "base:fishing-rod", 1);
         let bank = (corner + IVec3::new(size, 1, 3)).as_dvec3();
         h.face(0, bank + DVec3::new(0.5, 0., 0.5), 0.);
         let mut pose = h.pose(0);
@@ -84,7 +78,7 @@ impl Harness {
     }
 
     /// Wait until something pulls at the line, or not.
-    fn tugs(&mut self, ticks: usize) -> bool {
+    pub(super) fn tugs(&mut self, ticks: usize) -> bool {
         for _ in 0..ticks {
             if self.angler().is_some_and(|it| it.bites) {
                 return true;
@@ -162,7 +156,7 @@ fn hives_need_flowers_and_company() {
     h.wait_hours(1.);
     h.wait_hours(24. * 14.);
     assert_eq!([lonely, poor].map(|at| h.code(at)), ["skep", "skep"]);
-    let column = poor.chunk().0.xz();
+    let column = poor.column();
     let mut h = h.come_back();
     let saved = h.save.fauna(column, &h.content);
     let hive = saved.hives.iter().find(|it| it.pos == poor).expect("hive");
@@ -291,7 +285,7 @@ fn lines_tear() {
             },
             "swap" => h.player(0).inventory.hotbar[0] = None,
             _ => {
-                let cell = BlockPos(angler.float.floor().as_ivec3());
+                let cell = BlockPos::from(angler.float);
                 h.put_up(cell, "base:lake-ice");
             },
         }
@@ -326,7 +320,8 @@ fn a_crowded_pen_is_ill() {
     h.wait_hours(2.);
     let cares = h.cares();
     assert_eq!(cares.len(), 6);
-    assert!(cares.iter().all(|(_, care, _)| care.kept && care.crowded));
+    let crowded = |care: &AnimalCare| care.kept && care.crowded;
+    assert!(cares.iter().all(|(_, care, _)| crowded(care)), "{cares:?}");
     let ill = cares.iter().filter(|(_, care, _)| care.ill).count();
     assert!(ill > 0);
     let h = h.come_back();
@@ -347,24 +342,25 @@ fn a_bear_warns_before_it_attacks() {
             own.born = -1e5;
         });
         h.hunter(0, false);
-        // It can look the other way at first, but nobody walks around unnoticed.
+        // It can look the other way at first, but nobody walks around unnoticed, as long as it
+        // does not stroll off itself.
         for step in 0..400 {
-            if h.animals()[0].act == AnimalAct::Alert {
+            let bear = h.animals()[0].clone();
+            if bear.act == AnimalAct::Alert {
                 break;
             }
-            let side = if step / 10 % 2 == 0 { 0.2 } else { -0.2 };
-            h.pose(0).position.x += side;
+            let side = f64::from((step % 20 - 10_i32).abs()) * 0.2;
+            h.face(0, bear.at.with_y(h.spawn.y) + DVec3::new(side, 0., 9.), 0.);
             h.pump(1);
         }
         // It gives three more seconds, at the least.
         h.pump(60);
-        assert_eq!(h.hits(DamageCause::Bear), 0);
+        assert_eq!(h.bites("base:bear"), 0);
         assert_eq!(h.animals()[0].act, AnimalAct::Alert);
         if leaves {
-            let away = h.spawn + DVec3::Z * 14.;
-            h.pose(0).position = away;
+            h.pose(0).position.z += 14.;
             h.pump(400);
-            assert_eq!(h.hits(DamageCause::Bear), 0);
+            assert_eq!(h.bites("base:bear"), 0);
             assert_ne!(h.animals()[0].act, AnimalAct::Alert);
             continue;
         }
@@ -374,9 +370,12 @@ fn a_bear_warns_before_it_attacks() {
                 break;
             }
         }
-        assert_eq!(h.survival().vitals.dead, Some(DamageCause::Bear));
+        assert_eq!(
+            h.survival().vitals.dead,
+            Some(DamageCause::Bite("base:bear".into()))
+        );
         // Fifteen points of health, five at a time, and a little that heals in between.
-        assert!((3..=4).contains(&h.hits(DamageCause::Bear)));
+        assert!((3..=4).contains(&h.bites("base:bear")));
     }
 }
 
@@ -389,7 +388,14 @@ fn a_bear_follows_nobody_far() {
     let ready = |own: &mut voxelith_core::Individual| own.born = -1e5;
     let mut h = Harness::meadow_with(NOON, 1, &herds, ready);
     h.hunter(0, false);
-    h.pump_until(|h| h.animals()[0].act == AnimalAct::Stalk, 400);
+    // Stay close, whether it strolls or looks away.
+    for _ in 0..400 {
+        if h.animals()[0].act == AnimalAct::Stalk {
+            break;
+        }
+        h.follow(0, 1, 5., 0.5);
+    }
+    assert_eq!(h.animals()[0].act, AnimalAct::Stalk);
     let start = h.animals()[0].at;
     // Run south as fast as any player can.
     let step = PlayerPose::SPRINT_SPEED / 20.;
@@ -398,7 +404,7 @@ fn a_bear_follows_nobody_far() {
         h.pump(1);
     }
     h.pump(100);
-    assert_eq!(h.hits(DamageCause::Bear), 0);
+    assert_eq!(h.bites("base:bear"), 0);
     let far = h.animals()[0].at.distance(start);
     assert!((8. ..40.).contains(&far), "{far}");
     assert_ne!(h.animals()[0].act, AnimalAct::Stalk);
@@ -406,7 +412,7 @@ fn a_bear_follows_nobody_far() {
     let mut h = Harness::meadow_with(14., 1, &herds, ready);
     h.hunter(0, false);
     h.pump(400);
-    assert_eq!(h.hits(DamageCause::Bear), 0);
+    assert_eq!(h.bites("base:bear"), 0);
 }
 
 /// In winter a bear sleeps on while somebody walks by, and wakes up when somebody steps
@@ -428,9 +434,34 @@ fn a_bear_sleeps_through_the_winter() {
     h.pump(400);
     assert_eq!(h.animals()[0].act, AnimalAct::Rest);
     assert_eq!(h.animals()[0].at, bear.at);
-    assert_eq!(h.hits(DamageCause::Bear), 0);
+    assert_eq!(h.bites("base:bear"), 0);
     h.face_from(bear.at, 2.5, 0.5);
-    h.pump_until(|h| h.hits(DamageCause::Bear) > 0, 200);
+    h.pump_until(|h| h.bites("base:bear") > 0, 200);
+}
+
+/// Sleep only stops the will of a bear. When the ground below it is gone, it falls.
+#[test]
+fn a_sleeping_bear_falls_into_a_hole() {
+    let place = DVec3::new(0., 0., -7.);
+    let herds = [("base:bear", &[place][..])];
+    let mut h = Harness::meadow_with(NOON, 1, &herds, |own| own.born = -1e5);
+    let winter = h.next(Season::Winter) + 100.;
+    h.jump_to(winter);
+    h.pump(60);
+    let bear = h.animals()[0].clone();
+    assert_eq!(bear.act, AnimalAct::Rest);
+    let below = BlockPos::from(bear.at - DVec3::Y * 0.5);
+    for x in -2..=2 {
+        for z in -2..=2 {
+            let at = BlockPos(below.0 + IVec3::new(x, 0, z));
+            let world = h.server.world_mut();
+            assert!(ChunkMap::set_block(world, at, BlockId::AIR));
+        }
+    }
+    h.pump(40);
+    let fallen = h.animals()[0].clone();
+    assert_eq!(fallen.act, AnimalAct::Rest);
+    assert!(bear.at.y - fallen.at.y > 0.9, "{bear:?} {fallen:?}");
 }
 
 /// Whoever is there from the beginning of a winter to its end has lived through it. A death
@@ -491,13 +522,13 @@ fn hives_go_on_alone_from_the_first_moment() {
     }
     h.wait_hours(1.);
     let hive = BlockPos(feet - IVec3::Z * 2);
-    h.hold("base:skep", 1);
+    h.in_hand(0, "base:skep", 1);
     h.pose(0).pitch = -0.6;
     h.place(0, hive, Hotbar(0));
     // There is no time for any roll call.
     h.pump(2);
     assert_eq!(h.code(hive), "skep");
-    let now = h.server.world().resource::<WorldClock>().time().total_hours;
+    let now = h.hours();
     // Six days for the swarm and twelve for the honey.
     let mut h = h.come_back().reopen_at(now + 24. * 20.);
     h.pump(45);
@@ -566,7 +597,7 @@ fn no_fish_hangs_on_an_old_line() {
 #[test]
 fn ice_keeps_the_fish() {
     let mut h = Harness::pond(16);
-    let ground = BlockPos((h.spawn - DVec3::Y * 0.5).floor().as_ivec3());
+    let ground = BlockPos::from(h.spawn - DVec3::Y * 0.5);
     let corner = ground.chunk().origin().0.with_y(ground.0.y);
     for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
         let at = corner + IVec3::new(x, 0, z);
@@ -603,7 +634,7 @@ fn a_bear_is_asleep_from_the_first_moment() {
         h.pump(1);
         assert_eq!(h.animals()[0].act, AnimalAct::Rest);
     }
-    assert_eq!(h.hits(DamageCause::Bear), 0);
+    assert_eq!(h.bites("base:bear"), 0);
 }
 
 /// Of two bears only one minds a visitor, and the other does not make it forget that. It
@@ -628,13 +659,13 @@ fn bears_mind_the_nearest() {
         if acts.any(|act| act == AnimalAct::Alert) {
             seen += 1;
         }
-        if h.hits(DamageCause::Bear) > 0 {
+        if h.bites("base:bear") > 0 {
             break;
         }
     }
     // One warning of four seconds, and then it comes.
     assert!((60..=110).contains(&seen), "{seen}");
-    assert!(h.hits(DamageCause::Bear) > 0);
+    assert!(h.bites("base:bear") > 0);
 }
 
 /// Hives next to each other share their flowers, also while nobody is there: both get a
@@ -653,7 +684,7 @@ fn absent_neighbours_share_their_flowers() {
         h.put_up(hive, "base:skep");
     }
     h.pump(2);
-    let now = h.server.world().resource::<WorldClock>().time().total_hours;
+    let now = h.hours();
     let mut h = h.come_back().reopen_at(now + 24. * 25.);
     h.pump(45);
     assert_eq!(hives.map(|at| h.code(at)), ["skep-bees"; 2]);
@@ -665,7 +696,7 @@ fn a_drained_pond_has_no_fish_left() {
     let mut h = Harness::pond(16);
     h.rod(true);
     assert!(h.tugs(1200));
-    let cell = BlockPos(h.angler().expect("a line").float.floor().as_ivec3());
+    let cell = BlockPos::from(h.angler().expect("a line").float);
     let corner = cell.chunk().origin().0.with_y(cell.0.y);
     for (x, z) in (0..16).flat_map(|x| (8..16).map(move |z| (x, z))) {
         h.put_up(BlockPos(corner + IVec3::new(x, 0, z)), "base:granite");
@@ -718,6 +749,62 @@ fn a_straw_man_lures_bees_from_above() {
     h.break_down(nest);
     h.pump(3);
     assert_eq!(h.hits(DamageCause::Bees), 0);
+}
+
+/// A pond that somebody has made larger does not come with fish. They need their time, also
+/// if nobody has caught anything there before.
+#[test]
+fn a_larger_pond_has_no_more_fish() {
+    let mut h = Harness::pond(16);
+    h.rod(true);
+    assert_eq!(h.angler().expect("a line").plenty, Plenty::Many);
+    h.rod(false);
+    let ground = BlockPos::from(h.spawn - DVec3::Y * 0.5);
+    let corner = ground.chunk().origin().0.with_y(ground.0.y);
+    for (x, z) in (0..32).flat_map(|x| (0..32).map(move |z| (x, z))) {
+        // The bank stays, because somebody stands on it.
+        if x < 16 || z > 6 {
+            let at = BlockPos(corner + IVec3::new(x, 0, z));
+            h.put_up(at, "base:water-fresh");
+        }
+    }
+    h.rod(true);
+    assert_eq!(h.angler().expect("a line").plenty, Plenty::Few);
+}
+
+/// Bees make their honey as long as it is warm, also if snow covers the flowers by the time
+/// that somebody comes back to see it.
+#[test]
+fn snow_hides_no_flowers() {
+    for (hours, buried) in [(600., false), (1440., true)] {
+        let mut h = Harness::meadow(NOON, 1, &[]);
+        let feet = h.spawn.floor().as_ivec3();
+        let hive = BlockPos(feet - IVec3::Z * 2);
+        h.put_up(hive, "base:skep-bees");
+        h.pump(45);
+        let now = h.hours();
+        let h = h.come_back();
+        // Only what grows wild lies under the snow, so nobody may have planted it.
+        let daisy = h.id("base:flower-daisy");
+        let flowers = [-3, -2, -1, 0, 1, 2, 3, 4]
+            .map(|x| BlockPos(feet + IVec3::new(x, 0, -4)));
+        drop(h.server);
+        h.save.wait_for_writer();
+        for at in flowers {
+            h.save.edit_chunk(at.chunk(), &h.content, |chunk| {
+                chunk.set_environment(at.local(), daisy);
+            });
+        }
+        h.save.set_hour(now + hours);
+        let mut h = Harness::enter(h.save, 1);
+        h.pump(45);
+        for at in flowers {
+            let cell = h.cell(at);
+            assert_eq!(cell.occupant(), daisy);
+            assert_eq!(cell.inner.is_some(), buried, "{}", h.hours());
+        }
+        assert_eq!(h.code(hive), "skep-full", "buried: {buried}");
+    }
 }
 
 /// Print what one tick of the server costs with ever more hives around one player, while the

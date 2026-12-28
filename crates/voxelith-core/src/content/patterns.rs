@@ -6,6 +6,7 @@ use typed_builder::TypedBuilder;
 
 use super::{
     BlockRegistry, ContentError, ItemDef, ItemRegistry, TagId,
+    def::Remap,
     pack::{PackFile, PackLoader},
 };
 use crate::{BlockId, ItemId, Pattern, VoxelLayer, Work};
@@ -80,20 +81,18 @@ pub(super) struct PatternLinks<'a> {
 
 impl<'a> PatternLinks<'a> {
     pub(super) const CLAY: &'static str = "clayforming";
-    const STONE: &'static str = "knapping";
+    pub(super) const STONE: &'static str = "knapping";
 
     /// Read the shapes before the blocks, some of which take their form from them.
     pub(super) fn load(
         packs: &'a [PackLoader],
     ) -> Result<Vec<Self>, ContentError> {
         let mut links = Vec::new();
-        for pack in packs {
-            for file in pack.json_files(Self::STONE)? {
-                links.push(Self::stone(file)?);
-            }
-            for file in pack.json_files(Self::CLAY)? {
-                links.push(Self::clay(file)?);
-            }
+        for file in PackLoader::files(packs, Self::STONE)? {
+            links.push(Self::stone(file)?);
+        }
+        for file in PackLoader::files(packs, Self::CLAY)? {
+            links.push(Self::clay(file)?);
         }
         Ok(links)
     }
@@ -209,7 +208,7 @@ impl PatternBook {
                 };
                 return Err(file.invalid("blank", reason));
             }
-            let output = file.item("output", &link.output, items)?;
+            let output = file.product("output", &link.output, items)?;
             // The output names the pattern in messages and saves.
             if book.get(blank, output).is_some() {
                 return Err(file.invalid(
@@ -230,23 +229,24 @@ impl PatternBook {
     }
 
     /// Leave out local patterns whose blank or output the server does not know.
-    pub(super) fn remapped(
-        &self,
-        block: impl Fn(BlockId) -> Option<BlockId>,
-        item: impl Fn(ItemId) -> Option<ItemId>,
-    ) -> Self {
-        let patterns = self
-            .patterns
-            .iter()
-            .filter_map(|pattern| {
-                Some(Pattern {
-                    blank: block(pattern.blank)?,
-                    output: item(pattern.output)?,
-                    ..pattern.clone()
-                })
-            })
-            .collect();
-        Self { patterns, ..*self }
+    pub(super) fn remapped(&self, ids: &Remap<'_>) -> Self {
+        let patterns = self.patterns.iter().filter_map(|pattern| {
+            let mut pattern = pattern.clone();
+            let Pattern {
+                blank,
+                output,
+                work: _,
+                layers: _,
+            } = &mut pattern;
+            *blank = (ids.block)(*blank)?;
+            *output = (ids.item)(*output)?;
+            Some(pattern)
+        });
+        Self {
+            patterns: patterns.collect(),
+            // Tags keep their local IDs in every registry.
+            ..*self
+        }
     }
 
     /// List the shapes that a kind of blank can take.

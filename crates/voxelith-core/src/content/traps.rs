@@ -3,8 +3,9 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockRegistry, ContentError,
-    pack::{PackFile, PackLoader},
+    BlockRegistry, ContentError, Quotable,
+    def::Remap,
+    pack::{Known, PackBook, PackFile},
 };
 use crate::BlockId;
 
@@ -48,7 +49,13 @@ impl TrapFile {
         file: &PackFile<'_>,
         blocks: &BlockRegistry,
     ) -> Result<(), ContentError> {
-        let block = |key: &str, name: &str| file.block(key, name, blocks);
+        // Whoever finds a trap has to know which one it is.
+        let block = |key: &str, name: &str| {
+            let id = file.block(key, name, blocks)?;
+            let free = book.of(id).is_none() && !book.is_cover(id);
+            file.check([(free, key, "another trap has this block")])?;
+            Ok::<_, ContentError>(id)
+        };
         match self {
             Self {
                 empty: None,
@@ -57,7 +64,10 @@ impl TrapFile {
                 hours: None,
                 breaks: false,
                 cover: Some(cover),
-            } => book.covers.push(block("cover", &cover)?),
+            } => {
+                let cover = block("cover", &cover)?;
+                book.covers.push(cover);
+            },
             Self {
                 empty: Some(empty),
                 baited: Some(baited),
@@ -94,41 +104,55 @@ impl TrapFile {
     }
 }
 
-impl TrapBook {
-    /// Read the traps of all packs, whose blocks have IDs.
-    pub(super) fn load(
-        packs: &[PackLoader],
-        blocks: &BlockRegistry,
-    ) -> Result<Self, ContentError> {
-        let mut book = Self::default();
-        for pack in packs {
-            for file in pack.json_files("traps")? {
-                let raw: TrapFile = file.read()?;
-                raw.add_to(&mut book, &file, blocks)?;
-            }
-        }
-        Ok(book)
+impl PackBook for TrapBook {
+    const DIRECTORY: &'static str = "traps";
+
+    /// Add one trap or one cover.
+    fn read(
+        &mut self,
+        file: &PackFile<'_>,
+        known: Known<'_>,
+    ) -> Result<(), ContentError> {
+        let raw: TrapFile = file.read()?;
+        raw.add_to(self, file, known.blocks)
     }
 
-    /// Follow the blocks into the registry of a server, and leave out what it lacks.
-    pub(super) fn remapped(
-        &self,
-        resolve: impl Fn(BlockId) -> Option<BlockId>,
-    ) -> Self {
-        let traps = self.traps.iter().filter_map(|trap| {
-            Some(Trap {
-                empty: resolve(trap.empty)?,
-                baited: resolve(trap.baited)?,
-                shut: resolve(trap.shut)?,
-                ..*trap
-            })
-        });
+    /// Leave out a trap without one of its forms.
+    fn remapped(&self, ids: &Remap<'_>) -> Self {
+        let Self { traps, covers } = self;
+        let covers = covers.iter().filter_map(|&id| (ids.block)(id));
         Self {
-            traps: traps.collect(),
-            covers: self.covers.iter().filter_map(|&id| resolve(id)).collect(),
+            traps: traps.iter().filter_map(|it| it.remapped(ids)).collect(),
+            covers: covers.collect(),
         }
     }
+}
 
+impl Quotable for Trap {
+    /// Tell for how many hours the trap holds an animal.
+    fn quote(&self, field: &str) -> Option<String> {
+        (field == "holds").then(|| self.hours.to_string())
+    }
+}
+
+impl Trap {
+    /// Translate all forms.
+    fn remapped(mut self, ids: &Remap<'_>) -> Option<Self> {
+        let Self {
+            empty,
+            baited,
+            shut,
+            hours: _,
+            breaks: _,
+        } = &mut self;
+        for form in [empty, baited, shut] {
+            *form = (ids.block)(*form)?;
+        }
+        Some(self)
+    }
+}
+
+impl TrapBook {
     /// Find the trap that has this block as one of its forms.
     pub fn of(&self, block: BlockId) -> Option<&Trap> {
         self.traps

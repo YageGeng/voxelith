@@ -146,9 +146,9 @@ def value_noise(rng, columns, rows=None):
     return lines[top] + (lines[bottom] - lines[top]) * y[:, None]
 
 
-def draw_line(image, start, end, colour, radius=0.0, density=2.5):
+def draw_line(image, start, end, colour, radius=0.0, density=2.5, columns=None):
     """Draw a line of single pixels, or of round spots. A colour may change along it."""
-    columns = (0, image.shape[1])
+    columns = columns or (0, image.shape[1])
     steps = max(1, math.ceil(math.dist(start, end) * density))
     reach = range(-math.ceil(radius), math.ceil(radius) + 1)
     for step in range(steps + 1):

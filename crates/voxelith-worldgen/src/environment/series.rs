@@ -6,7 +6,7 @@ use std::{
 use glam::{IVec2, Vec2};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{ClimateClock, GameTime, Latitude, WeatherInstant};
-use voxelith_core::{SEA_LEVEL, WORLD_HEIGHT};
+use voxelith_core::{SEA_LEVEL, Spell, WORLD_HEIGHT};
 
 use super::EnvironmentModel;
 use crate::RegionPos;
@@ -23,7 +23,7 @@ impl CornerState {
     const TRACE_RAIN: f32 = 0.05;
     const MELT_DIVISOR: f32 = 15.;
     const SNOW_DIVISOR: f32 = 3.;
-    const ICE_BALANCE_TEMP: f32 = -4.;
+    const ICE_BALANCE_TEMP: f32 = Spell::LAKE_FREEZES;
     const ICE_TEMP_RANGE: f32 = 10.;
 
     /// Apply one completed hour of accumulation and thaw before either cap is exceeded.

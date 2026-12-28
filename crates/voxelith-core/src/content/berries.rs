@@ -6,8 +6,8 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockDef, BlockRegistry, ContentError, ItemId, ItemRegistry, def::Remap,
-    pack::PackFile,
+    BlockDef, BlockRegistry, ContentError, ItemId, ItemRegistry, Quotable,
+    def::Remap, pack::PackFile,
 };
 use crate::BlockId;
 
@@ -31,6 +31,20 @@ pub enum Climate {
 }
 
 impl Habitat {
+    /// Reject the values of a file that no place could meet, or that are no numbers.
+    pub(super) fn check(
+        &self,
+        file: &PackFile<'_>,
+        key: &str,
+    ) -> Result<(), ContentError> {
+        let [coldest, warmest] = self.temperature;
+        file.check([(
+            coldest <= warmest && (0.0..=1.0).contains(&self.min_rain),
+            key,
+            "expected the lower temperature first and rain in 0..=1",
+        )])
+    }
+
     /// Judge a place by the annual mean at its height and by its rain.
     pub fn judge(&self, temperature: f32, rain: f32) -> Climate {
         let [coldest, warmest] = self.temperature;
@@ -59,6 +73,20 @@ pub struct Berry {
     /// and July that of a southern one.
     pub months: RangeInclusive<u32>,
     pub habitat: Habitat,
+}
+
+impl Quotable for Berry {
+    /// Tell what a bush bears, and where it grows.
+    fn quote(&self, field: &str) -> Option<String> {
+        let [coldest, warmest] = self.habitat.temperature;
+        Some(match field {
+            "fruits" => Self::range(self.count.clone()),
+            "coldest" => coldest.to_string(),
+            "warmest" => warmest.to_string(),
+            "rain" => Self::percent(self.habitat.min_rain).to_string(),
+            _ => return None,
+        })
+    }
 }
 
 impl Berry {
@@ -136,34 +164,24 @@ impl BerryFile {
         blocks: &BlockRegistry,
         items: &ItemRegistry,
     ) -> Result<Berry, ContentError> {
-        let [first, last] = self.months;
-        if !(1 <= first && first <= last && last <= 12) {
-            return Err(file.invalid(
+        let ([first, last], [min, max]) = (self.months, self.count);
+        file.check([
+            (
+                1 <= first && first <= last && last <= 12,
                 "plant.berry.months",
                 "expected two months in 1..=12, the earlier one first",
-            ));
-        }
-        let [min, max] = self.count;
-        if min == 0 || min > max {
-            return Err(
-                file.invalid("plant.berry.count", "expected 1 <= min <= max")
-            );
-        }
-        let Habitat {
-            temperature: [coldest, warmest],
-            min_rain,
-        } = self.habitat;
-        // The comparisons also reject values that are not numbers.
-        if !(coldest <= warmest && (0.0..=1.0).contains(&min_rain)) {
-            return Err(file.invalid(
-                "plant.berry.habitat",
-                "expected the lower temperature first and rain in 0..=1",
-            ));
-        }
+            ),
+            (
+                1 <= min && min <= max,
+                "plant.berry.count",
+                "expected 1 <= min <= max",
+            ),
+        ])?;
+        self.habitat.check(file, "plant.berry.habitat")?;
         Ok(Berry::builder()
             .green(green)
             .ripe(file.block("plant.berry.ripe", &self.ripe, blocks)?)
-            .fruit(file.item("plant.berry.fruit", &self.fruit, items)?)
+            .fruit(file.product("plant.berry.fruit", &self.fruit, items)?)
             .count(min..=max)
             .months(first..=last)
             .habitat(self.habitat)

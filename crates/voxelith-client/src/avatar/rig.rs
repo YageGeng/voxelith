@@ -137,26 +137,21 @@ impl AvatarPart {
         Ok(pixels)
     }
 
-    /// Build both layers around the same joint, preserving terrain face shade and light packing.
-    pub(super) fn mesh(self, level: u8) -> ChunkMeshData {
+    /// Build both layers around the same joint with the face shades of the terrain. A tag lights
+    /// them later.
+    pub(super) fn mesh(self) -> ChunkMeshData {
         let center = match self {
             Self::Head => Vec3::Y * 4.,
             Self::Arm(side) => Vec3::new(side.sign(), -4., 0.),
             _ => Vec3::NEG_Y * 6.,
         } * Self::UNIT;
         let mut data = ChunkMeshData::default();
-        // Body and item meshes use the same quarter-level vertex encoding.
-        let [sky, block] = ChunkMeshData::light_channels(level);
         // Keep one rigid box and its clothing shell, independent of what the hand carries.
         for outer in [false, true] {
             let half = self.half_size(outer);
             // The sheet measures 64 model pixels.
-            self.skin(outer).append(
-                &mut data,
-                (center, half),
-                64.,
-                [sky, block],
-            );
+            self.skin(outer)
+                .append(&mut data, (center, half), 64., [0; 2]);
         }
         data
     }
@@ -179,7 +174,7 @@ mod tests {
             (Leg(Side::Right), [(0, 16), (0, 32)], 4, 12, 4),
             (Leg(Side::Left), [(16, 48), (0, 48)], 4, 12, 4),
         ] {
-            let mesh = part.mesh(0x7b);
+            let mesh = part.mesh();
             assert_eq!(mesh.indices.len(), 12 * 6);
             for ((x, y), layer) in
                 origins.into_iter().zip(mesh.indices.as_chunks::<36>().0)
@@ -210,7 +205,6 @@ mod tests {
                     if normal.y == 0 {
                         assert!(c.y > a.y, "upright side texture");
                     }
-                    assert_eq!(mesh.light[quad[0] as usize][..2], [44, 28]);
                     count += 1;
                 }
             }
@@ -250,7 +244,7 @@ mod tests {
         ] {
             let unit = 1.8 / 32.;
             assert_eq!(part.pivot(), IVec3::from(pivot).as_vec3() * unit);
-            let mesh = part.mesh(0);
+            let mesh = part.mesh();
             assert_eq!(mesh.positions.len(), 48);
             let extra = if part == Head { 0.5 } else { 0.25 };
             for (points, pad) in

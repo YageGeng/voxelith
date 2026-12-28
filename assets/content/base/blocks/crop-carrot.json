@@ -1,0 +1,35 @@
+{
+  "code": "crop-carrot-{variant}",
+  "variants": {
+    "1": {"shape.plant[4]": 4},
+    "2": {"shape.plant[4]": 6},
+    "3": {},
+    "4": {"shape.plant[4]": 9},
+    "5": {
+      "drops": [
+        {"item": "carrot", "count": [1, 1], "chance": 1.0},
+        {"item": "carrot-seeds", "count": [1, 1], "seed": true, "chance": 0.95}
+      ],
+      "shape.plant[4]": 11
+    },
+    "6": {
+      "drops": [
+        {"item": "carrot", "count": [2, 4], "chance": 1.0},
+        {"item": "carrot-seeds", "count": [1, 1], "seed": true, "chance": 1.0},
+        {"item": "carrot-seeds", "count": [1, 1], "seed": true, "chance": 0.35}
+      ],
+      "shape.plant[4]": 11
+    }
+  },
+  "hardness": 0.0,
+  "drops": [
+    {"item": "carrot-seeds", "count": [1, 1], "seed": true, "chance": 0.7}
+  ],
+  "no_item": true,
+  "solid": false,
+  "support": {"below_tag": "farmland"},
+  "light_opacity": 0,
+  "shape": {"plant": [1, 0, 1, 15, 8, 15]},
+  "wind": "weak",
+  "models": ["crop-carrot-{variant}-1", "crop-carrot-{variant}-2", "crop-carrot-{variant}-3"]
+}

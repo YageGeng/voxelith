@@ -2,11 +2,12 @@
 use serde::Deserialize;
 
 use super::{
-    BlockRegistry, ContentError, Ingredient, ItemRegistry,
+    BlockRegistry, ContentError, Ingredient,
     blocks::Hours,
-    pack::{PackFile, PackLoader},
+    def::Remap,
+    pack::{Known, PackBook, PackFile},
 };
-use crate::{BlockId, ItemDef, ItemId, Kiln, KilnStage};
+use crate::{BlockId, ItemDef, Kiln, KilnStage};
 
 /// All stages of a kiln in the order of the work, and the block that burns.
 #[derive(Deserialize)]
@@ -27,11 +28,11 @@ struct StageFile {
     count: u16,
 }
 
-/// Resolve one file and reserve its blocks for the raw pieces inside.
+/// Resolve one file, and remember which blocks the stages before have taken.
 struct KilnLoader<'a> {
-    file: PackFile<'a>,
-    blocks: &'a mut BlockRegistry,
-    items: &'a ItemRegistry,
+    file: &'a PackFile<'a>,
+    known: Known<'a>,
+    taken: Vec<BlockId>,
 }
 
 impl KilnLoader<'_> {
@@ -63,26 +64,23 @@ impl KilnLoader<'_> {
         key: &str,
         last: bool,
     ) -> Result<KilnStage, ContentError> {
-        let file = &self.file;
+        let (file, items) = (self.file, self.known.items);
         let item = match (&stage.item, &stage.tag) {
             (Some(name), None) => Ingredient::Item(file.item(
                 format!("{key}.item"),
                 name,
-                self.items,
+                items,
             )?),
-            (None, Some(name)) => Ingredient::Tag(file.tag(
-                format!("{key}.tag"),
-                name,
-                self.items,
-            )?),
+            (None, Some(name)) => {
+                Ingredient::Tag(file.tag(format!("{key}.tag"), name, items)?)
+            },
             _ => {
                 return Err(
                     file.invalid(key, "expected either an item or a tag")
                 );
             },
         };
-        let found: Vec<_> = self
-            .items
+        let found: Vec<_> = items
             .iter()
             .filter(|&(id, def)| item.matches(id, def))
             .map(|(_, def)| def)
@@ -98,7 +96,7 @@ impl KilnLoader<'_> {
                 "only the last stage may take a tag, a tool or food",
             ));
         }
-        if !item.stacks(stage.count, self.items) {
+        if !item.stacks(stage.count, items) {
             return Err(file.invalid(
                 format!("{key}.count"),
                 "expected a count that fits one nonempty stack",
@@ -117,73 +115,71 @@ impl KilnLoader<'_> {
         key: String,
         name: &str,
     ) -> Result<BlockId, ContentError> {
-        let id = self.file.block(key.as_str(), name, self.blocks)?;
-        let def = self.blocks.def_mut(id);
+        let Known { blocks, items, .. } = self.known;
+        let id = self.file.block(key.as_str(), name, blocks)?;
+        let def = blocks.def(id).expect("resolved block");
         // Placing it by hand would make a kiln without anything to fire.
         let placed = |(_, item): (_, &ItemDef)| item.placed() == Some(id);
-        let reason = if self.items.iter().any(placed) {
+        let reason = if items.iter().any(placed) {
             "an item can place this block"
         } else if def.soil().is_some() {
             // It would hold a plant and a raw piece in the same place.
             "a kiln cannot have soil"
-        } else if def.is_kiln() {
+        } else if self.taken.contains(&id) {
             "another stage already shows this block"
         } else {
-            def.craft_mut().kiln = true;
+            self.taken.push(id);
             return Ok(id);
         };
         Err(self.file.invalid(key, reason))
     }
 }
 
-impl Kiln {
+impl PackBook for Option<Kiln> {
+    const DIRECTORY: &'static str = "kilns";
+
     /// Read the only kiln that all packs may have together.
-    pub(super) fn load(
-        packs: &[PackLoader],
-        blocks: &mut BlockRegistry,
-        items: &ItemRegistry,
-    ) -> Result<Option<Self>, ContentError> {
-        let mut kiln = None;
-        for pack in packs {
-            for file in pack.json_files("kilns")? {
-                if kiln.is_some() {
-                    return Err(file.invalid(".", "there can be only one kiln"));
-                }
-                let blocks = &mut *blocks;
-                kiln = Some(
-                    KilnLoader {
-                        file,
-                        blocks,
-                        items,
-                    }
-                    .load()?,
-                );
-            }
+    fn read(
+        &mut self,
+        file: &PackFile<'_>,
+        known: Known<'_>,
+    ) -> Result<(), ContentError> {
+        if self.is_some() {
+            return Err(file.invalid(".", "there can be only one kiln"));
         }
-        Ok(kiln)
+        let loader = KilnLoader {
+            file,
+            known,
+            taken: Vec::new(),
+        };
+        *self = Some(loader.load()?);
+        Ok(())
     }
 
-    /// Translate to the server's IDs. Without one of its parts there is no kiln.
-    pub(super) fn remapped(
-        &self,
-        block: impl Fn(BlockId) -> Option<BlockId>,
-        item: impl Fn(ItemId) -> Option<ItemId>,
-    ) -> Option<Self> {
-        let stages = self
-            .stages
-            .iter()
-            .map(|stage| {
-                Some(KilnStage {
-                    block: block(stage.block)?,
-                    item: stage.item.remapped(&item)?,
-                    count: stage.count,
-                })
+    /// Without one of its parts there is no kiln.
+    fn remapped(&self, ids: &Remap<'_>) -> Self {
+        let Kiln { stages, lit, hours } = self.as_ref()?;
+        let stages = stages.iter().map(|KilnStage { block, item, count }| {
+            Some(KilnStage {
+                block: (ids.block)(*block)?,
+                item: item.remapped(ids)?,
+                count: *count,
             })
-            .collect::<Option<_>>()?;
-        Some(Self {
-            stages,
-            lit: block(self.lit)?,
-            hours: self.hours,
+        });
+        Some(Kiln {
+            stages: stages.collect::<Option<_>>()?,
+            lit: (ids.block)(*lit)?,
+            hours: *hours,
         })
+    }
+}
+
+impl BlockRegistry {
+    /// Reserve the blocks of a kiln for the raw pieces inside.
+    pub(super) fn link_kiln(&mut self, kiln: &Kiln) {
+        let stages = kiln.stages.iter().map(|stage| stage.block);
+        for id in stages.chain([kiln.lit]) {
+            self.def_mut(id).craft_mut().kiln = true;
+        }
     }
 }

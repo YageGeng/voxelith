@@ -1,4 +1,5 @@
 {
   "holds": "water",
+  "portions": 16,
   "levels": ["water-trough", "water-trough-1", "water-trough-2", "water-trough-3", "water-trough-4"]
 }

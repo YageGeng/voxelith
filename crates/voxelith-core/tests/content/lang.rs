@@ -31,7 +31,7 @@ fn shipped_languages_are_complete() {
         });
         assert_eq!(en, zh);
         // The materials of a kiln have names and measures only a pack knows, and so do the
-        // meals.
+        // meals. Its predators have their own advice for the dead.
         let of_pack = [
             "block.",
             "item.",
@@ -40,6 +40,7 @@ fn shipped_languages_are_complete() {
             "animal.",
             "kiln.base.",
             "meal.base.",
+            "death.base.",
             "ingredient.",
         ];
         assert!(en.keys().all(|key| {

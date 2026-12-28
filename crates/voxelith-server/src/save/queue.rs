@@ -223,7 +223,7 @@ impl SaveQueue {
             .pose(*pose)
             .inventory((&player.inventory, self.registry.as_ref()).into())
             .game_mode(overridden.map(|_| player.mode))
-            .vitals(state.vitals)
+            .vitals(state.vitals.clone())
             .bed(bed.0)
             .deeds(record.deeds.clone())
             .born(record.born)
@@ -450,18 +450,18 @@ impl SaveQueue {
             &players,
             clock.time(),
         );
+        let catch_up = ChunkCatchUp::until(
+            clock.time(),
+            &environment.simulation,
+            fires.blocks,
+        );
         // Until shutdown these entities wait in the world for the normal loader.
         // Only after joining the writer is it safe to read and append on disk.
         for (pos, drops) in snapshots.unloaded() {
             match queue.unloaded_chunk(pos) {
                 Ok(mut chunk) => {
                     // Pending drops must not erase elapsed burn time on an unloaded layer.
-                    ChunkCatchUp {
-                        environment: &environment,
-                        content: &queue.registry,
-                        blocks: fires.blocks,
-                    }
-                    .apply(pos, &mut chunk, clock.time());
+                    catch_up.apply(pos, &mut chunk);
                     for (entity, item) in drops {
                         chunk.items.push(item);
                         // The queue owns the group even if the write needs a retry.
@@ -736,7 +736,7 @@ mod tests {
         let pos = ChunkPos(IVec3::ZERO);
         let index = pos.origin().local();
         let mut chunk = Chunk::uniform(BlockId::AIR);
-        chunk.set_environment(index, world.resource::<Fires>().blocks.lit);
+        chunk.set_environment(index, world.resource::<Fires>().blocks.pit.lit);
         chunk.fires.insert(
             index,
             voxelith_core::FireState::Pit {

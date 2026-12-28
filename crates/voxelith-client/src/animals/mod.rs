@@ -3,7 +3,7 @@ mod arms;
 mod model;
 mod rope;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -30,9 +30,11 @@ use voxelith_server::ServerPlugin;
 
 use crate::{
     ClientLight, ClientSet, ClientState, Motion, Paused, TerrainMaterial,
+    avatar::AvatarSet,
     chunks::WorldBounds,
     render::{RenderOrigin, Terrain},
     session::SessionResources,
+    ui::Shown,
     view::WorldCamera,
     vitals::LocalVitals,
 };
@@ -64,7 +66,8 @@ impl Plugin for AnimalPlugin {
             (
                 Animal::sync,
                 Animal::advance.run_if(not(Paused::is_paused)),
-                Rope::draw.run_if(
+                // The rope starts at the coil where this frame shows it.
+                Rope::draw.after(AvatarSet).run_if(
                     in_state(ClientState::Playing)
                         .and_then(resource_exists::<GizmoConfigStore>),
                 ),
@@ -88,15 +91,13 @@ impl Plugin for AnimalPlugin {
 
 /// The models of all species by their codes. They outlast every session.
 #[derive(Resource)]
-pub(crate) struct AnimalModels(HashMap<String, Species>);
+pub(crate) struct AnimalModels(HashMap<Arc<str>, Arc<Species>>);
 
 /// Everything that all animals of one species share.
 #[derive(TypedBuilder)]
 struct Species {
     model: AnimalModel,
     gait: Gait,
-    /// How high a rope hangs around the neck of a grown one.
-    height: f32,
     /// One mesh per part, whatever the sex and age.
     meshes: Vec<Handle<Mesh>>,
     /// The materials of grown and young ones, each for the world and for two arms.
@@ -107,7 +108,7 @@ struct Species {
 pub(crate) struct LoadedModels(Vec<LoadedModel>);
 
 /// The code and the speeds of a species with its checked files.
-type LoadedModel = ((String, Gait, f32), AnimalModel, [RgbaImage; 2]);
+type LoadedModel = ((Arc<str>, Gait), AnimalModel, [RgbaImage; 2]);
 
 impl AnimalModels {
     /// Read all models before any save is opened, so a broken one fails at boot.
@@ -117,8 +118,7 @@ impl AnimalModels {
                 AnimalModel::load(&def.model).inspect_err(|reason| {
                     tracing::error!("cannot load an animal model: {reason}");
                 })?;
-            let [_, height] = def.size;
-            Ok(((def.code.clone(), def.speed, height * 0.8), model, sheets))
+            Ok(((Arc::clone(&def.code), def.speed), model, sheets))
         });
         models.collect::<Result<_, String>>().map(LoadedModels)
     }
@@ -128,48 +128,38 @@ impl LoadedModels {
     /// Upload each mesh and sheet once, after the terrain has published its materials.
     pub(crate) fn install(self, app: &mut App) {
         let species =
-            self.0
-                .into_iter()
-                .map(|((code, gait, height), model, sheets)| {
-                    let world = app.world_mut();
-                    let mut meshes = world.resource_mut::<Assets<Mesh>>();
-                    let meshes = model
-                        .parts
-                        .iter()
-                        .map(|part| meshes.add(Terrain::mesh(model.mesh(part))))
-                        .collect();
-                    let mut images = world.resource_mut::<Assets<Image>>();
-                    let sheets = sheets.map(|sheet| {
-                        let mut image = Image::from_dynamic(
-                            sheet.into(),
-                            true,
-                            RenderAssetUsages::RENDER_WORLD,
-                        );
-                        image.sampler = ImageSampler::nearest();
-                        images.add(image)
-                    });
-                    let hides =
-                        world.resource_scope(
-                            |world,
-                             mut materials: Mut<
-                                '_,
-                                Assets<TerrainMaterial>,
-                            >| {
-                                let terrain = world.resource::<Terrain>();
-                                sheets.map(|sheet| {
-                                    terrain.hide(&mut materials, sheet)
-                                })
-                            },
-                        );
-                    let species = Species::builder()
-                        .model(model)
-                        .gait(gait)
-                        .height(height)
-                        .meshes(meshes)
-                        .hides(hides)
-                        .build();
-                    (code, species)
+            self.0.into_iter().map(|((code, gait), model, sheets)| {
+                let world = app.world_mut();
+                let mut meshes = world.resource_mut::<Assets<Mesh>>();
+                let meshes = model
+                    .parts
+                    .iter()
+                    .map(|part| meshes.add(Terrain::mesh(model.mesh(part))))
+                    .collect();
+                let mut images = world.resource_mut::<Assets<Image>>();
+                let sheets = sheets.map(|sheet| {
+                    let mut image = Image::from_dynamic(
+                        sheet.into(),
+                        true,
+                        RenderAssetUsages::RENDER_WORLD,
+                    );
+                    image.sampler = ImageSampler::nearest();
+                    images.add(image)
                 });
+                let hides = world.resource_scope(
+                    |world, mut materials: Mut<'_, Assets<TerrainMaterial>>| {
+                        let terrain = world.resource::<Terrain>();
+                        sheets.map(|sheet| terrain.hide(&mut materials, sheet))
+                    },
+                );
+                let species = Species::builder()
+                    .model(model)
+                    .gait(gait)
+                    .meshes(meshes)
+                    .hides(hides)
+                    .build();
+                (code, Arc::new(species))
+            });
         let models = AnimalModels(species.collect());
         tracing::info!("installed the models of {} animals", models.0.len());
         app.insert_resource(models);
@@ -191,6 +181,8 @@ pub(crate) type Joints<'w, 's> = Query<
 /// The body of one animal, wherever it is attached.
 struct Figure {
     look: AnimalLook,
+    /// Kept at hand, because every frame needs it.
+    species: Arc<Species>,
     /// The places of its parts in the model and their entities.
     parts: Vec<(usize, Entity)>,
 }
@@ -199,7 +191,7 @@ impl Figure {
     /// Assemble the parts that this animal has below a root.
     fn spawn(
         commands: &mut Commands<'_, '_>,
-        species: &Species,
+        species: &Arc<Species>,
         root: Entity,
         look: &AnimalLook,
         in_arms: bool,
@@ -232,8 +224,17 @@ impl Figure {
         let parts = entities.into_iter().enumerate();
         Self {
             look: look.clone(),
+            species: Arc::clone(species),
             parts: parts.filter_map(|(i, id)| Some((i, id?))).collect(),
         }
+    }
+
+    /// Find the joint between the neck and the head, which every model has.
+    fn neck(&self) -> Option<Entity> {
+        let head =
+            self.species.model.parts.iter().position(|part| part.head)?;
+        let (_, entity) = self.parts.iter().find(|(i, _)| *i == head)?;
+        Some(*entity)
     }
 
     /// Take the figure apart, but keep what it was attached to.
@@ -248,7 +249,6 @@ impl Figure {
     /// them were there.
     fn show(
         &self,
-        model: &AnimalModel,
         playback: &Playback,
         share: f32,
         level: u8,
@@ -262,7 +262,7 @@ impl Figure {
                 complete = false;
                 continue;
             };
-            let pose = model.pose(
+            let pose = self.species.model.pose(
                 index,
                 playback.clip,
                 playback.phase,
@@ -435,9 +435,6 @@ struct Eye<'w, 's> {
 }
 
 impl Eye<'_, '_> {
-    /// No animal is shown beyond this many columns.
-    const COLUMNS: i32 = 6;
-
     /// Compare whole columns like the server does.
     fn reaches(&self, position: DVec3) -> bool {
         let column = |at: DVec3| {
@@ -447,8 +444,8 @@ impl Eye<'_, '_> {
                 .div_euclid(IVec2::splat(CHUNK_SIZE))
         };
         let gap = column(position) - column(self.motion.pose.position);
-        let reach = Self::COLUMNS.min(self.bounds.view_radius as i32);
-        gap.abs().max_element() <= reach
+        let reach = AnimalPose::COLUMNS.min(self.bounds.view_radius);
+        gap.abs().max_element().cast_unsigned() <= reach
     }
 
     /// Use the frustum of the last frame with a margin for turning around.
@@ -483,7 +480,11 @@ impl Animal {
     ) {
         for (entity, look, pose, act, animal) in &mut animals {
             let Some(species) = models.0.get(&look.species) else {
-                tracing::warn!("no model for the animal {}", look.species);
+                // Boot refuses a pack without them, so the server knows more species.
+                tracing::error!(
+                    "cannot show an animal without a model: {}",
+                    look.species
+                );
                 continue;
             };
             if let Some(mut animal) = animal {
@@ -531,7 +532,6 @@ impl Animal {
     /// Move all animals and bend those that the eye can see.
     fn advance(
         time: Res<'_, Time>,
-        models: Res<'_, AnimalModels>,
         eye: Eye<'_, '_>,
         mut animals: Query<'_, '_, Moving, Without<AnimalPart>>,
         mut joints: Joints<'_, '_>,
@@ -540,11 +540,7 @@ impl Animal {
         for (mut animal, sample, act, mut root, mut visible) in &mut animals {
             // Only this system reads it again.
             let animal = animal.bypass_change_detection();
-            let Some(Species { model, gait, .. }) =
-                models.0.get(&animal.figure.look.species)
-            else {
-                continue;
-            };
+            let Species { model, gait, .. } = &*animal.figure.species;
             if sample.is_changed() && *sample != animal.course.to {
                 let distance =
                     sample.position.distance(eye.motion.pose.position);
@@ -555,11 +551,7 @@ impl Animal {
             animal.course.since += seconds;
             let shown = animal.course.shown();
             let shows = eye.reaches(shown.position);
-            visible.set_if_neq(if shows {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            });
+            visible.set_if_neq(Visibility::shown(shows));
             if !shows {
                 animal.rest();
                 continue;
@@ -596,16 +588,14 @@ impl Animal {
             }
             let [seconds, blocks] = std::mem::take(&mut animal.owed);
             let cell = shown.position + DVec3::Y * 0.5;
-            let level = eye.light.sample(BlockPos(cell.floor().as_ivec3()));
+            let level = eye.light.sample(BlockPos::from(cell));
             if animal.posed && animal.settled == Some(level) {
                 continue;
             }
             let playback = &mut animal.playback;
             let share = playback.advance(model, clip, seconds, blocks);
             animal.posed =
-                animal
-                    .figure
-                    .show(model, playback, share, level, &mut joints);
+                animal.figure.show(playback, share, level, &mut joints);
             let still =
                 clip == Clip::Dead && playback.phase >= 1. && share >= 1.;
             animal.settled = still.then_some(level);
@@ -672,7 +662,7 @@ impl Quarry<'_, '_> {
                 let bounds = def.bounds(pose.position, look.grown, dead);
                 // It sits on the floor of its trap.
                 let cage = (*act == AnimalAct::Held)
-                    .then(|| BlockPos(pose.position.floor().as_ivec3()));
+                    .then(|| BlockPos::from(pose.position));
                 let sighted = Sighted::builder()
                     .entity(entity)
                     .species(species)
@@ -754,6 +744,59 @@ mod tests {
         fn parts(&mut self) -> usize {
             let world = self.0.world_mut();
             world.query::<&AnimalPart>().iter(world).count()
+        }
+    }
+
+    /// A rope hangs from between the neck and the head of every species, and follows it down
+    /// to the grass.
+    #[test]
+    fn ropes_follow_the_neck() {
+        use crate::cord::Cords;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut session = Harness::zoo();
+        let content = &session.0.world().resource::<ClientContent>().0;
+        let codes: Vec<_> = content
+            .animals
+            .iter()
+            .map(|(_, def)| (Arc::clone(&def.code), def.size[1]))
+            .collect();
+        for (species, height) in codes {
+            for grown in [true, false] {
+                let look = AnimalLook {
+                    species: species.clone(),
+                    sex: Sex::Male,
+                    grown,
+                };
+                let position = Harness::pose().position + DVec3::X * 4.;
+                let pose = AnimalPose { position, yaw: 0. };
+                let world = session.0.world_mut();
+                let id = world.spawn((look, pose, AnimalAct::Idle)).id();
+                let mut necks =
+                    [AnimalAct::Idle, AnimalAct::Graze].map(|act| {
+                        session.0.world_mut().entity_mut(id).insert(act);
+                        // One second, in which every blend ends.
+                        for _ in 0..20 {
+                            session.0.update();
+                        }
+                        let world = session.0.world_mut();
+                        let find = move |cords: Cords<'_, '_>,
+                                     animals: Query<'_, '_, &Animal>| {
+                        let figure = &animals.get(id).unwrap().figure;
+                        let model = &figure.species.model;
+                        let neck = figure.neck().unwrap();
+                        let neck = cords.joint(neck).unwrap();
+                        (neck - cords.relative(position)) / model.scale(grown)
+                    };
+                        world.run_system_once(find).unwrap()
+                    });
+                let [idle, graze] = &mut necks;
+                // It lies above the ground and before the middle of the body.
+                let high = 0.2 * height..1.4 * height;
+                assert!(high.contains(&idle.y), "{species}: {idle}");
+                assert!(idle.z < 0., "{species}: {idle}");
+                assert!(graze.y <= idle.y + 0.05, "{species}: {graze}");
+                session.0.world_mut().despawn(id);
+            }
         }
     }
 

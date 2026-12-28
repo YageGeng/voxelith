@@ -7,10 +7,11 @@ use typed_builder::TypedBuilder;
 
 use super::{
     BlockDef, BlockRegistry, BlockSupport, ContentError, ItemId, ItemRegistry,
+    Quotable,
     def::Remap,
     pack::{PackFile, PackLoader},
 };
-use crate::{BlockId, BlockPos, CellState, Farm, ItemDef};
+use crate::{BlockId, BlockPos, CellState, Farm, ItemDef, Nutrient};
 
 /// One kind of crop, known to all of its living blocks.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
@@ -43,8 +44,27 @@ pub struct WildCrop {
     pub days: [f32; 2],
 }
 
+impl Quotable for Crop {
+    /// Tell when a crop grows, and what it takes from the soil or gives back to it.
+    fn quote(&self, field: &str) -> Option<String> {
+        let [coldest, warmest] = self.temperature;
+        Some(match field {
+            "days" => self.days.to_string(),
+            "coldest" => coldest.to_string(),
+            "warmest" => warmest.to_string(),
+            "lasts" => self.wild?.days[0].to_string(),
+            "back" => self.wild?.days[1].to_string(),
+            _ => {
+                let amount = self.needs.get(Nutrient::named(field)?)?;
+                amount.abs().to_string()
+            },
+        })
+    }
+}
+
 impl Crop {
     pub const STAGES: usize = 6;
+    pub(super) const DIRECTORY: &str = "crops";
     /// Within this distance from the edge of its window a crop grows more slowly.
     const EDGE: f32 = 5.;
     /// Any crop has to take at least this many days, so that a stage takes longer than one
@@ -148,6 +168,8 @@ struct CropFile {
     days: f32,
     temperature: [f32; 2],
     stages: [String; Crop::STAGES],
+    // Nearly all crops leave the same stalks.
+    #[serde(default = "CropFile::default_dead")]
     dead: String,
     seed: String,
     #[serde(default)]
@@ -176,7 +198,23 @@ impl From<NeedsFile> for [f32; 3] {
 struct WildFile {
     ripe: String,
     young: String,
+    // Three fifths of the wild plants are ripe, unless a file says something else.
+    #[serde(default = "WildFile::default_days")]
     days: [f32; 2],
+}
+
+impl CropFile {
+    /// Leave the dead crop of the base pack behind.
+    fn default_dead() -> String {
+        "base:crop-dead".into()
+    }
+}
+
+impl WildFile {
+    /// Take turns within half a month.
+    fn default_days() -> [f32; 2] {
+        [9., 6.]
+    }
 }
 
 /// Resolve one file against the blocks and items of all packs.
@@ -232,35 +270,31 @@ impl CropLoader<'_> {
         );
         let [low, high] = raw.temperature;
         let wild = raw.wild.as_ref();
-        let conflict = [
+        self.file.check([
             (
-                !(raw.days.is_finite() && raw.days >= Crop::MIN_DAYS),
+                raw.days.is_finite() && raw.days >= Crop::MIN_DAYS,
                 "days",
                 days.as_str(),
             ),
             (
                 // The comparison also rejects values that are not numbers.
-                !(low.is_finite() && high.is_finite() && low <= high),
+                low.is_finite() && high.is_finite() && low <= high,
                 "temperature",
                 "expected two finite temperatures, the lower one first",
             ),
             (
                 <[f32; 3]>::from(raw.needs)
                     .iter()
-                    .any(|need| !(-100. ..=100.).contains(need)),
+                    .all(|need| (-100. ..=100.).contains(need)),
                 "needs",
                 "expected finite numbers from -100 to 100",
             ),
             (
-                wild.is_some_and(|wild| !wild.days.into_iter().all(lasts)),
+                wild.is_none_or(|wild| wild.days.into_iter().all(lasts)),
                 "wild.days",
                 "expected two positive finite numbers",
             ),
-        ];
-        match conflict.into_iter().find(|(broken, ..)| *broken) {
-            Some((_, key, reason)) => Err(self.file.invalid(key, reason)),
-            None => Ok(()),
-        }
+        ])
     }
 
     /// Find a plant that no item is named after, because only its seed goes into a bag.
@@ -337,25 +371,31 @@ impl BlockRegistry {
         packs: &[PackLoader],
         items: &ItemRegistry,
     ) -> Result<(), ContentError> {
-        for pack in packs {
-            for file in pack.json_files("crops")? {
-                let loader = CropLoader {
-                    file: &file,
-                    blocks: self,
-                    items,
-                };
-                let crop = Arc::new(loader.load()?);
-                let wild = crop.wild.iter().flat_map(|it| [it.ripe, it.young]);
-                for id in crop.stages.into_iter().chain(wild) {
-                    let taken = self.crop(id).is_some() || id == crop.dead;
-                    let def = self.def_mut(id);
-                    if taken {
-                        let reason =
-                            format!("{} stands for something else", def.code);
-                        return Err(file.invalid(".", reason));
-                    }
-                    def.plant_mut().crop = Some(Arc::clone(&crop));
+        // Several crops can leave the same dead plant, which is no form of any crop.
+        let mut dead = Vec::new();
+        for file in PackLoader::files(packs, Crop::DIRECTORY)? {
+            let loader = CropLoader {
+                file: &file,
+                blocks: self,
+                items,
+            };
+            let crop = Arc::new(loader.load()?);
+            dead.push(crop.dead);
+            let wild = crop.wild.iter().flat_map(|it| [it.ripe, it.young]);
+            let forms = crop.stages.into_iter().chain(wild);
+            let taken = |blocks: &Self, id: BlockId| {
+                let code = &blocks.def(id).expect("resolved block").code;
+                file.invalid(".", format!("{code} stands for something else"))
+            };
+            if self.crop(crop.dead).is_some() {
+                return Err(taken(self, crop.dead));
+            }
+            for id in forms {
+                if self.crop(id).is_some() || dead.contains(&id) {
+                    return Err(taken(self, id));
                 }
+                let plant = self.def_mut(id).plant_mut();
+                plant.crop = Some(Arc::clone(&crop));
             }
         }
         Ok(())

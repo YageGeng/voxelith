@@ -4,11 +4,11 @@
 
 Voxelith 是用 Rust 和 Bevy 构建的体素游戏。单人世界按种子生成，昼夜、四季和天气随游戏时间变化。你可以徒步穿过丘陵和森林，游过湖泊，挖开土层寻找不同的岩石，也可以飞行和自由搭建。
 
-客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v27 同步区块、石坯和黏土坯、告示牌的文字、背包、箱子、掉落物、动物、生命体征、火塘和坑窑。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
+客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v28 同步区块、石坯和黏土坯、告示牌的文字、背包、箱子、掉落物、动物、生命体征、火塘和坑窑。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
 
 ## 运行
 
-在仓库根目录使用 Rust stable 运行，需要可用的图形桌面和显卡驱动。游戏使用系统字体，显示中文需要安装支持中文的字体，例如 Noto Sans CJK SC。
+在仓库根目录使用 Rust stable 运行，需要可用的图形桌面和显卡驱动。游戏使用系统字体，显示中文需要安装支持中文的字体，例如 Noto Sans CJK SC。在 Linux 上编译还需要 `pkg-config` 和 ALSA 的开发文件，Debian 和 Ubuntu 上是 `libasound2-dev`，Fedora 上是 `alsa-lib-devel`，Arch 上是 `alsa-lib`。
 
 ```sh
 cargo run --release -p voxelith-client
@@ -77,7 +77,9 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 内容包的 `blocks/*.json` 可以用顶层字段 `variants` 在一个文件里定义多个方块。例如在[彩色陶瓦](assets/content/base/blocks/terracotta-colors.json)中，`code` 是 `terracotta-{variant}`，贴图是 `block/terracotta_{variant}`。展开到 `red` 时，方块代码和掉落物都变成 `terracotta-red`，贴图变成 `block/terracotta_red`。
 
-`variants` 必须是非空数组，名称不能重复，每个名称由一个或多个小写英文字母、数字或连字符组成。`variants` 和 `code` 中的 `{variant}` 必须同时出现。加载器先按方块定义校验整个文件，再逐个替换原文中直接写出的 `{variant}` 并重新校验。字段名不能包含占位符。展开后的代码与已有方块重名会报错。物品、配方和语言文件不支持变体，每个方块的译名要单独填写。
+各种样子不止名字不同时，`variants` 改写成对象：键是名称，值列出要换掉的字段，例如[亚麻](assets/content/base/blocks/crop-flax.json)的 `"2": {"shape.plant[4]": 7}`。字段写完整路径，方括号里是从 0 数起的位置，写到最后一个的下一位就是添加。没列出的字段照模板。
+
+`variants` 不能是空的，名称不能重复，每个名称由一个或多个小写英文字母、数字或连字符组成。`variants` 和 `code` 中的 `{variant}` 必须同时出现。加载器先按方块定义校验整个文件，再逐个替换原文中直接写出的 `{variant}` 并重新校验。除了上面说的路径，字段名都要照原样写，不能包含占位符。展开后的代码与已有方块重名会报错。物品、配方和语言文件不支持变体，每个方块的译名要单独填写。
 
 非流体方块的 `"render": "translucent"` 使用单面相乘着色，写法见[彩色玻璃](assets/content/base/blocks/glass-colors.json)。`"fluid": true` 的方块自动进入流体层，水仍使用双面半透明混合。
 
@@ -91,6 +93,8 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | `container` | `slots`、`spoilage`、`sections`、`carried` |
 | `state` | `facing`、`partner`、`toggles`、`connects`、`arms`、`furniture` |
 | `craft` | `work`、`fires_into`、`worked`、`soil`、`fertility` |
+
+不是植物却会自己变样的方块，在顶层写 `becomes`，字段和 `plant.regrows` 一样，见[发酵中的堆肥箱](assets/content/base/blocks/compost-bin-full.json)。
 
 例如[门](assets/content/base/blocks/door.json)写 `"state": {"facing": true, "toggles": "door-open"}`。这些字段写在顶层会报错。下文用 `state.facing` 表示 `state` 里的 `facing`，加载时的错误信息也这样写。
 
@@ -114,6 +118,21 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 [`kilns/pit.json`](assets/content/base/kilns/pit.json) 定义坑窑怎么盖、烧多久，全部内容包合起来只能有一份这样的文件。`stages` 按顺序列出每一步：`item` 是材料，`count` 是一次要放的数量，不能超过一堆，`block` 是盖好后显示的方块。最后一步可以用 `tag` 代替 `item`，带这个标签的物品都能用。前面几步不能用工具和食物，因为拆窑时还回来的是新的一份。`lit` 是燃烧时的方块，`hours` 是要烧的游戏小时数。这些方块都要写上 `"no_item": true`，各不相同，也不能用任何物品的 `places` 放出来。生坯方块用 `craft.fires_into` 写明烧成哪种方块，见[生储物罐](assets/content/base/blocks/storage-vessel-raw.json)。
 
+### 火塘、烤炉、火把和陶锅
+
+[`hearths/fire.json`](assets/content/base/hearths/fire.json) 写明各种火用哪些方块和物品、烧多久，全部内容包合起来只能有一份这样的文件。时间都是游戏小时，方块不能重复。没有这份文件就不能进入世界。
+
+| 字段 | 含义 |
+| --- | --- |
+| `pit`、`oven` | 火塘和烤炉。`cold`、`lit` 是没点着和点着的方块，`batch` 最多放几件食物，`cook_hours` 烤多久，燃料按火塘烧多少小时计。只有烤炉能写 `fuel_rate`（一小时烧掉多少燃料，不写是 1）和 `preheat_hours`（要先热多久）。点着的方块不能写 `state`，也不能是物品能直接放下的 |
+| `fuel_hours` | 火塘和烤炉最多存多少燃料 |
+| `ash` | 每烧 `hours` 小时留下一份 `item`，最多留 `most` 份，不超过 255 |
+| `torch` | `lit`、`spent` 是点着和燃尽的火把，方块和物品同名。`hours` 是能烧多久，`stick` 是能在火上点成火把的物品 |
+| `pot` | `filled` 是能放上火塘的一锅水，`empty` 是空锅，`water` 是能装的水。一锅要煮 `hours` 小时，从第二份起每份再加 `portion_hours` |
+| `pot.brine` | `pot` 是一锅海水，煮 `hours` 小时后剩下 `count` 份 `salt` |
+
+`oven`、`pot`、`pot.brine` 和 `ash.item` 可以不写，不写就没有这样东西。
+
 ### 朝向、成对、开合和连接
 
 有朝向、能开合或会互相连接的方块，每种样子都是一个独立的方块，由加载器从一个文件生成，写法见[门](assets/content/base/blocks/door.json)和[木栅栏](assets/content/base/blocks/fence-planks.json)。
@@ -128,6 +147,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | `state.furniture` | 写 `"bed"` 就能睡觉，也能当重生点。`state.partner` 必须在 `front`，另一半不用写 |
 | `insulation` | 保温，0–1。按 F3 能看到所在房间的平均值，目前只用于显示 |
 | `"cellar_wall": true` | 能当[地窖](#地窖和粮仓)的墙，只用在整格实心的泥土、石头和陶上 |
+| `ground` | 天然的地面。`pasture` 是长草的泥土，圈里算牧草；`barren` 是沙和砾石，野生动物可以落脚，但是吃草的在这里长不肥。不写就是玩家的作品，例如夯土和耕地 |
 
 只有朝北或没有连接的那种样子能有物品。背包里、掉落物和配方都用它。
 
@@ -157,7 +177,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 ### 作物和耕地
 
-方块写上 `"craft": {"fertility": "low"}` 就是耕地，可以是 `poor`、`low`、`medium` 或 `high`，决定作物长得多快、收多少，见[低肥耕地](assets/content/base/blocks/farmland-low.json)。
+实心的方块写上 `"craft": {"fertility": "low"}` 就是耕地，可以是 `poor`、`low`、`medium` 或 `high`，决定作物长得多快、收多少，见[低肥耕地](assets/content/base/blocks/farmland-low.json)。
 
 `crops/*.json` 每个文件定义一种作物，见[胡萝卜](assets/content/base/crops/carrot.json)。
 
@@ -166,10 +186,10 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | `days` | 水肥和气温都合适时，从播种到成熟的游戏天数，不能少于 0.24 |
 | `temperature` | 还能生长的最低和最高气温。离边缘不到 5 °C 时减速，超出 10 °C 会受伤 |
 | `stages` | 从苗到成熟的 6 个方块。它们的 `support` 只能是耕地，掉落写在各自的 `drops` 里 |
-| `dead` | 枯死后的方块 |
+| `dead` | 可选。枯死后的方块，默认是 `base:crop-dead`。几种作物可以共用，但它不能是哪种作物的某个阶段 |
 | `seed` | 种子。这个物品要用 `places` 放下第一个阶段。种子的数量不受肥力影响 |
 | `needs` | 可选。一茬在普通土上用掉多少养分，例如 `{"nitrogen": 25}`，负数表示还给土里。可写 `nitrogen`、`phosphorus` 和 `potassium`，最多 100 |
-| `wild` | 可选。`ripe` 和 `young` 是野生的成熟株和幼苗，`days` 是各持续几天 |
+| `wild` | 可选。`ripe` 和 `young` 是野生的成熟株和幼苗，`days` 是各持续几天，默认是 `[9, 6]` |
 
 这些方块都是没有对应物品的植物。同一个方块不能属于两种作物。野生作物长在哪里写在 [`worldgen/vegetation.json`](assets/content/base/worldgen/vegetation.json) 的花丛里，`max_rain` 是可选的降雨上限。
 
@@ -187,13 +207,31 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | `habitat`、`forest` | 年均温的范围和降雨的下限，森林覆盖的范围 |
 | `mature_days` | 几天长大 |
 | `yields` | 屠宰得到的东西，按成年、满体重算。`only` 写 `male` 或 `female` 就只有这个性别才有 |
-| `bite` | 可选。写了就是夜里会咬人的猛兽，`damage` 是一口的伤害，`seconds` 是两口的间隔 |
-| `territory` | 可选，要有 `bite`。写了就独自守着地盘，不出去找人：`warns` 格内警告，等 `seconds` 秒，近到 `charges` 格就冲，追到 `follows` 格为止。写上 `sleeps` 冬天就睡觉 |
-| `carried_seconds` | 可选。写了就能用陷阱捉、能抱起来，数字是挣脱要几秒。不写的动物会踩塌落穴盖 |
+| `night_vision` | 可选。写 `true` 时夜里看得和白天一样远 |
+| `predator` | 可选。写了就是会咬人的猛兽，字段见下表 |
+| `fights_back` | 可选，要有 `predator`。写 `true` 时挨打会还手，不写就逃 |
+| `shuns_fire` | 可选。离火多少格以内不敢进 |
+| `carnivore` | 可选。写 `true` 就不吃草 |
+| `eats_bait` | 可选。写 `true` 就会去吃陷阱里的诱饵 |
+| `light` | 可选。写 `true` 就踩不塌落穴盖 |
+| `carried_seconds` | 可选。写了就能从陷阱里抱起来，数字是挣脱要几秒 |
 | `eats_crops` | 可选。写 `true` 就会啃庄稼 |
 | `husbandry` | 可选。写了就能养，字段见下表 |
 | `model` | `models/` 下的模型，见[鹿的模型](assets/content/base/models/animal/deer.json)。部件、动作和贴图的写法见[狩猎设计](docs/superpowers/specs/2026-12-26-hunting-design.md)第 9.2 节 |
 | `sounds` | 每种叫声用 `sounds/` 下的哪几个 `.ogg`，随机挑一个。可写 `idle`、`alarm`、`hurt`、`death`、`growl` 和 `howl`。用单声道的文件才听得出方向 |
+
+`predator` 里写猛兽怎么咬人，见[狼](assets/content/base/animals/wolf.json)和[熊](assets/content/base/animals/bear.json)。
+
+| 字段 | 含义 |
+| --- | --- |
+| `damage`、`seconds` | 一口的伤害，两口的间隔 |
+| `patience` | 多少秒咬不到人就放弃 |
+| `rests` | 放弃以后几小时不再出猎 |
+| `habit` | 习性，下面两种选一种。距离都按格算，时间按秒算 |
+| `habit.prowl` | 夜里成群出猎：在 `searches` 格内找人，`company` 格内有同伴的人不算，先在 `ring` 格外绕圈 `stalks` 秒，离得最近的一只也落后 `follows` 格以上就放弃 |
+| `habit.territory` | 独自守着地盘，不分昼夜：`warns` 格内警告，等 `waits` 秒，近到 `charges` 格就冲，追到 `follows` 格为止。写上 `sleeps` 冬天就睡觉 |
+
+被它咬死的人看到的话写在内容包的语言文件里，键是 `death.` 加上包名和物种，例如 `death.base.wolf`。不写就只显示物种的名字。
 
 `husbandry` 里写养在圈里的规则，见[牛](assets/content/base/animals/cow.json)和[鸡](assets/content/base/animals/chicken.json)。
 
@@ -207,12 +245,14 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | `milk` | 可选。`vessel` 是空容器，`filled` 是装满以后的物品，`count` 是平均一次装几个 |
 | `laying` | 可选。`item` 是蛋，`hours` 是平均几小时一枚。写了就要在窝里孵，不再怀胎 |
 | `kick` | 可选。野生的挤奶时踢一下的伤害 |
+| `led` | 可选。写 `true` 就能用绳子牵 |
+| `cub_seconds` | 幼崽在怀里待几秒后挣脱 |
 
-`stables/*.json` 把方块从空到满连起来，见[装干草的食槽](assets/content/base/stables/hay.json)。`holds` 是 `hay`、`mash`、`water`、`eggs` 或 `dung`，`levels` 按顺序列出方块，粪便只有一个。同一个空食槽可以是几种食槽的开头。怎么往里装、怎么取出来，写在[加工](#加工)里。
+`stables/*.json` 把方块从空到满连起来，见[装干草的食槽](assets/content/base/stables/hay.json)。`holds` 是 `hay`、`mash`、`water`、`eggs` 或 `dung`，`levels` 按顺序列出方块，粪便只有一个。`portions` 是一层够吃几份，`hay`、`mash` 和 `water` 必须写。同一个空食槽可以是几种食槽的开头。怎么往里装、怎么取出来，写在[加工](#加工)里。
 
-`traps/*.json` 把方块连成陷阱：`empty`、`baited` 和 `shut` 是空着、放了饵和关上的样子，`hours` 是困多久，`breaks` 写 `true` 表示挣脱后陷阱就没了，见[芦苇篮陷阱](assets/content/base/traps/basket.json)。只写 `cover` 的文件是[落穴盖](assets/content/base/traps/pit.json)。带 `bait` 标签的物品能当饵。
+`traps/*.json` 把方块连成陷阱：`empty`、`baited` 和 `shut` 是空着、放了饵和关上的样子，`hours` 是困多久，`breaks` 写 `true` 表示挣脱后陷阱就没了，见[芦苇篮陷阱](assets/content/base/traps/basket.json)。只写 `cover` 的文件是[落穴盖](assets/content/base/traps/pit.json)。一个方块只能属于一种陷阱。带 `bait` 标签的物品能当饵。
 
-`bees/` 里的文件写明蜂箱的三种样子（`empty`、`settled`、`full`）、野蜂窝 `wild`、算作花的方块 `flowers` 和替人挨蜇的 `decoy`，见[蜂箱](assets/content/base/bees/skep.json)。所有内容包合起来最多一个。`worldgen/trees.json` 的 `nests` 写明多少树上有野蜂窝、在什么气候里。
+`bees/` 里的文件写明蜂箱的三种样子（`empty`、`settled`、`full`）、野蜂窝 `wild`、花的标签 `flower_tag` 和替人挨蜇的 `decoy`，见[蜂箱](assets/content/base/bees/skep.json)。带这个标签的方块都算花，开花的作物把标签写在开花的那个阶段。`reach` 是找花和找邻居的水平和上下距离，`decoy_reach` 是稻草人管多远，`swarm_days` 和 `honey_days` 是花刚够时分群和攒满蜜的天数，`sting` 是蜇一次的伤害。所有内容包合起来最多一个。`worldgen/trees.json` 的 `nests` 写明多少树上有野蜂窝、在什么气候里。
 
 物品写上 `angling` 就是[鱼竿](assets/content/base/items/fishing-rod.json)：`catch` 是钓上来的东西，`seconds` 是鱼满时平均等几秒。工具的种类写 `rod`。
 
@@ -229,8 +269,9 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | `input`、`seconds` | 手里要有的一批材料，和按住多少秒，0.1–60。两个都不写，就是空手单击取出来 |
 | `outputs` | 得到的物品，可以没有 |
 | `becomes` | 可选，做完以后方块变成什么。空手取的时候必须写 |
+| `exposed` | 可选。写 `true` 时，隔着墙够不着，比如食槽和鸡窝 |
 
-同一种方块上，两件事不能收同一种材料。要等几天的步骤，写在变成的那个方块的 `plant.regrows` 里，见[发酵中的堆肥箱](assets/content/base/blocks/compost-bin-full.json)。
+同一种方块上，两件事不能收同一种材料。要等几天的步骤，写在变成的那个方块的 `becomes` 里，见[发酵中的堆肥箱](assets/content/base/blocks/compost-bin-full.json)。
 
 配方可以写 `byproduct`，和成品一起给，见[脱粒](assets/content/base/recipes/threshing.json)。食物做成的食物，按最不新鲜的那份材料折算，不会变新鲜。
 
@@ -248,10 +289,10 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 | 字段 | 含义 |
 | --- | --- |
-| `satiety` | 新鲜时直接吃恢复的饱食度 |
+| `satiety` | 新鲜时直接吃恢复的饱食度。餐食和写了 `cook_only` 的不写，别的都要写 |
 | `category` | 营养类别：`protein`、`vegetable`、`grain`、`fruit` 或 `dairy`。只有餐食不写 |
 | `stew` | 做成餐食后每份提供的饱食度。不写就不能做餐食，这时只有写了 `boils_into` 的还能入锅煮干 |
-| `cook_only` | 写 `true` 就不能直接吃，这时必须写 `stew`，或者能烤、能煮成别的。`satiety` 是 0 的不受这条限制 |
+| `cook_only` | 写 `true` 就不能直接吃 |
 | `fresh_hours`、`rot_hours` | 20 °C 下的保鲜期和变质期，单位是游戏小时 |
 | `rots_into` | 烂掉以后变成的物品。餐食写它的容器，吃完和馊掉后都还回来 |
 | `sickness` | 生吃会不会中毒，例如 `{"chance": 0.5, "hours": 2}`，见[生肉](assets/content/base/items/raw-meat.json) |
@@ -263,7 +304,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 盛餐食的容器写 `holds`，例如 `{"meal": "crock-meal", "portions": 4}`，见[陶罐](assets/content/base/items/crock.json)。
 
-`meals/*.json` 每个文件定义一种餐食，见[粥](assets/content/base/meals/porridge.json)。`base` 是前两格的两个类别，不分先后，`extras` 是后两格可以放的类别，`output` 是盛出来的物品。`seasonings` 列出后两格还收哪些调味料。写了 `requires`，就要有那种调味料才做得成，见[果酱](assets/content/base/meals/jam.json)。`preserve` 是用陶罐盛的时候换成的物品。`base` 相同的两种餐食，`requires` 必须不同。餐食物品的饱食度和营养由食材决定，名字是 `meal.<包>.<编号>`，里面的 `{items}` 换成食材。食材用在菜名里的短名是 `ingredient.<包>.<编号>`，不写就用物品名。
+`meals/*.json` 每个文件定义一种餐食，见[粥](assets/content/base/meals/porridge.json)。`base` 是前两格的两个类别，不分先后，`extras` 是后两格可以放的类别，`output` 是盛出来的物品。`seasonings` 列出后两格还收哪些调味料，每一项是物品名，或者写 `{"tag": "fat"}` 收下带这个标签的所有调味料。每种调味料至少要有一种餐食收，否则加载时报错。写了 `requires`，就要有那种调味料才做得成，见[果酱](assets/content/base/meals/jam.json)。`preserve` 是用陶罐盛的时候换成的物品，它的 `rots_into` 必须是写了 `holds` 的容器，这样吃完能拿回来。餐食只能这样做出来，配方、加工、烤和煮干都不能产出它。`base` 相同的两种餐食，`requires` 必须不同。餐食物品的饱食度和营养由食材决定，名字是 `meal.<包>.<编号>`，里面的 `{items}` 换成食材。食材用在菜名里的短名是 `ingredient.<包>.<编号>`，不写就用物品名。
 
 ### 衣物
 
@@ -356,6 +397,8 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 采摘、开箱、开关门、睡觉、写告示牌、石坯和黏土坯优先。其余右键操作先用主手依次判断火塘和坑窑的操作、往花盆里插花、翻地和夯土、放置方块、进食和投石矛，主手都用不上时才轮到有物品的副手。例如主手拿石斧，副手拿火把，对准合适的地面就能插火把。换成主手拿木板后，右键只会尝试放木板，即使放置失败也不会再插火把。只有空着的主手能从烤架取食物。
 
+准星上有动物时，右键只对它起作用：屠宰、拴绳、挤奶、抚摸，也能吃手里的食物、投矛和拉弓。它身后的箱子、门和食槽都打不开，方块也放不下去，等它走开或者换个角度。比它更近的东西照常可用，例如它前面成熟的庄稼。长在它前面的草和没熟的庄稼不挡它。
+
 刚切换快捷栏格子就按住右键时，主手会等服务端确认选格后再开始进食、点火或投石矛。等待期间松开原按键就会取消，副手无需等待选格确认。同一动作绑定多个按键时，只有发起动作的按键能结束这次长按。
 
 ### 自定义键位
@@ -393,7 +436,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 **创造模式**下，按 E 打开背包，右侧的方块栏按代码排列成 8 列网格。把指针移到方块栏上，滚轮每格滚动一行。一屏放不下时，右侧会出现滚动条。可以拖动滑块，或点击滑块上方或下方的轨道翻页。单击方块取一整组，再放进快捷栏。打开箱子时也能使用方块栏。
 
-创造模式下放置方块不消耗物品，可以瞬间挖掉可破坏的方块，不产生掉落物，也不消耗工具耐久。手提篮例外：放下后背上就没有了，挖起来连同里面的东西回到背上，背上已有篮子时会掉在地上。玩家不会受伤，不消耗饱食度和氧气，快捷栏上方不显示状态条。切换模式的方法见[存档](#存档)。
+创造模式下放置方块、进食、施肥、添燃料、播种和加工都不消耗手里的东西，可以瞬间挖掉可破坏的方块，不产生掉落物，也不消耗工具耐久。投出的矛和射出的箭照样离手。手提篮例外：放下后背上就没有了，挖起来连同里面的东西回到背上，背上已有篮子时会掉在地上。玩家不会受伤，不消耗饱食度和氧气，快捷栏上方不显示状态条。切换模式的方法见[存档](#存档)。
 
 ### 手册
 
@@ -905,7 +948,7 @@ S S S    . T .
 | 任意原木 | 3 游戏小时 |
 
 1. **点火时**，手持弓钻，对准有燃料的火塘**按住右键 3 秒**，对应手的格子上会显示进度环。松手、移开准星或换掉弓钻会中断点火。用主手点火时换格也会中断，用副手点火时可以切换主手。弓钻有 10 点耐久，点火成功消耗 1 点。拿着点燃的火把单击右键也能点火，火把不会消耗。
-2. **烤制时**，手持生牛肝菌或香蒲根右键点击火塘，架上最多放 4 个。燃烧累计 0.25 游戏小时（默认现实 30 秒）后，整组烤熟。准星对准火塘可查看剩余燃料和烤制进度。主手空着时右键取回食物，背包装不下的留在架上。熄火会暂停烤制，重新点燃后继续。食物不会烤焦，烤熟时新鲜度重置，留在架上仍会腐烂。
+2. **烤制时**，手持生牛肝菌或香蒲根右键点击火塘，架上最多放 4 个。燃烧累计 0.25 游戏小时（默认现实 30 秒）后，整组烤熟。烤到一半再添生食，已有的进度由所有食物平分，烤炉也一样。准星对准火塘可查看剩余燃料和烤制进度。主手空着时右键取回食物，背包装不下的留在架上。熄火会暂停烤制，重新点燃后继续。食物不会烤焦，烤熟时新鲜度重置，留在架上仍会腐烂。
 3. **制作火把**只需拿一根树枝右键点击燃烧的火塘。树枝不能当燃料，火把也没有合成配方。火把插在地上能烧 48 游戏小时。拿在主手或副手时能照亮周围，不消耗燃烧时间。放在背包里不计时，也不照明。挖起燃尽的火把，拿到燃烧的火塘旁右键就能重新点燃。
 
 雨会浇灭露天的火塘和火把，雪不会。火塘保留剩余燃料，火把变成燃尽的火把。想在雨天生火，可以在火塘正上方搭个木板棚。
@@ -1053,7 +1096,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 
 ```json
 {
-  "format_version": 24,
+  "format_version": 26,
   "last_played": 1797756926,
   "total_hours": 1518.0,
   "rules": {
@@ -1069,7 +1112,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 }
 ```
 
-**仅支持存档格式 25，其他版本无法打开，也不提供迁移。** `rules.start_season` 是 `"late-summer"` 或 `"spring"`，决定新世界的日期和出生点，建好以后不要改。玩家文件中的 `inventory.offhand` 保存副手物品，`inventory.basket` 和 `inventory.bag` 保存篮子和里面的东西，`inventory.garments` 保存穿着的衣服，顶层的 `bed` 是重生的床，没有就是 `null`。`world.json` 里一天的长度必须是 10–120 分钟，一个月 3–30 天，超出范围的世界会显示“无法读取”和原因。`deeds` 记着得到过的每种物品和做到过的事，手册的目标按它打勾。
+**仅支持存档格式 26，其他版本无法打开，也不提供迁移。** `rules.start_season` 是 `"late-summer"` 或 `"spring"`，决定新世界的日期和出生点，建好以后不要改。玩家文件中的 `inventory.offhand` 保存副手物品，`inventory.basket` 和 `inventory.bag` 保存篮子和里面的东西，`inventory.garments` 保存穿着的衣服，顶层的 `bed` 是重生的床，没有就是 `null`。`world.json` 里一天的长度必须是 10–120 分钟，一个月 3–30 天，超出范围的世界会显示“无法读取”和原因。`deeds` 记着得到过的每种物品和做到过的事，手册的目标按它打勾。
 
 `playlog/<name>.csv` 记录生存模式下每个玩家的进度，用来调整前期节奏，删掉不影响游戏。它记下第一次得到石刀、石斧、手提篮、烤牛肝菌、储物罐和第一次点着火的时间（是不是第一次以玩家文件的 `deeds` 为准），超过 5 分钟没有新发现的时段，死因，以及每个游戏日饱食度、燃料和工具耐久的进出和装不下东西的次数。
 
@@ -1077,7 +1120,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 
 重新加载区块时，服务端按经过的游戏时间补算火塘和烤炉的燃料、烤制和炖煮的进度，以及坑窑和火把的剩余时间，不补算这段时间的雨水影响。耕地和庄稼逐小时补算，雨、雪和气温都算在内，结果和一直留在旁边一样。耕地在玩家改动同一列、庄稼换阶段时以及每 12 个游戏小时存一次，崩溃后从上次的记录接着补算。
 
-客户端和服务端必须使用相同的**协议 v27**。`PlaceBlock`、`Interact` 和 `Hold` 的 `slot` 字段，以及 `InventoryAction::Swap` 的 `with` 字段，都用 `HeldSlot` 指明快捷栏格子、副手或背着的篮子，篮子只能用来放置。`PlaceBlock` 和 `Interact` 还用 `expected_item` 携带点击时该格的物品 ID，空手为 `None`。服务端发现物品不符就拒绝操作并同步背包。仅切换选格时，放置仍从原格扣除。雪下的植物和水里的东西通过区块快照 `ChunkData.inner`、单格修改 `BlockChanged` 和批量更新 `BlockBatch` 同步。门和栅栏的每种样子都有自己的方块编号，开关门就是普通的方块变化。选了形状的石坯和黏土坯记在 `ChunkData.blanks` 里，之后的每次变化用 `BlankChanged` 发送。告示牌的文字记在 `ChunkData.signs` 里，玩家用 `WriteSign` 提交，服务端检查后用 `SignChanged` 通知。耕地的水分、养分和停长原因记在 `ChunkData.farms` 里，之后每小时有变化的用 `FarmBatch` 发送。区块快照、方块、坯和告示牌文字的变化以及卸载都通过 `TerrainEvent` 按发生顺序发送，离开视野的地形按整列卸载。
+客户端和服务端必须使用相同的**协议 v28**。`PlaceBlock`、`Interact` 和 `Hold` 的 `slot` 字段，以及 `InventoryAction::Swap` 的 `with` 字段，都用 `HeldSlot` 指明快捷栏格子、副手或背着的篮子，篮子只能用来放置。`PlaceBlock` 和 `Interact` 还用 `expected_item` 携带点击时该格的物品 ID，空手为 `None`。服务端发现物品不符就拒绝操作并同步背包。仅切换选格时，放置仍从原格扣除。雪下的植物和水里的东西通过区块快照 `ChunkData.inner`、单格修改 `BlockChanged` 和批量更新 `BlockBatch` 同步。门和栅栏的每种样子都有自己的方块编号，开关门就是普通的方块变化。选了形状的石坯和黏土坯记在 `ChunkData.blanks` 里，之后的每次变化用 `BlankChanged` 发送。告示牌的文字记在 `ChunkData.signs` 里，玩家用 `WriteSign` 提交，服务端检查后用 `SignChanged` 通知。耕地的水分、养分和停长原因记在 `ChunkData.farms` 里，之后每小时有变化的用 `FarmBatch` 发送。区块快照、方块、坯和告示牌文字的变化以及卸载都通过 `TerrainEvent` 按发生顺序发送，离开视野的地形按整列卸载。
 
 客户端用 `Pause` 暂停或恢复单人世界，用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘、收获、浇水、装水、施肥、翻地、夯土以及火塘、烤炉、坑窑、堆肥箱和盐盘的单次右键操作使用 `Interact`，选择坯的形状、每敲一下或抹一下都使用 `Craft`，持续点火、进食、磨面这类加工和投石矛使用 `HoldUse`，刺使用 `Stab`。投出的石矛是带 `ItemHeading` 的掉落物，这个组件记录它的朝向。右键门或床也用 `Interact`，服务端用 `BedNotice` 说明躺下、醒来或睡不了的原因，客户端用 `Rise` 起床。手册目标的完成情况由服务端判断，进入世界和有新进展时用 `Progress` 发给本人。服务端通过 `FirePit` 同步火塘和烤炉的燃料、炉温、灰和架上食物，火塘上的陶锅和里面的食材，以及坑窑还要烧多久，烧伤的伤害类型为 `Fire`，石矛为 `Spear`，冻伤为 `Cold`，狼为 `Wolf`，生肉中毒为 `Poison`，牲畜踢为 `Kick`。动物是带 `AnimalLook`、`AnimalPose` 和 `AnimalAct` 的实体，能养的还有 `AnimalCare`，写着代数、体重和缺什么，每个客户端只收到自己 6 列以内的。`PlayerPose.sneaking` 报告蹲下和站起，屠宰、套绳、挤奶和拉弓用 `HoldUse`，其中 `Release` 是按键抬起、会把箭射出去，`Cancel` 是其他原因的中断，抱起用 `Interact`，放下用带朝向的 `SetDown`，抚摸和抱起幼崽用 `Pat`，都由服务端按位置和视线判定。`AnimalCall` 告诉附近的客户端哪里响起了什么叫声。背包和箱子的操作都使用 `InventoryRequest`，服务端按顺序发送 `InventorySnapshot`，一并返回背包和打开的箱子。客户端只重放 `ack` 尚未确认的请求。
 

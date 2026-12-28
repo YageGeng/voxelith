@@ -150,7 +150,7 @@ impl GarmentPanel {
             let (words, tone) = match part {
                 GarmentPart::Felt => {
                     // Nobody feels the cold in the creative mode.
-                    match local.meters.and_then(|vitals| vitals.felt) {
+                    match local.meters.as_ref().and_then(|vitals| vitals.felt) {
                         None => ("—".to_owned(), palette::MUTED),
                         Some(felt) => {
                             let tone = if felt < 0. {

@@ -35,7 +35,7 @@ pub use config::{WorldGenConfig, WorldGenError};
 // Both surface extraction and server edits use the negotiated environment IDs.
 pub use environment::{
     ColumnEnvironment, ColumnSurface, EnvironmentBlocks, EnvironmentModel,
-    SnowHistory,
+    PastWeather, SnowHistory, SnowSpot,
 };
 use glam::{DVec3, IVec2, IVec3};
 use growth::Tree;

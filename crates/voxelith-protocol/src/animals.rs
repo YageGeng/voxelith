@@ -1,4 +1,6 @@
 //! What clients see and hear of animals, and what hunters ask for.
+use std::sync::Arc;
+
 use bevy::{math::DVec3, prelude::*};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
@@ -7,7 +9,7 @@ use voxelith_core::{Call, Individual, Plenty, Plight, Sex, Traits};
 /// Which animal this is. The pack of the client knows what it looks like.
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnimalLook {
-    pub species: String,
+    pub species: Arc<str>,
     pub sex: Sex,
     pub grown: bool,
 }
@@ -123,6 +125,8 @@ impl AnimalPose {
     /// The distances in blocks up to which an animal counts as near and as halfway.
     pub const NEAR: f64 = 32.;
     pub const HALFWAY: f64 = 96.;
+    /// No animal is awake or visible beyond this many columns from every player.
+    pub const COLUMNS: u32 = 6;
 
     /// Count the ticks between two samples of an animal at this distance to its nearest
     /// player.
@@ -202,7 +206,7 @@ pub struct Pat {
 /// An animal made a sound here. Only those who can hear it get this.
 #[derive(Message, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnimalCall {
-    pub species: String,
+    pub species: Arc<str>,
     pub call: Call,
     pub position: DVec3,
 }
@@ -229,8 +233,6 @@ pub enum Noise {
     LineCast,
     FishBite,
     FishLanded,
-    /// A calm hive. Clients hear it by themselves, from the blocks around.
-    BeesHum,
 }
 
 impl Noise {

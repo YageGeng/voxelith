@@ -6,9 +6,7 @@ mod pose;
 mod rig;
 mod wardrobe;
 
-use std::collections::HashMap;
-
-use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
+use bevy::{ecs::system::SystemParam, math::DVec3, mesh::MeshTag, prelude::*};
 use voxelith_core::{BlockPos, HeldSlot, Inventory, ItemId};
 
 use crate::{
@@ -16,6 +14,7 @@ use crate::{
     interaction::{HandActions, Swing},
     items::ItemRenderer,
     render::{RenderOrigin, Terrain},
+    ui::Shown,
     view::{CameraView, WorldCamera},
     vitals::LocalVitals,
 };
@@ -64,13 +63,22 @@ impl Side {
         }
     }
 
+    /// Reflect a point of the right side to this one.
+    pub(crate) fn mirror(self) -> Vec3 {
+        Vec3::new(self.sign(), 1., 1.)
+    }
+
     /// Count, durability and age do not affect the mesh, equip animation or emitted light.
     pub(crate) fn item(self, inventory: &Inventory) -> Option<ItemId> {
-        let slot = match self {
+        inventory.held(self.slot(inventory)).map(|stack| stack.item)
+    }
+
+    /// Name the slot that this hand holds.
+    pub(crate) fn slot(self, inventory: &Inventory) -> HeldSlot {
+        match self {
             Self::Right => inventory.main_hand(),
             Self::Left => HeldSlot::Offhand,
-        };
-        inventory.held(slot).map(|stack| stack.item)
+        }
     }
 
     /// Select a value or a mutable reference in the same order as Side::ALL.
@@ -81,6 +89,10 @@ impl Side {
         }
     }
 }
+
+/// Everything that hangs from a hand waits until this has moved all joints.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct AvatarSet;
 
 pub(crate) struct AvatarPlugin;
 
@@ -102,7 +114,7 @@ impl Plugin for AvatarPlugin {
                 AvatarSkin::dress,
                 LocalAvatar::sample,
                 Arm::sync,
-                Avatar::animate,
+                Avatar::animate.in_set(AvatarSet),
             )
                 .chain()
                 // Use the collision-adjusted eye before deciding whether the head fits.
@@ -126,29 +138,14 @@ pub(crate) struct Avatar {
     gait: Gait,
 }
 
-/// Share one mesh for each part and light level between the body and the hands.
+/// Whatever lights the body and the hands and shows what they hold.
 #[derive(SystemParam)]
-struct AvatarMeshes<'w, 's> {
+struct AvatarItems<'w, 's> {
     light: Res<'w, ClientLight>,
     // Compare the hand projection and the HUD in logical pixels, including display scaling.
     camera: Single<'w, 's, &'static Camera, With<WorldCamera>>,
     ui_scale: Res<'w, UiScale>,
-    // Item and skin uploads borrow the same asset store in this system.
     items: ItemRenderer<'w, 's>,
-    cache: Local<'s, HashMap<(AvatarPart, u8), Handle<Mesh>>>,
-}
-
-impl AvatarMeshes<'_, '_> {
-    /// Show a part at the light level of the chest, building each mesh only once.
-    fn bind(&mut self, part: AvatarPart, level: u8, mut mesh: Mut<'_, Mesh3d>) {
-        let handle = self.cache.entry((part, level)).or_insert_with(|| {
-            self.items.meshes.add(Terrain::mesh(part.mesh(level)))
-        });
-        // Idle hands need neither a new handle reference nor a change tick.
-        if mesh.0 != *handle {
-            mesh.0 = handle.clone();
-        }
-    }
 }
 
 impl LocalAvatar {
@@ -182,11 +179,7 @@ impl LocalAvatar {
         let fits = gap > 0.
             && matches!(projection, Projection::Perspective(lens)
             if gap * (0.5 * lens.fov).tan() > radius);
-        visible.set_if_neq(if fits && vitals.dead().is_none() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        visible.set_if_neq(Visibility::shown(fits && vitals.dead().is_none()));
     }
 }
 
@@ -210,7 +203,7 @@ impl Avatar {
 
     /// Name the cell whose light falls on a body that stands here.
     pub(crate) fn chest(feet: DVec3) -> BlockPos {
-        BlockPos((feet + Self::CHEST).floor().as_ivec3())
+        BlockPos::from(feet + Self::CHEST)
     }
 
     /// Keep the six pivots stable so attached objects inherit their joint's rotation.
@@ -218,6 +211,7 @@ impl Avatar {
         mut commands: Commands<'_, '_>,
         skin: Res<'_, AvatarSkin>,
         motion: Res<'_, Motion>,
+        mut meshes: ResMut<'_, Assets<Mesh>>,
     ) {
         let input = AvatarInput::builder()
             .position(motion.pose.position)
@@ -240,31 +234,32 @@ impl Avatar {
                     root.spawn((
                         part,
                         Transform::from_translation(part.pivot()),
-                        Mesh3d::default(),
+                        Mesh3d(meshes.add(Terrain::mesh(part.mesh()))),
+                        MeshTag::default(),
                         MeshMaterial3d(skin.body.clone()),
                     ));
                 }
             });
     }
 
-    /// Apply joint rotations every visible frame and replace meshes only on light transitions.
+    /// Apply joint rotations every visible frame, and light the body by its tags.
     fn animate(
         time: Res<'_, Time>,
         origin: Res<'_, RenderOrigin>,
-        mut visuals: AvatarMeshes<'_, '_>,
+        mut visuals: AvatarItems<'_, '_>,
         mut hands: ViewArms<'_, '_>,
         mut avatars: Avatars<'_, '_>,
         mut parts: Query<
             '_,
             '_,
-            (&AvatarPart, &mut Transform, &mut Mesh3d),
+            (&AvatarPart, &mut Transform, &mut MeshTag),
             Without<Self>,
         >,
     ) {
         for (mut avatar, input, visible, mut transform, children, local) in
             &mut avatars
         {
-            // Keep stride continuity through perspective switches without uploading invisible meshes.
+            // Keep stride continuity through perspective switches.
             let pose = avatar.gait.advance(input, time.delta_secs());
             // Do not sample lighting for a dead traveller or a hidden body at a wall.
             if *visible == Visibility::Hidden && (!local || hands.is_empty()) {
@@ -286,7 +281,8 @@ impl Avatar {
                     .with_rotation(Quat::from_rotation_y(pose.body_yaw)),
             );
             for child in children.iter() {
-                let Ok((part, mut joint, mesh)) = parts.get_mut(child) else {
+                let Ok((part, mut joint, mut light)) = parts.get_mut(child)
+                else {
                     continue;
                 };
                 let rotation = match *part {
@@ -309,7 +305,7 @@ impl Avatar {
                 };
                 // Breathing changes only the arms; keep other idle transform ticks clean.
                 joint.set_if_neq(part.bend(pose.crouch, rotation));
-                visuals.bind(*part, level, mesh);
+                light.set_if_neq(MeshTag::new(level.into()));
             }
         }
     }
@@ -364,9 +360,9 @@ mod tests {
         );
     }
 
-    /// A torch in the chest cell must relight every joint and reuse all six meshes on removal.
+    /// A torch in the chest cell must relight every joint without another mesh.
     #[test]
-    fn avatar_uses_chest_light_and_reuses_meshes() {
+    fn avatar_uses_chest_light_and_keeps_its_meshes() {
         use voxelith_core::{BlockId, ChunkPos};
         use voxelith_protocol::{BlockChanged, TerrainEvent};
         let mut session = Harness::bundled(None);
@@ -404,12 +400,10 @@ mod tests {
             let world = session.0.world();
             for (entity, old) in &original {
                 let handle = world.get::<Mesh3d>(*entity).unwrap();
-                assert_eq!(handle == old, block == BlockId::AIR);
-                let mesh =
-                    world.resource::<Assets<Mesh>>().get(handle).unwrap();
-                let light = Terrain::unpack(mesh).light;
-                let emission = if block == torch { 56 } else { 0 };
-                assert!(light.iter().all(|v| v[..2] == [60, emission]));
+                assert_eq!(handle, old);
+                let level = if block == torch { 0xef } else { 0x0f };
+                let light = world.get::<MeshTag>(*entity).unwrap();
+                assert_eq!(*light, MeshTag::new(level));
             }
         }
     }

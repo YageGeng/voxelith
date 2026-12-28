@@ -86,7 +86,6 @@ impl AvatarSkin {
         skin: Res<'_, Self>,
         (player, content): (Res<'_, ClientInventory>, Res<'_, ClientContent>),
         mut images: ResMut<'_, Assets<Image>>,
-        mut materials: ResMut<'_, Assets<TerrainMaterial>>,
         mut worn: Local<'_, Vec<PathBuf>>,
     ) {
         if !player.is_changed() {
@@ -103,13 +102,10 @@ impl AvatarSkin {
         if *worn == next {
             return;
         }
+        // A look of the same size is written into the texture that both materials show.
         let look = skin.wardrobe.dressed(&next);
         if let Err(error) = images.insert(&skin.texture, look) {
             tracing::warn!("cannot dress the traveller: {error}");
-        }
-        // A material holds on to the old texture until it changes itself.
-        for material in [&skin.body, &skin.hand] {
-            materials.get_mut(material);
         }
         *worn = next;
     }
@@ -128,7 +124,15 @@ mod tests {
         let content = Content::load(root).unwrap();
         let wardrobe = Wardrobe::load(root, &content).unwrap();
         assert_eq!(wardrobe.garments.len(), 6);
-        let bare = wardrobe.dressed([]).data;
+        let bare = wardrobe.dressed([]);
+        // Only an image of the same kind goes into the texture that the materials show.
+        let kind = bare.texture_descriptor.clone();
+        assert!(
+            kind.usage.contains(
+                bevy::render::render_resource::TextureUsages::COPY_DST
+            )
+        );
+        let bare = bare.data;
         let sheet = |code: &str| {
             let item = content.items.id(code).unwrap();
             let def = content.items.def(item).unwrap();
@@ -137,6 +141,7 @@ mod tests {
         for upper in ["base:flax-shirt", "base:reed-coat"] {
             for lower in ["base:flax-trousers", "base:reed-leggings"] {
                 let look = wardrobe.dressed([sheet(upper), sheet(lower)]);
+                assert_eq!(look.texture_descriptor, kind);
                 assert_ne!(look.data, bare);
                 let look = look.data.unwrap();
                 let cloth = &wardrobe.garments[sheet(lower)];

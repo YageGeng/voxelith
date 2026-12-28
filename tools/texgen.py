@@ -3,15 +3,29 @@
 Plants, leaves and bark come from `tools/flora`."""
 
 import random
-import struct
-import zlib
-from functools import cache, partial
+from functools import partial
 from math import atan2, cos, hypot, pi, sin, tau
 
-# The textures of the base pack below the assets root
-TEXTURES = "content/base/textures"
-SIZE = 32
-OPAQUE = 255
+from canvas import (
+    OPAQUE,
+    SIZE,
+    SKIN_SIZE,
+    blank_canvas,
+    blend_rgb,
+    encode,
+    flecks,
+    grained,
+    paint_pixel,
+    paint_wrap,
+    periodic_field,
+    shift,
+    skin_face,
+    stamp,
+    stratified_points,
+    wrapped_lattice,
+)
+from common import TEXTURES
+
 # Water is semi-transparent; the mesh material blends it over the terrain.
 WATER_ALPHA = 180
 # Membership in this table also selects which tiles need greyscale conversion.
@@ -58,86 +72,6 @@ LEGACY_COLORS = {
     "planks": (193, 142, 81),
     "bricks": (172, 75, 53),
 }
-
-
-def chunk(tag, data):
-    """Frame a PNG chunk with a big-endian length and checksum."""
-    return (
-        struct.pack(">I", len(data))
-        + tag
-        + data
-        + struct.pack(">I", zlib.crc32(tag + data))
-    )
-
-
-def shift(color, amount):
-    """Offset an RGB triple while keeping every channel inside 0..255."""
-    return tuple(max(0, min(255, value + amount)) for value in color)
-
-
-def encode(rows):
-    """Encode a rectangular grid of RGBA tuples as an 8-bit truecolour-with-alpha PNG."""
-    raw = bytearray()
-    for row in rows:
-        raw.append(0)  # No PNG filter.
-        for pixel in row:
-            raw.extend(pixel)
-    header = struct.pack(">IIBBBBB", len(rows[0]), len(rows), 8, 6, 0, 0, 0)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", header)
-        + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
-        + chunk(b"IEND", b"")
-    )
-
-
-def grained(color, rng, patch=12, grain=10, alpha=OPAQUE):
-    """Layer fine noise over larger material patches in a single tile."""
-    # A coarser grid gives neighbouring pixels shared patches of light and dark.
-    patches = [
-        [rng.randint(-patch, patch) for _ in range(SIZE // 2)] for _ in range(SIZE // 2)
-    ]
-    rows = []
-    for y in range(SIZE):
-        row = []
-        for x in range(SIZE):
-            shade = patches[y // 2][x // 2] + rng.randint(-grain, grain)
-            row.append((*shift(color, shade), alpha))
-        rows.append(row)
-    return rows
-
-
-def flecks(rows, rng, color, count, spread=10):
-    """Scatter small mineral grains over an already generated tile."""
-    for _ in range(count):
-        x, y = rng.randrange(SIZE), rng.randrange(SIZE)
-        rows[y][x] = (*shift(color, rng.randint(-spread, spread)), OPAQUE)
-
-
-def blank_canvas():
-    """Allocate a transparent RGBA pixel grid."""
-    return [[(0, 0, 0, 0)] * SIZE for _ in range(SIZE)]
-
-
-def paint_pixel(rows, x, y, color):
-    """Write an opaque RGB pixel into the canvas when within bounds."""
-    if 0 <= y < len(rows) and 0 <= x < SIZE:
-        rows[y][x] = (*color, OPAQUE)
-
-
-def stamp(rows, ox, oy, pattern, palette, rng=None, jitter=0):
-    """Stamp a character pattern onto the canvas through a palette with optional jitter."""
-    for dy, line in enumerate(pattern):
-        for dx, key in enumerate(line):
-            if key == " ":
-                continue
-            color = palette[key]
-            if jitter:
-                assert rng is not None, "jitter needs a random generator"
-                # Accept either a symmetric int range or per-key (lo, hi) bounds.
-                lo, hi = jitter[key] if isinstance(jitter, dict) else (-jitter, jitter)
-                color = shift(color, rng.randint(lo, hi))
-            paint_pixel(rows, ox + dx, oy + dy, color)
 
 
 def legacy(name, rng):
@@ -299,7 +233,7 @@ def celestial(name):
                 rgb = (
                     (255, 254, 226)
                     if radius < 4
-                    else tuple(round(c * glow) for c in (172, 126, 55))
+                    else blend_rgb((0, 0, 0), (172, 126, 55), glow)
                 )
             elif radius < 5:
                 lit = (
@@ -314,7 +248,7 @@ def celestial(name):
                 )
                 rgb = shift((218, 229, 255), -45 if crater else 0)
                 if not lit:
-                    rgb = tuple(c // 6 for c in rgb)
+                    rgb = (rgb[0] // 6, rgb[1] // 6, rgb[2] // 6)
             else:
                 rgb = (0, 0, 0)
             row.append((*rgb, OPAQUE))
@@ -322,28 +256,10 @@ def celestial(name):
     return rows
 
 
-def _wrapped_lattice(rng, size, octaves):
-    """Add up octaves `(step, weight)` of noise, each on a grid that wraps at the edges."""
-    field = [[0.0] * size for _ in range(size)]
-    for step, weight in octaves:
-        n = size // step
-        grid = [[rng.uniform(-1, 1) for _ in range(n)] for _ in range(n)]
-        for y, row in enumerate(field):
-            j, dy = divmod(y, step)
-            top, bottom = grid[j], grid[(j + 1) % n]
-            for x in range(size):
-                i, dx = divmod(x, step)
-                k = (i + 1) % n
-                a = top[i] * (step - dx) + top[k] * dx
-                b = bottom[i] * (step - dx) + bottom[k] * dx
-                row[x] += weight * (a * (step - dy) + b * dy) / step**2
-    return field
-
-
 def clouds():
     """Blend periodic noise grids into a continuous 256-square density tile."""
     rng = random.Random("clouds")
-    field = _wrapped_lattice(rng, 256, [(16, 1), (8, 0.65), (4, 0.4), (2, 0.25)])
+    field = wrapped_lattice(rng, 256, [(16, 1), (8, 0.65), (4, 0.4), (2, 0.25)])
     # Put the clear-weather threshold at the 70th percentile, retaining
     # continuous values below it so rain can gradually fill the gaps.
     ordered = sorted(value for row in field for value in row)
@@ -903,32 +819,6 @@ ITEM_SPRITES = {
 }
 
 
-def item_icon(name, sprites=ITEM_SPRITES, palette=ITEM_PALETTE):
-    """Outline each sprite after adding a diagonal handle to stone tools."""
-    pixels = {}
-    if name in ("stone_pickaxe", "stone_axe", "stone_shovel", "stone_knife"):
-        for x in range(2, 12 if name != "stone_knife" else 7):
-            pixels[x, 15 - x] = "w"
-            pixels[x, 16 - x] = "b"
-    left, top, rows = sprites[name]
-    for y, row in enumerate(rows, top):
-        for x, key in enumerate(row, left):
-            if key != " ":
-                pixels[x, y] = key
-    tile = blank_canvas()
-    for y in range(SIZE):
-        for x in range(SIZE):
-            point = (x // 2, y // 2)
-            if point in pixels:
-                tile[y][x] = (*palette[pixels[point]], OPAQUE)
-            elif any(
-                (point[0] + dx, point[1] + dy) in pixels
-                for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0))
-            ):
-                tile[y][x] = (46, 37, 35, OPAQUE)
-    return tile
-
-
 def _soft_field(rng, coarse_amp=12, fine_amp=6):
     """Build a smoothly interpolated 32x32 noise field without grid seams."""
     coarse = [
@@ -1474,29 +1364,10 @@ PLANK_STYLES = {
 }
 
 
-def blend_rgb(a, b, t):
-    """Linearly interpolate between two RGB triples by fraction t in [0, 1]."""
-    inv = 1.0 - t
-    return tuple(round(a[i] * inv + b[i] * t) for i in range(3))
-
-
-def paint_wrap(rows, x, y, color):
-    """Write an opaque pixel with toroidal wrapping so full-block tiles repeat seamlessly."""
-    rows[y % SIZE][x % SIZE] = (*color, OPAQUE)
-
-
 def paint_wrap_y(rows, x, y, color):
     """Write an opaque pixel wrapping vertically so hanging chains tile top-to-bottom."""
     if 0 <= x < SIZE:
         rows[y % SIZE][x] = (*color, OPAQUE)
-
-
-def periodic_field(rng, octaves=((8, 1.0), (4, 0.55), (2, 0.25))):
-    """Build a smoothly wrapping 32x32 noise field normalized approximately to [-1, 1]."""
-    total = sum(weight for _, weight in octaves)
-    return [
-        [value / total for value in row] for row in _wrapped_lattice(rng, SIZE, octaves)
-    ]
 
 
 def wood_planks(name, rng):
@@ -1524,18 +1395,6 @@ def wood_planks(name, rng):
             row.append((*shift(base, shade), OPAQUE))
         rows.append(row)
     return rows
-
-
-def stratified_points(rng, grid_n):
-    """Return jittered wrap-around centres across a grid_n x grid_n lattice in random order."""
-    cell = SIZE / grid_n
-    pts = [
-        ((gx + rng.uniform(0.15, 0.85)) * cell, (gy + rng.uniform(0.15, 0.85)) * cell)
-        for gy in range(grid_n)
-        for gx in range(grid_n)
-    ]
-    rng.shuffle(pts)
-    return pts
 
 
 def soil_tundra_top(name, rng):
@@ -1910,7 +1769,8 @@ def terracotta(name, rng):
         lum = 0.299 * dye[0] + 0.587 * dye[1] + 0.114 * dye[2]
         desat = tuple(dye[i] * 0.72 + lum * 0.28 for i in range(3))
         clay = (148, 114, 92)
-        base = tuple(round(desat[i] * 0.80 + clay[i] * 0.20) for i in range(3))
+        red, green, blue = (round(desat[i] * 0.80 + clay[i] * 0.20) for i in range(3))
+        base = red, green, blue
 
     # Low-amplitude periodic mottle plus faint horizontal kiln striations tile without blotches.
     mottle = periodic_field(rng, ((8, 0.50), (4, 0.75), (2, 0.55)))
@@ -2221,18 +2081,7 @@ def tinted(rows, target):
     return lifted
 
 
-SKIN_SIZE = 128
-SKIN_SCALE = 2
-# Standard 64-unit humanoid unwrap doubled to 128x128: (W, H, D), inner origin, outer origin.
-SKIN_PARTS = {
-    "head": ((8, 8, 8), (0, 0), (32, 0)),
-    "body": ((8, 12, 4), (16, 16), (16, 32)),
-    "right_arm": ((4, 12, 4), (40, 16), (40, 32)),
-    "left_arm": ((4, 12, 4), (32, 48), (48, 48)),
-    "right_leg": ((4, 12, 4), (0, 16), (0, 32)),
-    "left_leg": ((4, 12, 4), (16, 48), (0, 48)),
-}
-SKIN_RING_SIDES = ("right", "front", "left", "back")
+SKIN_RING_SIDES = ("east", "north", "west", "south")
 
 # Muted natural palette matched to the pack's earth, wood and cloth tones (no pure black/white).
 TRAVELER_PALETTE = {
@@ -2274,24 +2123,6 @@ TRAVELER_PALETTE = {
 }
 
 
-# Face rectangles are constant across every brush pass on a skin.
-@cache
-def skin_face_rect(part, layer, side):
-    """Return the (x, y, w, h) pixel rectangle in 128x128 for a part, layer and face side."""
-    (w, h, d), inner_origin, outer_origin = SKIN_PARTS[part]
-    u, v = inner_origin if layer == "inner" else outer_origin
-    rects = {
-        "top": (u + d, v, w, d),
-        "bottom": (u + d + w, v, w, d),
-        "right": (u, v + d, d, h),
-        "front": (u + d, v + d, w, h),
-        "left": (u + d + w, v + d, d, h),
-        "back": (u + 2 * d + w, v + d, w, h),
-    }
-    rx, ry, rw, rh = rects[side]
-    return rx * SKIN_SCALE, ry * SKIN_SCALE, rw * SKIN_SCALE, rh * SKIN_SCALE
-
-
 class SkinCanvas:
     """128x128 character skin buffer addressed strictly by (part, layer, side)."""
 
@@ -2302,7 +2133,7 @@ class SkinCanvas:
 
     def set(self, part, layer, side, lx, ly, color):
         """Write an opaque RGB colour into local coordinates of the addressed face."""
-        rx, ry, rw, rh = skin_face_rect(part, layer, side)
+        rx, ry, rw, rh = skin_face(part, side, outer=layer == "outer")
         if 0 <= lx < rw and 0 <= ly < rh:
             # Clamp slightly away from pure black/white to honour the muted palette rule.
             clamped = tuple(max(12, min(244, round(c))) for c in color)
@@ -2310,20 +2141,20 @@ class SkinCanvas:
 
     def get(self, part, layer, side, lx, ly):
         """Read the RGBA pixel at local coordinates of the addressed face."""
-        rx, ry, _, _ = skin_face_rect(part, layer, side)
+        rx, ry, _, _ = skin_face(part, side, outer=layer == "outer")
         return self.rows[ry + ly][rx + lx]
 
     def rim(self, part, end, lx, ly):
         """Continue the vertical faces of a part onto the rim of its cap, or return None inside."""
-        _, _, w, h = skin_face_rect(part, "inner", end)
+        _, _, w, h = skin_face(part, end, outer=False)
         # Count from the back edge of the cap to its front edge, seen from above as well as below.
-        down = ly if end == "top" else h - 1 - ly
-        row = 0 if end == "top" else skin_face_rect(part, "inner", "front")[3] - 1
+        down = ly if end == "up" else h - 1 - ly
+        row = 0 if end == "up" else skin_face(part, "north", outer=False)[3] - 1
         for touches, side, x in (
-            (down == h - 1, "front", lx),
-            (down == 0, "back", w - 1 - lx),
-            (lx == 0, "right", down),
-            (lx == w - 1, "left", h - 1 - down),
+            (down == h - 1, "north", lx),
+            (down == 0, "south", w - 1 - lx),
+            (lx == 0, "east", down),
+            (lx == w - 1, "west", h - 1 - down),
         ):
             if touches:
                 return self.get(part, "inner", side, x, row)[:3]
@@ -2331,7 +2162,7 @@ class SkinCanvas:
 
     def fill_face(self, part, layer, side, fn):
         """Fill every pixel of one face using fn(lx, ly, rw, rh) -> RGB or None."""
-        _, _, rw, rh = skin_face_rect(part, layer, side)
+        _, _, rw, rh = skin_face(part, side, outer=layer == "outer")
         for ly in range(rh):
             for lx in range(rw):
                 color = fn(lx, ly, rw, rh)
@@ -2339,11 +2170,11 @@ class SkinCanvas:
                     self.set(part, layer, side, lx, ly, color)
 
     def ring_layout(self, part, layer):
-        """Return the ordered [(side, start_p, width, height)] around right->front->left->back."""
+        """Return the ordered [(side, start_p, width, height)] around east, north, west and south."""
         segments = []
         offset = 0
         for side in SKIN_RING_SIDES:
-            _, _, rw, rh = skin_face_rect(part, layer, side)
+            _, _, rw, rh = skin_face(part, side, outer=layer == "outer")
             segments.append((side, offset, rw, rh))
             offset += rw
         return segments, offset
@@ -2474,12 +2305,12 @@ def _paint_traveler_head(canvas):
             return shift(crown, 6)
         return crown
 
-    canvas.fill_face("head", "inner", "top", head_top_inner)
+    canvas.fill_face("head", "inner", "up", head_top_inner)
 
     # Paint softly integrated ears on right and left head sides nestled below the hairline arch.
     ear_rim = blend_rgb(pal["skin_mid"], pal["skin_lit"], 0.45)
     ear_hollow = blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.72)
-    for side, ear_x in (("right", 7), ("left", 6)):
+    for side, ear_x in (("east", 7), ("west", 6)):
         for dy, row_pat in enumerate(("rl ", "rhr", "rhr", " hh")):
             for dx, ch in enumerate(row_pat):
                 if ch == " ":
@@ -2492,9 +2323,9 @@ def _paint_traveler_head(canvas):
                 canvas.set("head", "inner", side, ear_x + dx, 7 + dy, col)
 
     # Paint readable, plain friendly facial features on the 16x16 front face.
-    face = partial(canvas.set, "head", "inner", "front")
+    face = partial(canvas.set, "head", "inner", "north")
     for lx in range(3, 13):
-        if canvas.get("head", "inner", "front", lx, 5)[0] > 140:
+        if canvas.get("head", "inner", "north", lx, 5)[0] > 140:
             face(lx, 5, blend_rgb(pal["skin_mid"], pal["skin_lit"], 0.7))
     # Gentle warm cheek tint below outer eyes.
     for cx in (2, 3, 12, 13):
@@ -2545,12 +2376,12 @@ def _paint_traveler_head(canvas):
     # Head bottom: shaded under-jaw/neck skin matching row 15 of front, sides and back.
     def head_bottom_inner(lx, ly, rw, rh):
         """Shade the head underside continuously with the jaw and neck perimeter."""
-        if edge := canvas.rim("head", "bottom", lx, ly):
+        if edge := canvas.rim("head", "down", lx, ly):
             return edge
         d_center = hypot(lx - 7.5, ly - 7.5)
         return blend_rgb(pal["skin_deep"], pal["skin_shade"], min(1.0, d_center / 8.0))
 
-    canvas.fill_face("head", "inner", "bottom", head_bottom_inner)
+    canvas.fill_face("head", "inner", "down", head_bottom_inner)
 
     # Outer head layer: tousled hair volume (crown tufts, overhanging bangs, temple locks, shaggy nape).
     outer_drop = [
@@ -2572,7 +2403,7 @@ def _paint_traveler_head(canvas):
         cut = outer_drop[p]
         if ly >= cut:
             return None
-        if side == "front" and lx in (4, 5) and ly >= 1:
+        if side == "north" and lx in (4, 5) and ly >= 1:
             return None
         angle = tau * p / perimeter
         color = shift(_hair_shade(angle, ly, phase=0.9), 6)
@@ -2588,9 +2419,9 @@ def _paint_traveler_head(canvas):
             return None
         if (lx in (0, 15) and ly in (0, 15)) or (lx in (0, 15) and ly in (7, 8)):
             return None
-        return shift(canvas.get("head", "inner", "top", lx, ly)[:3], 8)
+        return shift(canvas.get("head", "inner", "up", lx, ly)[:3], 8)
 
-    canvas.fill_face("head", "outer", "top", head_top_outer)
+    canvas.fill_face("head", "outer", "up", head_top_outer)
 
 
 def _paint_traveler_body(canvas):
@@ -2621,7 +2452,7 @@ def _paint_traveler_body(canvas):
 
         # Tunic skirt below belt (rows 19..22) with earthy ochre woven trim stripe at row 21.
         if ly >= 19:
-            if side == "front" and lx in (7, 8) and ly >= 21:
+            if side == "north" and lx in (7, 8) and ly >= 21:
                 return shift(pal["pants_mid"], -4)
             if ly == 19:
                 return shift(pal["tunic_low"], weave - 6)
@@ -2635,11 +2466,11 @@ def _paint_traveler_body(canvas):
         # Upper wool tunic (rows 0..14) with top-down lighting and seamless gathered waist folds.
         top_light = round((0.55 - ly / 15.0) * 14)
         fold = round(sin(tau * 6 * p / perimeter) * 5) if ly >= 9 else 0
-        seam = -9 if (side in ("right", "left") and lx == 4) else 0
+        seam = -9 if (side in ("east", "west") and lx == 4) else 0
         color = shift(pal["tunic_mid"], weave + top_light + fold + side_ao + seam)
 
         # Back shoulder yoke seam (y=4) and gentle center-back pleat distinguish back from front.
-        if side == "back":
+        if side == "south":
             if ly == 4:
                 color = shift(color, -12)
             elif ly == 5:
@@ -2648,7 +2479,7 @@ def _paint_traveler_body(canvas):
                 color = shift(color, -8 if lx == 7 else 5)
             if ly == 0 and 4 <= lx <= 11:
                 color = shift(pal["linen_low"], weave // 2)
-        elif side == "front":
+        elif side == "north":
             # Open V-neck with oatmeal linen undertunic and warm neck skin at the collar apex.
             if ly == 0 and 6 <= lx <= 9:
                 return pal["skin_mid"]
@@ -2678,20 +2509,20 @@ def _paint_traveler_body(canvas):
                 tone = pal["brass_hi"] if (by == 15 or bx == 6) else pal["brass_low"]
                 if bx == 9 and by == 15:
                     tone = pal["brass_mid"]
-                canvas.set("body", "inner", "front", bx, by, tone)
+                canvas.set("body", "inner", "north", bx, by, tone)
             else:
-                canvas.set("body", "inner", "front", bx, by, pal["leather_dark"])
-    canvas.set("body", "inner", "front", 7, 16, pal["brass_mid"])
+                canvas.set("body", "inner", "north", bx, by, pal["leather_dark"])
+    canvas.set("body", "inner", "north", 7, 16, pal["brass_mid"])
 
     # Back center belt loop (distinct from front buckle).
     for by in range(15, 19):
-        canvas.set("body", "inner", "back", 7, by, pal["leather_low"])
-        canvas.set("body", "inner", "back", 8, by, pal["leather_dark"])
+        canvas.set("body", "inner", "south", 7, by, pal["leather_low"])
+        canvas.set("body", "inner", "south", 8, by, pal["leather_dark"])
 
     # Body top: shoulders match row 0 of front/back/right/left, with neck opening at center.
     def body_top_inner(lx, ly, rw, rh):
         """Fill torso top shoulders and centered neck collar seamlessly with row 0."""
-        if edge := canvas.rim("body", "top", lx, ly):
+        if edge := canvas.rim("body", "up", lx, ly):
             return edge
         if 5 <= lx <= 10 and 2 <= ly <= 5:
             return pal["skin_shade"]
@@ -2699,16 +2530,16 @@ def _paint_traveler_body(canvas):
             return pal["linen_mid"]
         return shift(pal["tunic_hi"], _weave_delta(lx, ly, 16, amp=3))
 
-    canvas.fill_face("body", "inner", "top", body_top_inner)
+    canvas.fill_face("body", "inner", "up", body_top_inner)
 
     # Body bottom: trousers matching row 23 of all four sides.
     def body_bottom_inner(lx, ly, rw, rh):
         """Fill torso underside seamlessly with trouser top colour."""
-        if edge := canvas.rim("body", "bottom", lx, ly):
+        if edge := canvas.rim("body", "down", lx, ly):
             return edge
         return pal["pants_low"]
 
-    canvas.fill_face("body", "inner", "bottom", body_bottom_inner)
+    canvas.fill_face("body", "inner", "down", body_bottom_inner)
 
     # Outer body layer: folded oatmeal-lined collar, raised belt buckle & right-hip leather pouch.
     collar_front = (
@@ -2738,25 +2569,25 @@ def _paint_traveler_body(canvas):
         (10, 3, "tunic_low"),
     )
     for lx, ly, key in collar_front:
-        canvas.set("body", "outer", "front", lx, ly, pal[key])
+        canvas.set("body", "outer", "north", lx, ly, pal[key])
 
     for lx in range(3, 13):
-        canvas.set("body", "outer", "back", lx, 0, pal["linen_hi"])
+        canvas.set("body", "outer", "south", lx, 0, pal["linen_hi"])
         canvas.set(
             "body",
             "outer",
-            "back",
+            "south",
             lx,
             1,
             pal["linen_mid"] if 4 <= lx <= 11 else pal["tunic_hi"],
         )
         if 4 <= lx <= 11:
-            canvas.set("body", "outer", "back", lx, 2, pal["tunic_mid"])
+            canvas.set("body", "outer", "south", lx, 2, pal["tunic_mid"])
 
     for lx in range(3, 13):
         for ly in range(8):
             if (lx in (3, 12) or ly in (0, 7)) and not (6 <= lx <= 9 and ly == 7):
-                canvas.set("body", "outer", "top", lx, ly, pal["linen_hi"])
+                canvas.set("body", "outer", "up", lx, ly, pal["linen_hi"])
 
     # Raised brass buckle detail on front outer layer.
     for by in range(15, 19):
@@ -2764,14 +2595,14 @@ def _paint_traveler_body(canvas):
             canvas.set(
                 "body",
                 "outer",
-                "front",
+                "north",
                 bx,
                 by,
                 pal["brass_hi"] if bx == 6 else pal["brass_mid"],
             )
     for bx in (7, 8):
-        canvas.set("body", "outer", "front", bx, 15, pal["brass_hi"])
-        canvas.set("body", "outer", "front", bx, 18, pal["brass_low"])
+        canvas.set("body", "outer", "north", bx, 15, pal["brass_hi"])
+        canvas.set("body", "outer", "north", bx, 18, pal["brass_low"])
 
     # Leather belt pouch wrapping seamlessly across the right-front hip corner:
     # right side lx=5..7 (touching front lx=0) and front lx=0..4, rows 16..21.
@@ -2793,16 +2624,16 @@ def _paint_traveler_body(canvas):
             else:
                 col = pal["leather_low"]
             canvas.set_ring("body", "outer", p, ly, col)
-    canvas.set("body", "outer", "front", 2, 18, pal["brass_hi"])
-    canvas.set("body", "outer", "front", 2, 19, pal["brass_mid"])
+    canvas.set("body", "outer", "north", 2, 18, pal["brass_hi"])
+    canvas.set("body", "outer", "north", 2, 19, pal["brass_mid"])
 
 
 def _paint_traveler_arm(canvas, part):
     """Paint a wool sleeve, rolled linen cuff and plain block-shaped hand."""
     pal = TRAVELER_PALETTE
     is_right = part == "right_arm"
-    outer_side = "right" if is_right else "left"
-    inner_side = "left" if is_right else "right"
+    outer_side = "east" if is_right else "west"
+    inner_side = "west" if is_right else "east"
     # Center perimeter coordinate of the arm's outward-facing side (right=3.5, left=19.5).
     outer_p = 3.5 if is_right else 19.5
 
@@ -2816,9 +2647,9 @@ def _paint_traveler_arm(canvas, part):
             top_light = round((0.55 - ly / 14.0) * 14)
             # Soft elbow fold around rows 10..11, centered away from side corners.
             elbow = 0
-            if side == "back" and ly == 10 and 1 <= lx <= 6:
+            if side == "south" and ly == 10 and 1 <= lx <= 6:
                 elbow = -7
-            elif side == "front" and ly == 11 and 1 <= lx <= 6:
+            elif side == "north" and ly == 11 and 1 <= lx <= 6:
                 elbow = 5
             if ly == 14:
                 return shift(pal["tunic_deep"], weave // 2 + side_bias // 2)
@@ -2839,14 +2670,14 @@ def _paint_traveler_arm(canvas, part):
     # Arm top: sunlit wool shoulder cap matching row 0 of all four vertical faces.
     def arm_top_inner(lx, ly, rw, rh):
         """Fill shoulder top cap seamlessly with the sleeve top perimeter."""
-        if edge := canvas.rim(part, "top", lx, ly):
+        if edge := canvas.rim(part, "up", lx, ly):
             return edge
         return shift(pal["tunic_hi"], _weave_delta(lx, ly, 16, amp=3))
 
-    canvas.fill_face(part, "inner", "top", arm_top_inner)
+    canvas.fill_face(part, "inner", "up", arm_top_inner)
 
     # The end face continues the same unbroken skin tone as the arm sides.
-    canvas.fill_face(part, "inner", "bottom", lambda *_: pal["skin_mid"])
+    canvas.fill_face(part, "inner", "down", lambda *_: pal["skin_mid"])
 
     # Outer arm layer: rolled oatmeal linen sleeve cuff wrapping seamlessly around rows 12..15.
     def arm_ring_outer(p, ly, perimeter, side, lx, rw, rh):
@@ -2874,7 +2705,7 @@ def _paint_traveler_leg(canvas, part):
     """Paint one leg: charcoal-taupe trousers, worn leather boots and folded outer boot tops."""
     pal = TRAVELER_PALETTE
     is_right = part == "right_leg"
-    outer_side = "right" if is_right else "left"
+    outer_side = "east" if is_right else "west"
     outer_p = 3.5 if is_right else 19.5
 
     def leg_ring_inner(p, ly, perimeter, side, lx, rw, rh):
@@ -2887,12 +2718,12 @@ def _paint_traveler_leg(canvas, part):
             top_light = round((0.45 - ly / 14.0) * 10)
             knee_y = 9 if is_right else 10
             knee = 0
-            if side == "front" and 1 <= lx <= 6:
+            if side == "north" and 1 <= lx <= 6:
                 if ly == knee_y:
                     knee = 7
                 elif ly == knee_y + 1:
                     knee = -8
-            elif side == "back" and ly == knee_y and 1 <= lx <= 6:
+            elif side == "south" and ly == knee_y and 1 <= lx <= 6:
                 knee = -8
             seam = -7 if (side == outer_side and lx == 4) else 0
             if ly == 14:
@@ -2907,13 +2738,13 @@ def _paint_traveler_leg(canvas, part):
             return shift(pal["leather_low"], grain - 6)
 
         col = shift(pal["leather_mid"], grain + side_bias // 2)
-        if side == "front":
+        if side == "north":
             if 15 <= ly <= 18 and lx in (3, 4):
                 return pal["leather_dark"] if ly % 2 == 1 else pal["trim_ochre"]
             if 19 <= ly <= 21 and 1 <= lx <= 6:
                 scuff = 12 if (ly == 20 and 2 <= lx <= 5) else 6
                 col = shift(pal["leather_hi"], grain + scuff - 6)
-        elif side == "back":
+        elif side == "south":
             if 18 <= ly <= 21 and 1 <= lx <= 6:
                 col = shift(pal["leather_low"], grain)
         elif ly == 17 and 1 <= lx <= 6:
@@ -2925,16 +2756,16 @@ def _paint_traveler_leg(canvas, part):
     # Leg top: trousers matching row 0 perimeter.
     def leg_top_inner(lx, ly, rw, rh):
         """Fill leg top hip cap seamlessly with trouser colour."""
-        if edge := canvas.rim(part, "top", lx, ly):
+        if edge := canvas.rim(part, "up", lx, ly):
             return edge
         return pal["pants_mid"]
 
-    canvas.fill_face(part, "inner", "top", leg_top_inner)
+    canvas.fill_face(part, "inner", "up", leg_top_inner)
 
     # Leg bottom: worn leather boot sole with recessed arch and perimeter matching row 23.
     def leg_bottom_inner(lx, ly, rw, rh):
         """Fill boot sole underside seamlessly with row 23 and subtle tread relief."""
-        if edge := canvas.rim(part, "bottom", lx, ly):
+        if edge := canvas.rim(part, "down", lx, ly):
             return edge
         if ly == 4:
             return shift(pal["leather_dark"], -6)
@@ -2944,14 +2775,14 @@ def _paint_traveler_leg(canvas, part):
             else pal["leather_dark"]
         )
 
-    canvas.fill_face(part, "inner", "bottom", leg_bottom_inner)
+    canvas.fill_face(part, "inner", "down", leg_bottom_inner)
 
     # Outer leg layer: folded worn-leather boot tops (rows 13..16) with front lace notch.
     def leg_ring_outer(p, ly, perimeter, side, lx, rw, rh):
         """Paint folded leather boot cuffs with a front tongue notch and outer ankle buckle."""
         if not (13 <= ly <= 16):
             return None
-        if side == "front" and lx in (3, 4) and ly == 13:
+        if side == "north" and lx in (3, 4) and ly == 13:
             return None
         grain = round(sin(tau * 4 * p / perimeter + ly) * 3)
         side_bias = _ring_side_bias(p, perimeter, outer_p, hi=6, lo=-8)

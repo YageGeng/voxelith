@@ -2,7 +2,7 @@
 use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::{BowDef, HeldSlot, Inventory, ItemStack, UseAction};
+use voxelith_core::{BowDef, Gear, HeldSlot, Inventory, ItemStack, UseAction};
 use voxelith_protocol::{Hold, HoldUse};
 use voxelith_server::ServerPlugin;
 
@@ -208,9 +208,12 @@ impl UseProgress {
         }
         // A bow is ready once it is fully drawn, however long it stays so.
         let share = match press.action {
-            UseAction::Draw(bow) => bow
-                .usable_bow(&content.0.items)
-                .map_or(0., |bow| bow.power(Duration::from_secs_f32(elapsed))),
+            UseAction::Draw(bow) => match bow.usable_gear(&content.0.items) {
+                Some(Gear::Bow { bow, .. }) => {
+                    bow.power(Duration::from_secs_f32(elapsed))
+                },
+                _ => 0.,
+            },
             action => elapsed / action.duration().as_secs_f32(),
         };
         let angle = std::f32::consts::TAU * share;
@@ -239,21 +242,22 @@ impl Interaction<'_, '_> {
     /// Stop at this end or on invalid input, and cycle the ring only for repeated bites and
     /// batches.
     pub(super) fn hold(&mut self, end: Option<HoldUse>) {
-        for stop in self.stops.read() {
+        for stop in self.pressed.stops.read() {
             if stop.crowded {
-                self.bed.remark("station.crowded");
+                self.notice.say("station.crowded");
             }
             // shortcut: a new press with the same hand at the same place ends as well, if it
             // overtakes the news. Number the presses once servers are far away.
-            if let UseProgress::Running(press, _) = *self.active.progress
+            if let UseProgress::Running(press, _) =
+                *self.pressed.active.progress
                 && Hold::from(press) == stop.hold
             {
-                self.active.stop(HoldUse::Cancel);
+                self.pressed.active.stop(HoldUse::Cancel);
             }
         }
         // Revalidate the original slot on corrections as well as local predictions.
-        self.active.check_hand(&self.player.inventory);
-        let Some(press) = self.active.progress.press() else {
+        self.pressed.active.check_hand(&self.player.inventory);
+        let Some(press) = self.pressed.active.progress.press() else {
             return;
         };
         let valid = match press.action {
@@ -261,11 +265,9 @@ impl Interaction<'_, '_> {
             // Only the server knows whether the line still holds.
             UseAction::Throw(_) | UseAction::Fish(_) => true,
             // The last arrow can be on its way when the string is already back in the hand.
-            UseAction::Draw(bow) => {
+            action @ UseAction::Draw(_) => {
                 let items = &self.target.content.0.items;
-                bow.usable_bow(items).is_some_and(|bow| {
-                    self.player.inventory.has_arrow(&bow, items)
-                })
+                self.player.inventory.feeds(action, items)
             },
             // A carcass goes away once it is cut up, and that ends the work.
             action @ (UseAction::Butcher(_)
@@ -273,27 +275,30 @@ impl Interaction<'_, '_> {
             | UseAction::Milk(_)) => {
                 let animal = self.target.aim.subject(action);
                 // Another one takes the whole time again, as for the server.
-                if *self.animal != animal
+                if *self.pressed.animal != animal
                     && let UseProgress::Running(_, elapsed) =
-                        &mut *self.active.progress
+                        &mut *self.pressed.active.progress
                 {
                     *elapsed = 0.;
                 }
-                *self.animal = animal;
+                *self.pressed.animal = animal;
                 animal.is_some()
             },
             UseAction::Ignite { pos, drill } => {
                 self.target.can_ignite(pos, &drill)
             },
-            UseAction::Process { pos, .. } => {
+            UseAction::Process { pos, process, .. } => {
                 let held = self.player.inventory.held(press.slot);
-                held.is_some_and(|held| self.target.can_process(pos, held))
+                held.is_some_and(|held| {
+                    self.target.can_process(pos, process, held)
+                })
             },
         };
         let end = end.or((!valid).then_some(HoldUse::Cancel));
         if let Some(end) = end {
             if end == HoldUse::Release
-                && let UseProgress::Running(press, held) = *self.active.progress
+                && let UseProgress::Running(press, held) =
+                    *self.pressed.active.progress
             {
                 // The server shoots nothing off a string that has hardly moved. It counts
                 // whole ticks, so it can have seen one more of them than this frame.
@@ -311,8 +316,10 @@ impl Interaction<'_, '_> {
                     _ => {},
                 }
             }
-            self.active.stop(end);
-        } else if let UseProgress::Running(_, elapsed) = *self.active.progress {
+            self.pressed.active.stop(end);
+        } else if let UseProgress::Running(_, elapsed) =
+            *self.pressed.active.progress
+        {
             let next = elapsed + self.time.delta_secs();
             let duration = press.action.duration().as_secs_f32();
             // Ignition is a single action even if the server response is delayed.
@@ -328,10 +335,11 @@ impl Interaction<'_, '_> {
                 | UseAction::Milk(_)
                 | UseAction::Fish(_) => next.min(duration),
             };
-            *self.active.progress = UseProgress::Running(press, elapsed);
+            *self.pressed.active.progress =
+                UseProgress::Running(press, elapsed);
         } else {
             // Validate the original target and button before a late acknowledgement starts use.
-            self.active.start_when_ready(&self.player);
+            self.pressed.active.start_when_ready(&self.player);
         }
     }
 }
@@ -557,7 +565,7 @@ mod tests {
                     },
                     key: MouseButton::Right.into(),
                 };
-                assert_eq!(input.active.progress.press(), Some(press));
+                assert_eq!(input.pressed.active.progress.press(), Some(press));
                 // Give the other hand an equally useful item. Do not restart or migrate.
                 if slot == Offhand {
                     input.player.inventory.selected = 1;
@@ -565,14 +573,17 @@ mod tests {
                     input.player.inventory.offhand = Some(stack);
                 }
                 input.hold(None);
-                assert_eq!(input.active.progress.press(), Some(press));
+                assert_eq!(input.pressed.active.progress.press(), Some(press));
                 if slot == Offhand {
                     let held = input.player.inventory.offhand.as_mut().unwrap();
                     if target.is_none() {
                         held.count += 1;
                         held.spoil = Some(2);
                         input.hold(None);
-                        assert_eq!(input.active.progress.press(), Some(press));
+                        assert_eq!(
+                            input.pressed.active.progress.press(),
+                            Some(press)
+                        );
                         input.player.inventory.offhand = None;
                     } else {
                         held.durability = Some(2);
@@ -582,7 +593,7 @@ mod tests {
                 }
                 input.hold(None);
                 input.hold(None);
-                assert_eq!(*input.active.progress, UseProgress::Idle);
+                assert_eq!(*input.pressed.active.progress, UseProgress::Idle);
                 assert_eq!(
                     world
                         .resource_mut::<Messages<HoldUse>>()
@@ -1129,14 +1140,14 @@ mod tests {
         for second in 1..=4u8 {
             input.hold(None);
             assert!(matches!(
-                *input.active.progress,
+                *input.pressed.active.progress,
                 UseProgress::Running(_, elapsed)
                     if (elapsed - f32::from(second.min(3))).abs() < f32::EPSILON
             ));
         }
         input.hold(Some(HoldUse::Release));
         input.hold(Some(HoldUse::Release));
-        assert_eq!(*input.active.progress, UseProgress::Idle);
+        assert_eq!(*input.pressed.active.progress, UseProgress::Idle);
         assert_eq!(
             world
                 .resource_mut::<Messages<HoldUse>>()
@@ -1184,7 +1195,7 @@ mod tests {
             Action::Use,
             Some(MouseButton::Right.into()),
         );
-        assert_eq!(*input.active.progress, UseProgress::Idle);
+        assert_eq!(*input.pressed.active.progress, UseProgress::Idle);
         assert!(world.resource::<Messages<HoldUse>>().is_empty());
         for (target, durability, lit, fuel) in [
             (None, drill.durability, false, 120),
@@ -1218,7 +1229,7 @@ mod tests {
                 .durability = durability;
             input.hold(None);
             input.hold(None);
-            assert_eq!(*input.active.progress, UseProgress::Idle);
+            assert_eq!(*input.pressed.active.progress, UseProgress::Idle);
             assert_eq!(
                 world
                     .resource_mut::<Messages<HoldUse>>()
@@ -1277,11 +1288,11 @@ mod tests {
             input.hold(None);
             input.hold(None);
             assert_eq!(
-                *input.active.progress == UseProgress::Idle,
+                *input.pressed.active.progress == UseProgress::Idle,
                 stops,
                 "x={next}, lit={lit}"
             );
-            input.active.stop(HoldUse::Cancel);
+            input.pressed.active.stop(HoldUse::Cancel);
             let mut sent = world.resource_mut::<Messages<HoldUse>>();
             let start = Hold {
                 slot: Hotbar(0),
@@ -1331,11 +1342,11 @@ mod tests {
             input.hold(None);
             input.hold(None);
             assert_eq!(
-                *input.active.progress == UseProgress::Idle,
+                *input.pressed.active.progress == UseProgress::Idle,
                 stops,
                 "x={next}, left={left}"
             );
-            input.active.stop(HoldUse::Cancel);
+            input.pressed.active.stop(HoldUse::Cancel);
             let mut sent = world.resource_mut::<Messages<HoldUse>>();
             let start = Hold {
                 slot: Hotbar(0),
@@ -1379,7 +1390,7 @@ mod tests {
                 * f32::from(frame % 4)
                 / 4.;
             assert!(matches!(
-                *input.active.progress,
+                *input.pressed.active.progress,
                 UseProgress::Running(_, elapsed)
                     if (elapsed - expected).abs() < f32::EPSILON
             ));

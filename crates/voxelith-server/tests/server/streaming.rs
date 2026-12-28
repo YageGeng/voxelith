@@ -40,7 +40,7 @@ fn streams_nearby_columns() {
     h.pump(3);
     let data = h.received::<ChunkData>(0);
     assert_eq!(data.len(), expected);
-    let center = BlockPos(h.spawn.floor().as_ivec3()).chunk().0.xz();
+    let center = BlockPos::from(h.spawn).column();
     let mut seen = HashSet::new();
     let mut last = 0;
     for column in data.chunks(layers) {
@@ -66,9 +66,9 @@ fn streams_generated_terrain() {
     assert_eq!(data.len(), Harness::chunks_for(h.save.0.view_radius));
     let generator = h.generator();
     assert_eq!(h.spawn, generator.spawn_point());
-    let feet = BlockPos(h.spawn.floor().as_ivec3());
+    let feet = BlockPos::from(h.spawn);
     assert_eq!(feet.0.y, generator.surface_height(feet.0.x, feet.0.z) + 1);
-    let column = feet.chunk().0.xz();
+    let column = feet.column();
     for (pos, expected) in
         ChunkPos::column_layers(column).zip(generator.generate_column(column))
     {
@@ -313,7 +313,7 @@ fn column_climate_precedes_chunk_data_once() {
 #[test]
 fn resubscribed_column_resends_climate() {
     let mut h = Harness::playing(1);
-    let column = Harness::target(h.spawn).chunk().0.xz();
+    let column = Harness::target(h.spawn).column();
     h.round_trip();
     let received: Vec<_> = h
         .received::<ColumnClimate>(0)
@@ -362,7 +362,7 @@ fn view_distance_clamps_and_streams() {
         h.received::<ColumnUnload>(0).iter().map(|c| c.0).collect();
     let layers = CHUNK_LAYERS as usize;
     assert_eq!(sent.len() - removed.len() * layers, Harness::chunks_for(1));
-    let center = BlockPos(h.spawn.floor().as_ivec3()).chunk().0.xz();
+    let center = BlockPos::from(h.spawn).column();
     assert!(sent.iter().map(|c| c.pos.0.xz()).all(|column| {
         removed.contains(&column) == (column.chebyshev_distance(center) > 1)
     }));

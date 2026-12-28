@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use voxelith_core::{BlockPos, CHUNK_SIZE};
 
 use super::{Body, Lightmap, SkyColors, SkyLayer, SkyState, SkyView};
-use crate::{WorldCamera, chunks::TerrainQuery, view::CameraView};
+use crate::{WorldCamera, chunks::TerrainQuery, ui::Shown, view::CameraView};
 
 /// One linear interval feeds both standard materials and the atmosphere buffer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,11 +96,7 @@ impl SkyEye {
         for (body, mut visibility) in &mut layers {
             let hidden =
                 eye.underwater || body.is_some_and(|body| !body.visible(&sky));
-            visibility.set_if_neq(if hidden {
-                Visibility::Hidden
-            } else {
-                Visibility::Inherited
-            });
+            visibility.set_if_neq(Visibility::shown(!hidden));
         }
         // Air fog returns immediately, but a quick second dive retains some adaptation.
         let rate = if eye.underwater { 1. } else { -10. };

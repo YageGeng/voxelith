@@ -127,16 +127,19 @@ impl Harness {
             .position = position;
     }
 
+    /// Borrow where a player stands and looks.
+    pub fn pose(&mut self, player: usize) -> Mut<'_, PlayerPose> {
+        let world = self.server.world_mut();
+        let name = format!("Player{player}");
+        let mut poses = world.query::<(&PlayerName, &mut PlayerPose)>();
+        let mut poses = poses.iter_mut(world);
+        poses.find(|(it, _)| it.0 == name).expect("player").1
+    }
+
     /// Place any player without walking there, looking level in this direction. A bent body
     /// stays low.
     pub fn face(&mut self, client: usize, position: DVec3, yaw: f32) {
-        let world = self.server.world_mut();
-        let name = format!("Player{client}");
-        let (_, mut pose) = world
-            .query::<(&PlayerName, &mut PlayerPose)>()
-            .iter_mut(world)
-            .find(|(player, _)| player.0 == name)
-            .expect("admitted player");
+        let mut pose = self.pose(client);
         pose.position = position;
         (pose.yaw, pose.pitch) = (yaw, 0.);
     }

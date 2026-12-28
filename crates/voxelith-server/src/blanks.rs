@@ -1,7 +1,7 @@
 //! Turn blanks on the ground into pieces of stone or clay, stroke by stroke.
 use bevy::prelude::*;
 use bevy_replicon::prelude::*;
-use voxelith_core::{BlockPos, GameMode, ItemId};
+use voxelith_core::{BlockPos, ItemId};
 use voxelith_protocol::{Craft, CraftAction};
 
 use crate::{DropSpawn, Edits, PlayerInventory, session::Session};
@@ -27,7 +27,9 @@ impl Edits<'_, '_> {
                     CraftAction::Choose(_) => "choice of a shape",
                     CraftAction::Shape(..) => "stroke",
                 };
-                edits.refuse(session.player, action, Some(pos), reason);
+                edits
+                    .reports
+                    .refuse(session.player, action, Some(pos), reason);
             }
         }
     }
@@ -39,8 +41,8 @@ impl Edits<'_, '_> {
         Craft { pos, action }: Craft,
         inventory: &mut PlayerInventory,
     ) -> Result<(), &'static str> {
-        let block = self.target(player, pos)?;
-        self.unhidden(pos)?;
+        let block = self.reach().target(player, pos)?;
+        self.reach().unhidden(pos)?;
         let started = self.terrain.chunks.blank(pos);
         let content = self.content();
         let pattern = |output| {
@@ -73,12 +75,8 @@ impl Edits<'_, '_> {
                     .shape(blank, (x, z))
                     .ok_or("nothing to do at this voxel")?;
                 // One stroke takes one piece at most, and the working hand holds that.
-                if pattern.material(&next) > pattern.material(&blank)
-                    && inventory.mode == GameMode::Survival
-                {
-                    let hand = inventory.inventory.main_hand();
-                    inventory.inventory.take_held(hand);
-                    inventory.queue_snapshot();
+                if pattern.material(&next) > pattern.material(&blank) {
+                    inventory.spend(inventory.inventory.main_hand(), 1);
                 }
                 if pattern.is_done(&next) {
                     let code = &content

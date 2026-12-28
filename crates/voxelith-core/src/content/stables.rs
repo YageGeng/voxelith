@@ -3,9 +3,10 @@ use serde::Deserialize;
 
 use super::{
     BlockRegistry, ContentError,
-    pack::{PackFile, PackLoader},
+    def::Remap,
+    pack::{Known, PackBook, PackFile},
 };
-use crate::BlockId;
+use crate::{BlockId, Store};
 
 /// What a block holds for animals, or from them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -23,26 +24,23 @@ pub enum StoreKind {
 }
 
 impl StoreKind {
-    /// How many portions one level is worth. A portion is one piece of dry grass, or a
-    /// quarter of a piece of grain. Nobody counts the portions of eggs and dung.
-    pub fn portions(self) -> f32 {
-        match self {
-            Self::Hay | Self::Mash => 8.,
-            Self::Water => 16.,
-            Self::Eggs | Self::Dung => 1.,
-        }
+    /// Tell whether animals eat it.
+    pub fn is_feed(self) -> bool {
+        matches!(self, Self::Hay | Self::Mash)
     }
 
     /// Tell whether players fill it for animals, which never climb over it.
     pub fn is_trough(self) -> bool {
-        matches!(self, Self::Hay | Self::Mash | Self::Water)
+        self.is_feed() || self == Self::Water
     }
 }
 
 /// All forms of one kind of store, from empty to full.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Stable {
     holds: StoreKind,
+    /// What one level is worth, see [`Store::portions`].
+    portions: f32,
     levels: Box<[BlockId]>,
 }
 
@@ -54,6 +52,8 @@ pub struct StableBook(Vec<Stable>);
 #[serde(deny_unknown_fields)]
 struct StableFile {
     holds: StoreKind,
+    // Nobody counts the portions of eggs and dung.
+    portions: Option<f32>,
     levels: Vec<String>,
 }
 
@@ -81,51 +81,64 @@ impl StableFile {
             let reason = "expected an empty form and up to 15 levels";
             return Err(file.invalid("levels", reason));
         }
+        let portions = match self.portions {
+            Some(it) if self.holds.is_trough() && it > 0. && it <= 1000. => it,
+            None if !self.holds.is_trough() => 1.,
+            _ => {
+                let reason = "expected up to 1000 for a level of hay, mash or water, and none for anything else";
+                return Err(file.invalid("portions", reason));
+            },
+        };
         Ok(Stable {
             holds: self.holds,
+            portions,
             levels,
         })
     }
 }
 
-impl StableBook {
-    /// Read the stores of all packs, whose blocks have IDs.
-    pub(super) fn load(
-        packs: &[PackLoader],
-        blocks: &BlockRegistry,
-    ) -> Result<Self, ContentError> {
-        let mut book = Self::default();
-        for pack in packs {
-            for file in pack.json_files("stables")? {
-                let raw: StableFile = file.read()?;
-                let stable = raw.resolve(&file, blocks)?;
-                // Whoever finds something in a block has to know what it is.
-                let filled = stable.levels.iter().skip(1);
-                if filled.clone().any(|&id| book.at(id).next().is_some()) {
-                    let reason = "another store has one of these levels";
-                    return Err(file.invalid("levels", reason));
-                }
-                book.0.push(stable);
-            }
+impl PackBook for StableBook {
+    const DIRECTORY: &'static str = "stables";
+
+    /// Add one kind of store.
+    fn read(
+        &mut self,
+        file: &PackFile<'_>,
+        known: Known<'_>,
+    ) -> Result<(), ContentError> {
+        let raw: StableFile = file.read()?;
+        let stable = raw.resolve(file, known.blocks)?;
+        // Whoever finds something in a block has to know what it is.
+        let mut filled = stable.levels.iter().skip(1);
+        if filled.any(|&id| self.at(id).next().is_some()) {
+            let reason = "another store has one of these levels";
+            return Err(file.invalid("levels", reason));
         }
-        Ok(book)
+        self.0.push(stable);
+        Ok(())
     }
 
-    /// Follow the blocks into the registry of a server, and leave out what it lacks.
-    pub(super) fn remapped(
-        &self,
-        resolve: impl Fn(BlockId) -> Option<BlockId>,
-    ) -> Self {
-        let known = self.0.iter().filter_map(|it| {
-            let levels = it.levels.iter().map(|&id| resolve(id));
-            Some(Stable {
-                holds: it.holds,
-                levels: levels.collect::<Option<_>>()?,
-            })
-        });
+    /// Leave out a store without one of its levels.
+    fn remapped(&self, ids: &Remap<'_>) -> Self {
+        let known = self.0.iter().filter_map(
+            |Stable {
+                 holds,
+                 portions,
+                 levels,
+             }| {
+                let levels = levels.iter().map(|&id| (ids.block)(id));
+                Some(Stable {
+                    holds: *holds,
+                    portions: *portions,
+                    levels: levels.collect::<Option<_>>()?,
+                })
+            },
+        );
         Self(known.collect())
     }
+}
 
+impl StableBook {
     /// Tell what a block holds or could hold, and how much of it.
     pub fn at(
         &self,
@@ -142,18 +155,30 @@ impl StableBook {
         self.at(block).find(|&(_, level)| level > 0)
     }
 
-    /// Describe what animals get out of a block or put into it: the kind, the level and the
-    /// one of a full block. An empty trough for food is of no use to them, but rain and eggs
-    /// can come into the others.
-    pub fn stock(&self, block: BlockId) -> Option<(StoreKind, u8, u8)> {
+    /// Describe what animals get out of a block or put into it, below the open sky. An empty
+    /// trough for food is of no use to them, but rain and eggs can come into the others.
+    pub fn stock(&self, block: BlockId) -> Option<Store> {
         let forms = self.0.iter().filter_map(|it| {
             let level = it.levels.iter().position(|&id| id == block)?;
-            Some((it.holds, level as u8, it.levels.len() as u8 - 1))
+            let store = Store::builder()
+                .kind(it.holds)
+                .level(level as u8)
+                .most(it.levels.len() as u8 - 1)
+                .portions(it.portions)
+                .open(it.holds == StoreKind::Water);
+            Some(store.build())
         });
-        let mut useful = forms.filter(|&(kind, level, _)| {
-            level > 0 || matches!(kind, StoreKind::Water | StoreKind::Eggs)
+        let mut useful = forms.filter(|it| {
+            it.level > 0
+                || matches!(it.kind, StoreKind::Water | StoreKind::Eggs)
         });
         useful.next()
+    }
+
+    /// Tell what one level of a kind is worth in the first of its stores.
+    pub fn portions(&self, kind: StoreKind) -> Option<f32> {
+        let store = self.0.iter().find(|it| it.holds == kind)?;
+        Some(store.portions)
     }
 
     /// Find the block with one level more or less of the same.
@@ -178,8 +203,7 @@ impl StableBook {
 
     /// Tell whether animals can eat out of this block, once somebody fills it.
     pub fn is_manger(&self, block: BlockId) -> bool {
-        self.at(block)
-            .any(|(kind, _)| matches!(kind, StoreKind::Hay | StoreKind::Mash))
+        self.at(block).any(|(kind, _)| kind.is_feed())
     }
 
     /// Tell whether animals have to walk around this block.

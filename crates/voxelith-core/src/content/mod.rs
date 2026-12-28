@@ -9,6 +9,7 @@ mod crops;
 mod def;
 mod display;
 mod handbook;
+mod hearths;
 mod items;
 mod kilns;
 mod lang;
@@ -21,6 +22,7 @@ mod patterns;
 mod processing;
 mod recipes;
 mod registry;
+mod role;
 mod stables;
 mod traps;
 mod variants;
@@ -28,14 +30,15 @@ mod variants;
 use std::path::{Path, PathBuf};
 
 pub use animals::{
-    AnimalBook, AnimalDef, AnimalId, Bite, Call, Gait, Husbandry, Laying, Milk,
-    Territory, Yield,
+    AnimalBook, AnimalDef, AnimalId, Call, Gait, Habit, Husbandry, Laying,
+    Milk, Predator, Prowl, Territory, Yield,
 };
 pub use berries::{Berry, Climate, Habitat};
 pub use card::{BlockModel, ModelCard};
 use colormap::Colormaps;
 pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
 pub use crops::{Crop, WildCrop};
+use def::Remap;
 pub use def::{
     BlockArt, BlockCraft, BlockDef, BlockMining, BlockOverlay, BlockPlant,
     BlockState, BlockSupport, Container, Furniture, Partner, Regrowth,
@@ -43,33 +46,38 @@ pub use def::{
 };
 pub use display::{DisplayScale, DisplaySize, ItemDisplay};
 use glam::{DVec3, IVec3};
+pub(crate) use handbook::Quotable;
 pub use handbook::{
     Goal, Guide, GuideText, GuideWriter, Handbook, Page, Paragraph, Step, Way,
     Ways,
 };
 pub use items::{
-    Angling, Armor, BowDef, DropEntry, FoodCategory, FoodDef, Garment,
-    GarmentSlot, ItemDef, ItemGrip, ItemId, ItemRegistry, MealVessel, Shield,
-    Shot, Sickness, TagId, ToolDef, ToolKind, WeaponDef,
+    Angling, Armor, BowDef, DropEntry, FoodCategory, FoodDef, FoodKind,
+    Garment, GarmentSlot, Gear, Heat, ItemDef, ItemGrip, ItemId, ItemRegistry,
+    MealVessel, PlainFood, Shield, Shot, Sickness, TagId, ToolDef, ToolKind,
+    WeaponDef,
 };
 pub use lang::Translations;
 pub use meals::{MealBook, MealRecipe, MixError};
 pub(crate) use model::TextureName;
 pub use model::{ItemModel, TextureRef};
-use pack::PackLoader;
+use pack::{Known, PackBook, PackLoader};
 pub use particles::{ParticleColor, Particles};
 pub use patterns::PatternBook;
 use patterns::PatternLinks;
-pub use processing::{Process, ProcessBook};
+pub use processing::{Process, ProcessBook, ProcessId};
 pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeInput, RecipeShape};
 pub use registry::{BlockAttachments, BlockRegistry};
+pub use role::BlockRole;
 pub use stables::{StableBook, StoreKind};
 use thiserror::Error;
 pub use traps::{Trap, TrapBook};
 use typed_builder::TypedBuilder;
 
-use crate::{Aabb, Apiary, Blank, BlockId, BlockPos, CellState, Kiln, Work};
+use crate::{
+    Aabb, Apiary, Blank, BlockId, BlockPos, CellState, FireContent, Kiln, Work,
+};
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -95,30 +103,32 @@ pub enum ContentError {
     MissingBlocks(Vec<String>),
     #[error("missing items: {0:?}")]
     MissingItems(Vec<String>),
+    #[error(
+        "no pack on both sides tells how fires burn, with all that it takes"
+    )]
+    MissingFire,
     #[error("invalid block registry: {0}")]
     InvalidRegistry(String),
 }
 
 /// A single ID space for all references resolved during pack loading.
+///
+/// The builder asks for every field, although packs can do without most of them. A new kind
+/// of content therefore does not compile until both the loader and
+/// [`reordered`](Content::reordered) fill it in.
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct Content {
     pub blocks: BlockRegistry,
     pub items: ItemRegistry,
     pub recipes: RecipeBook,
     /// What a pot on a fire pit makes. Packs can do without any.
-    #[builder(default)]
     pub meals: MealBook,
     /// What players do at querns, presses and bins. Packs can do without any.
-    #[builder(default)]
     pub processing: ProcessBook,
     pub patterns: PatternBook,
-    /// Packs can do without any.
-    #[builder(default)]
     pub animals: AnimalBook,
-    #[builder(default)]
     pub traps: TrapBook,
     /// Troughs, nests and dung. Packs can do without any.
-    #[builder(default)]
     pub stables: StableBook,
     /// Packs can do without bees.
     #[builder(default)]
@@ -126,6 +136,9 @@ pub struct Content {
     /// Packs can do without one, and then raw pottery stays raw.
     #[builder(default)]
     pub kiln: Option<Kiln>,
+    /// Packs can do without one, but nobody can play with them alone.
+    #[builder(default)]
+    pub fire: Option<FireContent>,
     /// The guides that packs have written. Pages about items need no file.
     pub handbook: Handbook,
 }
@@ -148,16 +161,31 @@ impl Content {
         blocks.link_berries(&links, &items)?;
         blocks.link_crops(&packs, &items)?;
         blocks.link_food(items.satiety());
-        let recipes = RecipeBook::load(&packs, &items)?;
-        let meals = MealBook::load(&packs, &items)?;
-        let processing = ProcessBook::load(&packs, &blocks, &items)?;
         let patterns = PatternBook::link(patterns, &blocks, &items)?;
-        let kiln = Kiln::load(&packs, &mut blocks, &items)?;
-        let animals = AnimalBook::load(&packs, &items)?;
-        let traps = TrapBook::load(&packs, &blocks)?;
-        let stables = StableBook::load(&packs, &blocks)?;
-        let bees = Apiary::load(&packs, &blocks)?;
-        let handbook = Handbook::load(&packs, &blocks, &items)?;
+        let known = Known {
+            blocks: &blocks,
+            links: &links,
+            items: &items,
+        };
+        let kiln = <Option<Kiln>>::load(&packs, known)?;
+        if let Some(kiln) = &kiln {
+            blocks.link_kiln(kiln);
+        }
+        let known = Known {
+            blocks: &blocks,
+            links: &links,
+            items: &items,
+        };
+        let fire = <Option<FireContent>>::load(&packs, known)?;
+        let recipes = RecipeBook::load(&packs, known)?;
+        let meals = MealBook::load(&packs, known)?;
+        meals.check_seasonings(&items)?;
+        let processing = ProcessBook::load(&packs, known)?;
+        let animals = AnimalBook::load(&packs, known)?;
+        let traps = TrapBook::load(&packs, known)?;
+        let stables = StableBook::load(&packs, known)?;
+        let bees = <Option<Apiary>>::load(&packs, known)?;
+        let handbook = Handbook::load(&packs, known)?;
         Ok(Self::builder()
             .blocks(blocks)
             .items(items)
@@ -165,6 +193,7 @@ impl Content {
             .meals(meals)
             .processing(processing)
             .patterns(patterns)
+            .fire(fire.map(|fire| fire.with_kiln(kiln.as_ref())))
             .kiln(kiln)
             .animals(animals)
             .traps(traps)
@@ -250,33 +279,25 @@ impl Content {
         let resolve_block = |id| blocks.id(&self.blocks.def(id)?.code);
         let items = self.items.reordered(&blocks, resolve_block, item_codes)?;
         let resolve = |id| items.id(&self.items.def(id)?.code);
-        let recipes = self.recipes.remapped(resolve);
-        let meals = self.meals.remapped(resolve);
-        let processing = self.processing.remapped(resolve_block, resolve);
-        let patterns = self.patterns.remapped(resolve_block, resolve);
-        let animals = self.animals.remapped(resolve);
-        let traps = self.traps.remapped(resolve_block);
-        let stables = self.stables.remapped(resolve_block);
-        let bees = self.bees.as_ref();
-        let bees = bees.and_then(|bees| bees.remapped(resolve_block));
-        let kiln = self
-            .kiln
-            .as_ref()
-            .and_then(|kiln| kiln.remapped(resolve_block, resolve));
-        blocks.remap(&self.blocks, resolve, items.satiety());
-        Ok(Self::builder()
-            .blocks(blocks)
-            .items(items)
-            .recipes(recipes)
-            .meals(meals)
-            .processing(processing)
-            .patterns(patterns)
+        let ids = Remap {
+            block: &resolve_block,
+            item: &resolve,
+        };
+        let kiln = self.kiln.remapped(&ids);
+        let fire = self.fire.remapped(&ids);
+        let content = Self::builder()
+            .recipes(self.recipes.remapped(&ids))
+            .meals(self.meals.remapped(&ids))
+            .processing(self.processing.remapped(&ids))
+            .patterns(self.patterns.remapped(&ids))
+            .fire(fire.map(|fire| fire.with_kiln(kiln.as_ref())))
             .kiln(kiln)
-            .animals(animals)
-            .traps(traps)
-            .stables(stables)
-            .bees(bees)
-            .handbook(self.handbook.clone())
-            .build())
+            .animals(self.animals.remapped(&ids))
+            .traps(self.traps.remapped(&ids))
+            .stables(self.stables.remapped(&ids))
+            .bees(self.bees.remapped(&ids))
+            .handbook(self.handbook.remapped(&ids));
+        blocks.remap(&self.blocks, resolve, items.satiety());
+        Ok(content.blocks(blocks).items(items).build())
     }
 }

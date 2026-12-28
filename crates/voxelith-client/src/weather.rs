@@ -189,7 +189,7 @@ impl RainHeightmap {
     pub fn height(&self, x: i32, z: i32) -> Option<i32> {
         let pos = BlockPos(IVec3::new(x, 0, z));
         self.columns
-            .get(&pos.chunk().0.xz())?
+            .get(&pos.column())?
             .get(pos.local().column())
             .copied()
     }
@@ -600,7 +600,7 @@ mod tests {
     fn slanted_rain_stops_at_narrow_roofs() {
         let mut map = RainHeightmap::flat();
         let roof = BlockPos(IVec3::new(1, 0, 0));
-        let grid = map.columns.get_mut(&roof.chunk().0.xz()).unwrap();
+        let grid = map.columns.get_mut(&roof.column()).unwrap();
         grid[roof.local().column()] = 30;
         let start = DVec3::new(0.9, 20., 0.5);
         for (z, survives) in [(0.5, false), (2.5, true)] {
@@ -622,7 +622,7 @@ mod tests {
     fn swinging_flakes_keep_their_start() {
         let mut map = RainHeightmap::flat();
         let roof = BlockPos(IVec3::ZERO);
-        let grid = map.columns.get_mut(&roof.chunk().0.xz()).unwrap();
+        let grid = map.columns.get_mut(&roof.column()).unwrap();
         grid[roof.local().column()] = 19;
         let start = DVec3::new(-0.01, 19.5, 0.5);
         let mut field = Precipitation::builder()
@@ -641,7 +641,7 @@ mod tests {
     fn drops_see_every_column_on_their_way() {
         let mut map = RainHeightmap::flat();
         let roof = BlockPos(IVec3::ZERO);
-        let grid = map.columns.get_mut(&roof.chunk().0.xz()).unwrap();
+        let grid = map.columns.get_mut(&roof.column()).unwrap();
         grid[roof.local().column()] = 18;
         for (start, step, clear) in [
             // Only the column at (0, 0) has a roof, up to 19. The first two start and end
@@ -867,9 +867,7 @@ mod tests {
         app.update();
         assert_eq!(roofs(&app), [Some(95), Some(95), Some(63)]);
         app.world_mut()
-            .write_message(TerrainEvent::Unload(ColumnUnload(
-                pos.chunk().0.xz(),
-            )));
+            .write_message(TerrainEvent::Unload(ColumnUnload(pos.column())));
         app.update();
         assert_eq!(roofs(&app), [None, None, Some(63)]);
     }

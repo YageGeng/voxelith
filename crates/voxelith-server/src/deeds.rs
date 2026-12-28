@@ -1,11 +1,11 @@
 //! Watch what survival players achieve, and keep the only record of every first time.
-use bevy::{math::Vec3Swizzles, prelude::*};
+use bevy::prelude::*;
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{Latitude, Season};
 use voxelith_core::{
     BlockPos, BlockRegistry, ChunkPos, Content, Deeds, Feat, GameMode, ItemId,
-    Night,
+    Night, Nutrition,
 };
 use voxelith_protocol::{PlayerPose, Progress};
 
@@ -48,10 +48,10 @@ pub(crate) struct Record {
 impl ChunkMap {
     /// Look for a roof above a player by the rule that keeps the rain off fires.
     fn has_roof(&self, pose: &PlayerPose, blocks: &BlockRegistry) -> bool {
-        let feet = BlockPos(pose.position.floor().as_ivec3());
+        let feet = BlockPos::from(pose.position);
         let layer = |chunk| Some(&self.0.get(&chunk)?.cells);
         // Right after arrival nobody knows yet what is above.
-        ChunkPos::column_layers(feet.chunk().0.xz())
+        ChunkPos::column_layers(feet.column())
             .all(|chunk| layer(chunk).is_some())
             && blocks.is_sheltered(feet, layer)
     }
@@ -73,9 +73,6 @@ impl Record {
             self.fresh.push(First::Feat(feat));
         }
     }
-
-    /// So many groups of food at their goal make a balanced diet.
-    const BALANCED: usize = 3;
 
     /// Follow the winter around somebody alive. Only a life that is older than the whole
     /// winter has lasted through it.
@@ -152,7 +149,7 @@ impl Record {
                     let passed = passed * calendar.hours_per_year();
                     record.endure(season(pose), time.total_hours - passed);
                 }
-                if state.vitals.nutrition.reached() >= Self::BALANCED {
+                if state.vitals.nutrition.reached() >= Nutrition::BALANCED {
                     record.accomplish(Feat::Balance);
                 }
             }

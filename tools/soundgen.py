@@ -1,0 +1,406 @@
+#!/usr/bin/env -S uv run python
+"""Synthesize the sounds of hunting that no free recording covers, encoded by ffmpeg.
+
+    uv run python tools/soundgen.py FOLDER
+
+The samples equal those of the shipped files, but the bytes of an Ogg stream differ with every run.
+`generate.py` therefore leaves sounds alone. SOURCES.md beside the shipped files tells which sounds
+have a script, and how the others were made.
+"""
+
+from __future__ import annotations
+
+import math
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import numpy as np
+
+SR = 44100
+TARGET_PEAK = 10 ** (-3.0 / 20.0)  # -3 dBFS
+FADE_IN_MS = 12.0
+
+
+def one_pole_lp(x: np.ndarray, cutoff_hz: float) -> np.ndarray:
+    """Apply a gentle single-pole low-pass filter."""
+    rc = 1.0 / (2.0 * math.pi * cutoff_hz)
+    dt = 1.0 / SR
+    a = dt / (rc + dt)
+    y = np.empty_like(x)
+    acc = 0.0
+    for i in range(len(x)):
+        acc += a * (float(x[i]) - acc)
+        y[i] = acc
+    return y
+
+
+def one_pole_hp(x: np.ndarray, cutoff_hz: float) -> np.ndarray:
+    """Apply a gentle single-pole high-pass filter."""
+    return x - one_pole_lp(x, cutoff_hz)
+
+
+def biquad_bandpass(x: np.ndarray, freq_hz: float, q: float = 2.0) -> np.ndarray:
+    """Apply a resonant bandpass biquad filter (direct form I)."""
+    w0 = 2.0 * math.pi * freq_hz / SR
+    alpha = math.sin(w0) / (2.0 * q)
+    b0 = alpha
+    b2 = -alpha
+    a0 = 1.0 + alpha
+    a1 = -2.0 * math.cos(w0)
+    a2 = 1.0 - alpha
+    b0, b2, a1, a2 = b0 / a0, b2 / a0, a1 / a0, a2 / a0
+    y = np.zeros_like(x)
+    x1 = x2 = y1 = y2 = 0.0
+    for i in range(len(x)):
+        x0 = float(x[i])
+        y0 = b0 * x0 + b2 * x2 - a1 * y1 - a2 * y2
+        y[i] = y0
+        x2, x1 = x1, x0
+        y2, y1 = y1, y0
+    return y
+
+
+def trim_silence(
+    x: np.ndarray, thresh_ratio: float = 0.04, pad_ms: float = 12.0
+) -> np.ndarray:
+    """Trim leading and trailing silence while preserving a tiny natural attack/release pad."""
+    peak = float(np.max(np.abs(x))) if len(x) else 0.0
+    if peak < 1e-6:
+        return x
+    idx = np.flatnonzero(np.abs(x) > peak * thresh_ratio)
+    if len(idx) == 0:
+        return x
+    pad = int(pad_ms * SR / 1000.0)
+    lo = max(0, int(idx[0]) - pad)
+    hi = min(len(x), int(idx[-1]) + pad)
+    return x[lo:hi]
+
+
+def write(path: Path, x: np.ndarray, fade_out_ms: float) -> None:
+    """Remove DC, trim silence, fade edges, normalize to -3 dBFS, and encode OGG Vorbis."""
+    x = x.astype(np.float32)
+    x = x - float(np.mean(x))
+    x = trim_silence(x)
+    fi = min(len(x) // 4, int(FADE_IN_MS * SR / 1000.0))
+    fo = min(len(x) // 3, int(fade_out_ms * SR / 1000.0))
+    if fi > 0:
+        x[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)
+    if fo > 0:
+        x[-fo:] *= np.linspace(1.0, 0.0, fo, dtype=np.float32)
+    peak = float(np.max(np.abs(x))) if len(x) else 0.0
+    if peak > 1e-6:
+        x = x * (TARGET_PEAK / peak)
+    command = ["ffmpeg", "-y", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "1"]
+    command += ["-i", "-", "-c:a", "libvorbis", "-q:a", "5", str(path)]
+    subprocess.run(command, input=x.tobytes(), check=True)
+
+
+def rabbit_alarm() -> np.ndarray:
+    """Synthesize a crisp rabbit hind-foot ground thump (double low hollow tap)."""
+    rng = np.random.default_rng(101)
+    dur = 0.48
+    n = int(dur * SR)
+    y = np.zeros(n, dtype=np.float32)
+    for start_s, amp, f0 in ((0.0, 1.0, 128.0), (0.19, 0.82, 114.0)):
+        i0 = int(start_s * SR)
+        m = int(0.18 * SR)
+        t = np.arange(m, dtype=np.float32) / SR
+        freq = f0 * np.exp(-t * 11.0) + 46.0
+        phase = 2.0 * np.pi * np.cumsum(freq) / SR
+        body = np.sin(phase) * np.exp(-t * 24.0)
+        scuff = (
+            one_pole_lp(rng.standard_normal(m).astype(np.float32), 680.0)
+            * np.exp(-t * 48.0)
+            * 0.45
+        )
+        y[i0 : i0 + m] += amp * (body + scuff)
+    return y
+
+
+def deer_alarm() -> np.ndarray:
+    """Synthesize a sharp wild deer alarm snort/bark (explosive nasal puff + brief rasp)."""
+    rng = np.random.default_rng(202)
+    dur = 0.56
+    t = np.arange(int(dur * SR), dtype=np.float32) / SR
+    # Sharp nasal blast envelope.
+    env = np.clip(t / 0.018, 0.0, 1.0) * np.exp(-t * 7.2)
+    env += 0.25 * np.exp(-(((t - 0.14) / 0.06) ** 2))
+    noise = rng.standard_normal(len(t)).astype(np.float32)
+    puff = biquad_bandpass(noise, 1350.0, q=1.5) * 0.85
+    puff += biquad_bandpass(noise, 620.0, q=2.2) * 0.55
+    # Brief rough glottal bark core beneath the snort.
+    f0 = 310.0 - 95.0 * (t / dur)
+    ph = 2.0 * np.pi * np.cumsum(f0) / SR
+    bark = np.sin(ph) + 0.5 * np.sin(2.0 * ph) + 0.25 * np.sin(3.0 * ph)
+    bark = (
+        biquad_bandpass(bark.astype(np.float32), 780.0, q=1.8) * np.exp(-t * 9.5) * 0.55
+    )
+    return (puff + bark) * env
+
+
+def glottal_grunt(
+    dur: float,
+    f_start: float,
+    f_end: float,
+    formants: tuple[float, float],
+    seed: int,
+    *,
+    rough: float = 0.35,
+) -> np.ndarray:
+    """Build a realistic mammalian nasal grunt/growl using modulated glottal pulses + formants."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(int(dur * SR), dtype=np.float32) / SR
+    jitter = one_pole_lp(rng.standard_normal(len(t)).astype(np.float32), 35.0) * 18.0
+    freq = np.linspace(f_start, f_end, len(t)) + jitter
+    phase = np.cumsum(np.maximum(30.0, freq)) / SR
+    # Asymmetric glottal pulse wave rich in low/mid harmonics.
+    saw = 2.0 * (phase % 1.0) - 1.0
+    sub = np.sin(np.pi * phase) * 0.45
+    rasp = 1.0 + rough * np.sin(
+        2.0 * np.pi * 34.0 * t
+        + 0.4 * rng.standard_normal(len(t)).astype(np.float32) * 0.05
+    )
+    raw = (saw * 0.65 + sub) * rasp
+    noise = rng.standard_normal(len(t)).astype(np.float32)
+    breath = biquad_bandpass(noise, formants[1], q=2.5) * 0.28
+    voiced = biquad_bandpass(raw.astype(np.float32), formants[0], q=2.1) * 0.9
+    voiced += biquad_bandpass(raw.astype(np.float32), formants[1], q=2.8) * 0.6
+    env = np.clip(t / 0.035, 0.0, 1.0) * np.exp(
+        -(((t - dur * 0.42) / (dur * 0.45)) ** 2)
+    )
+    return (voiced + breath) * env
+
+
+def pig_idle(variant: int) -> np.ndarray:
+    """Synthesize relaxed double rooting oink/grunt."""
+    g1 = glottal_grunt(
+        0.24, 155 if variant == 1 else 132, 98, (360, 880), 300 + variant, rough=0.45
+    )
+    gap = np.zeros(int(0.08 * SR), dtype=np.float32)
+    g2 = glottal_grunt(
+        0.19, 130 if variant == 1 else 168, 86, (320, 760), 310 + variant, rough=0.5
+    )
+    return np.concatenate([g1, gap, g2 * 0.78])
+
+
+def pig_alarm() -> np.ndarray:
+    """Synthesize startled short wild-pig bark-woof + nasal snort."""
+    rng = np.random.default_rng(321)
+    g = glottal_grunt(0.32, 235, 118, (480, 1150), 322, rough=0.6)
+    sn = one_pole_hp(
+        one_pole_lp(rng.standard_normal(int(0.22 * SR)).astype(np.float32), 2400.0),
+        400.0,
+    )
+    t = np.arange(len(sn), dtype=np.float32) / SR
+    sn *= np.exp(-t * 14.0) * 0.55
+    out = np.zeros(max(len(g), len(sn) + int(0.18 * SR)), dtype=np.float32)
+    out[: len(g)] += g
+    out[int(0.18 * SR) : int(0.18 * SR) + len(sn)] += sn
+    return out
+
+
+def pig_squeal(dur: float, f0: float, f1: float, seed: int) -> np.ndarray:
+    """Synthesize high harmonic pig hurt/death squeal with strained wobble."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(int(dur * SR), dtype=np.float32) / SR
+    vib = np.sin(2.0 * np.pi * 17.0 * t) * 28.0
+    freq = np.linspace(f0, f1, len(t)) + vib
+    ph = np.cumsum(freq) / SR
+    # Strained nasal harmonic stack.
+    sig = 0.65 * (2.0 * (ph % 1.0) - 1.0) + 0.35 * np.sin(2.0 * np.pi * ph)
+    sig = (
+        biquad_bandpass(sig.astype(np.float32), 1450.0, q=1.5) * 0.75
+        + biquad_bandpass(sig.astype(np.float32), 680.0, q=2.0) * 0.55
+    )
+    grit = (
+        biquad_bandpass(rng.standard_normal(len(t)).astype(np.float32), 2100.0, q=2.0)
+        * 0.18
+    )
+    env = np.clip(t / 0.02, 0.0, 1.0) * np.exp(-t * (1.8 / dur))
+    return (sig + grit) * env
+
+
+def wolf_idle() -> np.ndarray:
+    """Synthesize low quiet wolf panting breath / soft chuff."""
+    rng = np.random.default_rng(401)
+    y = np.zeros(int(0.72 * SR), dtype=np.float32)
+    for offset_s, amp, f_bp in ((0.0, 0.85, 480.0), (0.31, 0.62, 410.0)):
+        m = int(0.24 * SR)
+        t = np.arange(m, dtype=np.float32) / SR
+        n = rng.standard_normal(m).astype(np.float32)
+        env = np.sin(np.pi * t / 0.24) ** 1.6
+        breath = biquad_bandpass(n, f_bp, q=1.6) * env * amp
+        grunt = glottal_grunt(0.24, 108, 88, (260, 560), 405, rough=0.3) * 0.22
+        i0 = int(offset_s * SR)
+        y[i0 : i0 + m] += breath + grunt
+    return y
+
+
+def wolf_growl(dur: float, f0: float, seed: int) -> np.ndarray:
+    """Synthesize menacing low timber-wolf throat growl with rattling amplitude modulation."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(int(dur * SR), dtype=np.float32) / SR
+    rattle = 0.58 + 0.42 * np.sin(
+        2.0 * np.pi * (28.0 + 4.0 * np.sin(2.0 * np.pi * 2.1 * t)) * t
+    )
+    f_curve = f0 + 14.0 * np.sin(2.0 * np.pi * 1.4 * t) - 10.0 * (t / dur)
+    ph = np.cumsum(f_curve) / SR
+    core = 0.7 * (2.0 * (ph % 1.0) - 1.0) + 0.45 * np.sin(np.pi * ph)
+    body = biquad_bandpass(core.astype(np.float32), 230.0, q=1.7) * 1.1
+    body += biquad_bandpass(core.astype(np.float32), 540.0, q=2.4) * 0.72
+    body += biquad_bandpass(core.astype(np.float32), 1150.0, q=3.0) * 0.28
+    snarl_noise = (
+        biquad_bandpass(rng.standard_normal(len(t)).astype(np.float32), 920.0, q=1.6)
+        * 0.34
+    )
+    env = np.clip(t / 0.12, 0.0, 1.0) * np.clip((dur - t) / 0.22, 0.0, 1.0)
+    return (body + snarl_noise) * rattle * env
+
+
+def wolf_hurt() -> np.ndarray:
+    """Synthesize sharp canine yelp/snap cry."""
+    t = np.arange(int(0.42 * SR), dtype=np.float32) / SR
+    freq = 640.0 * np.exp(-t * 4.5) + 210.0
+    ph = np.cumsum(freq) / SR
+    sig = 0.65 * (2.0 * (ph % 1.0) - 1.0) + 0.35 * np.sin(2.0 * np.pi * ph)
+    sig = (
+        biquad_bandpass(sig.astype(np.float32), 1080.0, q=1.9)
+        + biquad_bandpass(sig.astype(np.float32), 480.0, q=2.0) * 0.6
+    )
+    env = np.clip(t / 0.015, 0.0, 1.0) * np.exp(-t * 7.5)
+    return sig * env
+
+
+def wolf_death() -> np.ndarray:
+    """Synthesize descending weak wolf whine fading into a breathy sigh."""
+    rng = np.random.default_rng(499)
+    dur = 1.15
+    t = np.arange(int(dur * SR), dtype=np.float32) / SR
+    freq = 510.0 * np.exp(-t * 1.65) + 125.0
+    ph = np.cumsum(freq) / SR
+    whine = biquad_bandpass(
+        (np.sin(2.0 * np.pi * ph) + 0.4 * np.sin(4.0 * np.pi * ph)).astype(np.float32),
+        680.0,
+        q=2.2,
+    )
+    sigh = (
+        biquad_bandpass(rng.standard_normal(len(t)).astype(np.float32), 420.0, q=1.6)
+        * 0.35
+    )
+    env = np.clip(t / 0.04, 0.0, 1.0) * np.exp(-t * 2.4)
+    return (whine * 0.85 + sigh) * env
+
+
+def bow_shot() -> np.ndarray:
+    """Synthesize wooden bowstring twang + crisp arrow release whoosh."""
+    rng = np.random.default_rng(501)
+    dur = 0.46
+    t = np.arange(int(dur * SR), dtype=np.float32) / SR
+    # Damped taut flax string pitch drop.
+    freq = 165.0 + 48.0 * np.exp(-t * 26.0)
+    ph = np.cumsum(freq) / SR
+    twang = (
+        np.sin(2.0 * np.pi * ph)
+        + 0.48 * np.sin(4.0 * np.pi * ph)
+        + 0.2 * np.sin(6.0 * np.pi * ph)
+    )
+    twang *= np.exp(-t * 14.5)
+    # Crisp leather/wood release snap.
+    snap = (
+        one_pole_hp(
+            one_pole_lp(rng.standard_normal(len(t)).astype(np.float32), 3600.0), 700.0
+        )
+        * np.exp(-t * 58.0)
+        * 0.75
+    )
+    # Fletching air whoosh.
+    whoosh_env = np.clip(t / 0.03, 0.0, 1.0) * np.exp(-(((t - 0.07) / 0.085) ** 2))
+    whoosh = (
+        biquad_bandpass(rng.standard_normal(len(t)).astype(np.float32), 1650.0, q=1.4)
+        * whoosh_env
+        * 0.55
+    )
+    return twang * 0.85 + snap + whoosh
+
+
+def arrow_hit() -> np.ndarray:
+    """Synthesize firm meaty/wooden arrow impact thud."""
+    rng = np.random.default_rng(502)
+    dur = 0.28
+    t = np.arange(int(dur * SR), dtype=np.float32) / SR
+    thump_f = 155.0 * np.exp(-t * 22.0) + 58.0
+    thump = np.sin(2.0 * np.pi * np.cumsum(thump_f) / SR) * np.exp(-t * 24.0)
+    crack = (
+        biquad_bandpass(rng.standard_normal(len(t)).astype(np.float32), 1180.0, q=1.8)
+        * np.exp(-t * 62.0)
+        * 0.7
+    )
+    rattle = np.sin(2.0 * np.pi * 240.0 * t) * np.exp(-t * 18.0) * 0.16
+    return thump + crack + rattle
+
+
+def trap_shut() -> np.ndarray:
+    """Synthesize wooden basket/cage trap lid dropping shut with prop-stick rattle."""
+    rng = np.random.default_rng(503)
+    dur = 0.44
+    n = int(dur * SR)
+    y = np.zeros(n, dtype=np.float32)
+    # Initial sharp prop stick slip + main heavy wooden slam + quick bounce clatter.
+    for t0, amp, f_wood in (
+        (0.0, 0.45, 520.0),
+        (0.045, 1.0, 195.0),
+        (0.14, 0.38, 320.0),
+        (0.21, 0.22, 410.0),
+    ):
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.16 * SR))
+        t = np.arange(m, dtype=np.float32) / SR
+        wood = (
+            np.sin(2.0 * np.pi * f_wood * t)
+            + 0.45 * np.sin(2.0 * np.pi * f_wood * 1.92 * t)
+        ) * np.exp(-t * 36.0)
+        clack = (
+            biquad_bandpass(
+                rng.standard_normal(m).astype(np.float32), f_wood * 2.1, q=2.5
+            )
+            * np.exp(-t * 58.0)
+            * 0.7
+        )
+        y[i0 : i0 + m] += amp * (wood * 0.65 + clack)
+    return y
+
+
+# Every sound, with the length of its fade-out in milliseconds
+SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
+    "rabbit-alarm": (rabbit_alarm, 40.0),
+    "pig-idle-1": (lambda: pig_idle(1), 40.0),
+    "pig-idle-2": (lambda: pig_idle(2), 40.0),
+    "pig-alarm": (pig_alarm, 40.0),
+    "pig-hurt": (lambda: pig_squeal(0.58, 760.0, 520.0, 331), 40.0),
+    "pig-death": (lambda: pig_squeal(1.12, 720.0, 260.0, 332), 240.0),
+    "deer-alarm": (deer_alarm, 40.0),
+    "wolf-idle": (wolf_idle, 40.0),
+    "wolf-growl-1": (lambda: wolf_growl(1.25, 86.0, 411), 40.0),
+    "wolf-growl-2": (lambda: wolf_growl(1.45, 74.0, 412), 40.0),
+    "wolf-hurt": (wolf_hurt, 40.0),
+    "wolf-death": (wolf_death, 240.0),
+    "bow-shot": (bow_shot, 40.0),
+    "arrow-hit": (arrow_hit, 40.0),
+    "trap-shut": (trap_shut, 40.0),
+}
+
+
+def main() -> None:
+    """Write every sound into the folder from the command line."""
+    if len(sys.argv) != 2:
+        sys.exit("usage: soundgen.py FOLDER")
+    folder = Path(sys.argv[1])
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, (synthesize, fade_out_ms) in SOUNDS.items():
+        write(folder / f"{name}.ogg", synthesize(), fade_out_ms)
+
+
+if __name__ == "__main__":
+    main()

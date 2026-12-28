@@ -93,6 +93,6 @@ fn missing_stick_rejected_at_handshake() {
         *world.resource::<State<ClientState>>().get(),
         ClientState::Failed
     );
-    assert!(world.resource::<Failure>().0.contains("base:stick"));
+    assert!(world.resource::<Failure>().0.contains("fires burn"));
     assert!(!world.contains_resource::<voxelith_client::ClientInventory>());
 }

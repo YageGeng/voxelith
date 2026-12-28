@@ -1,0 +1,155 @@
+//! Tell what a block is there for, so that both ends of a session agree on every click.
+use super::{Content, Furniture, StoreKind, Trap};
+use crate::{BlockId, FireContent, Hearth};
+
+/// What a right click on a block is about, before anybody looks at the hands.
+///
+/// The server and the clients match on it without a wildcard, so a new kind of block does
+/// not compile until both of them know what to do with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BlockRole {
+    /// A bush whose berries are ripe.
+    Berries,
+    /// A ripe crop, on farmland as well as in the wild.
+    Harvest,
+    /// A trap that has fallen shut.
+    Trap(Trap),
+    /// Either half of a bed.
+    Bed,
+    Sign,
+    /// Either half of something that opens and closes.
+    Door,
+    /// A fire pit or an oven, and whether it burns.
+    Hearth(Hearth, bool),
+    /// Something to work at, or that is busy with what is in there.
+    Station,
+    /// Something with slots.
+    Container,
+    /// A pot for plants, with or without one.
+    Pot,
+    /// A piece of stone or clay that somebody can shape.
+    Blank,
+    /// A raw piece of pottery, or a kiln around one.
+    Kiln,
+    /// Farmland, which some tools change as well.
+    Field,
+    /// A block that some tool turns into another.
+    Ground,
+    /// A home of bees that has nothing to take yet.
+    Hive,
+    /// A cutting, which grows or withers by itself.
+    Cutting,
+    /// Any part of a column that grows at the top.
+    Column,
+    /// Nothing but a place for other blocks.
+    Plain,
+}
+
+impl BlockRole {
+    /// Tell whether players click on the block for its own sake.
+    ///
+    /// Such a block keeps the click from an animal farther away. Grass and growing crops
+    /// do not, or nobody could reach the animals between them.
+    pub fn takes_clicks(self) -> bool {
+        match self {
+            Self::Berries
+            | Self::Harvest
+            | Self::Trap(_)
+            | Self::Bed
+            | Self::Sign
+            | Self::Door
+            | Self::Hearth(..)
+            | Self::Station
+            | Self::Container
+            | Self::Pot
+            | Self::Blank
+            | Self::Kiln => true,
+            Self::Field
+            | Self::Ground
+            | Self::Hive
+            | Self::Cutting
+            | Self::Column
+            | Self::Plain => false,
+        }
+    }
+}
+
+impl Content {
+    /// Find out what a block is there for. The first role counts if several would fit.
+    pub fn role(&self, block: BlockId, fires: &FireContent) -> BlockRole {
+        let Some(def) = self.blocks.def(block) else {
+            return BlockRole::Plain;
+        };
+        if def.berry().is_some_and(|berry| berry.ripe == block) {
+            return BlockRole::Berries;
+        }
+        if def.crop().is_some_and(|crop| {
+            crop.is_ripe(block)
+                || crop.wild.is_some_and(|wild| wild.ripe == block)
+        }) {
+            return BlockRole::Harvest;
+        }
+        if let Some(trap) = self.traps.of(block)
+            && trap.shut == block
+        {
+            return BlockRole::Trap(*trap);
+        }
+        match def.furniture() {
+            Some(Furniture::Bed) => return BlockRole::Bed,
+            Some(Furniture::Sign) => return BlockRole::Sign,
+            None => {},
+        }
+        if def.toggles().is_some() {
+            return BlockRole::Door;
+        }
+        if let Some((kind, lit)) = fires.hearth(block) {
+            return BlockRole::Hearth(kind, lit);
+        }
+        // Only these change by themselves within the sight of players.
+        if let Some(growth) = def.timed()
+            && self.blocks.is_timed(block)
+        {
+            return if growth.is_cutting() {
+                BlockRole::Cutting
+            } else {
+                BlockRole::Station
+            };
+        }
+        if let Some(bees) = &self.bees
+            && (bees.stage(block).is_some() || bees.is_colony(block))
+            && block != bees.full
+        {
+            return BlockRole::Hive;
+        }
+        // A full trough and an empty nest have nothing for the hands, but a name.
+        let store = self.stables.at(block).next();
+        if self.processing.at(block).next().is_some()
+            || store.is_some_and(|(kind, _)| kind != StoreKind::Dung)
+        {
+            return BlockRole::Station;
+        }
+        if def.container.is_some() {
+            return BlockRole::Container;
+        }
+        if def.stacks() {
+            return BlockRole::Column;
+        }
+        if def.soil().is_some() {
+            return BlockRole::Pot;
+        }
+        if def.fertility().is_some() {
+            return BlockRole::Field;
+        }
+        if !def.worked().is_empty() {
+            return BlockRole::Ground;
+        }
+        if def.work().is_some() {
+            return BlockRole::Blank;
+        }
+        let raw = def.craft.as_ref().and_then(|craft| craft.fires_into);
+        if def.is_kiln() || raw.is_some() {
+            return BlockRole::Kiln;
+        }
+        BlockRole::Plain
+    }
+}

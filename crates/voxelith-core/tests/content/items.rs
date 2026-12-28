@@ -31,10 +31,10 @@ fn tool_items_require_stack_one() {
         ("base:stone-spear", ToolKind::Spear, 1., 80),
     ] {
         let item = Fixtures::item(&items, code);
-        let tool = item.tool.unwrap();
+        let tool = item.tool.as_ref().unwrap();
         assert_eq!(item.max_stack, 1);
         assert_eq!(
-            (tool.kind, tool.tier, tool.speed, tool.durability),
+            (tool.kind(), tool.tier, tool.speed, tool.durability),
             (kind, 1, speed, durability)
         );
     }
@@ -268,6 +268,8 @@ fn item_models_take_cards() {
     Fixtures::change(&dir, "items/axe", "cards", Value::Null);
     let stage =
         json!({"model": null, "cards": "stalk", "textures": {"all": "rock"}});
+    let tool = json!({"kind": "bow", "tier": 1, "speed": 1, "durability": 5});
+    Fixtures::change(&dir, "items/axe", "tool", tool);
     let bow = json!({
         "arrows": "arrow", "damage": [1, 2], "speed": [1, 2], "spread": [2, 1],
         "seconds": 1.2, "drawn": [stage],
@@ -394,14 +396,15 @@ fn cattail_roots_are_better_roasted() {
     let items = Fixtures::bundled().items;
     let raw = Fixtures::item(&items, "base:cattail-root");
     let roasted = Fixtures::item(&items, "base:roasted-cattail-root");
-    assert_eq!(raw.cooks_into, items.id("base:roasted-cattail-root"));
-    assert_eq!(roasted.cooks_into, None);
+    assert_eq!(raw.heat.cooks_into, items.id("base:roasted-cattail-root"));
+    assert_eq!(roasted.heat.cooks_into, None);
     for (item, satiety) in [(raw, 80.), (roasted, 140.)] {
         let food = item.food.unwrap();
-        assert_eq!(food.category, Some(FoodCategory::Vegetable));
+        let plain = food.plain().unwrap();
+        assert_eq!(plain.category, FoodCategory::Vegetable);
         assert_eq!(
-            (food.satiety, food.fresh_hours, food.rot_hours),
-            (satiety, 48., 24.)
+            (plain.satiety, food.fresh_hours, food.rot_hours),
+            (Some(satiety), 48., 24.)
         );
     }
 }

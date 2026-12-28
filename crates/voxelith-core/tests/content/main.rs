@@ -16,6 +16,8 @@ mod items;
 mod kilns;
 mod knapping;
 mod lang;
+// What one file claims about the blocks and items of another one.
+mod links;
 mod looks;
 mod meals;
 mod models;
@@ -25,6 +27,7 @@ mod plants;
 mod processing;
 mod recipes;
 mod reef;
+mod roles;
 mod scaffold;
 mod shapes;
 mod signs;
@@ -32,7 +35,9 @@ mod variants;
 mod water;
 mod worked;
 
-use std::path::Path;
+use std::{collections::BTreeMap, fs, os::unix::fs::symlink, path::Path};
+
+use serde_json::Value;
 
 use voxelith_core::{
     BlockDef, BlockRegistry, Content, ContentError, ItemDef, ItemRegistry,
@@ -146,6 +151,60 @@ impl Fixtures {
     /// Keep only the blocks of the shipped pack.
     fn base() -> BlockRegistry {
         Self::bundled().blocks
+    }
+
+    /// Load a copy of the shipped pack in which some values are different.
+    ///
+    /// Each change names a file, the path of a value in it such as `yields.0.item`, and
+    /// what stands there now. An empty path writes the whole file.
+    fn shipped_with(
+        changes: &[(&str, &str, Value)],
+    ) -> Result<Content, ContentError> {
+        let shipped = Path::new(BlockRegistry::BUNDLED_CONTENT).join("base");
+        let shipped = fs::canonicalize(shipped).expect("the shipped pack");
+        let root = tempfile::tempdir().expect("a copy of the pack");
+        let pack = root.path().join("base");
+        let mut files = BTreeMap::new();
+        for (file, field, value) in changes {
+            let body = files.entry(format!("{file}.json")).or_insert_with_key(
+                |file| match fs::read(shipped.join(file)) {
+                    Ok(text) => serde_json::from_slice(&text).expect("JSON"),
+                    Err(_new) => Value::Null,
+                },
+            );
+            let keys = field.split('.').filter(|key| !key.is_empty());
+            *keys.fold(body, |at: &mut Value, key| match key.parse() {
+                Ok(index) if at.is_array() => {
+                    at.get_mut::<usize>(index).expect("a place")
+                },
+                _ => &mut at[key],
+            }) = value.clone();
+        }
+        // Everything else is only linked, because the pictures alone are large.
+        let folders: Vec<_> = files
+            .keys()
+            .filter_map(|file| Path::new(file).parent())
+            .collect();
+        let link = |folder: &Path| {
+            fs::create_dir(pack.join(folder)).expect("a copy of the pack");
+            for entry in fs::read_dir(shipped.join(folder)).expect("a pack") {
+                let file = folder.join(entry.expect("a pack").file_name());
+                let changed = files.keys().any(|it| Path::new(it) == file);
+                if !changed && !folders.contains(&&*file) {
+                    symlink(shipped.join(&file), pack.join(&file))
+                        .expect("a copy of the pack");
+                }
+            }
+        };
+        link(Path::new(""));
+        for folder in folders.iter().collect::<std::collections::BTreeSet<_>>()
+        {
+            link(folder);
+        }
+        for (file, body) in &files {
+            fs::write(pack.join(file), body.to_string()).expect("a file");
+        }
+        Content::load(root.path())
     }
 
     /// Accept checked-in fixture names and absolute paths to isolated test packs.

@@ -8,8 +8,7 @@ use voxelith_core::{
 use voxelith_protocol::PlayerPose;
 
 use crate::{
-    ChunkMap, ColumnLoader, PlayerInventory, WorldClock,
-    environment::Environment, fire::Fires, world::Registry,
+    ChunkMap, PlayerInventory, fire::Fires, weather::Weather, world::Registry,
 };
 
 /// Answers about spaces, which last until the terrain around them changes.
@@ -93,9 +92,7 @@ pub(crate) struct Surroundings<'w> {
     registry: Res<'w, Registry>,
     fires: Res<'w, Fires>,
     rooms: ResMut<'w, ServerRooms>,
-    loader: Res<'w, ColumnLoader>,
-    environment: Res<'w, Environment>,
-    clock: Res<'w, WorldClock>,
+    weather: Weather<'w>,
 }
 
 impl Surroundings<'_> {
@@ -105,13 +102,10 @@ impl Surroundings<'_> {
         pose: &PlayerPose,
         player: &PlayerInventory,
     ) -> Option<Exposure> {
-        let head = BlockPos(pose.eye().floor().as_ivec3());
-        let feet = BlockPos(pose.position.floor().as_ivec3());
-        let climate = self.loader.climate(feet.chunk().0.xz())?;
-        let now = self.clock.time();
-        let instant = self.environment.simulation.model.weather(&now);
+        let head = BlockPos::from(pose.eye());
+        let feet = BlockPos::from(pose.position);
         // The client judges rain and snow at the feet as well.
-        let weather = climate.weather_at(feet, &instant);
+        let weather = self.weather.now(feet)?;
         let blocks = &self.registry.0.blocks;
         let survey = self.rooms.around(head, &self.chunks, blocks);
         let room = match &survey.space {
@@ -143,11 +137,7 @@ impl Surroundings<'_> {
             },
             |room| room.span,
         );
-        let fires = near.chunks().flat_map(|chunk| {
-            let fires = self.chunks.0.get(&chunk).map(|it| it.fires.keys());
-            fires.into_iter().flatten().map(move |&at| chunk.block(at))
-        });
-        for pit in fires {
+        for pit in self.fires.around(near) {
             // Nothing is warmer than right beside a fire.
             if heat >= 1. {
                 break;
@@ -158,9 +148,10 @@ impl Surroundings<'_> {
                 Some(_) => survey.contains(pit),
                 None => distance < Exposure::FIRE_REACH,
             };
+            // A torch burns without any warmth.
             let block = self.chunks.block(pit);
-            let lit = block.and_then(|id| self.fires.blocks.is_lit(id));
-            if !reached || lit != Some(true) {
+            let warms = block.and_then(|id| self.fires.blocks.is_lit(id));
+            if !reached || warms != Some(true) {
                 continue;
             }
             heat = heat.max(match room {

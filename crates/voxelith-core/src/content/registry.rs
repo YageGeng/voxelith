@@ -169,8 +169,8 @@ impl BlockRegistry {
     /// Recognize a cutting or a filled bin, whose time left the players want to know.
     pub fn is_timed(&self, id: BlockId) -> bool {
         self.def(id).is_some_and(|def| {
-            let growth = def.regrows();
-            growth.is_some_and(|it| it.is_cutting() || !def.shape.is_plant())
+            def.becomes.is_some()
+                || def.regrows().is_some_and(|it| it.is_cutting())
         })
     }
 

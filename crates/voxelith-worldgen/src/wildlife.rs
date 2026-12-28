@@ -86,7 +86,7 @@ impl Generator {
             surface.y,
             origin.y + i32::from(z),
         );
-        if def.bite.is_some() {
+        if def.predator.is_some() {
             let spawn = self.spawn_point().floor().as_ivec3();
             // Far from the spawn the square of a distance needs more than 32 bits.
             let away = (ground - spawn).xz().as_i64vec2().length_squared();
@@ -124,7 +124,7 @@ mod tests {
         for seed in 0..6 {
             let world = pack.world(seed);
             let spawn = world.spawn_point().floor().as_ivec3();
-            let center = BlockPos(spawn).chunk().0.xz();
+            let center = BlockPos(spawn).column();
             for z in -12..=12 {
                 for x in -12..=12 {
                     let column = center + IVec2::new(x, z);
@@ -134,13 +134,13 @@ mod tests {
                     for den in dens {
                         let def = animals.def(den.species).unwrap();
                         let ground = den.ground;
-                        assert_eq!(ground.chunk().0.xz(), column);
+                        assert_eq!(ground.column(), column);
                         assert!(def.herd.contains(&den.size));
                         let y = world.surface_height(ground.0.x, ground.0.z);
                         assert_eq!(y, ground.0.y);
                         assert!(y >= SEA_LEVEL);
                         let away = (ground.0 - spawn).xz().as_vec2().length();
-                        assert!(def.bite.is_none() || away >= 96.);
+                        assert!(def.predator.is_none() || away >= 96.);
                         *found.entry(def.code.clone()).or_insert(0) += 1;
                     }
                 }
@@ -159,7 +159,7 @@ mod tests {
         let dens = dens.flat_map(|(x, z)| {
             world.dens(&animals, IVec2::new(x, z)).collect::<Vec<_>>()
         });
-        let hunter = |den: &Den| animals.def(den.species).unwrap().bite;
+        let hunter = |den: &Den| animals.def(den.species).unwrap().predator;
         assert!(dens.filter_map(|den| hunter(&den)).count() > 0);
     }
 }

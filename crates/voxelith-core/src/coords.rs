@@ -1,6 +1,6 @@
 use std::ops::RangeInclusive;
 
-use glam::{DVec3, IVec2, IVec3};
+use glam::{DVec3, IVec2, IVec3, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
 
 use crate::{Aabb, Face, SplitMix64};
@@ -116,7 +116,24 @@ impl WorldBorder {
     }
 }
 
+impl From<DVec3> for BlockPos {
+    /// Find the cell that a point is in.
+    fn from(point: DVec3) -> Self {
+        Self(point.floor().as_ivec3())
+    }
+}
+
 impl BlockPos {
+    /// Find the column of chunks that this cell is in.
+    pub fn column(self) -> IVec2 {
+        self.chunk().0.xz()
+    }
+
+    /// Find the middle of the floor of this cell, where whoever stands in it has the feet.
+    pub fn footing(self) -> DVec3 {
+        self.0.as_dvec3() + DVec3::new(0.5, 0., 0.5)
+    }
+
     /// Use floor division so that block -1 belongs to chunk -1.
     #[inline]
     pub fn chunk(self) -> ChunkPos {

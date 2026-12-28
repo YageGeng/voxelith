@@ -5,7 +5,7 @@ use typed_builder::TypedBuilder;
 use voxelith_protocol::PlayerPose;
 
 use super::Side;
-use crate::{WorldCamera, items::ItemLook};
+use crate::{items::ItemLook, view::Crouch};
 
 /// Keep a wrist's action phases and equipped item together in every projection.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -75,7 +75,7 @@ pub(super) struct Gait {
     #[builder(default)]
     breath: f32,
     #[builder(default)]
-    crouch: f32,
+    crouch: Crouch,
 }
 
 impl From<&AvatarInput> for Gait {
@@ -124,11 +124,7 @@ impl Gait {
         self.amplitude +=
             (target - self.amplitude).clamp(-300. * dt, 300. * dt);
         self.stride = (self.stride + distance * TAU / 2.5) % TAU;
-        // Bend as fast as the camera goes down.
-        self.crouch = self.crouch.lerp(
-            f32::from(u8::from(input.sneaking)),
-            (dt / WorldCamera::CROUCH_SECONDS).min(1.),
-        );
+        self.crouch.advance(input.sneaking, dt);
         self.breath = (self.breath + dt * TAU / 4.) % TAU;
         let (step, spread) = if input.flying {
             (self.breath.sin() * 6., 5.)
@@ -178,7 +174,7 @@ impl Gait {
             )
             .arms(arms)
             .legs(legs)
-            .crouch(self.crouch)
+            .crouch(*self.crouch)
             .build()
     }
 }
@@ -331,6 +327,22 @@ mod tests {
                     assert!(yaw.abs() > 45.);
                     assert!(yaw * direction.x as f32 <= 0.);
                 }
+            }
+        }
+    }
+
+    /// The body bends down evenly and arrives together with the camera at any frame rate.
+    #[test]
+    fn bodies_go_down_evenly() {
+        for frames in [3_u8, 15, 60] {
+            let mut input = AvatarInput::builder().grounded(true).build();
+            let mut gait = Gait::from(&input);
+            input.sneaking = true;
+            for frame in 1..=frames {
+                let dt = 0.15 / f32::from(frames);
+                let bent = gait.advance(&input, dt).crouch;
+                let share = f32::from(frame) / f32::from(frames);
+                assert!((bent - share).abs() < 1e-4, "{bent} at {share}");
             }
         }
     }

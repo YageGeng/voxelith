@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{BlockId, Crop};
+use crate::{BlockId, Crop, content::Quotable};
 
 /// How much farmland gives, from the thinnest soil to the richest.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -15,6 +15,18 @@ pub enum Fertility {
     Low,
     Medium,
     High,
+}
+
+impl Quotable for Fertility {
+    /// Tell how well crops do on this soil.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match field {
+            "speed" => Self::percent(self.speed()).to_string(),
+            "output" => Self::percent(self.output()).to_string(),
+            "nutrients" => self.nutrients().to_string(),
+            _ => return None,
+        })
+    }
 }
 
 impl Fertility {
@@ -62,6 +74,12 @@ impl Nutrient {
     pub const ALL: [Self; 3] =
         [Self::Nitrogen, Self::Phosphorus, Self::Potassium];
 
+    /// Find the place of a nutrient by the name that content packs use.
+    pub(crate) fn named(name: &str) -> Option<usize> {
+        let mut all = Self::ALL.into_iter();
+        all.position(|it| it.key().strip_prefix("nutrient.") == Some(name))
+    }
+
     /// Point to the text that names the nutrient.
     pub fn key(self) -> &'static str {
         match self {
@@ -89,6 +107,17 @@ pub enum Glut {
     Feed,
     /// Its limit cannot rise any further.
     Ash,
+}
+
+impl Quotable for Fertilizer {
+    /// Tell what it adds to the soil.
+    fn quote(&self, field: &str) -> Option<String> {
+        if field == "potash" {
+            return Some(self.ash.to_string());
+        }
+        let amount = self.feed.get(Nutrient::named(field)?)?;
+        Some(amount.to_string())
+    }
 }
 
 impl Fertilizer {
@@ -184,13 +213,51 @@ pub struct Farm {
     pub stall: Option<FarmStall>,
 }
 
+impl Quotable for Farm {
+    /// Tell a rule of farmland, with every share in percent.
+    fn rule(field: &str) -> Option<f64> {
+        let beside = |cells| FarmWater::Fresh(cells).moisture();
+        let share = match field {
+            "reach" => return Some(Self::WATER_REACH.into()),
+            "stages" => return Some(Crop::STAGES as f64),
+            "almost" => return Some(Crop::STAGES as f64 - 1.),
+            "soaks" => return Some(Self::SOAKED.into()),
+            "dries" => {
+                let hours = (1. - Self::THIRSTY) / Self::DRYING;
+                return Some(f64::from(hours / 24.).round());
+            },
+            "killing" => return Some(Self::KILLING.into()),
+            "lethal" => return Some(Self::LETHAL.into()),
+            "hungry" => return Some(Self::HUNGRY.into()),
+            "warm" => return Some(Self::WARM.into()),
+            "ash" => return Some(Self::ASH_MAX.into()),
+            // Nutrients are shares of a hundred already.
+            "renewal" => Self::RENEWAL * 24. / 100.,
+            "starved" => Self::STARVED,
+            "near" => beside(1),
+            "middle" => beside(2),
+            "far" => beside(3),
+            "drying" => Self::DRYING,
+            "thirsty" => Self::THIRSTY,
+            "parched" => Self::PARCHED,
+            "slowed" => Self::SLOWED,
+            "shaded" => Self::SHADED,
+            _ => return None,
+        };
+        Some(Self::percent(share))
+    }
+}
+
 impl Farm {
     /// How far water reaches through the soil, in cells at the same height.
     pub const WATER_REACH: u8 = 3;
+    /// A pot of water soaks a square with sides of so many cells.
+    pub const SOAKED: u8 = 3;
     /// The moisture that soaked soil loses in one hour.
     pub const DRYING: f32 = 0.015;
-    /// Below this moisture a crop grows at half the speed.
+    /// Below this moisture a crop grows at the other share of its speed.
     pub const THIRSTY: f32 = 0.3;
+    const SLOWED: f32 = 0.5;
     /// Below this moisture a crop does not grow.
     pub const PARCHED: f32 = 0.1;
     /// How far outside its window the temperature starts to kill a crop, in degrees.
@@ -364,7 +431,7 @@ impl Farm {
             return (None, 0.);
         };
         let thirst = if self.moisture < Self::THIRSTY {
-            0.5
+            Self::SLOWED
         } else {
             1.
         };

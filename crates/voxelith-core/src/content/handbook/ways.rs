@@ -7,9 +7,8 @@ use std::{
 use typed_builder::TypedBuilder;
 
 use crate::{
-    AnimalId, BlockDef, BlockId, Brine, Content, FireContent, FireState,
-    FoodCategory, Hearth, Ingredient, ItemId, Pot, RecipeInput, RecipeShape,
-    ToolKind, Work,
+    Angling, AnimalId, BlockDef, BlockId, Content, FireContent, FoodCategory,
+    Gear, Hearth, Ingredient, ItemId, RecipeInput, RecipeShape, ToolKind, Work,
 };
 
 /// What a player does, or what happens by itself.
@@ -39,7 +38,10 @@ pub enum Step {
         days: Option<[f32; 2]>,
     },
     /// Roast on the rack of a fire pit, or bake in an oven.
-    Cook(Hearth),
+    Cook {
+        hearth: Hearth,
+        hours: f32,
+    },
     /// Fill a pot from a body of water.
     Fill,
     /// Hunt an animal and butcher it with a knife. A thin or a young one yields less.
@@ -62,7 +64,7 @@ pub enum Step {
     Stew {
         base: [FoodCategory; 2],
         extras: Vec<FoodCategory>,
-        seasonings: Vec<ItemId>,
+        seasonings: Vec<Ingredient>,
     },
     /// Fill a larger vessel with several portions from the pot at once.
     Ladle {
@@ -214,7 +216,7 @@ impl Ways {
                 continue;
             };
             let filled = process.becomes.and_then(|id| content.blocks.def(id));
-            let growth = filled.and_then(BlockDef::regrows);
+            let growth = filled.and_then(|it| it.becomes);
             let ready = growth.and_then(|growth| {
                 let mut all = content.processing.all().iter();
                 all.find(|it| it.station == growth.into && it.input.is_none())
@@ -243,20 +245,22 @@ impl Ways {
     /// Follow everything that goes into a fire.
     fn burn(&mut self, content: &Content) {
         let one = |item| Some(Ingredient::Item(item).into());
-        // A pack without a fire pit has no torches either.
-        let fire = FireContent::try_from(content).ok();
-        let pit = fire.as_ref().map(|fire| (Hearth::Pit, fire.pit));
-        let oven = fire.as_ref().and_then(|fire| fire.oven);
-        let oven = oven.map(|oven| (Hearth::Oven, oven.cold));
+        let hearths = content.fire.iter().flat_map(|fire| {
+            let kinds = [Hearth::Pit, Hearth::Oven].into_iter();
+            kinds.filter_map(|kind| Some((kind, fire.def(kind)?)))
+        });
         for (raw, def) in content.items.iter() {
-            for (hearth, block) in pit.into_iter().chain(oven) {
+            for (hearth, rack) in hearths.clone() {
                 let Some(cooked) = hearth.product(def) else {
                     continue;
                 };
                 self.all.push(
                     Way::builder()
-                        .step(Step::Cook(hearth))
-                        .blocks(vec![block])
+                        .step(Step::Cook {
+                            hearth,
+                            hours: rack.cook_hours,
+                        })
+                        .blocks(vec![rack.cold])
                         .inputs(vec![one(raw)])
                         .output((cooked, 1..=1))
                         .build(),
@@ -292,17 +296,13 @@ impl Ways {
                 );
             }
         }
-        let Some(fire) = fire else {
+        let Some(fire) = &content.fire else {
             return;
         };
-        self.pots(content, &fire);
-        let hearths: Vec<_> = pit
-            .into_iter()
-            .chain(oven)
-            .map(|(_, block)| block)
-            .collect();
-        if let Some(ash) = fire.ash {
-            let hours = FireState::ASH_HOURS;
+        self.pots(content, fire);
+        let hearths: Vec<_> = hearths.map(|(_, rack)| rack.cold).collect();
+        if let Some(ash) = fire.ash.item {
+            let hours = fire.ash.hours;
             self.all.push(
                 Way::builder()
                     .step(Step::Ash { hours })
@@ -311,23 +311,22 @@ impl Ways {
                     .build(),
             );
         }
-        for item in [fire.stick, fire.spent_item] {
+        let torch = fire.torch;
+        for item in [torch.stick, torch.spent_item] {
             self.all.push(
                 Way::builder()
                     .step(Step::Light)
                     .blocks(hearths.clone())
                     .inputs(vec![one(item)])
-                    .output((fire.torch_item, 1..=1))
+                    .output((torch.item, 1..=1))
                     .build(),
             );
         }
         self.all.push(
             Way::builder()
-                .step(Step::BurnOut {
-                    hours: FireState::TORCH_HOURS,
-                })
-                .inputs(vec![one(fire.torch_item)])
-                .output((fire.spent_item, 1..=1))
+                .step(Step::BurnOut { hours: torch.hours })
+                .inputs(vec![one(torch.item)])
+                .output((torch.spent_item, 1..=1))
                 .build(),
         );
     }
@@ -354,25 +353,21 @@ impl Ways {
         if let Some(brine) = brine {
             self.all.push(
                 Way::builder()
-                    .step(Step::Reduce {
-                        hours: Brine::HOURS,
-                    })
-                    .blocks(vec![fire.pit])
+                    .step(Step::Reduce { hours: brine.hours })
+                    .blocks(vec![fire.pit.cold])
                     .inputs(vec![one(brine.pot)])
-                    .output((brine.salt, Brine::YIELD..=Brine::YIELD))
+                    .output((brine.salt, brine.count..=brine.count))
                     .build(),
             );
         }
         for (raw, def) in content.items.iter() {
-            let Some(left) = def.boils_into else {
+            let Some(left) = def.heat.boils_into else {
                 continue;
             };
             self.all.push(
                 Way::builder()
-                    .step(Step::Reduce {
-                        hours: Pot::BASE_HOURS,
-                    })
-                    .blocks(vec![fire.pit])
+                    .step(Step::Reduce { hours: pot.hours })
+                    .blocks(vec![fire.pit.cold])
                     .inputs(vec![one(pot.filled), one(raw)])
                     .output((left, 1..=1))
                     .build(),
@@ -392,7 +387,7 @@ impl Ways {
             self.all.push(
                 Way::builder()
                     .step(step)
-                    .blocks(vec![fire.pit])
+                    .blocks(vec![fire.pit.cold])
                     .inputs(bowl.into_iter().flatten().map(one).collect())
                     .output((meal.output, 1..=1))
                     .build(),
@@ -403,7 +398,8 @@ impl Ways {
                 continue;
             };
             let kept = content.meals.all().iter();
-            let kept = kept.filter_map(|meal| meal.preserve);
+            let kept = kept
+                .filter_map(|meal| meal.preserved_in(vessel, &content.items));
             for filled in kept.chain([held.meal]) {
                 let step = Step::Ladle {
                     portions: held.portions,
@@ -489,13 +485,15 @@ impl Ways {
     /// Take over what each animal yields.
     fn hunt(&mut self, content: &Content) {
         for (rod, def) in content.items.iter() {
-            self.all.extend(def.angling.map(|it| {
-                Way::builder()
-                    .step(Step::Fish)
-                    .inputs(vec![Some(Ingredient::Item(rod).into())])
-                    .output((it.catch, 1..=1))
-                    .build()
-            }));
+            if let Some(Gear::Rod(Angling { catch, .. })) = def.gear() {
+                self.all.push(
+                    Way::builder()
+                        .step(Step::Fish)
+                        .inputs(vec![Some(Ingredient::Item(rod).into())])
+                        .output((*catch, 1..=1))
+                        .build(),
+                );
+            }
         }
         for (id, def) in content.animals.iter() {
             self.all.extend(def.yields.iter().map(|it| {
@@ -648,7 +646,7 @@ impl Ways {
                         Step::Mine { .. }
                             | Step::Pick { .. }
                             | Step::Process { .. }
-                            | Step::Cook(_)
+                            | Step::Cook { .. }
                             | Step::Ash { .. }
                             | Step::Reduce { .. }
                             | Step::Stew { .. }
@@ -658,12 +656,13 @@ impl Ways {
                 // Extras are too many to list a meal with each of them.
                 let stewed = || {
                     if let Step::Stew { seasonings, .. } = &way.step
-                        && seasonings.contains(&id)
+                        && seasonings.iter().any(|it| it.matches(id, def))
                     {
                         return true;
                     }
-                    let food = def.food.filter(|food| food.stew.is_some());
-                    let group = food.and_then(|food| food.category);
+                    let food = def.food.and_then(|food| food.plain());
+                    let food = food.filter(|food| food.stew.is_some());
+                    let group = food.map(|food| food.category);
                     matches!((&way.step, group), (Step::Stew { base, .. }, Some(group))
                         if base.contains(&group))
                 };
@@ -685,7 +684,12 @@ impl Ways {
             .map(|def| format!("block.{}", def.family().replace(':', ".")));
         let inputs =
             self.all.iter().flat_map(|way| way.inputs.iter().flatten());
-        let tags = inputs.filter_map(|input| match input.item {
+        let seasonings = self.all.iter().flat_map(|way| match &way.step {
+            Step::Stew { seasonings, .. } => &seasonings[..],
+            _ => &[],
+        });
+        let named = inputs.map(|input| input.item).chain(seasonings.copied());
+        let tags = named.filter_map(|item| match item {
             Ingredient::Tag(tag) => content.items.tag_name(tag),
             Ingredient::Item(_) | Ingredient::Tool(_) => None,
         });

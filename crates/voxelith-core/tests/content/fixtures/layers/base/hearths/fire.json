@@ -1,0 +1,6 @@
+{
+  "pit": {"cold": "fire-pit", "lit": "fire-pit-lit", "batch": 4, "cook_hours": 0.25},
+  "fuel_hours": 12,
+  "ash": {"hours": 4, "most": 8},
+  "torch": {"lit": "torch", "spent": "torch-out", "stick": "stick", "hours": 48}
+}

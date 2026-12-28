@@ -7,7 +7,7 @@ use voxelith_core::WindMode;
 /// steps of the way, and the next two tell bending plants from leaves and from those that
 /// follow the current.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Sway {
+pub struct Sway {
     mode: WindMode,
     /// The way of the tip in blocks for every block above the root.
     slope: f32,
@@ -20,9 +20,13 @@ impl Sway {
     /// The bits that hold the steps, of which a corner has at most this many.
     pub(super) const STEPS: u8 = 7;
     /// Trembles on the spot, instead of bending from the root.
-    pub(super) const LEAVES: u8 = 1 << 3;
+    pub const LEAVES: u8 = 1 << 3;
     /// Follows the current instead of the wind.
-    pub(super) const CURRENT: u8 = 2 << 3;
+    pub const CURRENT: u8 = 2 << 3;
+    /// The farthest that the wind or the current moves any corner, in blocks.
+    pub const MOST: f32 = 0.16;
+    /// The way of one step in blocks, after how many steps they grow, and by how much.
+    pub const REACH: (f32, u8, f32) = (0.02, 5, 0.01);
     /// Stands still.
     pub(super) const STILL: Self = Self {
         mode: WindMode::None,
@@ -39,7 +43,7 @@ impl Sway {
         let (most, usual) = match mode {
             WindMode::Weak => (0.04, 0.5),
             WindMode::Normal => (0.1, 0.8),
-            WindMode::Tall => (0.16, 1.5),
+            WindMode::Tall => (Self::MOST, 1.5),
             WindMode::None | WindMode::Leaves | WindMode::Aquatic => (0., 1.),
         };
         Self {
@@ -53,7 +57,8 @@ impl Sway {
     ///
     /// The steps are finer near the ground, where most plants end.
     fn reach(steps: u8) -> f32 {
-        0.02 * f32::from(steps) + 0.01 * f32::from(steps.saturating_sub(5))
+        let (step, fine, growth) = Self::REACH;
+        step * f32::from(steps) + growth * f32::from(steps.saturating_sub(fine))
     }
 
     /// Encode the motion of a corner at a height in blocks above the root.
@@ -94,7 +99,7 @@ mod tests {
         for (mode, heights, most) in [
             (WindMode::Weak, [0.3, 0.5, 0.9], 0.04),
             (WindMode::Normal, [0.4, 0.8, 1.1], 0.1),
-            (WindMode::Tall, [0.9, 1.6, 2.1], 0.16),
+            (WindMode::Tall, [0.9, 1.6, 2.1], Sway::MOST),
         ] {
             let tips = heights.map(|height| {
                 let sway = Sway::new(mode, height);
@@ -123,20 +128,6 @@ mod tests {
         for mode in [WindMode::Weak, WindMode::Normal, WindMode::Tall] {
             let sway = Sway::new(mode, 2.);
             assert_eq!(sway.at(2.), sway.at(3.), "{mode:?}");
-        }
-    }
-
-    /// The shader repeats the bits and the steps, because it cannot import them.
-    #[test]
-    fn shader_reads_the_same_bits() {
-        let source = include_str!("../../voxelith-client/src/render/wind.wesl");
-        let [leaves, current] = [Sway::LEAVES, Sway::CURRENT].map(|b| b >> 3);
-        for line in [
-            format!("const leaves = {leaves}u;"),
-            format!("const current = {current}u;"),
-            "0.02 * count + 0.01 * max(count - 5.0, 0.0)".to_owned(),
-        ] {
-            assert!(source.contains(&line), "{line}");
         }
     }
 

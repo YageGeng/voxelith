@@ -15,6 +15,7 @@ use crate::{
     ChunkMap, DropSpawn, Interest,
     environment::Environment,
     fire::Fires,
+    luck::Luck,
     rooms::ServerRooms,
     save::SaveQueue,
     wildlife::HiveChanged,
@@ -126,7 +127,7 @@ impl TerrainWriter<'_, '_> {
             environment.catch_up(column, self);
         }
         for (pos, _) in cells {
-            environment.catch_up(pos.chunk().0.xz(), self);
+            environment.catch_up(pos.column(), self);
         }
         let mut replaced = Vec::with_capacity(cells.len());
         for &(pos, cell) in cells {
@@ -157,7 +158,7 @@ impl TerrainWriter<'_, '_> {
             self.after_write(pos, old, cell);
             self.keep_floor(environment, pos, cell);
             // An edit can affect another cell by sheltering a surface or a lake.
-            environment.edited(pos.chunk().0.xz());
+            environment.edited(pos.column());
         }
         // The next hours can pass on the disk, where nobody looks for water.
         for column in banks {
@@ -249,7 +250,7 @@ impl TerrainWriter<'_, '_> {
         if old != cell {
             self.rooms.edit(pos.chunk(), [pos.local()]);
         }
-        self.chunks.keep_fields(pos.chunk().0.xz());
+        self.chunks.keep_fields(pos);
         if !left.is_empty() {
             tracing::debug!("the fire pit at {pos:?} left {left:?} behind");
             // Somebody may have looked into the pot.
@@ -570,7 +571,7 @@ impl TerrainWriter<'_, '_> {
 #[derive(SystemParam)]
 pub(crate) struct BlockDrops<'w, 's> {
     pub(crate) writer: MessageWriter<'w, DropSpawn>,
-    rng: Local<'s, fastrand::Rng>,
+    rng: Local<'s, Luck>,
 }
 
 /// Everything besides its table that decides what a block leaves behind.

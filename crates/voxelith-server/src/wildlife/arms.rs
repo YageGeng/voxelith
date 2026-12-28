@@ -1,5 +1,5 @@
 //! Carry a small animal, which takes both arms and gets away after a while.
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use bevy::{
     ecs::system::SystemParam, platform::collections::HashSet, prelude::*,
@@ -7,14 +7,13 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use serde::{Deserialize, Serialize};
 use voxelith_core::{
-    AnimalId, BlockPos, Call, Content, Individual, Plight, Ray, ShapeBox,
-    WORLD_HEIGHT, WeaponDef,
+    AnimalId, Call, Content, Individual, Plight, Ray, WORLD_HEIGHT, WeaponDef,
 };
 use voxelith_protocol::{AnimalLook, Carrying, PlayerPose, SetDown};
 
 use super::{Animal, Chore, Land, Threat, Voices, Wildlife};
 use crate::{
-    ChunkMap, PlayerVitals, WorldClock, movement::Movement, session::Session,
+    PlayerVitals, WorldClock, movement::Movement, session::Session,
     world::Registry,
 };
 
@@ -30,7 +29,7 @@ pub(crate) struct Arms {
 /// An animal in the arms of a saved player. The code replaces the ID of the session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Carried {
-    pub species: String,
+    pub species: Arc<str>,
     pub own: Individual,
 }
 
@@ -50,7 +49,6 @@ pub(crate) struct Letting<'w, 's> {
     wildlife: ResMut<'w, Wildlife>,
     clock: Res<'w, WorldClock>,
     registry: Res<'w, Registry>,
-    chunks: Res<'w, ChunkMap>,
     voices: Voices<'w, 's>,
 }
 
@@ -75,7 +73,6 @@ impl Letting<'_, '_> {
         };
         let land = Land {
             content: &self.registry.0,
-            chunks: &self.chunks,
             clock: &self.clock,
         };
         if !self.wildlife.adopt(stray, land) {
@@ -99,6 +96,7 @@ impl Arms {
         world: Movement<'_>,
         sessions: Query<'_, '_, &Session>,
         holders: Query<'_, '_, (&PlayerPose, &Self, &PlayerVitals)>,
+        animals: Query<'_, '_, (Entity, &Animal)>,
         mut requests: MessageReader<'_, '_, FromClient<SetDown>>,
     ) {
         let player = |id: ClientId| {
@@ -136,39 +134,30 @@ impl Arms {
             if !done.insert(id) {
                 continue;
             }
-            let sight = Ray {
+            let mut sight = Ray {
                 max_dist: WeaponDef::REACH,
                 ..pose.ray(pose.look())
             };
-            // The ray skips a wall around its own origin, so the first cell needs a look.
-            let eye = BlockPos(sight.origin.floor().as_ivec3());
-            let mut hit = sight.cast(|pos, out| {
-                if world.cell(pos).is_none() {
-                    // Nobody can tell what is there.
-                    out.push(ShapeBox::FULL.to_aabb(pos));
-                    return pos;
-                }
-                world.selection_boxes(pos, out)
-            });
-            if world.cell(eye).is_none() {
-                tracing::debug!("{id} sees no trap: chunk not loaded");
-                hit = None;
+            // Another animal hides the trap behind it from every hand.
+            for alive in [true, false] {
+                let book = &world.content().animals;
+                let loose =
+                    animals.iter().filter(|(_, it)| it.own.trap().is_none());
+                let other = Animal::first(loose, book, &sight, alive);
+                sight.max_dist = other.map_or(sight.max_dist, |(at, _)| at);
             }
             let traps = &world.content().traps;
-            let trap = hit.and_then(|hit| {
-                let block = world.cell(hit.pos)?.block;
+            let trap = world.aim(&sight).and_then(|at| {
+                let block = world.cell(at)?.block;
                 let trap = traps.of(block)?;
-                (trap.empty == block).then_some((hit.pos, trap.hours))
+                (trap.empty == block).then_some((at, trap.hours))
             });
             let mut arms = *arms;
             let free = |at| !letting.wildlife.chores.contains(&Chore::Shut(at));
             let trap = trap.filter(|&(at, _)| free(at));
             if let Some((at, hours)) = trap {
-                arms.own.pos = Animal::caught_at(at);
-                arms.own.plight = Plight::Trapped {
-                    trap: at,
-                    until: letting.clock.time().total_hours + hours,
-                };
+                let now = letting.clock.time().total_hours;
+                arms.own.get_caught(at, now + hours);
             }
             if !letting.go(id, &arms, &pose) {
                 tracing::debug!("{id} holds on: no land there");
@@ -218,7 +207,7 @@ impl Arms {
         own.health = own.health.min(def.health);
         let carrying = Carrying {
             look: AnimalLook {
-                species: def.code.clone(),
+                species: Arc::clone(&def.code),
                 sex: own.sex,
                 grown: own.is_grown(def, hour),
             },
@@ -256,7 +245,7 @@ impl Arms {
     pub(crate) fn to_saved(self, content: &Content) -> Option<Carried> {
         let def = content.animals.def(self.species)?;
         Some(Carried {
-            species: def.code.clone(),
+            species: Arc::clone(&def.code),
             own: self.own,
         })
     }

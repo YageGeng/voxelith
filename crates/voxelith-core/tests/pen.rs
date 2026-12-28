@@ -5,8 +5,8 @@ use fastrand::Rng;
 use glam::DVec3;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    AnimalDef, BlockRegistry, Content, Individual, Kin, Pen, Plight, Pregnancy,
-    Sex, Sire, Spell, Store, StoreKind, Traits,
+    AnimalDef, BlockRegistry, Content, Individual, Kin, Neighbour, Outcome,
+    Pen, Plight, Pregnancy, Sex, Sire, Spell, Store, StoreKind, Traits,
 };
 
 /// A pen with the shipped species, and the hour that it has got to.
@@ -14,9 +14,13 @@ use voxelith_core::{
 struct Farm {
     content: Content,
     pen: Pen,
+    /// Everything that has come out of the pen so far.
+    #[builder(default)]
+    out: Outcome,
     now: f64,
     winter: bool,
-    frost: bool,
+    /// The temperature of the air in Celsius.
+    air: f32,
     rng: Rng,
 }
 
@@ -35,21 +39,27 @@ impl Farm {
     /// Build a pen beside a pond, with any number of full troughs.
     fn new(stores: &[(StoreKind, u8)]) -> Self {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+        let content = Content::load(root).expect("base pack");
         let stores = stores.iter().map(|&(kind, level)| {
             let most = if kind == StoreKind::Eggs { 5 } else { 8 };
-            Store::builder().kind(kind).level(level).most(most).build()
+            let portions = content.stables.portions(kind).expect("store");
+            let store = Store::builder().kind(kind).level(level).most(most);
+            store.portions(portions).open(false).build()
         });
         let pen = Pen::builder()
             .stores(stores.collect::<Vec<_>>())
             .kept(true)
             .pond(true)
-            .floor(256);
+            .roof(0)
+            .pasture(0)
+            .floor(256)
+            .others(Vec::new());
         Self::builder()
-            .content(Content::load(root).expect("base pack"))
+            .content(content)
             .pen(pen.build())
             .now(1000.)
             .winter(false)
-            .frost(false)
+            .air(10.)
             .rng(Rng::with_seed(3))
             .build()
     }
@@ -99,17 +109,24 @@ impl Farm {
                 .now(self.now)
                 .hours(step)
                 .winter(self.winter)
-                .temperature(if self.frost { -6. } else { 10. })
+                .temperature(self.air)
+                .rain(false)
                 .season(0.8)
                 .build();
-            self.pen.pass(flock, def, &spell, &mut self.rng);
+            self.out += self.pen.pass(flock, def, &spell, &mut self.rng);
         }
+    }
+
+    /// Describe a grown animal of another herd that has been here since some hour.
+    fn neighbour(born: f64) -> Neighbour {
+        let own = Neighbour::builder().born(born).unborn(0);
+        own.ill((0., 0.)).build()
     }
 
     /// Add up the portions in all troughs of a kind.
     fn left(&self, kind: StoreKind) -> f32 {
         let stores = self.pen.stores.iter().filter(|it| it.kind == kind);
-        stores.map(|it| f32::from(it.level) * kind.portions()).sum()
+        stores.map(|it| f32::from(it.level) * it.portions).sum()
     }
 }
 
@@ -130,7 +147,7 @@ fn a_winter_takes_as_much_fodder_as_planned() {
             let mut farm = Farm::new(&[(kind, 8); 12]);
             farm.winter = true;
             // Pasture is of no use in winter.
-            farm.pen.grass = usize::MAX;
+            farm.pen.pasture = usize::MAX;
             // Without a father there are no more mouths by the end.
             let def = farm.def(code);
             let mut flock = farm.flock(&def, heads);
@@ -187,7 +204,7 @@ fn grass_saves_half_of_the_fodder() {
     let spent = |winter, pasture| {
         let mut farm = Farm::new(&[(StoreKind::Hay, 8); 8]);
         farm.winter = winter;
-        farm.pen.grass = if pasture { usize::MAX } else { 0 };
+        farm.pen.pasture = if pasture { usize::MAX } else { 0 };
         let def = farm.def("cow");
         let mut herd = farm.flock(&def, 2);
         herd[0].sex = Sex::Female;
@@ -222,7 +239,7 @@ fn hunger_stops_the_farm_but_kills_nobody() {
     // They still had something inside when the trough ran out.
     let more = farm.pen.stores[1].level - laid;
     farm.pen.stores[1].level = 0;
-    farm.pen.loose.clear();
+    farm.out.loose.clear();
     farm.pass(&mut flock, &def, 30., 1.);
     assert_eq!(farm.pen.stores[1].level, 0, "after {more} more");
     farm.pen.stores[0].level = 8;
@@ -338,9 +355,9 @@ fn hens_need_a_nest_and_a_rooster() {
         }
         farm.pass(&mut flock, &def, 14., 1.);
         assert_eq!(flock.len() > 4, broods, "{rooster} {nest}");
-        assert_eq!(farm.pen.born > 0, broods);
+        assert_eq!(farm.out.born > 0, broods);
         // Whatever finds no room in the nest lies around.
-        assert_eq!(farm.pen.loose.is_empty(), broods, "{rooster} {nest}");
+        assert_eq!(farm.out.loose.is_empty(), broods, "{rooster} {nest}");
     }
 }
 
@@ -349,8 +366,11 @@ fn hens_need_a_nest_and_a_rooster() {
 #[test]
 fn a_roof_helps_against_the_frost() {
     let weight = |roofed| {
-        let mut farm = Farm::new(&[(StoreKind::Hay, 8); 4]);
-        farm.frost = true;
+        let hay = [(StoreKind::Hay, 8); 4];
+        // The lake is frozen by then.
+        let mut farm =
+            Farm::new(&[&hay[..], &[(StoreKind::Water, 8)]].concat());
+        farm.air = -6.;
         farm.pen.roof = if roofed { usize::MAX } else { 0 };
         let def = farm.def("goat");
         let mut herd = farm.flock(&def, 3);
@@ -380,16 +400,18 @@ fn thirst_stops_the_eggs() {
     flock[0].sex = Sex::Female;
     // One level is enough for sixteen days.
     farm.pass(&mut flock, &def, 17., 1.);
-    let laid = farm.pen.stores[1].level + farm.pen.loose.len() as u8;
+    let laid = farm.pen.stores[1].level + farm.out.loose.len() as u8;
     assert!((8..=15).contains(&laid), "{laid}");
     farm.pass(&mut flock, &def, 8., 1.);
-    let after = farm.pen.stores[1].level + farm.pen.loose.len() as u8;
+    let after = farm.pen.stores[1].level + farm.out.loose.len() as u8;
     assert_eq!(after, laid);
     assert!(flock[0].weight > 0.99);
     farm.pen.stores[2].open = true;
     let spell = Spell::builder()
         .now(farm.now + 1.)
         .hours(1.)
+        .winter(false)
+        .temperature(10.)
         .rain(true)
         .season(0.8);
     farm.pen
@@ -420,7 +442,7 @@ fn crowds_and_traps_have_no_young() {
 fn a_full_belly_follows_the_appetite() {
     let days = |winter, pasture| {
         let mut farm = Farm::new(&[(StoreKind::Hay, 1)]);
-        farm.pen.grass = if pasture { usize::MAX } else { 0 };
+        farm.pen.pasture = if pasture { usize::MAX } else { 0 };
         let def = farm.def("cow");
         let mut herd = farm.flock(&def, 1);
         farm.pass(&mut herd, &def, 1. / 24., 1.);
@@ -469,18 +491,20 @@ fn nothing_comes_from_animals_without_a_trough() {
 /// belong to. A male of another herd is as good as an own one.
 #[test]
 fn the_unborn_and_the_neighbours_count() {
-    for others in [0, 26] {
+    for others in [0, 25] {
         let mut farm = Farm::new(&[(StoreKind::Mash, 8); 30]);
-        farm.pen.others = vec![0.; others];
+        farm.pen.others = vec![Farm::neighbour(0.); others];
         let def = farm.def("pig");
         let mut herd = farm.flock(&def, 6);
         let boar = herd.remove(0);
         // He grows up on the tenth day.
-        farm.pen.sires = vec![(farm.now + 240., Sire::from(&boar))];
+        let mut father = Farm::neighbour(0.);
+        father.sire = Some((farm.now + 240., Sire::from(&boar)));
+        farm.pen.others.push(father);
         for _ in 0..40 {
             farm.pen.stores.iter_mut().for_each(|it| it.level = 8);
             farm.pass(&mut herd, &def, 1., 6.);
-            assert!(herd.len() + others <= Pen::CROWDED, "{}", herd.len());
+            assert!(herd.len() + others < Pen::CROWDED, "{}", herd.len());
             let expects = herd.iter().any(|own| own.pregnancy.is_some());
             assert!(!expects || farm.now >= 1240.);
         }
@@ -506,13 +530,16 @@ fn stocks_tell_what_a_block_is_good_for() {
     let id = |code: &str| blocks.id(&format!("base:{code}")).expect(code);
     for (code, stock, manger) in [
         ("trough", None, true),
-        ("trough-hay-8", Some((StoreKind::Hay, 8, 8)), true),
-        ("trough-mash-1", Some((StoreKind::Mash, 1, 8)), true),
-        ("water-trough", Some((StoreKind::Water, 0, 4)), false),
-        ("nest-box-2", Some((StoreKind::Eggs, 2, 5)), false),
+        ("trough-hay-8", Some((StoreKind::Hay, 8, 8, 8.)), true),
+        ("trough-mash-1", Some((StoreKind::Mash, 1, 8, 8.)), true),
+        ("water-trough", Some((StoreKind::Water, 0, 4, 16.)), false),
+        ("nest-box-2", Some((StoreKind::Eggs, 2, 5, 1.)), false),
+        ("dung", None, false),
         ("quern", None, false),
     ] {
-        assert_eq!(stables.stock(id(code)), stock, "{code}");
+        let found = stables.stock(id(code));
+        let found = found.map(|it| (it.kind, it.level, it.most, it.portions));
+        assert_eq!(found, stock, "{code}");
         assert_eq!(stables.is_manger(id(code)), manger, "{code}");
     }
 }
@@ -550,9 +577,9 @@ fn neighbours_count_only_while_they_are_there() {
     let mut farm = Farm::new(&[(StoreKind::Hay, 8); 2]);
     let def = farm.def("goat");
     let mut herd = farm.flock(&def, 1);
-    farm.frost = true;
+    farm.air = -6.;
     farm.pen.roof = 1;
-    farm.pen.others = vec![farm.now + 48.];
+    farm.pen.others = vec![Farm::neighbour(farm.now + 48.)];
     farm.pass(&mut herd, &def, 1.5, 6.);
     assert!(herd[0].weight > 0.99);
     farm.pass(&mut herd, &def, 4., 6.);
@@ -565,8 +592,9 @@ fn unborn_neighbours_leave_room_until_their_birth() {
     let conceives = |born: f64| {
         let mut farm = Farm::new(&[(StoreKind::Hay, 8); 4]);
         farm.pen.floor = 24;
-        farm.pen.others = vec![farm.now + born; 4];
-        farm.pen.unborn = 4;
+        let mut mother = Farm::neighbour(farm.now + born);
+        mother.unborn = 1;
+        farm.pen.others = vec![mother; 4];
         let def = farm.def("goat");
         let mut herd = farm.flock(&def, 2);
         herd[1].care.reserve = 99.;
@@ -606,7 +634,7 @@ fn crowds_fall_ill_and_recover_apart() {
         farm.pen.stores[1].level = 0;
         fill(&mut farm, &mut flock, 5);
         assert_eq!(farm.pen.stores[1].level, 0);
-        assert!(farm.pen.loose.len() < 12 * 40);
+        assert!(farm.out.loose.len() < 12 * 40);
         // Two of them alone get well within some days, and fat again a little later.
         flock.truncate(2);
         fill(&mut farm, &mut flock, 4);
@@ -623,7 +651,7 @@ fn crowds_fall_ill_and_recover_apart() {
 #[test]
 fn illness_has_its_reasons() {
     // Counts how many of many animals fall ill within a day, each on its own.
-    let risk = |change: fn(&mut Pen), own: fn(&mut Individual)| {
+    let risk = |change: &dyn Fn(&mut Pen), own: fn(&mut Individual)| {
         let mut farm = Farm::new(&[(StoreKind::Hay, 1)]);
         let def = farm.def("sheep");
         let mut sheep = farm.flock(&def, 1);
@@ -642,27 +670,37 @@ fn illness_has_its_reasons() {
     };
     let near = |got: f32, wanted: f32| (got - wanted).abs() < 0.015;
     let nothing: fn(&mut Individual) = |_| {};
-    assert_eq!(risk(|_| {}, nothing), 0.);
-    let crowd: fn(&mut Pen) = |pen| pen.others = vec![0.];
-    assert!(near(risk(crowd, nothing), Pen::CROWD_RISK));
-    assert!(near(risk(|pen| pen.clean = 0, nothing), Pen::FOUL_RISK));
-    let contact = risk(|pen| pen.ill = vec![(0., f64::MAX); 9], nothing);
+    assert_eq!(risk(&|_| {}, nothing), 0.);
+    let crowd: fn(&mut Pen) = |pen| pen.others = vec![Farm::neighbour(0.)];
+    assert!(near(risk(&crowd, nothing), Pen::CROWD_RISK));
+    assert!(near(
+        risk(&|pen| pen.clean = Some(0), nothing),
+        Pen::FOUL_RISK
+    ));
+    // They are somewhere else by now, so that they crowd nobody.
+    let ill = |pen: &mut Pen, times: &[(f64, f64)]| {
+        let others = times.iter().map(|&ill| Neighbour {
+            ill,
+            ..Farm::neighbour(f64::MAX)
+        });
+        pen.others = others.collect();
+    };
+    let contact = risk(&|pen| ill(pen, &[(0., f64::MAX); 9]), nothing);
     assert!(near(contact, 3. * Pen::CONTACT_RISK), "{contact}");
     // Six of them for half of the day are as bad as three.
-    let half = risk(|pen| pen.ill = vec![(0., 1012.); 6], nothing);
+    let half = risk(&|pen| ill(pen, &[(0., 1012.); 6]), nothing);
     assert!(near(half, 1.5 * Pen::CONTACT_RISK), "{half}");
     // Nobody catches what others have only been ill with later or before.
-    assert_eq!(
-        risk(|pen| pen.ill = vec![(1e9, 2e9), (0., 1.)], nothing),
-        0.
-    );
+    assert_eq!(risk(&|pen| ill(pen, &[(1e9, 2e9), (0., 1.)]), nothing), 0.);
     // A yard for one and three quarters is not twice as full as it may be with two in it.
-    let tight = |pen: &mut Pen| (pen.floor, pen.others) = (7, vec![0.]);
-    let tight = risk(tight, nothing);
+    let tight = |pen: &mut Pen| {
+        (pen.floor, pen.others) = (7, vec![Farm::neighbour(0.)]);
+    };
+    let tight = risk(&tight, nothing);
     assert!(near(tight, Pen::CROWD_RISK / 7.), "{tight}");
-    let strong = risk(crowd, |own| own.traits.resistance = 1.);
+    let strong = risk(&crowd, |own| own.traits.resistance = 1.);
     assert!(near(strong, Pen::CROWD_RISK / 2.), "{strong}");
-    let inbred = risk(crowd, |own| own.inbred = true);
+    let inbred = risk(&crowd, |own| own.inbred = true);
     assert!(near(inbred, Pen::CROWD_RISK * 2.), "{inbred}");
 }
 
@@ -670,13 +708,13 @@ fn illness_has_its_reasons() {
 #[test]
 fn dung_piles_up_until_the_ground_is_foul() {
     let mut farm = Farm::new(&[(StoreKind::Hay, 8); 4]);
-    farm.pen.clean = 3;
+    farm.pen.clean = Some(3);
     let def = farm.def("cow");
     let mut herd = farm.flock(&def, 1);
     farm.pass(&mut herd, &def, 2., 6.);
-    assert!(!herd[0].care.foul, "{}", farm.pen.dung);
+    assert!(!herd[0].care.foul, "{}", farm.out.dung);
     farm.pass(&mut herd, &def, 6., 6.);
-    assert!(herd[0].care.foul, "{}", farm.pen.dung);
+    assert!(herd[0].care.foul, "{}", farm.out.dung);
 }
 
 /// Parents with their children and children of the same two parents are close, all others are
@@ -742,7 +780,7 @@ fn traits_make_a_difference() {
     let [wild, calm] = [0.2, 0.9].map(|it| with(&|own| own.temper = it));
     assert!(wild.kicks() > own.kicks() && own.kicks() > calm.kicks());
     // The hardier one keeps its weight in the open at the same frost.
-    farm.frost = true;
+    farm.air = -6.;
     let mut herd = [0.2, 0.8]
         .map(|it| with(&|own| own.hardiness = it))
         .to_vec();
@@ -767,13 +805,13 @@ fn three_generations_of_choice_lay_more_eggs() {
             hen.born = farm.now - 5000.;
             hen.care.ready = 0.;
         }
-        farm.pen.loose.clear();
+        farm.out.loose.clear();
         farm.pen.stores[1].most = 0;
         for _ in 0..30 {
             farm.pen.stores[0].level = 8;
             farm.pass(&mut hens, def, 1., 6.);
         }
-        farm.pen.loose.len()
+        farm.out.loose.len()
     };
     let (mut chosen, mut random) = (0, 0);
     let mut first = 0;
@@ -884,12 +922,37 @@ fn only_shared_hours_count() {
     assert!((herd[0].care.illness - (3. - 2. / 24.)).abs() < 1e-3);
     farm.pen.kept = true;
     // All of them are gone again an hour before anybody else comes.
-    farm.pen.ill = vec![(0., end + 3.); 9];
+    let mut gone = Farm::neighbour(f64::MAX);
+    gone.ill = (0., end + 3.);
+    farm.pen.others = vec![gone; 9];
     for _ in 0..4000 {
         let mut late = farm.flock(&def, 1);
         late[0].hour = end + 4.;
         farm.pass(&mut late, &def, 0.25, 6.);
         farm.now -= 6.;
         assert!(!late[0].is_ill());
+    }
+}
+
+/// A lake is good for as many hours as it is open, whatever it looks like when somebody comes
+/// back. Whoever stays sees the same as whoever only looks at the end.
+#[test]
+fn lakes_are_dry_only_in_the_frost() {
+    let eggs = |air: f32, step| {
+        let mut farm = Farm::new(&[(StoreKind::Mash, 8), (StoreKind::Mash, 8)]);
+        farm.pen.roof = usize::MAX;
+        farm.air = air;
+        let def = farm.def("chicken");
+        let mut flock = farm.flock(&def, 2);
+        flock[0].sex = Sex::Female;
+        farm.pass(&mut flock, &def, 20., step);
+        assert!(flock[0].weight > 0.99);
+        farm.out.loose.len()
+    };
+    let open = Spell::LAKE_FREEZES + 0.1;
+    let frozen = Spell::LAKE_FREEZES - 0.1;
+    for step in [1., 6.] {
+        assert!(eggs(open, step) >= 20, "{}", eggs(open, step));
+        assert_eq!(eggs(frozen, step), 0);
     }
 }

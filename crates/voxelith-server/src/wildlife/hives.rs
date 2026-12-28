@@ -1,5 +1,5 @@
 //! Look after the hives that people have put up, and let their bees loose on thieves.
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use bevy::{
     ecs::system::SystemParam,
@@ -14,10 +14,14 @@ use voxelith_core::{
 };
 use voxelith_protocol::{Noise, PlayerPose};
 
-use super::{Chore, Herds, Packs, Voices, Wildlife};
+use super::{Chore, Packs, Voices, Wildlife};
 use crate::{
     ColumnLoader, PlayerInventory, PlayerVitals, WorldClock,
-    environment::Environment, movement::Movement, vitals::Assault,
+    environment::Environment,
+    movement::{Gait, Movement},
+    vitals::Assault,
+    weather::Weather,
+    world::Registry,
 };
 
 /// Somebody has put up, emptied or broken a hive, or it is another one now by itself.
@@ -52,13 +56,28 @@ impl Packs {
                 old.copied().unwrap_or(new)
             })
             .collect();
-        self.dirty |= hives != self.hives;
+        if hives != self.hives {
+            self.touch();
+        }
         self.hives = hives;
         self.searched = true;
     }
 }
 
-impl Herds<'_, '_> {
+/// Everything that lets hives fill up.
+#[derive(SystemParam)]
+pub(crate) struct Hives<'w> {
+    wildlife: ResMut<'w, Wildlife>,
+    registry: Res<'w, Registry>,
+    world: Movement<'w>,
+    loader: Res<'w, ColumnLoader>,
+    environment: Res<'w, Environment>,
+    clock: Res<'w, WorldClock>,
+}
+
+impl Hives<'_> {
+    /// Hives have their turn once per second.
+    const TURN: Duration = Duration::from_secs(1);
     /// So many new columns are searched for hives in one roll call.
     const SEARCHED: usize = 64;
     /// So many hives look around in one roll call, and get so far through the hours that
@@ -67,14 +86,54 @@ impl Herds<'_, '_> {
     const STEPS: usize = 4096;
 
     /// Let the hours pass that the hives of all columns have not seen yet.
-    pub(super) fn tend_hives(&mut self, columns: &mut HashMap<IVec2, Packs>) {
-        let content = Arc::clone(&self.registry.0);
+    pub(crate) fn tend(mut hives: Hives<'_>, mut last: Local<'_, Duration>) {
+        let elapsed = hives.clock.elapsed;
+        if elapsed.saturating_sub(*last) < Self::TURN {
+            return;
+        }
+        *last = elapsed;
+        let content = Arc::clone(&hives.registry.0);
         let Some(bees) = &content.bees else {
             return;
         };
+        hives.search(bees);
+        let now = hives.clock.time().total_hours.floor();
+        let mut visits = hives.visits(bees, now);
+        hives.pass_hours(bees, &mut visits, now);
+        let wildlife = &mut *hives.wildlife;
+        for Visit {
+            column,
+            index,
+            hive,
+            ..
+        } in visits
+        {
+            let Some(packs) = wildlife.columns.get_mut(&column) else {
+                continue;
+            };
+            let Some(known) = packs.hives.get_mut(index) else {
+                continue;
+            };
+            let before = std::mem::replace(known, hive).stage;
+            packs.touch();
+            if hive.stage != before {
+                let at = hive.pos;
+                tracing::debug!("a hive at {at:?} is {:?} now", hive.stage);
+                wildlife.chores.push(Chore::Shift {
+                    at,
+                    from: bees.block(before),
+                    to: bees.block(hive.stage),
+                });
+            }
+        }
+    }
+
+    /// Look for hives in some of the columns that have come into memory.
+    fn search(&mut self, bees: &Apiary) {
         let time = self.clock.time().total_hours;
         let chunks = &self.world.chunks().0;
-        let new = columns.iter_mut().filter(|(_, packs)| !packs.searched);
+        let columns = self.wildlife.columns.iter_mut();
+        let new = columns.filter(|(_, packs)| !packs.searched);
         for (&column, packs) in new.take(Self::SEARCHED) {
             let layers = ChunkPos::column_layers(column)
                 .filter_map(|pos| Some((pos, &chunks.get(&pos)?.cells)));
@@ -87,41 +146,13 @@ impl Herds<'_, '_> {
                 Some(hive.hour(time).build())
             }));
         }
-        let now = time.floor();
-        let mut visits = self.visits(columns, bees, now);
-        self.pass_hours(&mut visits, now);
-        for visit in visits {
-            let Visit { index, hive, .. } = visit;
-            let Some(packs) = columns.get_mut(&visit.column) else {
-                continue;
-            };
-            let Some(known) = packs.hives.get_mut(index) else {
-                continue;
-            };
-            let before = std::mem::replace(known, hive).stage;
-            packs.dirty = true;
-            if hive.stage != before {
-                let at = hive.pos;
-                tracing::debug!("a hive at {at:?} is {:?} now", hive.stage);
-                self.wildlife.chores.push(Chore::Shift {
-                    at,
-                    from: bees.block(before),
-                    to: bees.block(hive.stage),
-                });
-            }
-        }
     }
 
     /// Choose the hives that have waited longest, and let them look around. Nothing gets any
     /// fuller than full, however long that takes, and nobody can tell what goes on while
     /// some of the land around is missing.
-    fn visits(
-        &self,
-        columns: &HashMap<IVec2, Packs>,
-        bees: &Apiary,
-        now: f64,
-    ) -> Vec<Visit> {
-        let all = columns.iter().flat_map(|(&column, packs)| {
+    fn visits(&self, bees: &Apiary, now: f64) -> Vec<Visit> {
+        let all = self.wildlife.columns.iter().flat_map(|(&column, packs)| {
             let hives = packs.hives.iter().enumerate();
             hives.map(move |(index, hive)| (column, index, *hive))
         });
@@ -130,7 +161,9 @@ impl Herds<'_, '_> {
                 hive.stage != HiveStage::Full && hive.hour < now
             })
             .collect();
-        due.sort_by(|(.., a), (.., b)| a.hour.total_cmp(&b.hour));
+        if due.is_empty() {
+            return Vec::new();
+        }
         let chunks = &self.world.chunks().0;
         // Nobody can tell what happened more than a year ago.
         let oldest = now - self.clock.calendar().hours_per_year();
@@ -138,10 +171,10 @@ impl Herds<'_, '_> {
         let layer = |pos| Some(&chunks.get(&pos)?.cells);
         let mut waiting = Vec::new();
         // Whoever is near lives in the same box of this size or right beside it.
-        let boxed = |at: BlockPos| at.0.div_euclid(Apiary::REACH);
+        let boxed = |at: BlockPos| at.0.div_euclid(bees.reach);
         let mut ready: HashMap<_, Vec<BlockPos>> = HashMap::default();
         for (.., hive) in &due {
-            if Apiary::is_known(hive.pos, layer) {
+            if bees.is_known(hive.pos, layer) {
                 ready.entry(boxed(hive.pos)).or_default().push(hive.pos);
             } else {
                 waiting.push(hive.pos);
@@ -152,13 +185,20 @@ impl Herds<'_, '_> {
                 let side = IVec3::new(step % 3, step / 3 % 3, step / 9) - 1;
                 if let Some(hives) = ready.get_mut(&(boxed(at) + side)) {
                     waiting.extend(
-                        hives.extract_if(.., |it| Apiary::is_near(at, *it)),
+                        hives.extract_if(.., |it| bees.is_near(at, *it)),
                     );
                 }
             }
         }
         let ready: HashSet<_> = ready.into_values().flatten().collect();
         due.retain(|(.., hive)| ready.contains(&hive.pos));
+        // All of the others go on waiting, in whatever order.
+        if due.len() > Self::VISITED {
+            due.select_nth_unstable_by(Self::VISITED, |(.., a), (.., b)| {
+                a.hour.total_cmp(&b.hour)
+            });
+            due.truncate(Self::VISITED);
+        }
         let ready = due.into_iter().filter_map(|(column, index, mut hive)| {
             let climate = self.loader.climate(column)?;
             let meadow = bees.survey(hive.pos, layer)?;
@@ -174,12 +214,12 @@ impl Herds<'_, '_> {
                 .latitude(Latitude::at(hive.pos.0.z));
             Some(visit.build())
         });
-        ready.take(Self::VISITED).collect()
+        ready.collect()
     }
 
     /// Let the hours pass for some hives at once. A swarm that moves in somewhere needs
     /// flowers of its own from then on, and can send another one to the next hive.
-    fn pass_hours(&self, visits: &mut [Visit], now: f64) {
+    fn pass_hours(&self, bees: &Apiary, visits: &mut [Visit], now: f64) {
         let hours = visits.iter().map(|it| it.hive.hour);
         let mut hour = hours.fold(now, f64::min);
         let mut steps = 0;
@@ -201,7 +241,8 @@ impl Herds<'_, '_> {
                     &visit.latitude,
                 );
                 let before = hive.stage;
-                hive.pass(&visit.meadow, temperature, hour - hive.hour);
+                let hours = hour - hive.hour;
+                hive.pass(bees, &visit.meadow, temperature, hours);
                 if before == HiveStage::Empty && hive.stage != before {
                     swarms.push(hive.pos);
                 }
@@ -209,7 +250,7 @@ impl Herds<'_, '_> {
             for swarm in swarms {
                 for visit in &mut *visits {
                     let at = visit.hive.pos;
-                    if at != swarm && Apiary::is_near(swarm, at) {
+                    if at != swarm && bees.is_near(swarm, at) {
                         visit.meadow.colonies += 1;
                     }
                 }
@@ -231,8 +272,7 @@ impl Wildlife {
             return;
         };
         for &HiveChanged(at) in changed.read() {
-            let Some(packs) = wildlife.columns.get_mut(&at.chunk().0.xz())
-            else {
+            let Some(packs) = wildlife.columns.get_mut(&at.column()) else {
                 continue;
             };
             let block = world.chunks().block(at);
@@ -250,7 +290,7 @@ impl Wildlife {
                 let hour = clock.time().total_hours;
                 Hive::builder().pos(at).stage(stage).hour(hour).build()
             }));
-            packs.dirty = true;
+            packs.touch();
         }
     }
 }
@@ -265,10 +305,8 @@ pub(crate) struct Stirred {
 /// Everything that decides whom angry bees sting.
 #[derive(SystemParam)]
 pub(crate) struct Swarm<'w, 's> {
-    wildlife: Res<'w, Wildlife>,
     world: Movement<'w>,
-    loader: Res<'w, ColumnLoader>,
-    environment: Res<'w, Environment>,
+    weather: Weather<'w>,
     clock: Res<'w, WorldClock>,
     voices: Voices<'w, 's>,
 }
@@ -276,12 +314,8 @@ pub(crate) struct Swarm<'w, 's> {
 impl Swarm<'_, '_> {
     /// Tell whether bees leave their hive in this weather.
     fn is_awake(&self, at: BlockPos) -> bool {
-        let time = self.clock.time();
-        let instant = self.environment.simulation.model.weather(&time);
-        let climate = self.loader.climate(at.chunk().0.xz());
-        climate.is_none_or(|climate| {
-            climate.weather_at(at, &instant).temperature >= Hive::COLD
-        })
+        let weather = self.weather.now(at);
+        weather.is_none_or(|it| it.temperature >= Hive::COLD)
     }
 
     /// Sting whoever has stirred up a colony, unless a straw man stands closer to it.
@@ -291,13 +325,14 @@ impl Swarm<'_, '_> {
         mut players: Query<
             '_,
             '_,
-            (&PlayerPose, &mut PlayerInventory, &mut PlayerVitals),
+            (&PlayerPose, &mut PlayerInventory, &mut PlayerVitals, &Gait),
         >,
     ) {
         for &Stirred { player, at } in stirred.read() {
             let content = swarm.world.content();
             let Some(bees) = &content.bees else { continue };
-            let Ok((pose, mut inventory, mut state)) = players.get_mut(player)
+            let Ok((pose, mut inventory, mut state, gait)) =
+                players.get_mut(player)
             else {
                 continue;
             };
@@ -306,17 +341,19 @@ impl Swarm<'_, '_> {
             }
             let chunks = swarm.world.chunks();
             let lured = bees.decoy.is_some_and(|decoy| {
-                !chunks.find(at, Apiary::DECOY, |id| id == decoy).is_empty()
+                !chunks
+                    .find(at, bees.decoy_reach, |id| id == decoy)
+                    .is_empty()
             });
             let hive = at.0.as_dvec3() + 0.5;
             if !lured {
                 tracing::debug!("the bees at {at:?} sting {player}");
                 let assault = Assault::builder()
-                    .damage(Apiary::STING)
+                    .damage(bees.sting)
                     .cause(DamageCause::Bees)
                     .from(hive)
                     .now(swarm.clock.elapsed);
-                let body = (pose, swarm.wildlife.is_low(player));
+                let body = (pose, gait.is_low());
                 state.take(&assault.build(), body, &mut inventory, content);
             }
             swarm.voices.noise(Noise::AngryBees, hive);

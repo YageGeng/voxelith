@@ -107,7 +107,7 @@ impl Site {
         let space = self.space(at);
         assert_eq!(self.cached(rooms, at).space, space, "{at}");
         let layer = |pos: ChunkPos| self.layers.get(&pos);
-        let leak = rooms.leak(BlockPos(at), &self.blocks, layer);
+        let (_, leak) = rooms.inspect(BlockPos(at), &self.blocks, layer);
         assert_eq!(leak.is_some(), space == Space::Drafty, "{at}");
         assert_eq!(leak, self.draft(at).map(|draft| draft.leak), "{at}");
         space
@@ -617,10 +617,11 @@ fn edits_out_of_the_air_change_nothing() {
     site.put(at + IVec3::NEG_X, "air");
     let reads = std::cell::Cell::new(0);
     let layer = |site: &Site, rooms: &mut Rooms| {
-        rooms.leak(BlockPos(at), &site.blocks, |pos| {
+        let layer = |pos| {
             reads.set(reads.get() + 1);
             site.layers.get(&pos)
-        })
+        };
+        rooms.inspect(BlockPos(at), &site.blocks, layer).1
     };
     let mut rooms = Rooms::default();
     let leak = layer(&site, &mut rooms);
@@ -773,13 +774,12 @@ fn walks_in_the_open_stay_cheap() {
             answers.push(answer);
         }
         reads.set(0);
-        let leak = rooms.leak(at, &site.blocks, layer);
+        let (_, leak) = rooms.inspect(at, &site.blocks, layer);
         assert_eq!(leak, Some(Leak::Sky((at, Face::Up))));
         // A flood would go back and forth between the layers hundreds of times.
         assert!(reads.replace(0) < 100);
         // Standing still costs nothing at all.
-        rooms.survey(at, &site.blocks, layer);
-        rooms.leak(at, &site.blocks, layer);
+        rooms.inspect(at, &site.blocks, layer);
         assert_eq!(reads.get(), 0);
     }
     assert!(answers.len() <= 12, "{} searches", answers.len());

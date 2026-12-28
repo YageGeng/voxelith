@@ -7,7 +7,7 @@ use voxelith_core::{GameMode, Vitals};
 use crate::{
     ClientInventory,
     i18n::Locale,
-    ui::{Embedded, Slot, UiFont, VitalBar, palette},
+    ui::{Embedded, Shown, Slot, UiFont, VitalBar, palette},
     vitals::LocalVitals,
 };
 
@@ -126,11 +126,7 @@ impl Frost {
         let (mut image, mut visibility) = frost.into_inner();
         let frozen = WarmthPanel::vitals(&local, &player)
             .is_some_and(|vitals| vitals.is_frozen());
-        visibility.set_if_neq(if frozen {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        visibility.set_if_neq(Visibility::shown(frozen));
         if frozen {
             let breath = (time.elapsed_secs() * TAU / Self::BREATH).sin();
             image.color = Color::WHITE.with_alpha(0.85 + 0.07 * breath);
@@ -161,9 +157,15 @@ impl WarmthPanel {
     const WIDTH: f32 = 190.;
 
     /// Read the vitals of a player who can freeze.
-    fn vitals(local: &LocalVitals, player: &ClientInventory) -> Option<Vitals> {
+    fn vitals<'a>(
+        local: &'a LocalVitals,
+        player: &ClientInventory,
+    ) -> Option<&'a Vitals> {
         let survival = player.mode == GameMode::Survival;
-        local.meters.filter(|it| survival && it.dead.is_none())
+        local
+            .meters
+            .as_ref()
+            .filter(|it| survival && it.dead.is_none())
     }
 
     /// Put the panel to the left of the survival tracks.
@@ -286,21 +288,20 @@ impl WarmthPanel {
     ) {
         let (mut panel, mut frame, mut border) = panel.into_inner();
         let vitals = Self::vitals(&local, &player);
-        let line = vitals.as_ref().and_then(WarmthLine::new);
+        let line = vitals.and_then(WarmthLine::new);
         if panel.shown == line && !locale.is_changed() {
             return;
         }
         panel.shown = line;
-        let shown = |shown| if shown { Display::Flex } else { Display::None };
+        let shown = Display::shown;
         frame.display = shown(line.is_some());
         let Some(line) = line else { return };
         let frozen = matches!(line.cold, Some((Cold::Frozen, _)));
         *border =
             BorderColor::all(if frozen { Self::FROST } else { Color::NONE });
+        let clock = |left: u32| format!("· {}:{:02}", left / 60, left % 60);
         let limit = match line.cold {
-            Some((Cold::Chilled(left), _)) => {
-                format!("· {}:{:02}", left / 60, left % 60)
-            },
+            Some((Cold::Chilled(left), _)) => clock(left),
             Some((Cold::Frozen, _)) => {
                 format!("· {}", locale.text("warmth.frozen"))
             },
@@ -351,12 +352,8 @@ impl WarmthPanel {
                 },
                 WarmthPart::Sick => {
                     if let Some(left) = line.sick {
-                        text.0 = format!(
-                            "{} · {}:{:02}",
-                            locale.text("warmth.sick"),
-                            left / 60,
-                            left % 60
-                        );
+                        let sick = locale.text("warmth.sick");
+                        text.0 = format!("{sick} {}", clock(left));
                     }
                 },
                 _ => {},
@@ -394,7 +391,7 @@ mod tests {
             vitals.wetness = wetness;
             let world = session.0.world_mut();
             world.resource_mut::<crate::Settings>().language = language.into();
-            world.resource_mut::<LocalVitals>().meters = Some(vitals);
+            world.resource_mut::<LocalVitals>().meters = Some(vitals.clone());
             session.0.update();
             let world = session.0.world_mut();
             let mut panel = world.query_filtered::<&Node, With<WarmthPanel>>();
@@ -422,7 +419,7 @@ mod tests {
             world.resource_mut::<crate::Settings>().language = language.into();
             let mut vitals = Vitals::fresh();
             vitals.sick_hours = hours;
-            world.resource_mut::<LocalVitals>().meters = Some(vitals);
+            world.resource_mut::<LocalVitals>().meters = Some(vitals.clone());
             session.0.update();
             let world = session.0.world_mut();
             let mut parts = world.query::<(&WarmthPart, &Node, &Text)>();

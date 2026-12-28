@@ -105,9 +105,9 @@ impl Flames {
     fn active(&self, block: BlockId, pit: &FirePit, lit: BlockId) -> Alight {
         let cooks = match pit.top {
             _ if block != lit => None,
-            // The time starts only once the pot holds the right things.
+            // It has a time only if it holds the right things.
             Some(PitTop::Pot(Pot::Raw { cooked_hours, .. })) => {
-                self.pot.filter(|_| cooked_hours > 0.)
+                self.pot.filter(|_| cooked_hours.is_some())
             },
             Some(PitTop::Pot(Pot::Brine { .. })) => self.brine,
             _ => None,
@@ -134,7 +134,9 @@ impl Flames {
             let next = near
                 .then(|| terrain.cell(pit.pos))
                 .flatten()
-                .map(|cell| flames.active(cell.block, pit, rules.content.lit))
+                .map(|cell| {
+                    flames.active(cell.block, pit, rules.content.pit.lit)
+                })
                 .unwrap_or_default();
             let shown = shown.copied().unwrap_or_default();
             if next == shown {
@@ -229,7 +231,25 @@ struct FlameView<'w, 's> {
     wind: Res<'w, LocalWind>,
 }
 
+/// What all particles of one fire have in common.
+#[derive(Clone, Copy)]
+struct Air {
+    /// The light on the smoke.
+    light: Vec3,
+    fade: f32,
+    wind: Vec3,
+}
+
 impl FlameView<'_, '_> {
+    /// Look up everything around a fire at once.
+    fn air(&self, pos: BlockPos) -> Air {
+        Air {
+            light: self.light(pos),
+            fade: self.fade(Emitter::middle(pos)),
+            wind: self.breeze(pos),
+        }
+    }
+
     /// Let a fire vanish in the haze like the terrain, and at the end of the range.
     fn fade(&self, place: DVec3) -> f32 {
         let (view, _, fog) = *self.camera;
@@ -243,14 +263,18 @@ impl FlameView<'_, '_> {
             .clamp(0., 1.)
     }
 
-    /// Tell how the air moves above a fire, which is slower than high over open land.
+    /// Tell how the air moves above a fire, which is slower than high over open land. The
+    /// steps are too small to see, but spare the effects a write in most frames.
     fn breeze(&self, pos: BlockPos) -> Vec3 {
         /// The part of the wind that is left between plants and walls.
         const LOW: f32 = 0.4;
+        /// Steps in one block per second.
+        const STEPS: f32 = 32.;
         let above = BlockPos(pos.0 + IVec3::Y);
         let sky = self.light.sample(above) & ChunkLight::MAX;
         let wind = self.wind.0.velocity(Emitter::middle(pos).xz());
         let wind = wind * (LOW * Wind::exposure(sky));
+        let wind = (wind * STEPS).round() / STEPS;
         Vec3::new(wind.x, 0., wind.y)
     }
 
@@ -277,6 +301,7 @@ impl Emitter {
         time: Res<'_, Time>,
         view: FlameView<'_, '_>,
         fires: Query<'_, '_, &Alight>,
+        mut airs: Local<'_, HashMap<BlockPos, Air>>,
         mut emitters: Query<
             '_,
             '_,
@@ -290,6 +315,7 @@ impl Emitter {
         >,
     ) {
         let (_, camera, _) = *view.camera;
+        airs.clear();
         for (entity, mut emitter, mut transform, properties, spawner) in
             &mut emitters
         {
@@ -309,12 +335,12 @@ impl Emitter {
             let place = view.origin.relative(emitter.place);
             let nearer = camera.back() * (emitter.order * Self::STEP);
             transform.set_if_neq(Transform::from_translation(place + nearer));
-            let light = if emitter.lit {
-                view.light(emitter.pos)
-            } else {
-                Vec3::ONE
-            };
-            let light = light.extend(1.) * view.fade(Self::middle(emitter.pos));
+            // The kinds of a fire share its air.
+            let air = airs
+                .entry(emitter.pos)
+                .or_insert_with(|| view.air(emitter.pos));
+            let light = if emitter.lit { air.light } else { Vec3::ONE };
+            let light = light.extend(1.) * air.fade;
             let properties = EffectProperties::set_if_changed(
                 properties,
                 ParticleSheet::LIGHT,
@@ -323,7 +349,7 @@ impl Emitter {
             EffectProperties::set_if_changed(
                 properties,
                 ParticleSheet::WIND,
-                view.breeze(emitter.pos).into(),
+                air.wind.into(),
             );
         }
     }
@@ -438,8 +464,9 @@ mod tests {
             cooked_hours,
         };
         for (block, pot, steams) in [
-            ("base:fire-pit-lit", raw(0.5), true),
-            ("base:fire-pit-lit", raw(0.), false),
+            ("base:fire-pit-lit", raw(Some(0.)), true),
+            ("base:fire-pit-lit", raw(None), false),
+            ("base:fire-pit", raw(Some(0.5)), false),
             ("base:fire-pit-lit", Pot::Brine { cooked_hours: 0. }, true),
             ("base:fire-pit", Pot::Brine { cooked_hours: 0.5 }, false),
             ("base:fire-pit-lit", Pot::Empty, false),
@@ -551,7 +578,7 @@ mod tests {
         };
         let mut steam = None;
         for (pot, steams) in
-            [(raw(0.), false), (raw(0.1), true), (raw(0.2), true)]
+            [None, Some(0.1), Some(0.2)].map(|it| (raw(it), it.is_some()))
         {
             let world = session.0.world_mut();
             world.get_mut::<FirePit>(fire).unwrap().top =
@@ -631,6 +658,35 @@ mod tests {
                 })
                 .unwrap();
             assert!((fade - expected).abs() < 1e-3, "{away}: {fade}");
+        }
+    }
+
+    /// All kinds of a fire share one wind, and a breath of air writes nothing.
+    #[test]
+    fn one_wind_moves_a_whole_fire() {
+        let (mut session, _) = Harness::fire("base:fire-pit-lit");
+        let world = session.0.world_mut();
+        world.resource_mut::<LocalWind>().0.strength = 0.5;
+        world.run_system_cached(Emitter::animate).unwrap();
+        let winds = |session: &mut Harness| {
+            let emitters = session.emitters();
+            let winds = emitters
+                .iter()
+                .map(|shown| shown.3.get_stored(ParticleSheet::WIND).unwrap());
+            winds.collect::<Vec<_>>()
+        };
+        let before = winds(&mut session);
+        assert_ne!(before[0], Vec3::ZERO.into());
+        assert!(before.iter().all(|wind| *wind == before[0]));
+        for (strength, changes) in [(0.5001, false), (0.7, true)] {
+            let world = session.0.world_mut();
+            world.clear_trackers();
+            world.resource_mut::<LocalWind>().0.strength = strength;
+            world.run_system_cached(Emitter::animate).unwrap();
+            let mut written = world.query::<Ref<'_, EffectProperties>>();
+            let written = written.iter(world).filter(|it| it.is_changed());
+            assert_eq!(written.count(), if changes { 4 } else { 0 });
+            assert_eq!(winds(&mut session) != before, changes, "{strength}");
         }
     }
 }

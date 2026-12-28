@@ -14,12 +14,12 @@ impl Fixtures {
         };
         item(
             "bean",
-            json!({"satiety": 10, "stew": 20, "cook_only": true, "category": "protein",
+            json!({"stew": 20, "cook_only": true, "category": "protein",
                    "fresh_hours": 1, "rot_hours": 1, "rots_into": "bowl"}),
         );
         item(
             "mash",
-            json!({"satiety": 0, "fresh_hours": 1, "rot_hours": 1, "rots_into": "bowl"}),
+            json!({"fresh_hours": 1, "rot_hours": 1, "rots_into": "bowl"}),
         );
         Self::write(
             &dir,
@@ -74,7 +74,7 @@ fn meal_files_are_checked() {
     Fixtures::rejected(&dir, "meals/other", "base", &["same base"]);
 }
 
-/// Only a meal may leave its value open, and only a pot helps with food for cooking.
+/// A meal has no value of its own, and food for cooking has none for a bite.
 #[test]
 fn food_for_pots_is_checked() {
     let dir = Fixtures::kitchen();
@@ -90,7 +90,8 @@ fn food_for_pots_is_checked() {
     for (item, field, value, at) in [
         ("mash", "satiety", json!(5), "food.category"),
         ("mash", "stew", json!(5), "food.category"),
-        ("bean", "stew", json!(null), "food.stew"),
+        // Nobody can eat it raw.
+        ("bean", "satiety", json!(5), "food.satiety"),
         ("bean", "stew", json!(-1), "food.stew"),
         ("mash", "keeps", json!(0), "food.keeps"),
         // A seal has to break with the first bite.
@@ -103,7 +104,7 @@ fn food_for_pots_is_checked() {
     }
     // What opens has to be unsealed and to give the same vessel back.
     let pot = |code: &str, keeps: f32, open: Option<&str>, vessel: &str| {
-        let food = json!({"satiety": 0, "fresh_hours": 1, "rot_hours": 1, "rots_into": vessel,
+        let food = json!({"fresh_hours": 1, "rot_hours": 1, "rots_into": vessel,
                           "keeps": keeps, "opens_into": open});
         let item = json!({"code": code, "texture": "rock", "food": food});
         Fixtures::write(&dir, &format!("items/{code}"), item);
@@ -140,7 +141,11 @@ fn shipped_foods_have_their_groups() {
         .filter_map(|(_, def)| {
             let food = def.food?;
             let code = def.code.trim_start_matches("base:");
-            Some((code, food.category, food.stew.is_some(), food.cook_only))
+            let Some(food) = food.plain() else {
+                return Some((code, None, false, false));
+            };
+            let (stew, raw) = (food.stew.is_some(), food.satiety.is_some());
+            Some((code, Some(food.category), stew, !raw))
         })
         .collect();
     foods.sort_unstable_by_key(|food| food.0);
@@ -206,7 +211,7 @@ fn the_order_of_files_picks_no_meal() {
             (plain, "salt", json!([]), "mash"),
             (rich, "oil", json!(["salt"]), "feast"),
         ] {
-            let food = json!({"satiety": 0, "fresh_hours": 1, "rot_hours": 1,
+            let food = json!({"fresh_hours": 1, "rot_hours": 1,
                               "rots_into": "bowl"});
             let item = json!({"code": output, "texture": "rock", "food": food});
             Fixtures::write(&dir, &format!("items/{output}"), item);
@@ -226,4 +231,87 @@ fn the_order_of_files_picks_no_meal() {
         let kind = content.meals.kind(&cooked.meal.unwrap(), &content.items);
         assert_eq!(kind.unwrap().output, cooked.item);
     }
+}
+
+/// Whatever keeps a meal has to give back the vessel that it was ladled into.
+#[test]
+fn preserves_give_their_vessel_back() {
+    let dir = Fixtures::kitchen();
+    let food = |vessel: &str| json!({"fresh_hours": 1, "rot_hours": 1, "rots_into": vessel});
+    let item = |code: &str, fields: Value| {
+        let mut item = json!({"code": code, "texture": "rock"});
+        let fields = fields.as_object().expect("fields").clone();
+        item.as_object_mut().expect("an item").extend(fields);
+        Fixtures::write(&dir, &format!("items/{code}"), item);
+    };
+    // The second ingredient, without which nothing becomes mash.
+    let grain = json!({"stew": 20, "cook_only": true, "category": "grain",
+                       "fresh_hours": 1, "rot_hours": 1, "rots_into": "bowl"});
+    item("wheat", json!({"food": grain}));
+    for vessel in ["jar", "tin"] {
+        let full = format!("full-{vessel}");
+        item(&full, json!({"food": food(vessel)}));
+        item(vessel, json!({"holds": {"meal": full, "portions": 3}}));
+    }
+    item("jam", json!({"food": food("jar")}));
+    Fixtures::change(&dir, "meals/mash", "preserve", "jam");
+    let content = voxelith_core::Content::load(dir.path()).unwrap();
+    let of = |code: &str| content.items.id(&format!("test:{code}")).unwrap();
+    // Another vessel holds the meal like any other one.
+    let meal = content.meals.all()[0].output;
+    for (vessel, filled) in [("jar", "jam"), ("tin", "full-tin")] {
+        let bean = Some(of("bean"));
+        let mut stack = ItemStack::builder().item(meal).count(3).build();
+        stack.meal = Some(voxelith_core::Meal {
+            items: [bean, Some(of("wheat")), None, None],
+            portions: 1,
+        });
+        let mut pot = voxelith_core::Pot::Meal(stack);
+        let served = pot.serve(of(vessel), &content).unwrap();
+        assert_eq!(served.item, of(filled), "{vessel}");
+    }
+    // A bowl holds a single portion, and nobody can preserve anything in it.
+    item("jam", json!({"food": food("bowl")}));
+    Fixtures::rejected(&dir, "meals/mash", "preserve", &["vessel"]);
+}
+
+/// A seasoning that no meal takes would spoil every pot without a word.
+#[test]
+fn every_seasoning_suits_a_meal() {
+    let dir = Fixtures::kitchen();
+    let spice = |code: &str, tag: &str| {
+        let item = json!({"code": code, "texture": "rock", "seasoning": 5,
+                          "tags": [tag]});
+        Fixtures::write(&dir, &format!("items/{code}"), item);
+    };
+    spice("salt", "spice");
+    spice("oil", "fat");
+    let seasonings = |list: Value| {
+        Fixtures::change(&dir, "meals/mash", "seasonings", list);
+    };
+    Fixtures::rejected(&dir, "items/oil", "seasoning", &["no meal"]);
+    seasonings(json!(["oil"]));
+    Fixtures::rejected(&dir, "items/salt", "seasoning", &["no meal"]);
+    seasonings(json!(["oil", {"tag": "spice"}]));
+    Fixtures::load(dir.path()).unwrap();
+    for (list, at) in [
+        (json!(["bowl"]), "seasonings[0]"),
+        (
+            json!(["oil", {"tag": "spice", "count": 2}]),
+            "seasonings[1]",
+        ),
+        (json!(["oil", {"tool": "axe"}]), "seasonings[1]"),
+        (json!([{"tag": "gone"}]), "seasonings[0].tag"),
+    ] {
+        seasonings(list);
+        Fixtures::rejected(&dir, "meals/mash", at, &[]);
+    }
+    // Not everything in this group is a seasoning.
+    seasonings(json!(["oil", {"tag": "spice"}]));
+    Fixtures::write(
+        &dir,
+        "items/twig",
+        json!({"code": "twig", "texture": "rock", "tags": ["spice"]}),
+    );
+    Fixtures::rejected(&dir, "meals/mash", "seasonings[1]", &["seasoning"]);
 }

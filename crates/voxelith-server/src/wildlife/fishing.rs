@@ -9,9 +9,7 @@ use voxelith_core::{
 use voxelith_protocol::{Angler, Noise, PlayerPose};
 
 use super::{Voices, Wildlife};
-use crate::{
-    ColumnLoader, WorldClock, environment::Environment, movement::Movement,
-};
+use crate::{WorldClock, movement::Movement, weather::Weather};
 
 /// The line of one player, of which clients only see the float.
 #[derive(Component, Clone, Copy, TypedBuilder)]
@@ -35,8 +33,7 @@ pub(crate) struct Fishery<'w, 's> {
     commands: Commands<'w, 's>,
     wildlife: ResMut<'w, Wildlife>,
     world: Movement<'w>,
-    loader: Res<'w, ColumnLoader>,
-    environment: Res<'w, Environment>,
+    weather: Weather<'w>,
     clock: Res<'w, WorldClock>,
     lines: Query<'w, 's, (Entity, &'static Line)>,
     voices: Voices<'w, 's>,
@@ -56,11 +53,19 @@ impl Fishery<'_, '_> {
     /// height and also below ice.
     ///
     /// All water of a column has one school, so this must not depend on where a float is.
-    fn surface(&self, column: IVec2) -> usize {
+    /// The answer stays the same for as long as the layers of the column do.
+    fn surface(&mut self, column: IVec2) -> usize {
+        let map = self.world.chunks();
+        let known = self.wildlife.columns.get(&column);
+        let known = known.and_then(|packs| packs.surface.as_ref());
+        if let Some((seen, surface)) = known
+            && seen.is_current(map)
+        {
+            return *surface;
+        }
         let blocks = &self.world.content().blocks;
-        let chunks = &self.world.chunks().0;
         let layers = ChunkPos::column_layers(column)
-            .filter_map(|pos| Some(&chunks.get(&pos)?.cells));
+            .filter_map(|pos| Some(&map.0.get(&pos)?.cells));
         // One bit for each place of the ground plan.
         let mut wet = [0_u32; CHUNK_SIZE as usize];
         for cells in layers {
@@ -72,32 +77,38 @@ impl Fishery<'_, '_> {
                 }
             }
         }
-        wet.iter().map(|row| row.count_ones() as usize).sum()
+        let surface = wet.iter().map(|row| row.count_ones() as usize).sum();
+        let seen = map.stamp(ChunkPos::column_layers(column));
+        if let Some(packs) = self.wildlife.columns.get_mut(&column) {
+            packs.surface = Some((seen, surface));
+        }
+        surface
     }
 
-    /// Work out how many fish are around a float at this moment, if that column is in memory,
-    /// and how many it has room for. Somebody can have changed the water since the last look.
+    /// Work out how many fish are around a float at this moment, and how many it has room for.
+    /// Nobody can tell unless all layers of the column are in memory.
     ///
-    /// They grow by a formula, so nobody has to write them down before one is caught.
-    fn school(&self, line: &Line) -> Option<(School, f64)> {
+    /// Somebody can have changed the water since the last look, and can change it again until
+    /// the next one. Every look is written down, so that no room counts for hours in which it
+    /// was not there.
+    fn school(&mut self, line: &Line) -> Option<(School, f64)> {
         let now = self.clock.time().total_hours;
-        let column = line.cell.chunk().0.xz();
-        let packs = self.wildlife.columns.get(&column)?;
+        let column = line.cell.column();
+        // Water in a damaged layer would look like water that is gone.
+        self.world.chunks().column(column)?;
         let room = School::room(self.surface(column));
-        let untouched = || School::untouched(room, now);
-        let mut school = packs.school.unwrap_or_else(untouched);
+        let packs = self.wildlife.columns.get_mut(&column)?;
+        let known = packs.school();
+        let mut school = known.unwrap_or_else(|| School::untouched(room, now));
         school.pass(room, now);
+        packs.set_school(school);
         Some((school, room))
     }
 
     /// Tell how many times longer than usual the weather makes a bite take.
     fn torpor(&self, water: BlockPos) -> f64 {
-        let time = self.clock.time();
-        let instant = self.environment.simulation.model.weather(&time);
-        let climate = self.loader.climate(water.chunk().0.xz());
-        let cold = climate.is_some_and(|climate| {
-            climate.weather_at(water, &instant).temperature < Self::COLD
-        });
+        let weather = self.weather.now(water);
+        let cold = weather.is_some_and(|it| it.temperature < Self::COLD);
         if cold { Self::TORPID } else { 1. }
     }
 
@@ -200,10 +211,9 @@ impl Fishery<'_, '_> {
         if !school.take() {
             return None;
         }
-        let column = line.cell.chunk().0.xz();
+        let column = line.cell.column();
         let packs = self.wildlife.columns.get_mut(&column)?;
-        packs.school = Some(school);
-        packs.dirty = true;
+        packs.set_school(school);
         self.voices.noise(Noise::FishLanded, line.float);
         Some(rod.catch)
     }

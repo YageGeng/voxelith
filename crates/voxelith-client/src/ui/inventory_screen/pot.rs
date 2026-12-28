@@ -11,9 +11,9 @@ use super::{InventoryScreen, nutrition::GroupIcons};
 use crate::{
     ClientInventory,
     chunks::TerrainQuery,
-    fires::{ClientFire, PitIndex},
+    fires::{ClientFire, PitIndex, PotNews},
     i18n::{ItemNames, Locale, LocalizedText},
-    ui::{Slot, UiFont, palette},
+    ui::{Shown, Slot, UiFont, palette},
 };
 
 /// The pieces of the pot that follow its contents.
@@ -64,8 +64,6 @@ struct PotCard {
 }
 
 impl PotCard {
-    const WARNING: Color = Color::srgb(0.85, 0.643, 0.604);
-
     /// Describe a meal with some portions.
     fn meal(
         meal: &ItemStack,
@@ -113,7 +111,7 @@ impl PotCard {
             .title(locale.text("pot.invalid").to_owned())
             .title_color(palette::TEXT)
             .status(reason)
-            .status_color(Self::WARNING)
+            .status_color(palette::TROUBLE)
             .build()
     }
 }
@@ -122,50 +120,53 @@ impl PotState {
     /// Describe the pot. The slots already show the last click, but the time is the server's.
     fn card(&self, names: &ItemNames<'_>) -> Option<PotCard> {
         let ItemNames { content, locale } = names;
-        let top = self.pit.and_then(|pit| pit.top);
-        let (slots, cooked) = match top {
-            Some(PitTop::Pot(Pot::Meal(meal))) => {
-                let serve = locale.text("pot.serve").to_owned();
-                return PotCard::meal(&meal, names, 1., serve);
-            },
-            Some(PitTop::Pot(Pot::Dry(left))) => {
-                let take = locale.text("pot.take").to_owned();
-                return PotCard::meal(&left, names, 1., take);
-            },
-            Some(PitTop::Pot(Pot::Empty)) => {
-                return Some(
-                    PotCard::builder()
-                        .title(locale.text("pot.empty").to_owned())
-                        .status(locale.text("pot.refill").to_owned())
-                        .build(),
-                );
-            },
-            Some(PitTop::Pot(Pot::Raw {
-                slots,
-                cooked_hours,
-            })) => (Some(slots), cooked_hours),
-            _ => (None, 0.),
-        };
         let [a, b, c, d, ..] = self.view.slots.0;
         let shown: [_; Pot::SLOTS] = [a, b, c, d];
-        // Every change starts the time again.
-        let cooked = if slots == Some(shown) { cooked } else { 0. };
-        Some(match content.0.meals.mix(&shown, &content.0) {
-            Ok(meal) => {
-                let hours = f64::from(Pot::time(&shown));
-                // Whole minutes keep the rounding of the hours out of the tenths.
-                let minutes = ((hours - cooked) * 60.).round();
-                let left = (minutes / 6.).ceil().max(1.) / 10.;
-                let status = if self.lit {
+        let pot = match self.pit.and_then(|pit| pit.top) {
+            Some(PitTop::Pot(
+                pot @ (Pot::Meal(_) | Pot::Dry(_) | Pot::Empty),
+            )) => pot,
+            // Every change starts the time again.
+            Some(PitTop::Pot(pot @ Pot::Raw { slots, .. }))
+                if slots == shown =>
+            {
+                pot
+            },
+            _ => Pot::Raw {
+                slots: shown,
+                cooked_hours: None,
+            },
+        };
+        let news = PotNews::from((&pot, &content.0));
+        let hint = news.hint(self.lit, locale).map(str::to_owned);
+        match news {
+            PotNews::Ready { stack, .. } => {
+                PotCard::meal(&stack, names, 1., hint?)
+            },
+            PotNews::Empty => Some(
+                PotCard::builder()
+                    .title(locale.text("pot.empty").to_owned())
+                    .status(hint?)
+                    .build(),
+            ),
+            PotNews::Cooking {
+                meal,
+                cooked,
+                hours,
+            } => {
+                let status = hint.unwrap_or_else(|| {
+                    // Whole minutes keep the rounding of the hours out of the tenths.
+                    let minutes = ((hours - cooked) * 60.).round();
+                    let left = (minutes / 6.).ceil().max(1.) / 10.;
                     let left = [("hours", format!("{left:.1}"))];
                     locale.format("pot.time", &left)
-                } else {
-                    locale.text("pot.cold").to_owned()
-                };
-                PotCard::meal(&meal, names, (cooked / hours) as f32, status)?
+                });
+                PotCard::meal(&meal, names, (cooked / hours) as f32, status)
             },
-            Err(error) => PotCard::invalid(error, locale),
-        })
+            PotNews::Wrong(error) => Some(PotCard::invalid(error, locale)),
+            // There is nothing to arrange in what boils down, so nobody opens it.
+            PotNews::Reducing(_) => None,
+        }
     }
 }
 
@@ -188,7 +189,8 @@ impl OpenPit<'_, '_> {
         Some(PotState {
             view,
             pit: pit.and_then(|&pit| self.pits.get(pit).ok()).copied(),
-            lit: cell.is_some_and(|cell| cell.block == self.fire.content.lit),
+            lit: cell
+                .is_some_and(|cell| cell.block == self.fire.content.pit.lit),
         })
     }
 }
@@ -222,9 +224,7 @@ impl PotPart {
         let Some(card) = state.card(&names) else {
             return;
         };
-        let display = |shown| {
-            if shown { Display::Flex } else { Display::None }
-        };
+        let display = Display::shown;
         for (part, mut node, text) in &mut parts {
             let (line, tint) = match part {
                 Self::Slots => {
@@ -543,12 +543,12 @@ mod tests {
             (None, "还要煮 1.3 小时", 0.),
             (Some(0.65), "还要煮 0.7 小时", 50.),
         ] {
-            if let Some(cooked_hours) = cooked {
+            if let Some(cooked) = cooked {
                 let world = session.0.world_mut();
                 world.get_mut::<FirePit>(pit).unwrap().top =
                     Some(PitTop::Pot(Pot::Raw {
                         slots,
-                        cooked_hours,
+                        cooked_hours: Some(cooked),
                     }));
             }
             session.0.update();
@@ -569,7 +569,7 @@ mod tests {
             world.get_mut::<FirePit>(pit).unwrap().top =
                 Some(PitTop::Pot(Pot::Raw {
                     slots,
-                    cooked_hours: 0.,
+                    cooked_hours: Some(0.),
                 }));
             session.player().chest = Some(view(slots.into(), 4));
             session.0.update();

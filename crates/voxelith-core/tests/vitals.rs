@@ -45,7 +45,7 @@ fn starvation_damage_interval() {
     assert!(player.tick(&input).is_empty());
     input.dt = 16.;
     input.now = 21.;
-    assert_eq!(player.tick(&input), [DamageCause::Starvation; 4]);
+    assert_eq!(player.tick(&input), vec![DamageCause::Starvation; 4]);
     assert!((player.health - 13.).abs() < 0.001);
 
     // A meal interrupts the starvation interval even between two ticks.
@@ -95,14 +95,17 @@ fn fall_damage_formula() {
         assert!((amount - expected).abs() < 0.001);
         assert_eq!(fall.update(0., true, false), None);
         let mut player = Vitals::fresh();
-        assert_eq!(player.damage(amount, DamageCause::Fall, 0.), expected > 0.);
+        assert_eq!(
+            player.damage(amount, &DamageCause::Fall, 0.),
+            expected > 0.
+        );
         if expected > Vitals::BASE_HEALTH {
             let saved = serde_json::to_vec(&player).expect("save");
             let mut restored: Vitals =
                 serde_json::from_slice(&saved).expect("load");
             assert_eq!(restored.dead, Some(DamageCause::Fall));
             assert!(restored.health.abs() < 0.001);
-            assert!(!restored.damage(1., DamageCause::Drowning, 1.));
+            assert!(!restored.damage(1., &DamageCause::Drowning, 1.));
             assert_eq!(restored.dead, Some(DamageCause::Fall));
         } else {
             assert_eq!(player.dead, None);
@@ -117,14 +120,14 @@ fn invulnerability_window() {
     assert_eq!(player.dead, None);
     assert!((player.satiety - 750.).abs() < 0.001);
     assert!((player.air - 20.).abs() < 0.001);
-    assert!(player.damage(1., DamageCause::Fall, 0.));
-    assert!(!player.damage(1., DamageCause::Fall, 0.3));
-    assert!(player.damage(1., DamageCause::Drowning, 0.3));
-    assert!(player.damage(1., DamageCause::Fall, 0.5));
+    assert!(player.damage(1., &DamageCause::Fall, 0.));
+    assert!(!player.damage(1., &DamageCause::Fall, 0.3));
+    assert!(player.damage(1., &DamageCause::Drowning, 0.3));
+    assert!(player.damage(1., &DamageCause::Fall, 0.5));
     // A simultaneous burn gets its own half-second cooldown.
-    assert!(player.damage(1., DamageCause::Fire, 0.5));
-    assert!(!player.damage(1., DamageCause::Fire, 0.99));
-    assert!(player.damage(1., DamageCause::Fire, 1.));
+    assert!(player.damage(1., &DamageCause::Fire, 0.5));
+    assert!(!player.damage(1., &DamageCause::Fire, 0.99));
+    assert!(player.damage(1., &DamageCause::Fire, 1.));
     assert!((player.health - 10.).abs() < 0.001);
 }
 
@@ -142,7 +145,7 @@ fn drowning_after_air_runs_out_core() {
     assert!((player.health - 15.).abs() < 0.001);
     input.dt = 3.;
     input.now = 23.;
-    assert_eq!(player.tick(&input), [DamageCause::Drowning; 3]);
+    assert_eq!(player.tick(&input), vec![DamageCause::Drowning; 3]);
     assert!((player.health - 12.).abs() < 0.001);
     input.eye_underwater = false;
     input.dt = 1.;
@@ -199,7 +202,7 @@ fn vitals_serialize_only_meters_and_cause() {
         .eye_underwater(true)
         .build();
     assert!(player.tick(&input).is_empty());
-    let saved = serde_json::to_value(player).unwrap();
+    let saved = serde_json::to_value(&player).unwrap();
     assert_eq!(
         saved,
         serde_json::json!({
@@ -252,7 +255,7 @@ fn nutrition_fades_by_the_day() {
     let day = VitalsInput::builder().dt(1.).now(1.).hours(24.).build();
     let mut once = Vitals::fresh();
     once.nutrition = Nutrition([100., 50., 5., 3., 0.]);
-    let mut steps = once;
+    let mut steps = once.clone();
     once.tick(&day);
     let expected = [95., 45., 0., 0., 0.];
     for _ in 0..2400 {
@@ -295,7 +298,7 @@ fn nutrition_sets_the_health_limit() {
     assert_eq!(player.max_health(), 17.5);
     assert_eq!(player.health, 17.5);
     // Death costs nothing of it.
-    player.damage(100., DamageCause::Fall, 0.);
+    player.damage(100., &DamageCause::Fall, 0.);
     let back = player.respawned();
     assert_eq!((back.dead, back.health), (None, 17.5));
     assert_eq!(back.nutrition, player.nutrition);
@@ -314,7 +317,7 @@ fn meals_keep_players_full() {
     let mut player = Vitals::fresh();
     player.health = 10.;
     player.satiety = 1000.;
-    let mut raw = player;
+    let mut raw = player.clone();
     raw.eat(&Nourishment {
         meal: false,
         ..bowl
@@ -481,9 +484,9 @@ fn sickness_wears_off_by_the_hour() {
 #[test]
 fn a_stopped_blow_holds_off_the_next_one() {
     let mut player = Vitals::fresh();
-    player.deflect(DamageCause::Spear, 10.);
-    assert!(!player.is_exposed(DamageCause::Spear, 10.2));
-    assert!(!player.damage(3., DamageCause::Spear, 10.2));
-    assert!(player.is_exposed(DamageCause::Wolf, 10.2));
-    assert!(player.damage(3., DamageCause::Spear, 10.6));
+    player.deflect(&DamageCause::Spear, 10.);
+    assert!(!player.is_exposed(&DamageCause::Spear, 10.2));
+    assert!(!player.damage(3., &DamageCause::Spear, 10.2));
+    assert!(player.is_exposed(&DamageCause::Bite("base:wolf".into()), 10.2));
+    assert!(player.damage(3., &DamageCause::Spear, 10.6));
 }

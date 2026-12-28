@@ -1,5 +1,11 @@
 //! Let the player hear animals, weapons and traps from where they are.
-use std::{collections::HashMap, fs, io::Cursor, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::Cursor,
+    path::Path,
+    sync::Arc,
+};
 
 use bevy::{
     audio::{Source, Volume},
@@ -12,7 +18,8 @@ use voxelith_core::{AnimalBook, Call};
 use voxelith_protocol::{AnimalCall, Noise, WorldNoise};
 
 use crate::{
-    ClientSet, ClientState, Paused, Settings, WorldCamera, render::RenderOrigin,
+    ClientSet, ClientState, Paused, Settings, WorldCamera, bees::Hum,
+    render::RenderOrigin,
 };
 
 pub(crate) struct SoundPlugin;
@@ -37,8 +44,9 @@ impl Plugin for SoundPlugin {
 #[derive(Resource)]
 pub(crate) struct Sounds {
     /// Several recordings of the same call keep a herd from sounding like a machine.
-    calls: HashMap<String, HashMap<Call, Vec<Handle<AudioSource>>>>,
-    noises: [Option<Handle<AudioSource>>; 10],
+    calls: HashMap<Arc<str>, HashMap<Call, Vec<Handle<AudioSource>>>>,
+    /// Everything that is no call, by the name of its file.
+    noises: HashMap<String, Handle<AudioSource>>,
 }
 
 impl Sounds {
@@ -76,23 +84,35 @@ impl Sounds {
                 let files = files.iter().filter_map(|path| open(path));
                 (call, files.collect())
             });
-            calls.insert(def.code.clone(), files.collect());
+            calls.insert(Arc::clone(&def.code), files.collect());
         }
+        let called: HashSet<_> = animals
+            .iter()
+            .flat_map(|(_, def)| def.sounds.values().flatten())
+            .collect();
         let directory = root.join("base/sounds");
-        let noises = [
-            "bow-shot",
-            "arrow-hit",
-            "trap-shut",
-            "milking",
-            "shield-block",
-            "bees-angry",
-            "line-cast",
-            "fish-bite",
-            "fish-landed",
-            "bees-hum",
-        ]
-        .map(|name| open(&directory.join(name).with_extension("ogg")));
-        tracing::info!("loaded the sounds of {} animals", calls.len());
+        let files = fs::read_dir(&directory).inspect_err(|err| {
+            tracing::warn!("no noises in {}: {err}", directory.display());
+        });
+        let noises: HashMap<_, _> = files
+            .into_iter()
+            .flatten()
+            .filter_map(|file| {
+                let path = file.ok()?.path();
+                let sound = path.extension()? == "ogg";
+                // The packs name their files by the real path.
+                if !sound || called.contains(&path.canonicalize().ok()?) {
+                    return None;
+                }
+                let name = path.file_stem()?.to_str()?.to_owned();
+                Some((name, open(&path)?))
+            })
+            .collect();
+        tracing::info!(
+            "loaded the sounds of {} animals and {} noises",
+            calls.len(),
+            noises.len()
+        );
         Self { calls, noises }
     }
 
@@ -120,23 +140,28 @@ impl Sounds {
         commands.spawn(SpatialListener::new(Self::EARS));
     }
 
-    /// Find the recording of a noise.
-    fn noise(&self, noise: Noise) -> Option<&Handle<AudioSource>> {
-        let [shot, hit, shut, milk, block, angry, cast, bite, landed, hum] =
-            &self.noises;
+    /// Name the recording of a noise.
+    fn file(noise: Noise) -> &'static str {
         match noise {
-            Noise::BowShot => shot,
-            Noise::ArrowHit => hit,
-            Noise::TrapShut => shut,
-            Noise::Milking => milk,
-            Noise::ShieldBlock => block,
-            Noise::AngryBees => angry,
-            Noise::LineCast => cast,
-            Noise::FishBite => bite,
-            Noise::FishLanded => landed,
-            Noise::BeesHum => hum,
+            Noise::BowShot => "bow-shot",
+            Noise::ArrowHit => "arrow-hit",
+            Noise::TrapShut => "trap-shut",
+            Noise::Milking => "milking",
+            Noise::ShieldBlock => "shield-block",
+            Noise::AngryBees => "bees-angry",
+            Noise::LineCast => "line-cast",
+            Noise::FishBite => "fish-bite",
+            Noise::FishLanded => "fish-landed",
         }
-        .as_ref()
+    }
+
+    /// Find the recording of a noise by the name of its file.
+    fn noise(&self, name: &str) -> Option<&Handle<AudioSource>> {
+        let source = self.noises.get(name);
+        if source.is_none() {
+            tracing::warn!("no recording of {name}");
+        }
+        source
     }
 }
 
@@ -173,6 +198,8 @@ impl Voice {
     const FAINT: f32 = 0.1;
     /// Make up for what the mixer takes away, without ever exceeding the recording.
     const MIX: f32 = 1.8;
+    /// The recording of a calm hive, which no server reports.
+    const HUM: &str = "bees-hum";
     /// Every sound plays up to this much faster or slower.
     const PITCH: f32 = 0.06;
     /// Without a device nothing ever plays, so nothing may pile up either.
@@ -199,9 +226,10 @@ impl Voice {
         (sounds, settings): (Res<'_, Sounds>, Res<'_, Settings>),
         origin: Res<'_, RenderOrigin>,
         camera: Single<'_, '_, &Transform, With<WorldCamera>>,
-        (mut calls, mut noises): (
+        (mut calls, mut noises, mut hums): (
             MessageReader<'_, '_, AnimalCall>,
             MessageReader<'_, '_, WorldNoise>,
+            MessageReader<'_, '_, Hum>,
         ),
         voices: Query<'_, '_, (Entity, &Self)>,
     ) {
@@ -209,8 +237,9 @@ impl Voice {
         if settings.volume <= 0. {
             calls.clear();
             noises.clear();
+            hums.clear();
         }
-        if calls.is_empty() && noises.is_empty() {
+        if calls.is_empty() && noises.is_empty() && hums.is_empty() {
             return;
         }
         let calls = calls.read().filter_map(|call| {
@@ -218,9 +247,13 @@ impl Voice {
             let source = fastrand::choice(known.get(&call.call)?)?;
             Some((source, call.position, call.call.reach()))
         });
-        let noises = noises.read().filter_map(|it| {
-            Some((sounds.noise(it.noise)?, it.position, Noise::REACH))
-        });
+        let noises = noises
+            .read()
+            .map(|it| (Sounds::file(it.noise), it.position))
+            .chain(hums.read().map(|hum| (Self::HUM, hum.0)))
+            .filter_map(|(name, position)| {
+                Some((sounds.noise(name)?, position, Noise::REACH))
+            });
         let mut playing: Vec<_> =
             voices.iter().map(|(id, voice)| (id, voice.gain)).collect();
         for (source, at, reach) in calls.chain(noises) {
@@ -333,6 +366,7 @@ mod tests {
                 .init_resource::<RenderOrigin>()
                 .add_message::<AnimalCall>()
                 .add_message::<WorldNoise>()
+                .add_message::<Hum>()
                 .add_systems(Update, (Voice::follow, Voice::play).chain());
             app.world_mut().spawn((WorldCamera, Transform::default()));
             app
@@ -346,7 +380,24 @@ mod tests {
         let animals = Content::load(root).unwrap().animals;
         let mut sources = Assets::default();
         let sounds = Sounds::load(root, &animals, &mut sources);
-        assert!(sounds.noises.iter().all(Option::is_some));
+        let noises = [
+            Noise::BowShot,
+            Noise::ArrowHit,
+            Noise::TrapShut,
+            Noise::Milking,
+            Noise::ShieldBlock,
+            Noise::AngryBees,
+            Noise::LineCast,
+            Noise::FishBite,
+            Noise::FishLanded,
+        ];
+        let names = noises.map(Sounds::file).into_iter().chain([Voice::HUM]);
+        let names: HashSet<_> = names.collect();
+        for name in &names {
+            assert!(sounds.noise(name).is_some(), "{name}");
+        }
+        // The calls of animals are not loaded twice.
+        assert_eq!(sounds.noises.len(), names.len());
         for (_, def) in animals.iter() {
             for (&call, files) in &def.sounds {
                 let known = &sounds.calls[&def.code][&call];
@@ -363,7 +414,7 @@ mod tests {
                 fs::write(path.with_extension("ogg"), broken).unwrap();
             }
             let sounds = Sounds::load(empty.path(), &animals, &mut sources);
-            assert!(sounds.noises.iter().all(Option::is_none));
+            assert!(sounds.noises.is_empty());
         }
     }
 

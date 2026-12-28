@@ -75,7 +75,7 @@ impl Interaction<'_, '_> {
         let work = blank
             .and_then(|(_, live)| content.blocks.work(live.block))
             .filter(|&work| self.player.inventory.can_work(content, work));
-        let strokes = &mut *self.strokes;
+        let strokes = &mut *self.pressed.strokes;
         if !held {
             strokes.hold = Hold::Mine;
             return false;
@@ -102,7 +102,7 @@ impl Interaction<'_, '_> {
         };
         if live.progress.is_none() {
             if pressed {
-                self.choices.write(OpenScreen(pos));
+                self.requests.screens.write(OpenScreen(pos));
             }
         } else if let Some(Stroke { at: (x, z), .. }) = stroke
             && strokes.hold == Hold::Work
@@ -113,7 +113,7 @@ impl Interaction<'_, '_> {
                 Work::Clay => Strokes::DAB,
             };
             let action = CraftAction::Shape(x, z);
-            self.crafts.write(Craft { pos, action });
+            self.requests.crafts.write(Craft { pos, action });
         }
         true
     }

@@ -10,8 +10,7 @@
     "crop-flax-5",
     "crop-flax-6"
   ],
-  "dead": "crop-dead",
   "seed": "flax-seeds",
   "needs": {"nitrogen": 12, "phosphorus": 12},
-  "wild": {"ripe": "wild-flax", "young": "wild-flax-young", "days": [9, 6]}
+  "wild": {"ripe": "wild-flax", "young": "wild-flax-young"}
 }

@@ -1,23 +1,20 @@
 //! Ray selection, wireframe geometry and the current interaction target.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, CellState, Climate, Content, CookingPot,
-    Furniture, Hearth, HearthView, ItemStack, KilnAction, KilnStep, Lighter,
-    Meadow, PitAction, Process, Ray, RayHit, Regrowth, ShapeBox, StoreKind,
-    UseAction, WeaponDef,
+    Aabb, BlockId, BlockPos, BlockRole, CellState, Content, CookingPot, Hearth,
+    HearthView, ItemStack, KilnAction, KilnStep, Lighter, PitAction, Process,
+    ProcessId, Ray, RayHit, ShapeBox, UseAction, WeaponDef,
 };
-use voxelith_protocol::{AnimalAct, FarmView, FirePit, PlayerPose};
+use voxelith_protocol::{AnimalAct, FirePit, PlayerPose};
 
 use super::Pointer;
 use crate::{
     ClientContent,
     animals::{Quarry, Sighted},
     blanks::{Blanks, LiveBlank},
-    chunks::{Farms, Tended, TerrainQuery},
-    climate::{ClientClimate, ClientClock},
+    chunks::TerrainQuery,
     fires::{ClientFire, PitIndex},
     render::RenderOrigin,
-    rooms::{Keeping, Larder},
 };
 
 /// Keep world-to-render conversion local to the selection wireframe.
@@ -74,11 +71,10 @@ pub(crate) enum Aim {
     #[default]
     Other,
     Ripe(BlockPos),
-    /// A cutting, how it likes the place, and the days until that shows.
+    /// A cutting, which grows or withers by itself.
     Cutting {
+        pos: BlockPos,
         block: BlockId,
-        climate: Climate,
-        days: u32,
     },
     /// A fire pit or an oven.
     Pit {
@@ -87,26 +83,21 @@ pub(crate) enum Aim {
         lit: bool,
         replica: Option<FirePit>,
     },
-    /// Something to work at, and the days until it is done with what is in there.
+    /// Something to work at, or that is busy with what is in there.
     Station {
         pos: BlockPos,
         block: BlockId,
-        days: Option<u32>,
     },
     /// A raw piece of pottery or a kiln, and what it needs next.
     Kiln {
         pos: BlockPos,
         block: BlockId,
         step: KilnStep,
-        // It knows how long the kiln still burns.
-        replica: Option<FirePit>,
     },
-    /// Something with slots, and how long food keeps in there.
+    /// Something with slots.
     Container {
         pos: BlockPos,
         block: BlockId,
-        // The climate can arrive after the terrain.
-        keeping: Option<Keeping>,
     },
     /// Either half of something that opens and closes, or of a bed.
     Fixture(BlockPos),
@@ -114,8 +105,6 @@ pub(crate) enum Aim {
     Hive {
         pos: BlockPos,
         block: BlockId,
-        /// What the bees find around it, once all of that has arrived.
-        meadow: Option<Meadow>,
     },
     /// A trap that has fallen shut, with whatever sits in it.
     Trap {
@@ -141,8 +130,6 @@ pub(crate) enum Aim {
         soil: BlockPos,
         block: BlockId,
         above: CellState,
-        // The soil and its record can arrive in different frames.
-        view: Option<FarmView>,
         /// A pot of water reaches the soil from here.
         watered: bool,
     },
@@ -197,12 +184,7 @@ impl Aim {
 #[derive(SystemParam)]
 pub(super) struct Targeting<'w, 's> {
     pub(super) content: Res<'w, ClientContent>,
-    clock: Res<'w, ClientClock>,
-    climate: Res<'w, ClientClimate>,
-    tended: Res<'w, Tended>,
-    farms: Res<'w, Farms>,
     fire: Res<'w, ClientFire>,
-    larder: Larder<'w>,
     pub(super) aim: ResMut<'w, Aim>,
     index: Res<'w, PitIndex>,
     pits: Query<'w, 's, &'static FirePit>,
@@ -241,6 +223,11 @@ impl Pointer<'_, '_> {
 }
 
 impl Targeting<'_, '_> {
+    /// Ask what a block is there for, as the server does.
+    pub(super) fn role(&self, block: BlockId) -> BlockRole {
+        self.content.0.role(block, &self.fire.content)
+    }
+
     /// Resolve the ray once for both held-use validation and the selection label.
     pub(super) fn update(
         &mut self,
@@ -249,108 +236,69 @@ impl Targeting<'_, '_> {
     ) {
         let target = hit.and_then(|hit| {
             let pos = hit.pos;
-            let id = terrain.target(pos)?;
-            let def = self.content.0.blocks.def(id)?;
-            if def.berry().is_some_and(|berry| berry.ripe == id) {
+            let block = terrain.target(pos)?;
+            let role = self.role(block);
+            if role == BlockRole::Berries {
                 return Some(Aim::Ripe(pos));
             }
-            if let Some(aim) = self.field(pos, id, terrain) {
+            // Whatever grows on farmland belongs to it.
+            if let Some(aim) = self.field(pos, block, terrain) {
                 return Some(aim);
             }
-            if let Some(growth) = def.regrows()
-                && self.content.0.blocks.is_timed(id)
-            {
-                let days = self.days_left(pos, growth)?;
-                return if growth.is_cutting() {
-                    self.cutting(pos, id, growth, days)
-                } else {
-                    let (block, days) = (id, Some(days));
-                    Some(Aim::Station { pos, block, days })
-                };
+            match role {
+                BlockRole::Berries
+                | BlockRole::Harvest
+                | BlockRole::Field
+                | BlockRole::Plain => None,
+                BlockRole::Cutting => Some(Aim::Cutting { pos, block }),
+                BlockRole::Hive => Some(Aim::Hive { pos, block }),
+                BlockRole::Station => Some(Aim::Station { pos, block }),
+                BlockRole::Container => Some(Aim::Container { pos, block }),
+                BlockRole::Door | BlockRole::Bed => Some(Aim::Fixture(pos)),
+                BlockRole::Trap(_) => Some(Aim::Trap { pos, block }),
+                BlockRole::Sign => Some(Aim::Sign { pos, block }),
+                BlockRole::Column => Some(Aim::Column(block)),
+                BlockRole::Pot => {
+                    let cell = terrain.cell(pos)?;
+                    Some(Aim::Pot { pos, cell })
+                },
+                BlockRole::Ground => {
+                    let above = CellState::above(pos, |at| terrain.cell(at))?;
+                    Some(Aim::Workable { pos, block, above })
+                },
+                BlockRole::Blank => {
+                    let live = self.blanks.get(pos)?;
+                    Some(Aim::Blank { pos, live })
+                },
+                BlockRole::Hearth(kind, lit) => {
+                    // Terrain and entity replication can arrive in different frames.
+                    let pit = self.index.0.get(&pos);
+                    let pit = pit.and_then(|&pit| self.pits.get(pit).ok());
+                    Some(Aim::Pit {
+                        pos,
+                        kind,
+                        lit,
+                        replica: pit.copied(),
+                    })
+                },
+                BlockRole::Kiln => {
+                    let Content { kiln, blocks, .. } = &self.content.0;
+                    let kiln = kiln.as_ref()?;
+                    let step = kiln.step(pos, blocks, |at| terrain.cell(at))?;
+                    Some(Aim::Kiln { pos, block, step })
+                },
             }
-            if let Some(bees) = &self.content.0.bees
-                && (bees.stage(id).is_some() || bees.is_colony(id))
-                && id != bees.full
-            {
-                let meadow = bees.survey(pos, |at| terrain.layer(at));
-                let block = id;
-                return Some(Aim::Hive { pos, block, meadow });
-            }
-            // A full trough and an empty nest have a name as well.
-            let store = self.content.0.stables.at(id).next();
-            if self.content.0.processing.at(id).next().is_some()
-                || store.is_some_and(|(kind, _)| kind != StoreKind::Dung)
-            {
-                let (block, days) = (id, None);
-                return Some(Aim::Station { pos, block, days });
-            }
-            if let Some(container) = def.container {
-                let keeping = self.larder.keeping(pos, container.spoilage);
-                let block = id;
-                return Some(Aim::Container {
-                    pos,
-                    block,
-                    keeping,
-                });
-            }
-            if def.toggles().is_some()
-                || def.furniture() == Some(Furniture::Bed)
-            {
-                return Some(Aim::Fixture(pos));
-            }
-            let trap = self.content.0.traps.of(id);
-            if trap.is_some_and(|trap| trap.shut == id) {
-                return Some(Aim::Trap { pos, block: id });
-            }
-            if def.furniture() == Some(Furniture::Sign) {
-                return Some(Aim::Sign { pos, block: id });
-            }
-            if def.stacks() {
-                return Some(Aim::Column(id));
-            }
-            if def.soil().is_some() {
-                let cell = terrain.cell(pos)?;
-                return Some(Aim::Pot { pos, cell });
-            }
-            if !def.worked().is_empty() {
-                let above = CellState::above(pos, |at| terrain.cell(at))?;
-                let block = id;
-                return Some(Aim::Workable { pos, block, above });
-            }
-            if let Some(live) = self.blanks.get(pos) {
-                return Some(Aim::Blank { pos, live });
-            }
-            // Terrain and entity replication can arrive in different frames.
-            let replica = || {
-                let entity = *self.index.0.get(&pos)?;
-                self.pits.get(entity).ok().copied()
-            };
-            if let Some((kind, lit)) = self.fire.content.hearth(id) {
-                return Some(Aim::Pit {
-                    pos,
-                    kind,
-                    lit,
-                    replica: replica(),
-                });
-            }
-            let Content { kiln, blocks, .. } = &self.content.0;
-            let step =
-                kiln.as_ref()?.step(pos, blocks, |at| terrain.cell(at))?;
-            Some(Aim::Kiln {
-                pos,
-                block: id,
-                step,
-                replica: replica(),
-            })
         });
         self.aim.set_if_neq(target.unwrap_or_default());
     }
 
     /// Find an animal under the crosshair that no solid block hides, as the server will.
     ///
-    /// Grass in front of it hides nothing, or nobody could find what they shot.
+    /// Grass in front of it hides nothing, or nobody could find what they shot. A ripe crop
+    /// or anything else that is there for a click does, if the crosshair hits it first.
     pub(super) fn animal(
         &self,
+        hit: Option<RayHit>,
         pose: &PlayerPose,
         terrain: &TerrainQuery<'_>,
     ) -> Option<Aim> {
@@ -360,12 +308,22 @@ impl Targeting<'_, '_> {
         let (max_dist, sighted) =
             self.quarry
                 .nearest(animals, &sight, |act| act != AnimalAct::Held)?;
-        let wall = Ray { max_dist, ..sight }.cast(|pos, out| {
+        let way = Ray { max_dist, ..sight };
+        let wall = way.cast(|pos, out| {
             terrain.collision_boxes(pos, out);
             pos
         });
+        let busy = hit
+            .and_then(|hit| terrain.target(hit.pos))
+            .is_some_and(|block| self.role(block).takes_clicks());
+        // The same ray stops at the block again only if that is nearer than the animal.
+        let first = busy
+            && way
+                .cast(|pos, out| terrain.selection_boxes(pos, out))
+                .is_some();
         let near = max_dist <= WeaponDef::REACH;
-        wall.is_none().then_some(Aim::Animal { sighted, near })
+        let hidden = wall.is_some() || first;
+        (!hidden).then_some(Aim::Animal { sighted, near })
     }
 
     /// Recognize farmland with whatever grows on it, and the crops of the wild.
@@ -400,34 +358,7 @@ impl Targeting<'_, '_> {
             soil,
             block,
             above: CellState::above(soil, |at| terrain.cell(at))?,
-            view: self.farms.at(soil),
             watered: blocks.watered(pos, |at| terrain.cell(at)).is_some(),
-        })
-    }
-
-    /// Count the days until a plant or a filled bin is due.
-    fn days_left(&self, pos: BlockPos, growth: Regrowth) -> Option<u32> {
-        let planted = self.tended.at(pos)?;
-        let left = growth.due(pos, planted) - self.clock.now().total_hours;
-        // The server looks after plants once an hour, so the last day never ends early.
-        #[expect(clippy::cast_sign_loss, reason = "at least one day is left")]
-        let days = (left / 24.).ceil().max(1.) as u32;
-        Some(days)
-    }
-
-    /// Foretell what becomes of a cutting by the rules of the server.
-    fn cutting(
-        &self,
-        pos: BlockPos,
-        block: BlockId,
-        growth: Regrowth,
-        days: u32,
-    ) -> Option<Aim> {
-        let (mean, rain) = self.climate.annual_at(pos)?;
-        Some(Aim::Cutting {
-            block,
-            climate: growth.climate(&self.content.0.blocks, mean, rain),
-            days,
         })
     }
 
@@ -496,10 +427,15 @@ impl Targeting<'_, '_> {
     }
 
     /// Tell whether the hand can go on with another batch at the station it works at.
-    pub(super) fn can_process(&self, pos: BlockPos, stack: &ItemStack) -> bool {
+    /// Another station in the same place is another work.
+    pub(super) fn can_process(
+        &self,
+        pos: BlockPos,
+        begun: ProcessId,
+        stack: &ItemStack,
+    ) -> bool {
         self.process(Some(stack)).is_some_and(|(at, process)| {
-            let input = process.input;
-            at == pos && input.is_some_and(|input| stack.count >= input.count)
+            (at, process.id) == (pos, begun) && process.is_fed_by(Some(stack))
         })
     }
 
@@ -582,117 +518,23 @@ mod tests {
         let raw = content.blocks.id("base:flowerpot-raw").unwrap();
         let mut state =
             SystemState::<(Targeting<'_, '_>, TerrainQuery<'_>)>::new(world);
-        for (x, block, step, minutes) in [
-            (15, raw, KilnStep::Pit, None),
-            (17, raw, KilnStep::Cover(grass), None),
-            (19, grass.block, KilnStep::Cover(sticks), None),
-            (20, sticks.block, KilnStep::Cover(logs), None),
-            (21, logs.block, KilnStep::Fire, Some(312)),
-            (22, kiln.lit, KilnStep::Wait, Some(312)),
+        for (x, block, step) in [
+            (15, raw, KilnStep::Pit),
+            (17, raw, KilnStep::Cover(grass)),
+            (19, grass.block, KilnStep::Cover(sticks)),
+            (20, sticks.block, KilnStep::Cover(logs)),
+            (21, logs.block, KilnStep::Fire),
+            (22, kiln.lit, KilnStep::Wait),
         ] {
             let pos = BlockPos(IVec3::new(x, 4, 5));
             let face = Face::Up;
             let (mut target, terrain) = state.get_mut(world).unwrap();
             target.update(Some(RayHit { pos, face }), &terrain);
-            let replica = minutes.map(|fuel_minutes| {
-                FirePit::builder()
-                    .pos(pos)
-                    .fuel_minutes(fuel_minutes)
-                    .build()
-            });
-            let expected = Aim::Kiln {
-                pos,
-                block,
-                step,
-                replica,
-            };
-            assert!(*target.aim == expected, "x={x}");
+            assert!(*target.aim == Aim::Kiln { pos, block, step }, "x={x}");
             // Nothing else in the row takes part in firing.
             let stone = BlockPos(IVec3::new(16, 4, 5));
             target.update(Some(RayHit { pos: stone, face }), &terrain);
             assert!(*target.aim == Aim::Other);
-        }
-    }
-
-    /// The crosshair foretells a cutting from the replicated hour and the local climate.
-    #[test]
-    fn cuttings_foretell_their_end() {
-        use crate::tests::Harness;
-        use bevy::ecs::system::SystemState;
-        use voxelith_core::{CellState, Climate, Face};
-        use voxelith_protocol::{PlantTended, TerrainEvent};
-        let mut session = Harness::click_scene();
-        let content = session.0.world().resource::<ClientContent>().0.clone();
-        let block = content.blocks.id("base:strawberry-cutting").unwrap();
-        let growth = content.blocks.def(block).unwrap().regrows().unwrap();
-        let pos = BlockPos(IVec3::new(7, 7, 9));
-        let hit = RayHit {
-            pos,
-            face: Face::Up,
-        };
-        // The map counts in half degrees and in shares of 255.
-        for (half_degrees, rain, climate) in [
-            (20, 200, Climate::Suitable),
-            (-20, 200, Climate::TooCold),
-            (60, 200, Climate::TooHot),
-            (20, 40, Climate::TooDry),
-        ] {
-            let grid = Harness::climate_of(IVec2::ZERO, half_degrees, rain, 0);
-            let world = session.0.world_mut();
-            world.write_message(TerrainEvent::Climate(grid));
-            world.write_message(Harness::edit(pos, CellState::from(block)));
-            session.0.update();
-            for hour in [None, Some(12), Some(0)] {
-                let world = session.0.world_mut();
-                if let Some(hour) = hour {
-                    let news = PlantTended { pos, hour };
-                    world.write_message(TerrainEvent::Tended(news));
-                }
-                session.0.update();
-                let world = session.0.world_mut();
-                let now = world.resource::<ClientClock>().now().total_hours;
-                let mut state = SystemState::<(
-                    Targeting<'_, '_>,
-                    TerrainQuery<'_>,
-                )>::new(world);
-                let (mut target, terrain) = state.get_mut(world).unwrap();
-                target.update(Some(hit), &terrain);
-                let Some(hour) = target.tended.at(pos) else {
-                    // Without its hour nobody can tell the day.
-                    assert!(*target.aim == Aim::Other);
-                    continue;
-                };
-                let left = (growth.due(pos, hour) - now) / 24.;
-                assert!((9. ..=14.).contains(&left), "{left}");
-                #[expect(clippy::cast_sign_loss, reason = "checked above")]
-                let days = left.ceil() as u32;
-                let expected = Aim::Cutting {
-                    block,
-                    climate,
-                    days,
-                };
-                assert!(*target.aim == expected, "{climate:?}");
-            }
-        }
-        // Snow around the cutting changes nothing, but its bush counts no days.
-        let snow = content.blocks.id("base:snow-layer-1").unwrap();
-        let bush = content.blocks.id("base:berry-bush-strawberry").unwrap();
-        let snowed = CellState {
-            block: snow,
-            inner: Some(content.blocks.id("base:grass-short").unwrap()),
-        };
-        let other = BlockPos(pos.0 + IVec3::X);
-        for (at, cell, kept) in [
-            (other, snowed, true),
-            (pos, CellState::from(block), true),
-            (pos, CellState::from(bush), false),
-        ] {
-            session.0.world_mut().write_message(Harness::edit(at, cell));
-            session.0.update();
-            let tended = session.0.world().resource::<Tended>();
-            assert_eq!(tended.at(pos).is_some(), kept, "{cell:?}");
-            // A layer without any cutting takes up no room.
-            assert_eq!(tended.0.is_empty(), !kept, "{cell:?}");
         }
     }
 

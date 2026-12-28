@@ -4,7 +4,7 @@
   "support": "below",
   "no_item": true,
   "drops": [{"item": "salt-pan", "count": [1, 1], "chance": 1.0}],
-  "plant": {"regrows": {"into": "salt-pan-salt", "days": [2, 4]}},
+  "becomes": {"into": "salt-pan-salt", "days": [2, 4]},
   "solid": true,
   "shape": {
     "boxes": [

@@ -25,9 +25,22 @@ pub struct WorldCamera;
 #[derive(Component, Deref, PartialEq)]
 pub(crate) struct CameraView(PlayerPose);
 
-/// How far the camera has gone down with a sneaking body, in blocks.
-#[derive(Component, Default)]
-pub(crate) struct Crouch(f64);
+/// How far a sneaking body has gone down, from zero to one. The camera and the avatar
+/// measure it alike.
+#[derive(Component, Clone, Copy, Debug, Default, Deref, PartialEq)]
+pub(crate) struct Crouch(f32);
+
+impl Crouch {
+    /// The whole way down or up takes this long.
+    const SECONDS: f32 = 0.15;
+
+    /// Go on towards the present posture at an even speed.
+    pub(crate) fn advance(&mut self, sneaking: bool, seconds: f32) {
+        let step = seconds / Self::SECONDS;
+        let low = f32::from(u8::from(sneaking));
+        self.0 += (low - self.0).clamp(-step, step);
+    }
+}
 
 /// A world always starts in first person.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,8 +67,6 @@ impl Perspective {
 impl WorldCamera {
     const DISTANCE: f32 = 4.;
     const CLEARANCE: f32 = 0.1;
-    /// The camera and the avatar take this long to go down.
-    pub(crate) const CROUCH_SECONDS: f32 = 0.15;
 
     /// Spawn the gameplay camera without post-processing the unlit terrain.
     pub(crate) fn spawn(
@@ -150,12 +161,9 @@ impl WorldCamera {
             camera.into_inner();
         let mut pose = motion.interpolated(&fixed);
         // Glide to where the eye of the body already is.
-        let low = if pose.sneaking { PlayerPose::DIP } else { 0. };
-        let step = PlayerPose::DIP * time.delta_secs_f64()
-            / f64::from(Self::CROUCH_SECONDS);
-        crouch.0 += (low - crouch.0).clamp(-step, step);
+        crouch.advance(pose.sneaking, time.delta_secs());
         pose.sneaking = false;
-        pose.position.y -= crouch.0;
+        pose.position.y -= PlayerPose::DIP * f64::from(crouch.0);
         // Use the same unfiltered mouse angles as the eye ray.
         let mut rotation = motion.pose.rotation();
         if *perspective != Perspective::First

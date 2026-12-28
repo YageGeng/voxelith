@@ -4,14 +4,15 @@ use std::time::Duration;
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
     BlockPos, CHUNK_SIZE, ChestSlots, ClickButton, DamageCause, FireState,
-    GameMode, HeldSlot, InventoryAction, ItemStack, Pot, SlotRef, Vitals, Wear,
+    GameMode, HeldSlot, InventoryAction, ItemStack, PitTop, Pot, Rack, SlotRef,
+    Vitals, Wear,
 };
 use voxelith_protocol::{
     BodyWarmth, Correction, Hurt, InventoryRequest, InventorySnapshot,
     PlayerMove, PlayerName, PlayerPose, ReplicatedVitals, Respawn,
 };
 use voxelith_server::{
-    ChunkMap, DeathPenalty, PlayerVitals, WorldClock, WorldRules,
+    ChunkMap, DeathPenalty, PlayerVitals, ServerPlugin, WorldClock, WorldRules,
 };
 
 use super::harness::{Harness, TestWorld};
@@ -245,6 +246,79 @@ fn a_far_window_counts_before_its_light_leaves() {
     assert_eq!(note(&h), None);
 }
 
+/// The age alone does not write a chunk again every hour. A crash still loses none of it.
+#[test]
+fn a_crash_loses_no_age_of_food() {
+    let mut h = Harness::yard(1);
+    h.player(0).mode = GameMode::Creative;
+    let feet = h.spawn.floor().as_ivec3();
+    let vessel = BlockPos(feet + IVec3::new(4, 0, 4));
+    let pit = BlockPos(vessel.0 + IVec3::X);
+    let column = vessel.chunk().0;
+    assert_eq!(pit.chunk().0, column);
+    // Right after a checkpoint of this column, whose next one is twelve hours away.
+    let turn = (column.x + column.z * 5).rem_euclid(12);
+    let start = 100 * 24 + 12 - turn;
+    h.jump_to(f64::from(start));
+    let food = [h.stack("base:grain", 1), h.stack("base:salted-meat", 3)];
+    h.stock(vessel, "base:storage-vessel", &food);
+    h.erect(pit, "base:fire-pit");
+    let raw = h.stack("base:bolete", 1);
+    let rack = Rack {
+        stack: raw,
+        cooked_hours: 0.,
+    };
+    let fire = FireState::Pit {
+        fuel_hours: 0.,
+        top: Some(PitTop::Rack(rack)),
+        ash: 0.,
+    };
+    h.layer_mut(pit).fires.insert(pit.local(), fire);
+    let ages = |h: &Harness| {
+        let mut fire = h.layer(pit).fires[&pit.local()];
+        let rack = fire.food_mut().find_map(|it| it.spoil);
+        (h.aged(vessel), rack.expect("food over the pit"))
+    };
+    // An autosave writes the hour of the world last.
+    let saved = |h: &mut Harness| {
+        let hour = h.server.world().resource::<WorldClock>().time().total_hours;
+        h.pump(Harness::ticks(ServerPlugin::AUTOSAVE));
+        let journal = h.save.journal();
+        h.pump_until(
+            |h| {
+                let written = h.save.metadata()["total_hours"].as_f64();
+                written >= Some(hour) && !journal.exists()
+            },
+            100,
+        );
+    };
+    saved(&mut h);
+    let file = h.save.chunk_path(vessel.chunk());
+    let first = std::fs::read(&file).unwrap();
+    let young = ages(&h);
+    for hour in 1..=9 {
+        h.jump_to(f64::from(start + hour));
+    }
+    saved(&mut h);
+    let old = ages(&h);
+    assert!(
+        old.0[0] > young.0[0] && old.1 > young.1,
+        "{young:?} {old:?}"
+    );
+    // Only the hour of the world is new on the disk.
+    assert_eq!(std::fs::read(&file).unwrap(), first);
+    drop(h.server);
+    h.save.wait_for_writer();
+    let mut h = Harness::enter(h.save, 1);
+    assert_eq!(ages(&h), old);
+    // The next checkpoint keeps what has to be worked out again short.
+    for hour in 10..=13 {
+        h.jump_to(f64::from(start + hour));
+    }
+    saved(&mut h);
+    assert_ne!(std::fs::read(&file).unwrap(), first);
+}
+
 /// Every hour has its own weather, whether somebody was there to feel it or not.
 #[test]
 fn food_ages_alike_with_and_without_company() {
@@ -264,7 +338,8 @@ fn food_ages_alike_with_and_without_company() {
         h.jump_to(start);
         // A sealed meal keeps longer than what lies beside it.
         let grain = h.stack("base:grain", 1);
-        let meal = h.stack("base:crock-sealed", 1);
+        let mut meal = h.stack("base:crock-sealed", 1);
+        meal.meal = h.meal(3);
         // This one rots within the first hour, long before the rest.
         let mut old = grain;
         old.spoil = Some(600 * 60 - 1);
@@ -404,7 +479,7 @@ fn creative_players_do_not_freeze() {
     std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
     let mut h = h.reopen_at(time.total_hours);
     h.pump(20);
-    let vitals = h.survival().vitals;
+    let vitals = h.survival().vitals.clone();
     assert_eq!((vitals.felt, vitals.wetness), (None, 0.));
     assert_eq!(vitals.pace().to_bits(), 1_f64.to_bits());
 }
@@ -530,7 +605,7 @@ fn a_fire_at_home_beats_a_winter_night() {
     h.survival().vitals.chill_hours = Vitals::CHILL_GRACE_HOURS;
     let health = h.survival().vitals.health;
     h.pump(Harness::ticks(Duration::from_secs(21)));
-    let vitals = h.survival().vitals;
+    let vitals = h.survival().vitals.clone();
     assert_eq!((health - vitals.health).to_bits(), 1_f32.to_bits());
     let hurt = h.received::<Hurt>(0);
     assert_eq!(hurt.len(), 2);
@@ -540,7 +615,7 @@ fn a_fire_at_home_beats_a_winter_night() {
     let head = BlockPos(h.spawn.floor().as_ivec3() + IVec3::Y);
     h.walls(head, 2, "base:planks");
     h.pump(15);
-    let vitals = h.survival().vitals;
+    let vitals = h.survival().vitals.clone();
     let sheltered = vitals.felt.expect("a room");
     assert!(sheltered > 0. && !vitals.is_frozen(), "{sheltered}");
     // A door lets nothing out, whether it is shut or not.

@@ -6,12 +6,12 @@ use super::{Frame, InventoryScreen};
 use crate::{
     ClientInventory,
     i18n::LocalizedText,
-    ui::{Embedded, UiFont, palette},
+    ui::{Embedded, Shown, UiFont, palette},
     vitals::LocalVitals,
 };
 
 /// The pictures of the groups, in the order of [`FoodCategory::ALL`].
-pub(super) struct GroupIcons([Handle<Image>; 5]);
+pub(super) struct GroupIcons([Handle<Image>; FoodCategory::ALL.len()]);
 
 impl GroupIcons {
     /// Upload the pictures once for each session.
@@ -92,15 +92,11 @@ impl NutritionPanel {
         mut parts: Query<'_, '_, PartData>,
     ) {
         let (mut panel, mut frame) = panel.into_inner();
-        let vitals = local.meters.filter(|_| {
+        let vitals = local.meters.as_ref().filter(|_| {
             *screen == InventoryScreen::Backpack
                 && player.mode == GameMode::Survival
         });
-        let display = if vitals.is_some() {
-            Display::Flex
-        } else {
-            Display::None
-        };
+        let display = Display::shown(vitals.is_some());
         if frame.display != display {
             frame.display = display;
         }
@@ -321,7 +317,10 @@ mod tests {
         let world = session.0.world_mut();
         let mut vitals = Vitals::fresh();
         vitals.nutrition.0 = [0., 86.9, 80., 79., 100.];
-        world.spawn((PlayerName("Player".into()), ReplicatedVitals(vitals)));
+        world.spawn((
+            PlayerName("Player".into()),
+            ReplicatedVitals(vitals.clone()),
+        ));
         let mut panel = world.query_filtered::<&Node, With<NutritionPanel>>();
         for (mode, display) in [
             (GameMode::Creative, Display::None),

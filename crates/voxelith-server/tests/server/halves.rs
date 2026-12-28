@@ -4,7 +4,7 @@ use std::path::Path;
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, Content, Facing, GameMode,
+    BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, Facing, GameMode,
 };
 use voxelith_protocol::BedNotice;
 use voxelith_server::{ChunkMap, WorldSave};
@@ -253,10 +253,11 @@ fn a_damaged_layer_puts_the_fall_off() {
 /// reaches into another column, so such a layer never needs a look.
 #[test]
 fn generated_pairs_stay_within_their_column() {
-    let content = Path::new(BlockRegistry::BUNDLED_CONTENT);
-    let blocks = Content::load(content).expect("base pack").blocks;
+    let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+    let content = TestWorld::new().content();
+    let blocks = &content.blocks;
     let mut pairs = 0;
-    for file in std::fs::read_dir(content.join("base/worldgen")).unwrap() {
+    for file in std::fs::read_dir(root.join("base/worldgen")).unwrap() {
         let rules = std::fs::read_to_string(file.unwrap().path()).unwrap();
         // The generator only knows the blocks that its rules name in quotes.
         for id in rules.split('"').filter_map(|name| blocks.id(name)) {

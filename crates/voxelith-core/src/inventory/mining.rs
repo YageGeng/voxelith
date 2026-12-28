@@ -31,10 +31,13 @@ impl MiningTool {
 
 impl BlockDef {
     /// Use the same tool match for timing, tier checks and wear.
-    fn matching_tool(&self, held: Option<&ItemDef>) -> Option<ToolDef> {
-        held.and_then(|item| item.tool)
+    fn matching_tool<'a>(
+        &self,
+        held: Option<&'a ItemDef>,
+    ) -> Option<&'a ToolDef> {
+        held.and_then(|item| item.tool.as_ref())
             // The loader excludes ignition tools from block requirements.
-            .filter(|tool| Some(tool.kind) == self.mining.tool)
+            .filter(|tool| Some(tool.kind()) == self.mining.tool)
     }
 
     /// Only a matching tool spends durability on a completed, non-instant survival break.

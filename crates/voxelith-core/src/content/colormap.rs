@@ -357,31 +357,29 @@ pub(super) struct Colormaps {
 }
 
 impl Colormaps {
+    pub(super) const DIRECTORY: &str = "colormaps";
+
     /// Assign every ID before any block can refer to another pack.
     pub(super) fn load(packs: &[PackLoader]) -> Result<Self, ContentError> {
         let mut colormaps = Self::default();
-        for pack in packs {
-            for file in pack.json_files("colormaps")? {
-                // The name comes from the file itself, outside its JSON fields.
-                let stem = file
-                    .path
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .ok_or_else(|| {
-                        file.invalid(".", "invalid colormap filename")
-                    })?;
-                let code = file.code(stem);
-                let id =
-                    u16::try_from(colormaps.maps.len()).map_err(|error| {
-                        file.invalid(".", format!("ID of {code}: {error}"))
-                    })?;
-                colormaps.maps.push(Colormap::load(&file)?);
-                if colormaps.ids.insert(code.clone(), ColormapId(id)).is_some()
-                {
-                    return Err(
-                        file.invalid(".", format!("duplicate colormap {code}"))
-                    );
-                }
+        for file in PackLoader::files(packs, Self::DIRECTORY)? {
+            // The name comes from the file itself, outside its JSON fields.
+            let stem = file
+                .path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .ok_or_else(|| {
+                    file.invalid(".", "invalid colormap filename")
+                })?;
+            let code = file.code(stem);
+            let id = u16::try_from(colormaps.maps.len()).map_err(|error| {
+                file.invalid(".", format!("ID of {code}: {error}"))
+            })?;
+            colormaps.maps.push(Colormap::load(&file)?);
+            if colormaps.ids.insert(code.clone(), ColormapId(id)).is_some() {
+                return Err(
+                    file.invalid(".", format!("duplicate colormap {code}"))
+                );
             }
         }
         Ok(colormaps)

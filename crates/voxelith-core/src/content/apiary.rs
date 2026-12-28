@@ -1,8 +1,14 @@
 //! Read the blocks that matter to bees.
+use glam::IVec3;
 use serde::Deserialize;
 
-use super::{BlockRegistry, ContentError, pack::PackLoader};
-use crate::{Apiary, BlockId};
+use super::{
+    ContentError,
+    blocks::BlockLinks,
+    def::Remap,
+    pack::{Known, PackBook, PackFile},
+};
+use crate::Apiary;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -11,68 +17,121 @@ struct ApiaryFile {
     settled: String,
     full: String,
     wild: String,
-    flowers: Vec<String>,
+    /// The tag of every block that bees fly to.
+    flower_tag: String,
     decoy: Option<String>,
+    // On the level, and up and down.
+    reach: [u8; 2],
+    decoy_reach: u8,
+    swarm_days: f64,
+    honey_days: f64,
+    sting: f32,
 }
 
-impl Apiary {
-    /// Read the only file about bees of all packs, if there is one.
-    pub(super) fn load(
-        packs: &[PackLoader],
-        blocks: &BlockRegistry,
-    ) -> Result<Option<Self>, ContentError> {
-        let mut found = None;
-        for pack in packs {
-            for file in pack.json_files("bees")? {
-                let raw: ApiaryFile = file.read()?;
-                let block = |key, name| file.block(key, name, blocks);
-                let flowers = raw.flowers.iter().enumerate();
-                let flowers = flowers
-                    .map(|(i, it)| {
-                        file.block(format!("flowers[{i}]"), it, blocks)
-                    })
-                    .collect::<Result<Box<[_]>, _>>()?;
-                let decoy = raw.decoy.as_ref();
-                let decoy = decoy.map(|it| block("decoy", it)).transpose()?;
-                let apiary = Self::builder()
-                    .empty(block("empty", &raw.empty)?)
-                    .settled(block("settled", &raw.settled)?)
-                    .full(block("full", &raw.full)?)
-                    .wild(block("wild", &raw.wild)?)
-                    .flowers(flowers)
-                    .decoy(decoy)
-                    .build();
-                let forms =
-                    [apiary.empty, apiary.settled, apiary.full, apiary.wild];
-                let twice = |i: usize, it: &BlockId| {
-                    forms.iter().skip(i + 1).any(|other| other == it)
-                };
-                if forms.iter().enumerate().any(|(i, it)| twice(i, it)) {
-                    let reason = "expected four different blocks";
-                    return Err(file.invalid(".", reason));
-                }
-                if found.replace(apiary).is_some() {
-                    let reason = "another file is about bees already";
-                    return Err(file.invalid(".", reason));
-                }
-            }
-        }
-        Ok(found)
+impl ApiaryFile {
+    /// Bees that fly farther would look at more land than anybody has in memory.
+    const FARTHEST: u8 = 16;
+
+    /// Refuse numbers with which the bees never get anything done.
+    fn check(&self, file: &PackFile<'_>) -> Result<(), ContentError> {
+        let near = |it: u8| (1..=Self::FARTHEST).contains(&it);
+        let days = |it: f64| (0.1..=1000.).contains(&it);
+        file.check([
+            (
+                self.reach.into_iter().all(near) && near(self.decoy_reach),
+                "reach",
+                "expected 1 to 16 blocks, also for decoy_reach",
+            ),
+            (
+                days(self.swarm_days) && days(self.honey_days),
+                "swarm_days",
+                "expected 0.1 to 1000 days, also for honey_days",
+            ),
+            (
+                (0. ..=100.).contains(&self.sting),
+                "sting",
+                "expected 0 to 100",
+            ),
+        ])
+    }
+}
+
+impl PackBook for Option<Apiary> {
+    const DIRECTORY: &'static str = "bees";
+
+    /// Read the only file about bees that all packs may have together.
+    fn read(
+        &mut self,
+        file: &PackFile<'_>,
+        known: Known<'_>,
+    ) -> Result<(), ContentError> {
+        let raw: ApiaryFile = file.read()?;
+        raw.check(file)?;
+        let block = |key, name| file.block(key, name, known.blocks);
+        let decoy = raw.decoy.as_ref().map(|it| block("decoy", it));
+        let forms = [
+            block("empty", &raw.empty)?,
+            block("settled", &raw.settled)?,
+            block("full", &raw.full)?,
+            block("wild", &raw.wild)?,
+        ];
+        let flowers = BlockLinks::tagged(known.links, &raw.flower_tag);
+        let mut others = forms.iter().enumerate();
+        file.check([
+            (
+                others
+                    .all(|(i, it)| !forms.iter().skip(i + 1).any(|o| o == it)),
+                ".",
+                "expected four different blocks",
+            ),
+            (
+                !flowers.is_empty(),
+                "flower_tag",
+                "expected at least one block",
+            ),
+            (self.is_none(), ".", "another file is about bees already"),
+        ])?;
+        let [empty, settled, full, wild] = forms;
+        let [level, up] = raw.reach.map(i32::from);
+        *self = Some(
+            Apiary::builder()
+                .empty(empty)
+                .settled(settled)
+                .full(full)
+                .wild(wild)
+                .flowers(flowers)
+                .decoy(decoy.transpose()?)
+                .reach(IVec3::new(level, up, level))
+                .decoy_reach(IVec3::splat(raw.decoy_reach.into()))
+                .swarm_days(raw.swarm_days)
+                .honey_days(raw.honey_days)
+                .sting(raw.sting)
+                .build(),
+        );
+        Ok(())
     }
 
-    /// Follow the blocks into the registry of a server. Without all forms there are no bees.
-    pub(super) fn remapped(
-        &self,
-        resolve: impl Fn(BlockId) -> Option<BlockId>,
-    ) -> Option<Self> {
-        let flowers = self.flowers.iter().filter_map(|&id| resolve(id));
-        let apiary = Self::builder()
-            .empty(resolve(self.empty)?)
-            .settled(resolve(self.settled)?)
-            .full(resolve(self.full)?)
-            .wild(resolve(self.wild)?)
-            .flowers(flowers.collect())
-            .decoy(self.decoy.and_then(&resolve));
-        Some(apiary.build())
+    /// Without all forms of a hive there are no bees.
+    fn remapped(&self, ids: &Remap<'_>) -> Self {
+        let mut apiary = self.clone()?;
+        let Apiary {
+            empty,
+            settled,
+            full,
+            wild,
+            flowers,
+            decoy,
+            reach: _,
+            decoy_reach: _,
+            swarm_days: _,
+            honey_days: _,
+            sting: _,
+        } = &mut apiary;
+        for form in [empty, settled, full, wild] {
+            *form = (ids.block)(*form)?;
+        }
+        *flowers = flowers.iter().filter_map(|&id| (ids.block)(id)).collect();
+        *decoy = decoy.and_then(ids.block);
+        Some(apiary)
     }
 }

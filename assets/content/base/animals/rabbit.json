@@ -15,6 +15,8 @@
     {"item": "raw-hide", "count": 1},
     {"item": "bone", "count": 1}
   ],
+  "eats_bait": true,
+  "light": true,
   "carried_seconds": 60,
   "eats_crops": true,
   "husbandry": {
@@ -24,7 +26,8 @@
     "gestation_days": 4,
     "litter": [3, 6],
     "nursing_days": 8,
-    "grazes": true
+    "grazes": true,
+    "cub_seconds": 90
   },
   "model": "animal/rabbit",
   "sounds": {"alarm": ["rabbit-alarm"], "hurt": ["rabbit-hurt"], "death": ["rabbit-hurt"]}

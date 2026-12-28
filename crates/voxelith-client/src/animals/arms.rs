@@ -2,7 +2,7 @@
 use bevy::prelude::*;
 use voxelith_protocol::{Carrying, PlayerName};
 
-use super::{AnimalModels, Clip, Figure, Joints, Playback, Species};
+use super::{AnimalModels, Clip, Figure, Joints, Playback};
 use crate::{
     ClientLight, Motion, WorldCamera,
     avatar::{Avatar, LocalAvatar},
@@ -21,8 +21,7 @@ impl Arms {
         local: Res<'_, LocalVitals>,
         players: Query<'_, '_, (&PlayerName, Option<&Carrying>)>,
     ) {
-        let own = players.iter().find(|(name, _)| name.0 == local.name);
-        if let Some((_, carrying)) = own
+        if let Some(carrying) = local.own(players)
             && arms.0.as_ref() != carrying
         {
             tracing::debug!("carrying {carrying:?} now");
@@ -80,6 +79,12 @@ impl Burden {
         }
         let Some(look) = look else { return };
         let Some(species) = models.0.get(&look.species) else {
+            if arms.is_changed() {
+                tracing::error!(
+                    "cannot show a carried animal without a model: {}",
+                    look.species
+                );
+            }
             return;
         };
         let parent = if first_person { *camera } else { *holder };
@@ -105,7 +110,6 @@ impl Burden {
     /// Let it struggle in the light around the chest.
     pub(super) fn animate(
         time: Res<'_, Time>,
-        models: Res<'_, AnimalModels>,
         (light, motion): (Res<'_, ClientLight>, Res<'_, Motion>),
         mut burdens: Query<'_, '_, &mut Self>,
         mut joints: Joints<'_, '_>,
@@ -114,15 +118,11 @@ impl Burden {
             let Self {
                 figure, playback, ..
             } = &mut *burden;
-            let Some(Species { model, .. }) =
-                models.0.get(&figure.look.species)
-            else {
-                continue;
-            };
+            let model = &figure.species.model;
             let share =
                 playback.advance(model, Clip::Held, time.delta_secs(), 0.);
             let level = light.sample(Avatar::chest(motion.pose.position));
-            figure.show(model, playback, share, level, &mut joints);
+            figure.show(playback, share, level, &mut joints);
         }
     }
 }

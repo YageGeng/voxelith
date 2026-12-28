@@ -4,14 +4,59 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
 
-use super::{BlockRegistry, ContentError, ItemId, ItemRegistry, TagId};
-use crate::BlockId;
+use super::{
+    AnimalBook, BlockRegistry, ContentError, Crop, FoodDef, Handbook, ItemId,
+    ItemRegistry, MealBook, PatternLinks, ProcessBook, RecipeBook, StableBook,
+    TagId, Translations, TrapBook, blocks::BlockLinks, colormap::Colormaps,
+    def::Remap,
+};
+use crate::{Apiary, BlockId, FireContent, Kiln};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PackInfo {
     id: String,
+}
+
+/// All blocks and items, which the files after them refer to.
+#[derive(Clone, Copy)]
+pub(super) struct Known<'a> {
+    pub(super) blocks: &'a BlockRegistry,
+    /// What the files of the blocks say about them, without the air.
+    pub(super) links: &'a [BlockLinks<'a>],
+    pub(super) items: &'a ItemRegistry,
+}
+
+/// Content with a directory of its own, whose files add to one book for all packs.
+///
+/// Packs can do without any of them. The empty book is then as good as any other.
+pub(super) trait PackBook: Default {
+    const DIRECTORY: &'static str;
+
+    /// Add what one file says, or refuse what contradicts the files before it.
+    fn read(
+        &mut self,
+        file: &PackFile<'_>,
+        known: Known<'_>,
+    ) -> Result<(), ContentError>;
+
+    /// Follow the blocks and items into the registry of a server, and leave out what it
+    /// lacks.
+    fn remapped(&self, ids: &Remap<'_>) -> Self;
+
+    /// Read all files in the order of the packs and of their names.
+    fn load(
+        packs: &[PackLoader],
+        known: Known<'_>,
+    ) -> Result<Self, ContentError> {
+        let mut book = Self::default();
+        for file in PackLoader::files(packs, Self::DIRECTORY)? {
+            book.read(&file, known)?;
+        }
+        Ok(book)
+    }
 }
 
 /// The directory of one pack and the namespace of everything in it.
@@ -21,25 +66,35 @@ pub(super) struct PackLoader {
 }
 
 impl PackLoader {
-    /// The directories that give a pack a purpose. Textures only serve the others.
-    const CONTENT: [&str; 16] = [
-        "animals",
-        "blocks",
-        "clayforming",
-        "colormaps",
-        "crops",
-        "handbook",
-        "items",
-        "kilns",
-        "knapping",
-        "lang",
-        "meals",
-        "models",
-        "recipes",
-        "stables",
-        "traps",
+    /// The models of blocks, items and animals.
+    const MODELS: &str = "models";
+    pub(super) const SOUNDS: &str = "sounds";
+    const TEXTURES: &str = "textures";
+    /// The directories that give a pack a purpose.
+    const CONTENT: [&str; 19] = [
+        AnimalBook::DIRECTORY,
+        <Option<Apiary>>::DIRECTORY,
+        BlockRegistry::DIRECTORY,
+        PatternLinks::CLAY,
+        Colormaps::DIRECTORY,
+        Crop::DIRECTORY,
+        Handbook::DIRECTORY,
+        <Option<FireContent>>::DIRECTORY,
+        ItemRegistry::DIRECTORY,
+        <Option<Kiln>>::DIRECTORY,
+        PatternLinks::STONE,
+        Translations::DIRECTORY,
+        MealBook::DIRECTORY,
+        Self::MODELS,
+        ProcessBook::DIRECTORY,
+        RecipeBook::DIRECTORY,
+        StableBook::DIRECTORY,
+        TrapBook::DIRECTORY,
+        // The generator reads these itself, from the only pack that has them.
         "worldgen",
     ];
+    /// The directories that only serve the others.
+    const AUXILIARY: [&str; 2] = [Self::SOUNDS, Self::TEXTURES];
 
     /// Identify every pack in directory order, shared by definitions and translations.
     pub(super) fn discover(
@@ -65,19 +120,50 @@ impl PackLoader {
                     pack: &pack,
                 };
                 let info: PackInfo = file.read()?;
-                // A misspelled directory would otherwise vanish without a word.
-                let filled = |name: &&str| pack.root.join(name).is_dir();
-                if !Self::CONTENT.iter().any(filled) {
-                    return Err(file.invalid(".", "the pack has no content"));
-                }
+                pack.check_directories(&file)?;
                 pack.id = info.id;
                 Ok(pack)
             })
             .collect()
     }
 
+    /// Refuse a pack without content, and any directory that nobody would ever read. A
+    /// misspelled one would otherwise vanish without a word.
+    fn check_directories(
+        &self,
+        info: &PackFile<'_>,
+    ) -> Result<(), ContentError> {
+        let mut filled = false;
+        for path in Self::entries(&self.root)? {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            // Editors and version control keep their own things there.
+            if name.starts_with('.') || !path.is_dir() {
+                continue;
+            }
+            let content = Self::CONTENT.contains(&&*name);
+            if !content && !Self::AUXILIARY.contains(&&*name) {
+                let reason = format!("unknown directory {name}");
+                return Err(info.invalid(".", reason));
+            }
+            filled |= content;
+        }
+        info.check([(filled, ".", "the pack has no content")])
+    }
+
+    /// List the JSON files in one directory of all packs.
+    pub(super) fn files<'a>(
+        packs: &'a [Self],
+        directory: &str,
+    ) -> Result<Vec<PackFile<'a>>, ContentError> {
+        let mut files = Vec::new();
+        for pack in packs {
+            files.extend(pack.json_files(directory)?);
+        }
+        Ok(files)
+    }
+
     /// List the JSON files in one directory, which most packs do without.
-    pub(super) fn json_files(
+    fn json_files(
         &self,
         directory: &str,
     ) -> Result<Vec<PackFile<'_>>, ContentError> {
@@ -152,6 +238,30 @@ impl PackFile<'_> {
         Ok(data)
     }
 
+    /// Attach the source file and nested key path to schema errors of changed JSON.
+    pub(super) fn convert<T: DeserializeOwned>(
+        &self,
+        json: Value,
+    ) -> Result<T, ContentError> {
+        serde_path_to_error::deserialize(json).map_err(|e| ContentError::Json {
+            file: self.path.clone(),
+            path: e.path().to_string(),
+            source: e.into_inner(),
+        })
+    }
+
+    /// Report the first rule that does not hold. Each rule comes with whether it holds,
+    /// the key that it is about and the reason to give otherwise.
+    pub(super) fn check<K: Into<String>, R: Into<String>>(
+        &self,
+        rules: impl IntoIterator<Item = (bool, K, R)>,
+    ) -> Result<(), ContentError> {
+        match rules.into_iter().find(|(holds, ..)| !holds) {
+            Some((_, key, reason)) => Err(self.invalid(key, reason)),
+            None => Ok(()),
+        }
+    }
+
     /// Preserve the JSON key when a reference or value fails semantic validation.
     pub(super) fn invalid(
         &self,
@@ -194,6 +304,33 @@ impl PackFile<'_> {
             .ok_or_else(|| self.invalid(key, format!("unknown item {code}")))
     }
 
+    /// Find an item that comes about without a pot.
+    pub(super) fn product(
+        &self,
+        key: &str,
+        name: &str,
+        items: &ItemRegistry,
+    ) -> Result<ItemId, ContentError> {
+        let item = self.item(key, name, items)?;
+        self.check_product(key, item, items)?;
+        Ok(item)
+    }
+
+    /// Refuse a meal, which would come about without anything in it.
+    pub(super) fn check_product(
+        &self,
+        key: &str,
+        item: ItemId,
+        items: &ItemRegistry,
+    ) -> Result<(), ContentError> {
+        let food = items.def(item).and_then(|def| def.food);
+        self.check([(
+            !food.as_ref().is_some_and(FoodDef::is_meal),
+            key,
+            "a meal only comes out of a pot",
+        )])
+    }
+
     /// Find the group of items that a key refers to. All packs share the same groups.
     pub(super) fn tag(
         &self,
@@ -227,7 +364,7 @@ impl PackFile<'_> {
         key: impl Into<String>,
         name: &str,
     ) -> Result<PathBuf, ContentError> {
-        self.asset("textures", name, "png")
+        self.asset(PackLoader::TEXTURES, name, "png")
             .ok_or_else(|| self.invalid(key, format!("missing texture {name}")))
     }
 
@@ -237,7 +374,8 @@ impl PackFile<'_> {
         key: impl Into<String>,
         name: &str,
     ) -> Result<Self, ContentError> {
-        let path = self.asset("models", name, "json").ok_or_else(|| {
+        let path = self.asset(PackLoader::MODELS, name, "json");
+        let path = path.ok_or_else(|| {
             self.invalid(key, format!("missing model {name}"))
         })?;
         Ok(Self {

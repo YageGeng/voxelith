@@ -402,7 +402,7 @@ fn only_a_burning_kiln_hurts() {
         h.survival().vitals.satiety = 100.;
         h.survival().vitals.health = 2.;
         h.pump(25);
-        let dead = h.survival().vitals.dead;
+        let dead = h.survival().vitals.dead.clone();
         assert_eq!(dead, burns.then_some(DamageCause::Fire), "{feet}");
     }
 }

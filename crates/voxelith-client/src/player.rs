@@ -195,7 +195,7 @@ impl Motion {
 
     /// Locate the feet using floor division even on the negative side of spawn.
     pub(crate) fn chunk(&self) -> ChunkPos {
-        BlockPos(self.pose.position.floor().as_ivec3()).chunk()
+        BlockPos::from(self.pose.position).chunk()
     }
 
     /// Integrate one fixed interval, sliding along blocked axes.
@@ -433,7 +433,7 @@ impl Motion {
         // Even a stalled tick must retire the previous movement interval.
         motion.previous = Some(motion.pose.position);
         // The server allows a body in the cold no more than this.
-        motion.pace = vitals.meters.map_or(1., |vitals| vitals.pace());
+        motion.pace = vitals.meters.as_ref().map_or(1., |vitals| vitals.pace());
         let own = motion.chunk();
         let below = ChunkPos(own.0 - IVec3::Y);
         // Out-of-world layers are air and never arrive over the wire.
@@ -1036,7 +1036,7 @@ mod tests {
 
         let mut session = Harness::bundled(None);
         let feet = session.0.world().resource::<Motion>().pose.position;
-        let chunk = BlockPos(feet.floor().as_ivec3()).chunk();
+        let chunk = BlockPos::from(feet).chunk();
         session.block(chunk, BlockId::AIR);
         let app = &mut session.0;
         app.update();

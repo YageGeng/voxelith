@@ -7,7 +7,7 @@ use crate::{
     ClientContent,
     i18n::Locale,
     interaction::Aim,
-    ui::{Embedded, UiFont, palette},
+    ui::{Embedded, Shown, UiFont, palette},
 };
 
 /// One line for each trait, below the block-name label.
@@ -129,7 +129,7 @@ impl TraitPanel {
         if !aim.is_changed() && !locale.is_changed() {
             return;
         }
-        let shown = |shown| if shown { Display::Flex } else { Display::None };
+        let shown = Display::shown;
         let seen = match *aim {
             Aim::Animal { sighted, .. } if !sighted.dead => {
                 let def = content.0.animals.def(sighted.species);

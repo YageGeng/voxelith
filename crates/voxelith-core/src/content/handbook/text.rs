@@ -1,14 +1,14 @@
 //! The texts of the guides, with every number taken from the rules themselves.
-use std::{fmt::Display, ops::RangeInclusive, path::PathBuf};
+use std::path::PathBuf;
 
 use typed_builder::TypedBuilder;
 
-use super::{Guide, Store};
+use super::{Guide, Quotable, Store};
 use crate::{
-    Angling, Apiary, Brine, Content, ContentError, Crop, Exposure, Farm,
-    FarmWater, FireState, FoodDef, Hearth, Hive, Individual, Ingredient,
-    ItemDef, Meadow, Night, Nutrient, Nutrition, Pen, Pot, RecipeInput, Room,
-    SignText, Spell, StoreKind, Territory, Translations, Vitals, WeaponDef,
+    Angling, BlockDef, BowDef, Call, CellarFlaw, Content, ContentError,
+    Exposure, Farm, FoodDef, Garment, Hive, Ingredient, ItemDef, Night,
+    Nutrition, Pen, RecipeInput, Room, SignText, StoreKind, Territory,
+    Translations, UseAction, Vitals, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -38,7 +38,8 @@ impl GuideText {
 
 /// Write guides in one language.
 ///
-/// A text names each value in braces, such as `{bolete.satiety}` or `{kiln.hours}`:
+/// A text names each value in braces, such as `{bolete.satiety}` or `{kiln.hours}`. What a
+/// name before the dot can tell is up to its type, see [`Quotable`]:
 ///
 /// - `{chest}`: the name of an item or a block
 /// - `{chest.planks}`: how much of an item or a group goes into it, or comes out of a block
@@ -49,6 +50,9 @@ impl GuideText {
 ///   the game
 /// - `{cellar.limit}`, `{cold.grace}`: how rooms and the cold work
 /// - `{hour.seconds}`, `{night.hunger}`: what depends on the length of a day in this world
+/// - `{winter.days}`, `{winter.sheep}`: how long the winter is in this world, and the portions
+///   that an animal eats in it
+/// - `{count.animals}`, `{count.crops}`: how many kinds there are, all of them in the wild
 /// - `{start.spring}`, `{winter.spring}`: the month in which a world of this season begins,
 ///   and how many months later the winter does
 /// - `{key.open_handbook}`: the key that the player has bound to an action
@@ -59,6 +63,8 @@ pub struct GuideWriter<'a> {
     locale: &'a str,
     /// How many real seconds one hour of the game takes.
     hour_seconds: f64,
+    /// How many days a winter has in this world.
+    winter_days: f64,
     /// Label the key of an action, or nothing if there is no such action.
     key: &'a dyn Fn(&str) -> Option<String>,
     /// Tell the first month of a season that a world can begin in, and the months from
@@ -135,11 +141,8 @@ impl GuideWriter<'_> {
         foods.sort_by_key(|(_, food)| food.is_meal());
         let rows = foods.into_iter().map(|(def, food)| {
             // Nothing to count for food that is good for neither the hand nor the pot.
-            let satiety = if food.cook_only {
-                food.stew
-            } else {
-                (!food.is_meal()).then_some(food.satiety)
-            };
+            let plain = food.plain();
+            let satiety = plain.and_then(|it| it.satiety.or(it.stew));
             let need = Vitals::BASE_DRAIN * 24. * self.hour_seconds;
             let days = satiety.map(|satiety| f64::from(satiety) / need);
             let mut row = vec![
@@ -226,127 +229,84 @@ impl GuideWriter<'_> {
         let Some((subject, field)) = name.split_once('.') else {
             return self.name(&Self::code(pack, name));
         };
+        let Content {
+            animals,
+            blocks,
+            fire,
+            stables,
+            ..
+        } = self.content;
+        let quoted = fire.and_then(|fire| match subject {
+            "fire" => fire.quote(field),
+            "oven" => fire.oven.quote(field),
+            "pot" => fire.pot.quote(field),
+            "brine" => fire.pot?.brine.quote(field),
+            _ => None,
+        });
+        if quoted.is_some() {
+            return quoted;
+        }
         let number = match (subject, field) {
             ("key", action) => return (self.key)(action),
             ("start", season) => return self.month((self.start)(season)?[0]),
-            ("winter", season) => (self.start)(season)?[1].into(),
-            ("fire", "cook") => Hearth::Pit.cook_hours().into(),
-            ("fire", "fuel") => FireState::MAX_FUEL_HOURS.into(),
-            ("fire", "torch") => FireState::TORCH_HOURS.into(),
-            ("fire", "rack") => Hearth::Pit.batch().into(),
-            ("fire", "drill") => FireState::IGNITE_DURATION.as_secs_f64(),
-            ("fire", "ash") => FireState::ASH_HOURS.into(),
-            ("fire", "ashes") => FireState::ASH_MAX,
-            ("oven", "rack") => Hearth::Oven.batch().into(),
-            ("oven", "cook") => Hearth::Oven.cook_hours().into(),
-            ("oven", "preheat") => Hearth::Oven.preheat_hours().into(),
-            ("brine", "hours") => Brine::HOURS.into(),
-            ("brine", "salt") => Brine::YIELD.into(),
-            ("farm", field) => Self::farm(field)?,
-            ("pot", "slots") => Pot::SLOTS as f64,
-            ("pot", "portions") => Pot::PORTIONS.into(),
-            ("pot", "hours") => Pot::BASE_HOURS.into(),
-            ("pot", "more") => Self::minutes(Pot::PORTION_HOURS.into()),
-            ("nutrition", "gain") => Nutrition::PER_SATIETY * 100.,
-            ("nutrition", "lost") => Nutrition::LOST_PER_DAY,
-            ("nutrition", "goal") => Nutrition::GOAL,
-            ("nutrition", "health") => Vitals::NUTRITION_HEALTH.into(),
-            ("nutrition", "most") => Vitals::MOST_HEALTH.into(),
-            ("player", "health") => Vitals::BASE_HEALTH.into(),
-            ("player", "sated") => Self::minutes(Vitals::SATED_HOURS),
-            ("night", "from") => Night::EVENING,
-            ("night", "until") => Night::LAST_CALL,
-            ("night", "morning") => Night::MORNING,
+            ("kiln", field) => return self.kiln(pack, field),
+            // These depend on the length of a day in this world.
+            ("winter", "days") => Some(self.winter_days),
+            ("winter", name) => match (self.start)(name) {
+                Some([_, months]) => Some(months.into()),
+                None => {
+                    let id = animals.id(&Self::code(pack, name))?;
+                    let kept = animals.def(id)?.husbandry.as_ref()?;
+                    Some(f64::from(kept.appetite) * self.winter_days)
+                },
+            },
+            ("count", "animals") => Some(animals.iter().count() as f64),
+            ("count", "crops") => {
+                let known = blocks.iter().filter_map(|(id, def)| {
+                    let crop = def.crop()?;
+                    crop.wild.filter(|wild| wild.ripe == id)
+                });
+                Some(known.count() as f64)
+            },
+            ("hour", "seconds") => Some(self.hour_seconds.round()),
             ("night", "hunger") => {
                 let hours = 24. - Night::EVENING + Night::MORNING;
                 let loss = Vitals::BASE_DRAIN * hours * self.hour_seconds;
                 // Nobody goes to bed on the minute, so more digits would only mislead.
-                (loss / 10.).round() * 10.
+                Some((loss / 10.).round() * 10.)
             },
-            ("hour", "seconds") => self.hour_seconds.round(),
-            ("player", "satiety") => Vitals::MAX_SATIETY.into(),
-            ("player", "bite") => FoodDef::BITE_DURATION.as_secs_f64(),
-            ("player", "aim") => WeaponDef::AIM_DURATION.as_secs_f64(),
-            ("player", "stab") => WeaponDef::REACH,
-            ("room", "limit") => Room::LIMIT.into(),
-            ("cellar", "limit") => Room::CELLAR.into(),
-            ("cellar", "spoilage") => Room::CELLAR_SPOILAGE.into(),
-            ("cellar", "door") => Self::hundredths(Room::DRAFTY_DOOR),
-            ("cellar", "worst") => Room::WORST_CELLAR.into(),
-            ("cellar", "slowest") => Self::hundredths(FoodDef::SLOWEST),
-            ("cold", "grace") => Vitals::CHILL_GRACE_HOURS,
-            ("cold", "room") => Exposure::ROOM_MIN.into(),
-            ("cold", "fire") => Exposure::FIRE_WARMTH.into(),
-            ("cold", "reach") => Exposure::FIRE_REACH,
-            ("cold", "wet") => Exposure::WET_CHILL.into(),
-            ("pen", "hay") => StoreKind::Hay.portions().into(),
-            ("pen", "water") => StoreKind::Water.portions().into(),
-            ("pen", "cells") => Pen::CELLS_EACH as f64,
-            ("pen", "pasture") => Pen::PASTURE_EACH as f64,
-            ("pen", "frost") => Spell::FROST.into(),
-            ("pen", "led") => Individual::LED.into(),
-            ("pen", "docile") => Individual::DOCILE.into(),
-            ("pen", "carried") => Individual::CARRIED.into(),
-            ("pen", "tame") => Individual::TAME.into(),
-            ("pen", "ill") => Pen::ILLNESS_DAYS.into(),
-            ("hive", "flowers") => Meadow::ALONE as f64,
-            ("hive", "more") => Meadow::EACH as f64,
-            ("hive", "reach") => Apiary::REACH.x.into(),
-            ("hive", "decoy") => Apiary::DECOY.x.into(),
-            ("hive", "sting") => Apiary::STING.into(),
-            ("hive", "swarm") => Hive::SWARM_DAYS,
-            ("hive", "honey") => Hive::HONEY_DAYS,
-            ("hive", "cold") => Hive::COLD.into(),
-            ("hive", "bitter") => Hive::BITTER.into(),
-            ("fish", "reach") => Angling::REACH,
-            ("fish", "bite") => Angling::BITE.as_secs_f64(),
-            ("territory", "wakes") => Territory::WAKES,
-            ("sign", "chars") => SignText::MAX_CHARS as f64,
-            ("sign", "lines") => SignText::MAX_LINES as f64,
-            ("kiln", field) => return self.kiln(pack, field),
-            _ => return self.property(pack, &Self::code(pack, subject), field),
+            ("night", field) => Night::rule(field),
+            ("farm", field) => Farm::rule(field),
+            ("nutrition", field) => Nutrition::rule(field),
+            ("player", field) => Vitals::rule(field)
+                .or_else(|| FoodDef::rule(field))
+                .or_else(|| WeaponDef::rule(field))
+                .or_else(|| UseAction::rule(field)),
+            ("clothes", field) => Garment::rule(field),
+            ("bow", field) => BowDef::rule(field),
+            ("howl", field) => Call::rule(field),
+            ("room", field) => Room::rule(field),
+            ("cellar", field) => CellarFlaw::rule(field),
+            ("cold", field) => Exposure::rule(field),
+            ("pen", "hay") => stables.portions(StoreKind::Hay).map(f64::from),
+            ("pen", "mash") => stables.portions(StoreKind::Mash).map(f64::from),
+            ("pen", "water") => {
+                stables.portions(StoreKind::Water).map(f64::from)
+            },
+            ("pen", field) => Pen::rule(field),
+            ("hive", field) => match self.content.bees.quote(field) {
+                None => Hive::rule(field),
+                quoted => return quoted,
+            },
+            ("fish", field) => Angling::rule(field),
+            ("territory", field) => Territory::rule(field),
+            ("sign", field) => SignText::rule(field),
+            _ => None,
         };
-        Some(number.to_string())
-    }
-
-    /// Turn a part of an hour into whole minutes.
-    fn minutes(hours: f64) -> f64 {
-        (hours * 60.).round()
-    }
-
-    /// Tell a rule of farmland, with every share in percent.
-    fn farm(field: &str) -> Option<f64> {
-        let beside = |cells| FarmWater::Fresh(cells).moisture();
-        let share = match field {
-            "reach" => return Some(Farm::WATER_REACH.into()),
-            "stages" => return Some(Crop::STAGES as f64),
-            "killing" => return Some(Farm::KILLING.into()),
-            "lethal" => return Some(Farm::LETHAL.into()),
-            "hungry" => return Some(Farm::HUNGRY.into()),
-            "warm" => return Some(Farm::WARM.into()),
-            "ash" => return Some(Farm::ASH_MAX.into()),
-            // Nutrients are shares of a hundred already.
-            "renewal" => Farm::RENEWAL * 24. / 100.,
-            "starved" => Farm::STARVED,
-            "near" => beside(1),
-            "middle" => beside(2),
-            "far" => beside(3),
-            "drying" => Farm::DRYING,
-            "thirsty" => Farm::THIRSTY,
-            "parched" => Farm::PARCHED,
-            _ => return None,
-        };
-        Some(Self::percent(share))
-    }
-
-    /// Drop the noise of the binary digits of a small factor.
-    fn hundredths(factor: f32) -> f64 {
-        Self::percent(factor) / 100.
-    }
-
-    /// Write a share as a percentage without the noise of its binary digits.
-    fn percent(share: f32) -> f64 {
-        (f64::from(share) * 1000.).round() / 10.
+        // Things can share their name with a rule, such as the sign.
+        number
+            .map(|number| number.to_string())
+            .or_else(|| self.property(pack, &Self::code(pack, subject), field))
     }
 
     /// Complete a code that leaves out the pack of the guide.
@@ -395,126 +355,67 @@ impl GuideWriter<'_> {
         [item, items.tag(name).map(Ingredient::Tag)]
     }
 
-    /// Read a property of an item or a block, or else an amount of something.
+    /// Ask everything with this code for a property, or else work out an amount.
     fn property(&self, pack: &str, code: &str, field: &str) -> Option<String> {
-        let Content { items, blocks, .. } = self.content;
-        let item = items.id(code).and_then(|id| items.def(id));
-        let block = blocks.id(code).and_then(|id| blocks.def(id));
-        let food = || item?.food;
-        let berry = || block?.berry();
-        let crop = || block?.crop();
-        let soil = || block?.fertility();
-        let animals = &self.content.animals;
-        let animal = || animals.def(animals.id(code)?);
-        let kept = || animal()?.husbandry.as_ref();
-        let armor = || item?.garment.as_ref()?.armor;
-        let sickness = || food()?.sickness;
-        let window = || {
-            let berry = berry().map(|berry| berry.habitat.temperature);
-            berry.or_else(|| Some(crop()?.temperature))
-        };
+        let Content {
+            items,
+            blocks,
+            animals,
+            traps,
+            processing,
+            recipes,
+            stables,
+            ..
+        } = self.content;
+        let (item, block) = (items.id(code), blocks.id(code));
+        let quoted = item
+            .and_then(|id| items.def(id)?.quote(field))
+            .or_else(|| blocks.def(block?)?.quote(field))
+            .or_else(|| traps.of(block?)?.quote(field))
+            .or_else(|| animals.def(animals.id(code)?)?.quote(field));
+        if quoted.is_some() {
+            return quoted;
+        }
+        let berry = || blocks.def(block?)?.berry();
         match field {
-            "satiety" => Some(food()?.satiety.to_string()),
-            "stew" => Some(food()?.stew?.to_string()),
-            "seasoning" => Some(item?.seasoning?.to_string()),
-            "fresh" => Some(food()?.fresh_hours.to_string()),
-            "rot" => Some(food()?.rot_hours.to_string()),
-            "uses" => Some(item?.tool?.durability.to_string()),
-            "stab" => Some(item?.weapon?.stab.to_string()),
-            "throw" => Some(item?.weapon?.thrown.to_string()),
-            "damage" => Some(item?.bow?.damage[1].to_string()),
-            "draw" => Some(item?.bow?.draw.as_secs_f32().to_string()),
-            "sick" => Some(sickness()?.hours.to_string()),
-            "chance" => Some(Self::percent(sickness()?.chance).to_string()),
-            "holds" => {
-                Some(self.content.traps.of(blocks.id(code)?)?.hours.to_string())
-            },
-            "health" => Some(animal()?.health.to_string()),
-            "sight" => Some(animal()?.sight.to_string()),
-            "herd" => Some(Self::range(animal()?.herd.clone())),
-            "held" => Some(animal()?.carried_seconds?.to_string()),
-            "bite" => Some(animal()?.bite?.damage.to_string()),
-            "warns" => Some(animal()?.territory?.warns.to_string()),
-            "charges" => Some(animal()?.territory?.charges.to_string()),
-            "waits" => Some(animal()?.territory?.seconds.to_string()),
-            "follows" => Some(animal()?.territory?.follows.to_string()),
-            "appetite" => Some(kept()?.appetite.to_string()),
-            "gestation" => Some(kept()?.gestation_days.to_string()),
-            "nursing" => Some(kept()?.nursing_days.to_string()),
-            "litter" => Some(Self::range(kept()?.litter.clone())),
-            "grown" => Some(animal()?.mature_days.to_string()),
-            "bowls" => Some(kept()?.milk?.count.to_string()),
-            "laying" => Some(kept()?.laying?.hours.to_string()),
-            "kick" => Some(kept()?.kick.to_string()),
-            "flat" => Some(armor()?.flat.to_string()),
-            "share" => Some(Self::percent(armor()?.share).to_string()),
-            "lowered" => Some(item?.shield?.lowered.to_string()),
-            "raised" => Some(item?.shield?.raised.to_string()),
-            "keeps" => Some(Self::hundredths(food()?.keeps).to_string()),
-            "portions" => Some(item?.holds?.portions.to_string()),
-            "warmth" => Some(item?.garment.as_ref()?.warmth.to_string()),
-            "worn" => Some(item?.garment.as_ref()?.life.to_string()),
-            "fuel" => Some(item?.fuel_hours?.to_string()),
-            "slots" => Some(block?.container?.slots.to_string()),
-            "spoilage" => Some(block?.container?.spoilage.to_string()),
-            "days" => {
-                if let Some(crop) = crop() {
-                    return Some(crop.days.to_string());
-                }
-                let [min, max] = block?.regrows()?.days;
-                Some(Self::range(min..=max))
-            },
             "first" => self.month(*berry()?.months.start()),
             "last" => self.month(*berry()?.months.end()),
-            "coldest" => Some(window()?[0].to_string()),
-            "warmest" => Some(window()?[1].to_string()),
-            "lasts" => Some(crop()?.wild?.days[0].to_string()),
-            "back" => Some(crop()?.wild?.days[1].to_string()),
-            "speed" => Some(Self::percent(soil()?.speed()).to_string()),
-            "output" => Some(Self::percent(soil()?.output()).to_string()),
-            "nutrients" => Some(soil()?.nutrients().to_string()),
-            "potash" => Some(item?.fertilizer?.ash.to_string()),
             "seconds" => {
-                let output = items.id(code)?;
-                let mut all = self.content.processing.all().iter();
+                let mut all = processing.all().iter();
                 let made = all.find(|process| {
-                    process.outputs.iter().any(|(item, _)| *item == output)
+                    process.outputs.iter().any(|(it, _)| Some(*it) == item)
                 });
                 Some(made?.duration.as_secs_f32().to_string())
             },
-            "rain" => Some((berry()?.habitat.min_rain * 100.).to_string()),
-            "fruits" => Some(Self::range(berry()?.count.clone())),
             "makes" => {
-                let output = items.id(code)?;
-                let recipes = self.content.recipes.all().iter();
-                let processes = self.content.processing.all().iter();
+                let processes = processing.all().iter();
                 recipes
+                    .all()
+                    .iter()
                     .flat_map(|it| [Some(it.output), it.byproduct])
                     .flatten()
                     .chain(processes.flat_map(|it| it.outputs.iter().copied()))
-                    .find(|(item, _)| *item == output)
+                    .find(|(it, _)| Some(*it) == item)
                     .map(|(_, count)| count.to_string())
             },
             _ => {
-                let nutrient = Nutrient::ALL
-                    .iter()
-                    .position(|it| it.key().ends_with(&format!(".{field}")));
-                if let Some(index) = nutrient {
-                    let feeds = || Some(item?.fertilizer?.feed);
-                    let amounts = crop().map(|crop| crop.needs);
-                    let amount = *amounts.or_else(feeds)?.get(index)?;
-                    return Some(amount.abs().to_string());
+                if field == "layers" {
+                    return Some(stables.stock(block?)?.most.to_string());
+                }
+                // How likely a break gives at least the first of something.
+                if let Some(given) = field.strip_prefix("chance.") {
+                    let item = items.id(&Self::code(pack, given))?;
+                    let mut drops = blocks.def(block?)?.mining.drops.iter();
+                    let chance = drops.find(|it| it.item == item)?.chance;
+                    return Some(BlockDef::percent(chance).to_string());
                 }
                 // An empty hand takes out what is ready, and a break can give something else.
                 if let Some(taken) = field.strip_prefix("take.") {
                     let item = items.id(&Self::code(pack, taken))?;
-                    let station = blocks.id(code)?;
-                    let processing = &self.content.processing;
-                    let process = processing.find(station, None, items)?;
+                    let process = processing.find(block?, None, items)?;
                     let mut outputs = process.outputs.iter();
-                    return Some(
-                        outputs.find(|it| it.0 == item)?.1.to_string(),
-                    );
+                    let (_, count) = outputs.find(|it| it.0 == item)?;
+                    return Some(count.to_string());
                 }
                 self.amount(code, self.ingredient(pack, field))
             },
@@ -584,20 +485,18 @@ impl GuideWriter<'_> {
         if filled.is_some() {
             return filled;
         }
+        // Several drops of the same item add up. Those with a chance may all be missing, and
+        // the seed that comes back is no part of a harvest.
         let drops = &blocks.def(block)?.mining.drops;
-        let drop = drops.iter().find(|entry| {
-            wanted.contains(&Some(Ingredient::Item(entry.item)))
-        })?;
-        Some(Self::range(drop.count.clone()))
-    }
-
-    /// Write a range as one number if both ends are the same.
-    fn range<T: Display + PartialEq>(range: RangeInclusive<T>) -> String {
-        let (min, max) = range.into_inner();
-        if min == max {
-            min.to_string()
-        } else {
-            format!("{min}–{max}")
-        }
+        let ranges = drops.iter().filter_map(|entry| {
+            let same = !entry.seed
+                && wanted.contains(&Some(Ingredient::Item(entry.item)));
+            let least = entry.count.start() * u16::from(entry.chance >= 1.);
+            same.then_some((least, *entry.count.end()))
+        });
+        let (least, most) = ranges
+            .reduce(|a, b| (a.0 + b.0, a.1 + b.1))
+            .filter(|it| it.1 > 0)?;
+        Some(BlockDef::range(least..=most))
     }
 }

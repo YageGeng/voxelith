@@ -1,5 +1,6 @@
 {
   "code": "wild-flax",
+  "tags": ["flower"],
   "hardness": 0.0,
   "drops": [
     {"item": "flax-seeds", "count": [1, 1], "chance": 1.0},

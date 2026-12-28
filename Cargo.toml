@@ -81,7 +81,7 @@ num-traits = "0.2"
 
 # Serialization
 postcard = { version = "1", default-features = false, features = ["use-std"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_path_to_error = "0.1"
 

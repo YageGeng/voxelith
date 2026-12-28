@@ -1,10 +1,10 @@
 //! Player-facing text resolved by key in the language chosen in the settings.
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 use bevy::{ecs::system::SystemParam, prelude::*, ui::UiSystems};
 use voxelith_core::{
-    BlockDef, Content, FoodCategory, ItemDef, ItemStack, MixError, Nourishment,
-    Translations,
+    BlockDef, Content, FoodCategory, Garment, GarmentSlot, Gear, ItemDef,
+    ItemStack, MixError, Nourishment, PlainFood, Translations,
 };
 
 use crate::{ClientContent, Settings};
@@ -45,6 +45,85 @@ impl Lang {
         }
         text.push_str(rest);
         text
+    }
+}
+
+/// All texts in one language, whether or not the player has chosen it.
+#[derive(Clone, Copy)]
+pub(crate) struct Words<'a> {
+    pub(crate) lang: &'a Translations,
+    pub(crate) code: &'a str,
+}
+
+impl<'a> Words<'a> {
+    /// Show a missing key as itself, so gaps are visible rather than blank.
+    pub(crate) fn text(self, key: &'a str) -> &'a str {
+        self.lang.get(self.code, key).unwrap_or(key)
+    }
+
+    /// Substitute only caller-provided values, in the order chosen by the translation.
+    pub(crate) fn format(self, key: &str, args: &[(&str, String)]) -> String {
+        Lang::fill(self.lang.get(self.code, key).unwrap_or(key), args)
+    }
+
+    /// Name an item, falling back to its code.
+    pub(crate) fn item(self, def: &'a ItemDef) -> &'a str {
+        self.lang.item_name(self.code, def)
+    }
+
+    /// Name a block, also one without an item.
+    pub(crate) fn block(self, def: &'a BlockDef) -> &'a str {
+        self.lang.block_name(self.code, def)
+    }
+
+    /// Tell what a piece adds to each portion of a meal, with a text of the caller's choice.
+    pub(crate) fn stewed(self, key: &str, food: &PlainFood) -> Option<String> {
+        let args = [("satiety", food.stew?.to_string())];
+        Some(self.format(key, &args))
+    }
+
+    /// Tell what a pinch adds to each portion of a meal.
+    pub(crate) fn seasoning(self, def: &ItemDef) -> Option<String> {
+        let args = [("satiety", def.seasoning?.to_string())];
+        Some(self.format("handbook.seasoning", &args))
+    }
+
+    /// Tell what a shield keeps off, if this is one.
+    pub(crate) fn shield(self, def: &ItemDef) -> Option<String> {
+        let Some(Gear::Shield(shield)) = def.gear() else {
+            return None;
+        };
+        let args = [
+            ("lowered", shield.lowered.to_string()),
+            ("raised", shield.raised.to_string()),
+        ];
+        Some(self.format("shield.tip", &args))
+    }
+
+    /// Tell what a garment is good for: a new one with its place on the body, or one that a
+    /// player owns with the hours or blows that are `left`.
+    pub(crate) fn garment(
+        self,
+        garment: &Garment,
+        left: Option<u16>,
+    ) -> String {
+        let warmth = left.map_or(garment.warmth, |left| garment.warmth(left));
+        let armor = garment.armor;
+        let share = armor.map_or(0., |it| (it.share * 100.).round());
+        let args = [
+            ("warmth", ((warmth * 10.).round() / 10.).to_string()),
+            ("hours", left.unwrap_or(garment.life).to_string()),
+            ("flat", armor.map_or(0., |it| it.flat).to_string()),
+            ("share", share.to_string()),
+        ];
+        let key = match (left, garment.slot) {
+            (Some(_), GarmentSlot::Armor) => "armor.tip",
+            (Some(_), _) => "garment.tip",
+            (None, GarmentSlot::Upper) => "handbook.upper",
+            (None, GarmentSlot::Lower) => "handbook.lower",
+            (None, GarmentSlot::Armor) => "handbook.armor",
+        };
+        self.format(key, &args)
     }
 }
 
@@ -92,19 +171,27 @@ impl Locale<'_> {
         self.settings.is_changed() || self.lang.is_changed()
     }
 
-    /// Show a missing key as itself, so gaps are visible rather than blank.
+    /// Write in the present language.
+    pub(crate) fn words(&self) -> Words<'_> {
+        Words {
+            lang: &self.lang.0,
+            code: self.code(),
+        }
+    }
+
+    /// Look up a text in the present language.
     pub(crate) fn text<'a>(&'a self, key: &'a str) -> &'a str {
-        self.lang.0.get(self.code(), key).unwrap_or(key)
+        self.words().text(key)
     }
 
-    /// Substitute only caller-provided values, in the order chosen by the translation.
+    /// Fill in a text of the present language.
     pub(crate) fn format(&self, key: &str, args: &[(&str, String)]) -> String {
-        Lang::fill(self.text(key), args)
+        self.words().format(key, args)
     }
 
-    /// Name an item, falling back to its code.
+    /// Name an item in the present language.
     pub(crate) fn item<'a>(&'a self, def: &'a ItemDef) -> &'a str {
-        self.lang.0.item_name(self.code(), def)
+        self.words().item(def)
     }
 
     /// Name a stack, which for a meal tells what went into it.
@@ -131,7 +218,7 @@ impl Locale<'_> {
             .filter(|&item| kind.requires != Some(item))
             .filter_map(|item| content.items.def(item))
         {
-            let group = def.food.and_then(|food| food.category);
+            let group = def.food.and_then(|food| Some(food.plain()?.category));
             let key = format!("ingredient.{}", def.code.replace(':', "."));
             // Most names suit a meal as they are.
             let name = self.lang.0.get(self.code(), &key);
@@ -186,9 +273,9 @@ impl Locale<'_> {
         })
     }
 
-    /// Name a block, also one without an item.
+    /// Name a block in the present language.
     pub(crate) fn block<'a>(&'a self, def: &'a BlockDef) -> &'a str {
-        self.lang.0.block_name(self.code(), def)
+        self.words().block(def)
     }
 }
 
@@ -203,13 +290,20 @@ pub(crate) struct ItemNames<'w> {
 #[derive(Component)]
 #[require(Text)]
 pub(crate) struct LocalizedText {
-    key: &'static str,
+    key: Cow<'static, str>,
     args: Vec<(&'static str, String)>,
 }
 
 impl From<&'static str> for LocalizedText {
     /// Show a fixed text without placeholders.
     fn from(key: &'static str) -> Self {
+        Cow::Borrowed(key).into()
+    }
+}
+
+impl From<Cow<'static, str>> for LocalizedText {
+    /// Show a text whose key may come from the pack.
+    fn from(key: Cow<'static, str>) -> Self {
         Self {
             key,
             args: Vec::new(),
@@ -232,7 +326,7 @@ impl LocalizedText {
         let relabel = locale.is_changed();
         for (label, mut text) in &mut labels {
             if relabel || label.is_changed() {
-                text.set_if_neq(Text(locale.format(label.key, &label.args)));
+                text.set_if_neq(Text(locale.format(&label.key, &label.args)));
             }
         }
     }
@@ -257,12 +351,15 @@ mod tests {
     impl LocalizedText {
         /// Check that a displayed label has a text in the installed languages.
         pub(crate) fn resolves(&self, lang: &Lang) -> bool {
-            lang.0.get(Translations::FALLBACK, self.key).is_some()
+            lang.0.get(Translations::FALLBACK, &self.key).is_some()
         }
 
-        /// Name the text apart from its language.
+        /// Name a text of the game itself apart from its language.
         pub(crate) fn key(&self) -> &'static str {
-            self.key
+            let Cow::Borrowed(key) = self.key else {
+                panic!("{} belongs to the pack", self.key);
+            };
+            key
         }
     }
 

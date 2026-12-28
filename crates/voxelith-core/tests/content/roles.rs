@@ -1,0 +1,173 @@
+//! What each block is there for, and what a hand goes on doing there.
+use std::collections::{BTreeMap, BTreeSet};
+
+use glam::IVec3;
+use voxelith_core::{
+    BlockPos, BlockRole, FireContent, ItemStack, StoreKind, UseAction,
+};
+
+use super::Fixtures;
+
+/// The role of every block of the base pack that has one, by the name of its family.
+///
+/// A new block that players can click on needs a row here.
+#[test]
+fn every_block_has_its_role() {
+    let content = Fixtures::bundled();
+    let fires = FireContent::try_from(&content).unwrap();
+    let mut found = BTreeMap::<String, BTreeSet<&str>>::new();
+    for (id, def) in content.blocks.iter() {
+        let role = content.role(id, &fires);
+        if role == BlockRole::Plain {
+            continue;
+        }
+        // Leave out the insides, such as the forms of a trap.
+        let name = format!("{role:?}");
+        let name = name.split(['(', ' ']).next().unwrap().to_owned();
+        let family = def.family().strip_prefix("base:").unwrap();
+        found.entry(name).or_default().insert(family);
+    }
+    let expected = [
+        (
+            "Berries",
+            "berry-bush-acerola-ripe berry-bush-blueberry-ripe \
+             berry-bush-lingonberry-ripe berry-bush-strawberry-ripe",
+        ),
+        (
+            "Harvest",
+            "crop-beet-6 crop-carrot-6 crop-corn-6 crop-flax-6 crop-grain-6 \
+             crop-potato-6 crop-pumpkin-6 crop-soybean-6 crop-sunflower-6 \
+             wild-beet wild-carrot wild-corn wild-flax wild-grain wild-potato \
+             wild-pumpkin wild-soybean wild-sunflower",
+        ),
+        ("Trap", "basket-trap-shut cage-trap-shut"),
+        ("Bed", "hay-bed hay-bed-head"),
+        ("Sign", "sign"),
+        (
+            "Door",
+            "door door-open door-open-upper door-upper fence-gate fence-gate-open",
+        ),
+        ("Hearth", "fire-pit fire-pit-lit oven oven-lit"),
+        (
+            "Station",
+            "basket-trap cage-trap compost-bin compost-bin-full \
+             compost-bin-ready nest-box nest-box-1 nest-box-2 nest-box-3 \
+             nest-box-4 nest-box-5 oil-press quern salt-pan salt-pan-brine \
+             salt-pan-salt skep-full trough trough-hay-1 trough-hay-2 \
+             trough-hay-3 trough-hay-4 trough-hay-5 trough-hay-6 trough-hay-7 \
+             trough-hay-8 trough-mash-1 trough-mash-2 trough-mash-3 \
+             trough-mash-4 trough-mash-5 trough-mash-6 trough-mash-7 \
+             trough-mash-8 water-trough water-trough-1 water-trough-2 \
+             water-trough-3 water-trough-4",
+        ),
+        (
+            "Container",
+            "basket chest granary reed-chest storage-vessel",
+        ),
+        ("Pot", "flowerpot"),
+        ("Blank", "clay-lump stone-blank"),
+        (
+            "Kiln",
+            "bowl-raw cooking-pot-raw crock-raw flowerpot-raw kiln-grass \
+             kiln-lit kiln-logs kiln-sticks storage-vessel-raw",
+        ),
+        (
+            "Field",
+            "farmland-high farmland-low farmland-medium farmland-poor",
+        ),
+        (
+            "Ground",
+            "podzol soil-high soil-high-grass soil-low soil-low-grass \
+             soil-medium soil-medium-grass soil-poor soil-poor-grass soil-tundra",
+        ),
+        ("Hive", "skep skep-bees wild-beehive"),
+        (
+            "Cutting",
+            "acerola-cutting blueberry-cutting lingonberry-cutting \
+             strawberry-cutting",
+        ),
+        ("Column", "scaffold"),
+    ];
+    let expected: BTreeMap<_, BTreeSet<_>> = expected
+        .into_iter()
+        .map(|(role, names)| {
+            (role.to_owned(), names.split_whitespace().collect())
+        })
+        .collect();
+    assert_eq!(found, expected);
+}
+
+/// No block could mean two things to a click, so the order of the roles decides nothing
+/// yet. Only farmland takes both water and tools.
+#[test]
+fn no_block_has_two_roles() {
+    let content = Fixtures::bundled();
+    let fires = FireContent::try_from(&content).unwrap();
+    for (id, def) in content.blocks.iter() {
+        let store = content.stables.at(id).next();
+        let claims = [
+            def.berry().is_some_and(|berry| berry.ripe == id),
+            content.traps.of(id).is_some_and(|trap| trap.shut == id),
+            def.furniture().is_some(),
+            def.toggles().is_some(),
+            fires.hearth(id).is_some(),
+            content.blocks.is_timed(id)
+                || content.processing.at(id).next().is_some()
+                || store.is_some_and(|(kind, _)| kind != StoreKind::Dung),
+            def.container.is_some(),
+            def.stacks(),
+            def.soil().is_some(),
+            def.fertility().is_some() || !def.worked().is_empty(),
+            def.work().is_some(),
+            def.is_kiln(),
+        ];
+        let claims = claims.into_iter().filter(|&claim| claim).count();
+        let plain = content.role(id, &fires) == BlockRole::Plain;
+        assert!(claims <= 1 && !(plain && claims > 0), "{}", def.code);
+    }
+}
+
+/// A hand has one thing to go on with at a time, on both ends of a session.
+#[test]
+fn a_hand_goes_on_with_one_thing() {
+    let content = Fixtures::bundled();
+    let fires = FireContent::try_from(&content).unwrap();
+    let stack = |code: &str| {
+        let item = content.items.id(&format!("base:{code}")).unwrap();
+        ItemStack::fresh(item, 1, &content).unwrap()
+    };
+    let bare = |code, hungry| UseAction::bare(&stack(code), hungry, &content);
+    let berry = stack("blueberry").item;
+    assert_eq!(bare("blueberry", true), Some(UseAction::Eat(berry)));
+    assert_eq!(bare("blueberry", false), None);
+    assert_eq!(bare("granite", true), None);
+    for (code, action) in [
+        ("simple-bow", UseAction::Draw as fn(_) -> _),
+        ("stone-spear", UseAction::Throw),
+        ("fishing-rod", UseAction::Fish),
+        ("stone-knife", UseAction::Butcher),
+    ] {
+        assert_eq!(bare(code, true), Some(action(stack(code))), "{code}");
+    }
+    let pos = BlockPos(IVec3::ZERO);
+    let at = |block: &str, code| {
+        let block = content.blocks.id(&format!("base:{block}")).unwrap();
+        UseAction::at(pos, block, &stack(code), &content, &fires)
+    };
+    let drill = stack("bow-drill");
+    let ignite = Some(UseAction::Ignite { pos, drill });
+    for (block, code, expected) in [
+        ("fire-pit", "bow-drill", ignite),
+        ("oven", "bow-drill", ignite),
+        ("kiln-logs", "bow-drill", ignite),
+        ("fire-pit", "torch", None),
+        ("quern", "bow-drill", None),
+        ("granite", "bow-drill", None),
+        ("fire-pit", "grain", None),
+    ] {
+        assert_eq!(at(block, code), expected, "{code} at {block}");
+    }
+    let grain = stack("grain").item;
+    let mill = at("quern", "grain").expect("grinding");
+    assert!(matches!(mill, UseAction::Process { item, .. } if item == grain));
+}

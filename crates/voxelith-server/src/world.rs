@@ -1,20 +1,25 @@
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Weak},
+};
 
 use bevy::{
     ecs::system::SystemParam,
     platform::collections::{HashMap, HashSet},
     prelude::*,
 };
+use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
     Blank, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CellState,
-    ChestSlots, Chunk, ChunkPos, Content, FireContent, FireState, Pot,
-    SignText, Vicinity,
+    ChestSlots, Chunk, ChunkPos, ChunkStorage, Content, FireContent, FireState,
+    LocalIndex, Pot, SignText, Vicinity,
 };
+use voxelith_worldgen::PastWeather;
 
 use crate::{
     ColumnLoader, Interest, WorldClock,
-    environment::Environment,
+    environment::{Environment, Simulation},
     fire::Fires,
     items::{ItemSnapshots, LiveItem},
     rooms::ServerRooms,
@@ -35,6 +40,30 @@ pub(crate) struct Registry(pub Arc<Content>);
 #[derive(Resource, Default)]
 pub struct ChunkMap(pub HashMap<ChunkPos, Chunk>);
 
+/// The blocks of one layer as somebody has seen them, or nothing if it was not in memory.
+type Seen = (
+    ChunkPos,
+    Weak<ChunkStorage>,
+    Weak<BTreeMap<LocalIndex, BlockId>>,
+);
+
+/// Some layers of the terrain at one moment, for whoever keeps what follows from them.
+///
+/// It is no longer current as soon as any cell in one of them is another one, or one of them
+/// comes into memory or leaves it. A change always moves the cells to a new place, because
+/// the stamp still points at the old one, which nothing else can take meanwhile.
+pub(crate) struct Stamp(Box<[Seen]>);
+
+impl Stamp {
+    /// Tell whether all of the layers are still the same.
+    pub(crate) fn is_current(&self, chunks: &ChunkMap) -> bool {
+        self.0.iter().all(|(pos, storage, inner)| {
+            let (_, now, inside) = chunks.seen(*pos);
+            storage.ptr_eq(&now) && inner.ptr_eq(&inside)
+        })
+    }
+}
+
 /// What stands where the other half of a block belongs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Half {
@@ -46,23 +75,37 @@ pub(crate) enum Half {
 }
 
 /// Reconcile disk and pending snapshots against the same world rules.
+///
+/// The chunks of a column share one, so that they look at the weather of an hour once.
+#[derive(TypedBuilder)]
 pub(crate) struct ChunkCatchUp<'a> {
-    pub environment: &'a Environment,
-    pub content: &'a Content,
-    pub blocks: FireContent,
+    content: &'a Content,
+    blocks: FireContent,
+    now: GameTime,
+    weather: PastWeather<'a>,
 }
 
-impl ChunkCatchUp<'_> {
-    /// Settle fires with the food over them, and then all the other food.
-    pub(crate) fn apply(
-        &self,
-        pos: ChunkPos,
-        chunk: &mut Chunk,
+impl<'a> ChunkCatchUp<'a> {
+    /// Prepare to bring chunks up to this time.
+    pub(crate) fn until(
         now: GameTime,
-    ) {
+        simulation: &'a Simulation,
+        blocks: FireContent,
+    ) -> Self {
+        Self::builder()
+            .content(&simulation.content)
+            .blocks(blocks)
+            .now(now)
+            .weather(simulation.model.past_weather())
+            .build()
+    }
+
+    /// Settle fires with the food over them, and then all the other food.
+    pub(crate) fn apply(&self, pos: ChunkPos, chunk: &mut Chunk) {
+        let now = self.now;
         let decay = |from: f64, to| {
             let from = from.floor() as i64;
-            Spoilage::since(from, to, self.environment, self.content)
+            Spoilage::since(from, to, &self.weather, self.content)
         };
         let content = self.content;
         self.blocks.on_load(
@@ -74,7 +117,10 @@ impl ChunkCatchUp<'_> {
                     total_hours: span.end,
                 };
                 let decay = decay(span.start, to);
-                decay.is_some_and(|it| it.fire(pos.block(index), fire))
+                decay.is_some_and(|it| {
+                    let aged = it.fire(pos.block(index), fire);
+                    it.is_durable(pos, aged)
+                })
             },
         );
         if let Some(decay) = decay(chunk.saved_time, now) {
@@ -99,6 +145,23 @@ pub(crate) struct Eviction<'w, 's> {
 }
 
 impl ChunkMap {
+    /// Remember one layer without a copy of its cells.
+    fn seen(&self, pos: ChunkPos) -> Seen {
+        let cells = self.0.get(&pos).map(|chunk| &chunk.cells);
+        cells.map_or((pos, Weak::new(), Weak::new()), |cells| {
+            let storage = Arc::downgrade(&cells.storage);
+            (pos, storage, Arc::downgrade(&cells.inner))
+        })
+    }
+
+    /// Remember some layers as they are now.
+    pub(crate) fn stamp(
+        &self,
+        layers: impl Iterator<Item = ChunkPos>,
+    ) -> Stamp {
+        Stamp(layers.map(|pos| self.seen(pos)).collect())
+    }
+
     /// Leave support unknown across missing layers, so only placement must wait.
     pub(crate) fn is_attached(
         &self,
@@ -222,22 +285,26 @@ impl ChunkMap {
     }
 
     /// Store changed contents and queue the chunk for the next save. New ingredients
-    /// start to cook from the beginning.
-    pub(crate) fn set_chest(&mut self, pos: BlockPos, slots: ChestSlots) {
+    /// start to cook from the beginning, if any meal comes of them.
+    pub(crate) fn set_chest(
+        &mut self,
+        pos: BlockPos,
+        slots: ChestSlots,
+        content: &Content,
+    ) {
         let Some(chunk) = self.0.get_mut(&pos.chunk()) else {
             return;
         };
         chunk.dirty = true;
-        if let Some(pot) = chunk
-            .fires
-            .get_mut(&pos.local())
-            .and_then(FireState::pot_mut)
+        if let Some(fire) = chunk.fires.get_mut(&pos.local())
+            && let Some(pot) = fire.pot_mut()
         {
             let [a, b, c, d, ..] = slots.0;
             *pot = Pot::Raw {
                 slots: [a, b, c, d],
-                cooked_hours: 0.,
+                cooked_hours: None,
             };
+            fire.settle_pot(content);
             return;
         }
         if slots == ChestSlots::default() {

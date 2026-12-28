@@ -52,17 +52,15 @@ impl LocalVitals {
 
     /// Retain the last known state during replication gaps, especially after death.
     pub(crate) fn sync(
-        mut local: ResMut<'_, Self>,
+        local: ResMut<'_, Self>,
         players: Query<'_, '_, (&PlayerName, &ReplicatedVitals), VitalsUpdate>,
     ) {
-        if let Some((_, replica)) =
-            players.iter().find(|(name, _)| name.0 == local.name)
-        {
-            let mut meters = replica.0;
+        if let Some(replica) = local.own(players) {
+            let mut meters = replica.0.clone();
             local.warmth.apply(&mut meters);
-            if local.meters != Some(meters) {
-                local.meters = Some(meters);
-            }
+            local
+                .map_unchanged(|it| &mut it.meters)
+                .set_if_neq(Some(meters));
         }
     }
 
@@ -71,14 +69,24 @@ impl LocalVitals {
         self.name == name
     }
 
+    /// Pick out what the server tells about the local player.
+    pub(crate) fn own<'a, T>(
+        &self,
+        players: impl IntoIterator<Item = (&'a PlayerName, T)>,
+    ) -> Option<T> {
+        let mut players = players.into_iter();
+        let (_, own) = players.find(|(name, _)| self.is(&name.0))?;
+        Some(own)
+    }
+
     /// Permit existing controls before the first vitals packet reaches a playing client.
     pub(crate) fn alive(local: Option<Res<'_, Self>>) -> bool {
         local.is_some_and(|local| local.dead().is_none())
     }
 
     /// Read the server's cause instead of inferring death from a display fraction.
-    pub(crate) fn dead(&self) -> Option<DamageCause> {
-        self.meters.and_then(|v| v.dead)
+    pub(crate) fn dead(&self) -> Option<&DamageCause> {
+        self.meters.as_ref()?.dead.as_ref()
     }
 }
 
@@ -94,7 +102,11 @@ mod tests {
         let mut dead = Vitals::fresh();
         dead.health = 0.;
         dead.dead = Some(DamageCause::Fall);
-        let owner = session.0.world_mut().spawn(ReplicatedVitals(dead)).id();
+        let owner = session
+            .0
+            .world_mut()
+            .spawn(ReplicatedVitals(dead.clone()))
+            .id();
         session.0.update();
         assert!(session.0.world().resource::<LocalVitals>().meters.is_none());
         session
@@ -111,7 +123,7 @@ mod tests {
         session.0.update();
         assert_eq!(
             session.0.world().resource::<LocalVitals>().dead(),
-            Some(DamageCause::Fall)
+            Some(&DamageCause::Fall)
         );
     }
 }

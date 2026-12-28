@@ -1,6 +1,7 @@
 //! Show what a player holds, aims at and needs to know during the game.
 mod farm;
 mod label;
+mod notice;
 mod traits;
 mod warmth;
 mod wear;
@@ -24,11 +25,13 @@ use crate::{
     interaction::Aim,
     player::Motion,
     rooms::RoomView,
-    sleep::Bed,
-    ui::{Displayed, Slot, UiFont, VitalBar, palette},
+    session::SessionResources,
+    ui::{Displayed, Shown, Slot, UiFont, VitalBar, palette},
     view::Perspective,
 };
 use farm::FarmPanel;
+use label::{Insight, Label};
+pub(crate) use notice::Notice;
 use traits::TraitPanel;
 use warmth::Frost;
 pub(crate) use warmth::WarmthPanel;
@@ -39,7 +42,9 @@ pub struct HudPlugin;
 impl Plugin for HudPlugin {
     /// Spawn the HUD once per session and display the updated chunk count.
     fn build(&self, app: &mut App) {
-        app.add_plugins(FrameTimeDiagnosticsPlugin::default())
+        app.session_resource::<Notice>()
+            .session_resource::<Insight>()
+            .add_plugins(FrameTimeDiagnosticsPlugin::default())
             .add_systems(OnEnter(ClientState::Playing), Hud::spawn)
             // Read the final drag preview after slot refresh and before this frame's layout.
             .add_systems(
@@ -56,15 +61,17 @@ impl Plugin for HudPlugin {
                     DebugText::update
                         .after(DebugPanel::toggle)
                         .run_if(DebugPanel::visible),
-                    SelectionPanel::update,
-                    FarmPanel::update,
+                    Insight::update,
+                    SelectionPanel::update.after(Insight::update),
+                    FarmPanel::update.after(Insight::update),
                     TraitPanel::update,
                     WearNotice::update,
                     (WarmthPanel::update, WarmthPanel::place, Frost::update),
                     Crosshair::update,
                 )
                     .in_set(ClientSet::Present),
-            );
+            )
+            .add_systems(Update, Notice::fade.in_set(ClientSet::Mirror));
     }
 }
 
@@ -83,11 +90,7 @@ impl HudOffhand {
         mut cells: Query<'_, '_, (&Displayed, &mut Node), OffhandChanged>,
     ) {
         for (stack, mut node) in &mut cells {
-            let display = if stack.0.is_some() {
-                Display::Flex
-            } else {
-                Display::None
-            };
+            let display = Display::shown(stack.0.is_some());
             if node.display != display {
                 node.display = display;
             }
@@ -105,6 +108,15 @@ struct DebugPanel;
 
 #[derive(Component)]
 struct DebugText;
+
+/// Everything that the bottom label tells about besides the chosen slot.
+type News<'w> = (
+    Res<'w, Aim>,
+    Res<'w, Insight>,
+    Res<'w, Arms>,
+    Res<'w, Notice>,
+    Res<'w, OwnLine>,
+);
 
 /// Marker and visibility timer for the bottom block-name label.
 #[derive(Component)]
@@ -128,11 +140,7 @@ impl Crosshair {
         if !perspective.is_changed() {
             return;
         }
-        let visibility = if *perspective == Perspective::Front {
-            Visibility::Hidden
-        } else {
-            Visibility::Inherited
-        };
+        let visibility = Visibility::shown(*perspective != Perspective::Front);
         for mut bar in &mut bars {
             bar.set_if_neq(visibility);
         }
@@ -178,7 +186,7 @@ impl SelectionPanel {
     /// Break a label that is too long for a line, but only between its parts.
     ///
     /// A part that is too long on its own still breaks wherever the text allows it.
-    fn fold(label: &str, width: f32) -> String {
+    fn fold(parts: &[String], width: f32) -> String {
         // Chinese letters fill a square. The others stay below these shares on average.
         let measure = |text: &str| {
             let widths = text.chars().map(|c| match c {
@@ -190,7 +198,7 @@ impl SelectionPanel {
         };
         let mut folded = String::new();
         let mut used = 0.;
-        for part in label.split(Self::SEPARATOR) {
+        for part in parts {
             let size = measure(part);
             let joined = used + measure(Self::SEPARATOR) + size;
             if folded.is_empty() {
@@ -239,12 +247,7 @@ impl SelectionPanel {
     fn update(
         time: Res<'_, Time>,
         player: Res<'_, ClientInventory>,
-        (aim, arms, bed, line): (
-            Res<'_, Aim>,
-            Res<'_, Arms>,
-            Res<'_, Bed>,
-            Res<'_, OwnLine>,
-        ),
+        (aim, insight, arms, notice, line): News<'_>,
         names: ItemNames<'_>,
         mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
         panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
@@ -262,10 +265,11 @@ impl SelectionPanel {
             panel.timer.tick(time.delta());
         }
         let slot = selected.filter(|_| !panel.timer.is_finished());
-        let source = (bed.notice(), slot.map(|(slot, _)| slot));
+        let source = (notice.key(), slot.map(|(slot, _)| slot));
         // The words for a pot take a look at its whole recipe.
         if panel.shown == Some(source)
             && !aim.is_changed()
+            && !insight.is_changed()
             && !arms.is_changed()
             && !line.is_changed()
             && !player.is_changed()
@@ -276,15 +280,22 @@ impl SelectionPanel {
         panel.shown = Some(source);
         let (notice, slot) = source;
         // Nothing under the crosshair is as urgent as the reason for a lost bed.
-        let notice = notice.map(|key| names.locale.text(key).to_owned());
+        let locale = &names.locale;
+        let words = Label::builder()
+            .content(&names.content.0)
+            .locale(locale)
+            .player(&player)
+            .insight(*insight)
+            .build();
         let label = notice
-            .or_else(|| arms.label(&names))
-            .or_else(|| Some(line.words(&names.locale)?.join(Self::SEPARATOR)))
-            .or_else(|| aim.label(&names, &player))
+            .map(|key| vec![locale.text(key).to_owned()])
+            .or_else(|| words.arms(&arms))
+            .or_else(|| line.words(locale))
+            .or_else(|| words.target(&aim))
             .or_else(|| {
                 let held = bar.held(bar.main_hand())?;
-                let name = names.locale.stack(held, &names.content.0)?;
-                Some(format!("[{}]  {name}", (slot? + 1) % 10))
+                let name = locale.stack(held, &names.content.0)?;
+                Some(vec![format!("[{}]  {name}", (slot? + 1) % 10)])
             });
         visibility.set_if_neq(if label.is_some() {
             Visibility::Visible
@@ -566,7 +577,9 @@ mod tests {
             ),
             ("[1]  花岗岩", "[1]  花岗岩"),
         ] {
-            assert_eq!(SelectionPanel::fold(label, width), folded);
+            let parts = label.split(SelectionPanel::SEPARATOR);
+            let parts: Vec<_> = parts.map(str::to_owned).collect();
+            assert_eq!(SelectionPanel::fold(&parts, width), folded);
         }
     }
 
@@ -642,7 +655,8 @@ mod tests {
             .init_resource::<Aim>()
             .init_resource::<Arms>()
             .init_resource::<OwnLine>()
-            .init_resource::<Bed>()
+            .init_resource::<Insight>()
+            .init_resource::<Notice>()
             .init_resource::<crate::interaction::UseProgress>()
             .insert_resource(player)
             .insert_resource(ClientContent(content))

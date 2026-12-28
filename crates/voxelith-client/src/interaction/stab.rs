@@ -2,10 +2,11 @@
 use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::{Ray, WeaponDef};
+use voxelith_core::{Ray, ToolKind, WeaponDef};
 use voxelith_protocol::{
     AnimalAct, PlayerName, PlayerPose, ReplicatedVitals, Stab,
 };
+use voxelith_server::ServerPlugin;
 
 use super::Interaction;
 use crate::chunks::TerrainQuery;
@@ -29,7 +30,7 @@ pub(super) struct Fight<'w, 's> {
 impl Fight<'_, '_> {
     // One server tick on top, so that a stab never arrives too early for the server.
     const INTERVAL: Duration =
-        WeaponDef::STAB_INTERVAL.saturating_add(Duration::from_millis(50));
+        WeaponDef::STAB_INTERVAL.saturating_add(ServerPlugin::TICK);
 
     /// Measure the way to the nearest living player in sight, other than the local one.
     fn nearest(&self, name: &str, sight: &Ray) -> Option<f64> {
@@ -59,8 +60,8 @@ impl Interaction<'_, '_> {
         let content = &self.target.content.0;
         if inventory
             .held(inventory.main_hand())
-            .and_then(|stack| stack.usable_weapon(&content.items))
-            .is_none()
+            .and_then(|stack| stack.usable_tool(&content.items))
+            != Some(ToolKind::Spear)
         {
             return false;
         }
@@ -123,7 +124,7 @@ mod tests {
                         .yaw(0.)
                         .pitch(0.)
                         .build(),
-                    ReplicatedVitals::from(vitals),
+                    ReplicatedVitals(vitals),
                 ));
             }
             session

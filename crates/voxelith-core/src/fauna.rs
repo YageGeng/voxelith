@@ -1,7 +1,7 @@
 //! Everything alive in one column besides its plants, as the disk keeps it.
 use std::borrow::Cow;
 
-use glam::{IVec2, Vec3Swizzles};
+use glam::IVec2;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
@@ -34,7 +34,7 @@ impl SavedHerd<'_> {
     /// Refuse numbers that no herd of this column could ever have.
     fn is_valid(&self, column: IVec2) -> bool {
         self.home.in_world()
-            && self.home.chunk().0.xz() == column
+            && self.home.column() == column
             && (0. ..=f64::from(self.room)).contains(&self.stock)
             && self.hour.is_finite()
             && self.animals.iter().all(|own| {
@@ -43,7 +43,7 @@ impl SavedHerd<'_> {
                     Plight::Trapped { trap, .. } => trap,
                     _ => self.home,
                 };
-                own.is_valid() && trap.chunk().0.xz() == column
+                own.is_valid() && trap.column() == column
             })
     }
 }
@@ -88,8 +88,12 @@ impl Fauna {
         column: IVec2,
         content: &Content,
     ) -> Result<Self, CodecError> {
-        let saved: SavedFauna<'_> = postcard::from_bytes(bytes)?;
-        let place = |hive: &Hive| hive.pos.chunk().0.xz() == column;
+        let (saved, rest) = postcard::take_from_bytes::<SavedFauna<'_>>(bytes)?;
+        if !rest.is_empty() {
+            let what = "trailing bytes after the hives".to_owned();
+            return Err(CodecError::Corrupt(what));
+        }
+        let place = |hive: &Hive| hive.pos.column() == column;
         if !saved.school.is_none_or(|it| it.is_valid())
             || !saved.hives.iter().all(|it| it.is_valid() && place(it))
         {

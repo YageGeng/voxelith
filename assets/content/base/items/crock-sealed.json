@@ -1,7 +1,7 @@
 {
   "code": "crock-sealed",
   "max_stack": 1,
-  "food": {"satiety": 0, "fresh_hours": 72, "rot_hours": 48, "rots_into": "crock", "keeps": 0.1, "opens_into": "crock-meal"},
+  "food": {"fresh_hours": 72, "rot_hours": 48, "rots_into": "crock", "keeps": 0.1, "opens_into": "crock-meal"},
   "texture": "item/crock_sealed",
   "model": {
     "boxes": [

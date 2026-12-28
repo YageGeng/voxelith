@@ -6,7 +6,7 @@ Voxelith is a single-player voxel game built with Rust and Bevy. Explore a world
 
 ## Run
 
-With stable Rust, a graphical desktop, and a working graphics driver, run this command from the repository root.
+With stable Rust, a graphical desktop, and a working graphics driver, run this command from the repository root. Building on Linux also needs `pkg-config` and the ALSA development files: `libasound2-dev` on Debian and Ubuntu, `alsa-lib-devel` on Fedora, `alsa-lib` on Arch.
 
 ```sh
 cargo run --release -p voxelith-client
@@ -65,6 +65,8 @@ The off-hand slot supports clicking, dragging, double-click collection, and scro
 With an empty cursor, Q or Ctrl+Q drops one item or the whole stack from the slot under the pointer. Over the crafting output, either key combination crafts and drops one batch. Food spoils in the off-hand as usual. The off-hand follows the world's death penalty, so its contents drop on death by default.
 
 Right-clicking a ripe berry bush, a chest, a storage vessel, a door, a gate, a bed, a sign, a stone blank, or a clay lump takes priority. Shift + right-click skips all of these except the bush. The main hand then tries fire pit and kiln actions, planting into a flowerpot, working soil, placement, eating, and throwing a spear in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
+
+An animal under the crosshair takes the right click for itself: you can butcher, tie, milk, or stroke it, eat what you hold, or use a spear or a bow. Chests, doors, and troughs behind it stay shut, and no block goes there either, until it moves or you look past it. Anything nearer than the animal still works, such as a ripe crop in front of it. Grass and growing crops do not get in the way.
 
 Hold right-click for 1.5 seconds to eat or 3 seconds to light a fueled fire pit with a bow drill. A lit torch lights a pit with a single click and is not used up. After a hotbar change, a main-hand action waits for the server to confirm the selection. The off-hand can start immediately. Releasing the initiating button while waiting cancels the request. The progress ring appears on the slot in use. Releasing that button or replacing the item interrupts the action. Other bindings for the same action cannot take over or cancel the hold. Switching hotbar slots interrupts a main-hand action but leaves an off-hand action running. Mining, stabbing, and dropping items with Q in the world use only the main hand. Mining wears down the main-hand tool. Ignition wears down the bow drill in the hand that used it.
 
@@ -367,7 +369,7 @@ A meal gives the sum of its ingredients, and each of them gives about half as mu
 | Pickles | vegetable | 110 | 150 |
 | Salted meat | protein | 160 | 200 |
 
-A roasted potato gives 190, roasted corn 180, and a loaf of bread 300.
+A roasted potato gives 190, roasted corn 180, and a loaf of bread 300. Raw food that joins a batch halfway shares the progress so far with it, on a fire pit as well.
 
 ## Eating well
 
@@ -531,7 +533,7 @@ In survival mode, a small card in the lower right corner suggests what to do nex
 
 ## Building in creative mode
 
-Press **E** to open your inventory. The block catalog on the right lists blocks by code in an 8-column grid. Hover over it to scroll one row per wheel notch. If the list is too long to fit, a scrollbar appears on the right. Drag the thumb to scroll or click the track above or below it to move one page. Click a block to pick up a full stack, then place it in your hotbar. The catalog is also available when you open a chest.
+Press **E** to open your inventory. The block catalog on the right lists blocks by code in an 8-column grid. Hover over it to scroll one row per wheel notch. If the list is too long to fit, a scrollbar appears on the right. Drag the thumb to scroll or click the track above or below it to move one page. Click a block to pick up a full stack, then place it in your hotbar. The catalog is also available when you open a chest. Whatever you place, eat, sow, spread on a field, burn or process stays in your hand. Thrown spears and arrows still leave it.
 
 If the creative inventory would extend beyond the window, the game temporarily scales down the entire UI, including menus and the hotbar. The slider and saved setting keep your chosen scale, which returns automatically when the window is large enough.
 
@@ -579,7 +581,9 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z
 
 A block file in `blocks/*.json` can define several blocks with a top-level `variants` array. For example, [colored terracotta](assets/content/base/blocks/terracotta-colors.json) uses `terracotta-{variant}` for both the block code and its drop, and `block/terracotta_{variant}` for the texture. The `red` entry produces `terracotta-red` with texture `block/terracotta_red`.
 
-The array must be nonempty and contain unique names matching `[a-z0-9-]+`. Use `variants` and the literal `{variant}` placeholder in `code` together. The loader validates the block definition, replaces every literal `{variant}` in the source for each name, then validates each result. Field names cannot contain placeholders. A generated code that matches an existing block code is an error. Item, recipe, and language files do not expand variants. Give each block its own translation.
+If the blocks differ in more than their names, `variants` is an object instead. Each name lists the fields that change, such as `"2": {"shape.plant[4]": 7}` for the [flax](assets/content/base/blocks/crop-flax.json). A field is given by its full path, with positions in lists counted from 0, and the position after the last one adds a value. Everything else follows the template.
+
+`variants` must not be empty, and its names must be unique and match `[a-z0-9-]+`. Use `variants` and the literal `{variant}` placeholder in `code` together. The loader validates the block definition, replaces every literal `{variant}` in the source for each name, then validates each result. Apart from these paths, field names cannot contain placeholders. A generated code that matches an existing block code is an error. Item, recipe, and language files do not expand variants. Give each block its own translation.
 
 For non-fluid blocks, `"render": "translucent"` applies a single-sided multiplicative color filter, as in [colored glass](assets/content/base/blocks/glass-colors.json). Blocks with `"fluid": true` use the fluid layer, which keeps double-sided alpha blending for water.
 
@@ -600,6 +604,8 @@ Most fields stand at the top level of a block file. Those that only few blocks n
 | `state` | `facing`, `partner`, `toggles`, `connects`, `arms`, `furniture` |
 | `craft` | `work`, `fires_into`, `worked`, `soil`, `fertility` |
 
+A block that changes by itself but is no plant has `becomes` at the top level, with the same fields as `plant.regrows`, like the [fermenting compost bin](assets/content/base/blocks/compost-bin-full.json).
+
 The [door](assets/content/base/blocks/door.json), for example, has `"state": {"facing": true, "toggles": "door-open"}`. The loader rejects these fields at the top level. Below, `state.facing` means `facing` inside `state`. Error messages name fields the same way.
 
 ## Knapping patterns in content packs
@@ -615,6 +621,21 @@ A finished block takes its form from the pattern with `"shape": {"pattern": "flo
 ## Kilns in content packs
 
 [`kilns/pit.json`](assets/content/base/kilns/pit.json) tells how to cover a kiln and how long it burns. All packs together can have only one such file. `stages` lists the steps in order: `item` is the material, `count` the number that one click takes, at most a full stack, and `block` shows the result. The last step may name a `tag` in place of `item` and then takes every item with that tag. The earlier steps cannot take tools or food, because a kiln that is taken apart returns them as new ones. `lit` is the block that burns and `hours` the game time it takes. These blocks must all be different and have `"no_item": true`, and no item may name one of them in `places`. A raw piece names its finished block with `craft.fires_into`, as in the [raw storage vessel](assets/content/base/blocks/storage-vessel-raw.json).
+
+## Fires in content packs
+
+[`hearths/fire.json`](assets/content/base/hearths/fire.json) names the blocks and items of every fire and tells how long each one takes. All packs together can have only one such file, and no world opens without it. All times are hours of game time, and no block may appear twice.
+
+| Field | Meaning |
+| --- | --- |
+| `pit`, `oven` | `cold` and `lit` are the two blocks, `batch` the most food that fits, and `cook_hours` the time until it is done. A `lit` block has no `state`, and no item may place it. Fuel counts in hours of a fire pit, so only an oven can have a `fuel_rate`, the fuel that an hour takes (1 by default), and `preheat_hours`, the time until it is hot |
+| `fuel_hours` | The most fuel that a pit or an oven holds |
+| `ash` | Every `hours` leave one `item`, up to `most` of them, at most 255 |
+| `torch` | `lit` and `spent` name the blocks and the items alike, `hours` how long a torch burns, and `stick` the item that becomes a torch over a fire |
+| `pot` | `filled` is the pot of water that goes onto a pit, `empty` the one without, and `water` the block that fills it. A pot takes `hours`, and `portion_hours` more for each portion after the first |
+| `pot.brine` | `pot` is the one with sea water, which leaves `count` pieces of `salt` after `hours` |
+
+`oven`, `pot`, `pot.brine`, and `ash.item` can be left out, and then there is no such thing.
 
 ## Doors, fences, and beds in content packs
 
@@ -660,7 +681,7 @@ The green bush describes its berry under `plant.berry`, like the [wild strawberr
 
 ## Crops and farmland in content packs
 
-`"craft": {"fertility": "low"}` turns a block into farmland, like [lean farmland](assets/content/base/blocks/farmland-low.json). The fertility is `poor`, `low`, `medium`, or `high`.
+`"craft": {"fertility": "low"}` turns a solid block into farmland, like [lean farmland](assets/content/base/blocks/farmland-low.json). The fertility is `poor`, `low`, `medium`, or `high`.
 
 Each file in `crops/*.json` describes one crop, like the [carrot](assets/content/base/crops/carrot.json):
 
@@ -669,10 +690,10 @@ Each file in `crops/*.json` describes one crop, like the [carrot](assets/content
 | `days` | Game days from the seed to the harvest if soil, water, and weather are right, at least 0.24 |
 | `temperature` | The lowest and the highest temperature at which it grows. It slows down within 5 °C of either end and takes damage more than 10 °C beyond |
 | `stages` | Six blocks from the seedling to the ripe plant. Farmland must be their only `support`, and each has its own `drops` |
-| `dead` | What is left of a crop that died |
+| `dead` | Optional. What is left of a crop that died, `base:crop-dead` by default. Several crops can share it, but it cannot be a stage of any crop |
 | `seed` | The item that sows it. It must have the first stage in `places`. Fertility never changes the number of seeds |
 | `needs` | Optional. What one harvest takes out of common soil, such as `{"nitrogen": 25}`, up to 100 each of `nitrogen`, `phosphorus`, and `potassium`. A negative number gives something back |
-| `wild` | Optional. `ripe` and `young` are the wild forms, and `days` tells how long each of them lasts |
+| `wild` | Optional. `ripe` and `young` are the wild forms, and `days` tells how long each of them lasts, `[9, 6]` by default |
 
 All of these blocks are plants without an item. No block belongs to two crops. The flower patches in [`worldgen/vegetation.json`](assets/content/base/worldgen/vegetation.json) decide where wild crops grow, with `max_rain` as an optional upper limit of the rainfall.
 
@@ -690,13 +711,31 @@ Each file in `animals/` defines one species, like the [deer](assets/content/base
 | `habitat`, `forest` | The range of the yearly mean, the least rain, and the range of the forest cover |
 | `mature_days` | How many days it takes to grow up |
 | `yields` | What a knife gets out of a grown one at full weight. `only` limits a line to `male` or `female` |
-| `bite` | Optional. Makes it hunt players at night, with the `damage` of a bite and the `seconds` between two |
-| `territory` | Optional, with a `bite`. It lives alone and defends its place instead of hunting: it `warns` within so many blocks, waits so many `seconds`, `charges` whoever is nearer, and `follows` them so far. With `sleeps` it lies down in winter |
-| `carried_seconds` | Optional. It fits into traps and arms, and struggles free after so many seconds. Without this it breaks through pitfall covers |
+| `night_vision` | Optional. `true` if it sees as far at night as by day |
+| `predator` | Optional. Makes it bite players, by the fields below |
+| `fights_back` | Optional, with a `predator`. `true` if it goes for whoever hits it instead of running away |
+| `shuns_fire` | Optional. It stays this many blocks away from any flame |
+| `carnivore` | Optional. `true` if it has nothing to do with grass |
+| `eats_bait` | Optional. `true` if it goes after the bait of traps |
+| `light` | Optional. `true` if it walks over pitfall covers without breaking them |
+| `carried_seconds` | Optional. It can be lifted out of a trap, and struggles free after so many seconds |
 | `eats_crops` | Optional. `true` if it eats what grows on farmland |
 | `husbandry` | Optional. Lets it live in a pen, by the fields below |
 | `model` | A file under `models/`, like the [model of the deer](assets/content/base/models/animal/deer.json) |
 | `sounds` | The `.ogg` files under `sounds/` for `idle`, `alarm`, `hurt`, `death`, `growl`, and `howl`. One of them is picked at random. Only mono files have a direction |
+
+`predator` tells how it attacks players, like the [wolf](assets/content/base/animals/wolf.json) and the [bear](assets/content/base/animals/bear.json).
+
+| Field | Meaning |
+| --- | --- |
+| `damage`, `seconds` | The damage of a bite, and the time between two |
+| `patience` | It gives up after so many seconds without a bite |
+| `rests` | For how many hours it then leaves everybody alone |
+| `habit` | One of the two below, with distances in blocks and times in seconds |
+| `habit.prowl` | Hunts in a pack at night. It `searches` this far for players without `company` this near, `stalks` them for some time on a `ring` around them, and gives up when even the nearest of the pack is farther away than `follows` |
+| `habit.territory` | Lives alone and defends its place by day and night. It `warns` within so many blocks, `waits` for so long, `charges` whoever is nearer, and `follows` them so far. With `sleeps` it lies down in winter |
+
+The language files of the pack can tell more to whoever it kills, under `death.` with the pack and the species, such as `death.base.wolf`. Without that, only its name is shown.
 
 `husbandry` holds the rules for life in a pen, like those of [cattle](assets/content/base/animals/cow.json) and [chickens](assets/content/base/animals/chicken.json).
 
@@ -710,12 +749,14 @@ Each file in `animals/` defines one species, like the [deer](assets/content/base
 | `milk` | Optional. The empty `vessel`, the `filled` one, and the average `count` of a milking |
 | `laying` | Optional. The `item` and the average `hours` between two. Such a species hatches its young on a nest |
 | `kick` | Optional. The damage when a wild one kicks whoever milks it |
+| `led` | Optional. `true` if it can be led on a rope |
+| `cub_seconds` | How many seconds a young one stays in somebody's arms |
 
-Files in `stables/` link blocks from empty to full, like the [trough with hay](assets/content/base/stables/hay.json). `holds` is `hay`, `mash`, `water`, `eggs`, or `dung`, and `levels` lists the blocks in order, of which dung has only one. The same empty trough can begin several of them. How players fill or empty them is a matter of [processing](#processing-in-content-packs).
+Files in `stables/` link blocks from empty to full, like the [trough with hay](assets/content/base/stables/hay.json). `holds` is `hay`, `mash`, `water`, `eggs`, or `dung`, and `levels` lists the blocks in order, of which dung has only one. `portions` tells how many portions one level is worth, and `hay`, `mash`, and `water` need it. The same empty trough can begin several of them. How players fill or empty them is a matter of [processing](#processing-in-content-packs).
 
-Files in `traps/` link blocks to a trap, like the [basket trap](assets/content/base/traps/basket.json): `empty`, `baited`, and `shut` are its three forms, `hours` tells how long it holds, and `breaks` whether nothing is left of it afterwards. A file with only `cover` names the [cover of a pit](assets/content/base/traps/pit.json). Items with the tag `bait` work as bait.
+Files in `traps/` link blocks to a trap, like the [basket trap](assets/content/base/traps/basket.json): `empty`, `baited`, and `shut` are its three forms, `hours` tells how long it holds, and `breaks` whether nothing is left of it afterwards. A file with only `cover` names the [cover of a pit](assets/content/base/traps/pit.json). A block belongs to only one trap. Items with the tag `bait` work as bait.
 
-A file in `bees/`, like the one of the [skep](assets/content/base/bees/skep.json), names the forms of a hive (`empty`, `settled`, and `full`), the `wild` nest, the blocks that count as `flowers`, and the `decoy` that takes the stings. All packs together have at most one. `nests` in `worldgen/trees.json` tells how many trees have a wild nest, and in what climate.
+A file in `bees/`, like the one of the [skep](assets/content/base/bees/skep.json), names the forms of a hive (`empty`, `settled`, and `full`), the `wild` nest, the `flower_tag`, and the `decoy` that takes the stings. Every block with that tag counts as a flower. A crop has it on the stage that blooms. `reach` is how far bees fly for flowers and other colonies, on the level and up, and `decoy_reach` how far a decoy works. `swarm_days` and `honey_days` are the days until a swarm moves in and until the hive is full with just enough flowers, and `sting` is the damage of one attack. All packs together have at most one. `nests` in `worldgen/trees.json` tells how many trees have a wild nest, and in what climate.
 
 An item with `angling` is a [fishing rod](assets/content/base/items/fishing-rod.json): `catch` is what it brings up, and `seconds` the average time in water full of fish. Its tool kind is `rod`.
 
@@ -732,14 +773,15 @@ Each file in `processing/*.json` describes one thing to do at a block, like [mil
 | `input`, `seconds` | What one batch takes from the hand, and how long to hold the button, 0.1 to 60 seconds. Without both, an empty hand takes something out with one click |
 | `outputs` | What the player gets, if anything |
 | `becomes` | Optional. What the block turns into. An empty hand needs it |
+| `exposed` | Optional. With `true` nobody gets there through a wall, like a trough or a nest |
 
-Two of them cannot take the same item at the same block. Steps that take days belong into `plant.regrows` of the block in between, like the [fermenting compost bin](assets/content/base/blocks/compost-bin-full.json).
+Two of them cannot take the same item at the same block. Steps that take days belong into `becomes` of the block in between, like the [fermenting compost bin](assets/content/base/blocks/compost-bin-full.json).
 
 A recipe can have a `byproduct` that comes along with its output, like [threshing](assets/content/base/recipes/threshing.json). Food made of food is never fresher than the worst of its ingredients.
 
 ## Containers and flowerpots in content packs
 
-`"container": {"slots": 12, "spoilage": 0.5}` turns a block into a container, like the [storage vessel](assets/content/base/blocks/storage-vessel.json). `slots` is a multiple of 3 up to 27, shown in three rows, or a multiple of 2 up to 18, shown in two. The block gives the screen its title. `spoilage` multiplies the speed at which food inside spoils. It is 1 by default. The product with the temperature, the cellar, and so on never drops below 0.05, so 0 is as slow as it gets, not forever. With `"sections": ["grain-store", "seed-store"]`, each of two rows only takes items with its tag, like the [granary](assets/content/base/blocks/granary.json). Containers with `carried` cannot have sections. `"cellar_wall": true` makes a full, solid block of earth, stone, or pottery a wall for cellars. With `"carried": true` in the same group, players can take the block on their back with everything in it, like the [basket](assets/content/base/blocks/basket.json). It then has at most 12 slots and needs an item.
+`"container": {"slots": 12, "spoilage": 0.5}` turns a block into a container, like the [storage vessel](assets/content/base/blocks/storage-vessel.json). `slots` is a multiple of 3 up to 27, shown in three rows, or a multiple of 2 up to 18, shown in two. The block gives the screen its title. `spoilage` multiplies the speed at which food inside spoils. It is 1 by default. The product with the temperature, the cellar, and so on never drops below 0.05, so 0 is as slow as it gets, not forever. With `"sections": ["grain-store", "seed-store"]`, each of two rows only takes items with its tag, like the [granary](assets/content/base/blocks/granary.json). Containers with `carried` cannot have sections. `"cellar_wall": true` makes a full, solid block of earth, stone, or pottery a wall for cellars. `ground` marks natural land: `pasture` is soil that feeds animals in a pen, and on `barren` land, like sand and gravel, wild animals can live, but those that eat grass stay thin. Without it, the ground counts as the work of players, like rammed earth and farmland. With `"carried": true` in the same group, players can take the block on their back with everything in it, like the [basket](assets/content/base/blocks/basket.json). It then has at most 12 slots and needs an item.
 
 `"craft": {"soil": 6}` makes a block a flowerpot with soil at that height in pixels, like the [flowerpot](assets/content/base/blocks/flowerpot.json). It takes every plant with the tag `potted`, such as the [fern](assets/content/base/blocks/fern.json). Such a plant must be a single block that grows on land, with a 3D model, an item, and no light of its own. In a pot, in the hand, and on the ground it shrinks to a small bunch.
 
@@ -751,10 +793,10 @@ An item with `food` can be eaten, like the [carrot](assets/content/base/items/ca
 
 | Field | Meaning |
 | --- | --- |
-| `satiety` | What a fresh piece restores when eaten as it is |
+| `satiety` | What a fresh piece restores when eaten as it is. Meals and food with `cook_only` leave it out, and all other food needs it |
 | `category` | `protein`, `vegetable`, `grain`, `fruit`, or `dairy`. Only meals leave it out |
 | `stew` | The satiety of each portion in a cooking pot. Without it, the food is no ingredient of a meal, and only `boils_into` still lets it into a pot |
-| `cook_only` | `true` if it cannot be eaten as it is. It then needs `stew`, or something that a fire or a pot makes of it, unless its `satiety` is 0 |
+| `cook_only` | `true` if it cannot be eaten as it is |
 | `fresh_hours`, `rot_hours` | How long it stays fresh at 20 °C, and how long it then takes to rot, in hours of game time |
 | `rots_into` | What is left of it. A meal names its bowl here, which also comes back after eating |
 | `sickness` | Whether it can poison when eaten raw, such as `{"chance": 0.5, "hours": 2}` on [raw meat](assets/content/base/items/raw-meat.json) |
@@ -768,7 +810,7 @@ What holds a meal says so with `holds`, such as `{"meal": "crock-meal", "portion
 
 An item with `garment` can be worn, like the [flax shirt](assets/content/base/items/flax-shirt.json). `slot` is `upper` or `lower`, `warmth` the degrees that a new one adds, `hours` how long it lasts, and `texture` the picture over the skin of the player. With `armor` as its `slot`, like the [wooden armor](assets/content/base/items/wooden-armor.json), it has `blows` and `armor` in place of `warmth` and `hours`: `flat` comes off every hit first, and then the `share` of the rest. A shield is a tool of the kind `shield` with `shield`, which tells how much it stops while it is `lowered` and `raised`, like the [wooden shield](assets/content/base/items/wooden-shield.json).
 
-Each file in `meals/` defines one meal, like the [porridge](assets/content/base/meals/porridge.json). `base` lists the groups for the first two slots in any order, `extras` the groups that the last two accept, and `output` the item that comes out. `seasonings` lists the seasonings that the last two slots accept as well. A meal with `requires` needs that seasoning, like [jam](assets/content/base/meals/jam.json), and `preserve` names what a crock holds of it. Two meals with the same `base` must differ in `requires`. The ingredients decide what a meal restores. Its name is the text `meal.<pack>.<code>`, with `{items}` for the ingredients. `ingredient.<pack>.<code>` can give an ingredient a shorter name there.
+Each file in `meals/` defines one meal, like the [porridge](assets/content/base/meals/porridge.json). `base` lists the groups for the first two slots in any order, `extras` the groups that the last two accept, and `output` the item that comes out. `seasonings` lists the seasonings that the last two slots accept as well, each by its name or as `{"tag": "fat"}` for all seasonings with that tag. Every seasoning needs at least one meal that accepts it. A meal with `requires` needs that seasoning, like [jam](assets/content/base/meals/jam.json), and `preserve` names what a crock holds of it, whose `rots_into` must be a vessel with `holds`, so that players get it back. Meals come out of a pot only: no recipe, station, fire, or pot that boils dry can make one. Two meals with the same `base` must differ in `requires`. The ingredients decide what a meal restores. Its name is the text `meal.<pack>.<code>`, with `{items}` for the ingredients. `ingredient.<pack>.<code>` can give an ingredient a shorter name there.
 
 ## Handbook guides in content packs
 
@@ -821,8 +863,8 @@ The [colormap of water](assets/content/base/colormaps/water.json) lists the colo
 
 On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--data-dir` to change the data directory.
 
-**Only saves in format 25 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, and `start_season`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. Files in `wildlife/` hold the animals of a column with their sex, age, generation, traits, weight, pregnancy, care, health, and place. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
+**Only saves in format 26 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, and `start_season`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. Files in `wildlife/` hold the animals of a column with their sex, age, generation, traits, weight, pregnancy, care, health, and place. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
 
 The server records farmland when a player changes something in its column, when a crop reaches a new stage, and every 12 game hours. After a crash it works out the hours since that record again.
 
-The client and built-in server must both use **protocol v27**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear and works at a quern or a press, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed. Animals are entities with `AnimalLook`, `AnimalPose`, and `AnimalAct`, those that people can keep also with `AnimalCare`, and each client hears only of those within 6 columns. `PlayerPose.sneaking` reports a crouch, `HoldUse` draws a bow, butchers, ties a rope, and milks, where `Release` means that the button went up and shoots while `Cancel` only ends the action, `Interact` picks an animal up, `SetDown` puts it down, and `Pat` strokes it. The server judges all of these by position and line of sight. `AnimalCall` tells nearby clients which sound comes from where.
+The client and built-in server must both use **protocol v28**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear and works at a quern or a press, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed. Animals are entities with `AnimalLook`, `AnimalPose`, and `AnimalAct`, those that people can keep also with `AnimalCare`, and each client hears only of those within 6 columns. `PlayerPose.sneaking` reports a crouch, `HoldUse` draws a bow, butchers, ties a rope, and milks, where `Release` means that the button went up and shoots while `Cancel` only ends the action, `Interact` picks an animal up, `SetDown` puts it down, and `Pat` strokes it. The server judges all of these by position and line of sight. `AnimalCall` tells nearby clients which sound comes from where.

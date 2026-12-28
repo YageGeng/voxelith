@@ -5,7 +5,6 @@
   "tags": ["mash", "bait", "seed-store"],
   "places": "crop-soybean-1",
   "food": {
-    "satiety": 0,
     "stew": 140,
     "cook_only": true,
     "category": "protein",

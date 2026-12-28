@@ -1,12 +1,17 @@
 //! Read what a pot makes of its ingredients, which count only by their groups.
+use std::path::PathBuf;
+
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    Content, ContentError, FoodCategory, FoodDef, ItemRegistry,
-    pack::PackLoader,
+    Content, ContentError, FoodCategory, FoodDef, Ingredient, ItemDef,
+    ItemRegistry,
+    def::Remap,
+    pack::{Known, PackBook, PackFile},
+    recipes::{InputFile, RecipeLoader},
 };
-use crate::{ItemId, ItemStack, Meal, Pot};
+use crate::{ItemId, ItemStack, Meal, Pot, RecipeInput};
 
 /// The groups for the slots of a pot, and the meal that they make.
 #[derive(Deserialize)]
@@ -14,8 +19,9 @@ use crate::{ItemId, ItemStack, Meal, Pot};
 struct MealFile {
     base: [FoodCategory; 2],
     extras: Vec<FoodCategory>,
+    /// Items or groups, written like the ingredients of a recipe.
     #[serde(default)]
-    seasonings: Vec<String>,
+    seasonings: Vec<InputFile>,
     requires: Option<String>,
     output: String,
     preserve: Option<String>,
@@ -29,7 +35,7 @@ pub struct MealRecipe {
     /// What may go into the last two slots, which can also stay empty.
     pub extras: Vec<FoodCategory>,
     /// What else may go there, without a group of its own.
-    pub seasonings: Vec<ItemId>,
+    pub seasonings: Vec<Ingredient>,
     /// The seasoning that tells this meal from another one with the same base.
     #[builder(default)]
     pub requires: Option<ItemId>,
@@ -37,8 +43,6 @@ pub struct MealRecipe {
     /// What it is in the vessel that holds several portions, if it keeps longer there.
     #[builder(default)]
     pub preserve: Option<ItemId>,
-    /// The output without its ingredients, which tells the bowl and how long it keeps.
-    food: FoodDef,
 }
 
 /// Every meal in pack and file order, first those that require a seasoning. No two of
@@ -68,15 +72,54 @@ impl MealRecipe {
         self.base == [a, b] || self.base == [b, a]
     }
 
+    /// Translate the meal and its seasonings. Without the one that makes it, it would be
+    /// another meal.
+    fn remapped(&self, ids: &Remap<'_>) -> Option<Self> {
+        let mut meal = self.clone();
+        let Self {
+            seasonings,
+            requires,
+            output,
+            preserve,
+            // Groups of food are the same everywhere.
+            base: _,
+            extras: _,
+        } = &mut meal;
+        seasonings
+            .retain_mut(|it| it.remapped(ids).map(|new| *it = new).is_some());
+        for item in requires.iter_mut().chain([output]) {
+            *item = (ids.item)(*item)?;
+        }
+        *preserve = preserve.and_then(ids.item);
+        Some(meal)
+    }
+
+    /// Tell whether the last two slots take this without a group of its own.
+    pub fn takes(&self, id: ItemId, def: &ItemDef) -> bool {
+        self.seasonings.iter().any(|it| it.matches(id, def))
+    }
+
+    /// Name what this meal is in a vessel that gets it back in the end. Another vessel
+    /// holds it like any other meal.
+    pub fn preserved_in(
+        &self,
+        vessel: ItemId,
+        items: &ItemRegistry,
+    ) -> Option<ItemId> {
+        let food = |item| items.def(item)?.food;
+        self.preserve
+            .filter(|&it| food(it).is_some_and(|it| it.rots_into == vessel))
+    }
+
     /// Tell whether all of these may go into the last two slots. The seasoning that makes
     /// the meal goes in once.
     fn accepts(&self, extras: &[Option<ItemId>], items: &ItemRegistry) -> bool {
         let mut needed = self.requires;
         extras.iter().flatten().all(|extra| {
-            let food = items.def(*extra).and_then(|def| def.food);
-            food.and_then(|food| food.category).map_or_else(
+            items.food_group(*extra).map_or_else(
                 || {
-                    self.seasonings.contains(extra)
+                    let known = items.def(*extra);
+                    known.is_some_and(|def| self.takes(*extra, def))
                         || needed.take_if(|it| it == extra).is_some()
                 },
                 |group| self.extras.contains(&group),
@@ -85,96 +128,110 @@ impl MealRecipe {
     }
 }
 
-impl MealBook {
-    /// Read the meals of all packs after their items have IDs.
-    pub(super) fn load(
-        packs: &[PackLoader],
-        items: &ItemRegistry,
-    ) -> Result<Self, ContentError> {
-        let mut book = Self::default();
-        for pack in packs {
-            for file in pack.json_files("meals")? {
-                let raw: MealFile = file.read()?;
-                let output = file.item("output", &raw.output, items)?;
-                let food = items.def(output).and_then(|def| def.food);
-                let Some(food) = food.filter(FoodDef::is_meal) else {
-                    return Err(file.invalid(
-                        "output",
-                        "expected food without a category",
-                    ));
-                };
-                let seasoning = |key: String, name: &String| {
-                    let item = file.item(key.as_str(), name, items)?;
-                    let known = items.def(item).and_then(|it| it.seasoning);
-                    known.map(|_| item).ok_or_else(|| {
-                        file.invalid(key, "expected a seasoning")
-                    })
-                };
-                let requires = raw.requires.as_ref();
-                let requires = requires
-                    .map(|name| seasoning("requires".into(), name))
-                    .transpose()?;
-                if book.0.iter().any(|other| {
-                    other.begins_with(raw.base) && other.requires == requires
-                }) {
-                    return Err(
-                        file.invalid("base", "another meal has the same base")
-                    );
-                }
-                let preserve = raw.preserve.as_ref().map(|name| {
-                    let item = file.item("preserve", name, items)?;
-                    let food = items.def(item).and_then(|it| it.food);
-                    food.filter(FoodDef::is_meal).map(|_| item).ok_or_else(
-                        || file.invalid("preserve", "expected a meal"),
-                    )
-                });
-                let seasonings = raw.seasonings.iter().enumerate();
-                let seasonings = seasonings
-                    .map(|(i, name)| {
-                        seasoning(format!("seasonings[{i}]"), name)
-                    })
-                    .collect::<Result<_, _>>()?;
-                book.0.push(
-                    MealRecipe::builder()
-                        .base(raw.base)
-                        .extras(raw.extras)
-                        .seasonings(seasonings)
-                        .requires(requires)
-                        .output(output)
-                        .preserve(preserve.transpose()?)
-                        .food(food)
-                        .build(),
-                );
-            }
+impl PackBook for MealBook {
+    const DIRECTORY: &'static str = "meals";
+
+    /// Add one meal, before all that go without a seasoning if it requires one.
+    fn read(
+        &mut self,
+        file: &PackFile<'_>,
+        known: Known<'_>,
+    ) -> Result<(), ContentError> {
+        let items = known.items;
+        let raw: MealFile = file.read()?;
+        let meal = |key: &str, name: &String| {
+            let item = file.item(key, name, items)?;
+            let food = items.def(item).and_then(|def| def.food);
+            let meal = food.as_ref().is_some_and(FoodDef::is_meal);
+            file.check([(meal, key, "expected food without a category")])?;
+            Ok::<_, ContentError>(item)
+        };
+        // Whatever has a group of its own belongs to the extras.
+        let flavors = |key: &str, taken: Ingredient| {
+            let mut all =
+                items.iter().filter(|&(id, it)| taken.matches(id, it));
+            let pure = all.all(|(_, it)| it.seasoning.is_some());
+            file.check([(pure, key, "expected nothing but seasonings")])
+        };
+        let output = meal("output", &raw.output)?;
+        let requires = raw.requires.as_ref();
+        let requires = requires.map(|name| {
+            let item = file.item("requires", name, items)?;
+            flavors("requires", Ingredient::Item(item))?;
+            Ok::<_, ContentError>(item)
+        });
+        let requires = requires.transpose()?;
+        if self.0.iter().any(|other| {
+            other.begins_with(raw.base) && other.requires == requires
+        }) {
+            return Err(file.invalid("base", "another meal has the same base"));
         }
-        book.0.sort_by_key(|meal| meal.requires.is_none());
-        Ok(book)
+        let preserve = raw.preserve.as_ref();
+        let preserve = preserve.map(|it| meal("preserve", it)).transpose()?;
+        // Whoever ladles it out has to get the same vessel back.
+        let food = preserve.and_then(|it| items.def(it)?.food);
+        let vessel = food.and_then(|food| items.def(food.rots_into));
+        file.check([(
+            vessel.is_none_or(|vessel| vessel.holds.is_some()),
+            "preserve",
+            "expected a meal that rots into a vessel for several portions",
+        )])?;
+        let recipes = RecipeLoader { file, items };
+        let mut seasonings = Vec::with_capacity(raw.seasonings.len());
+        for (index, input) in raw.seasonings.into_iter().enumerate() {
+            let key = format!("seasonings[{index}]");
+            let RecipeInput { item, count } = recipes.input(input, &key)?;
+            let one = count == 1 && !matches!(item, Ingredient::Tool(_));
+            file.check([(one, &*key, "expected an item or a tag alone")])?;
+            flavors(&key, item)?;
+            seasonings.push(item);
+        }
+        let recipe = MealRecipe::builder()
+            .base(raw.base)
+            .extras(raw.extras)
+            .seasonings(seasonings)
+            .requires(requires)
+            .output(output)
+            .preserve(preserve)
+            .build();
+        let first = self.0.partition_point(|it| it.requires.is_some());
+        let place = if requires.is_some() {
+            first
+        } else {
+            self.0.len()
+        };
+        self.0.insert(place, recipe);
+        Ok(())
     }
 
-    /// Leave out local meals that the server does not know, or whose bowl it lacks.
-    pub(super) fn remapped(
+    /// Leave out the meals that the server does not know.
+    fn remapped(&self, ids: &Remap<'_>) -> Self {
+        Self(self.0.iter().filter_map(|it| it.remapped(ids)).collect())
+    }
+}
+
+impl MealBook {
+    /// Refuse a seasoning that no meal takes. A pot with it in there would never get done.
+    pub(super) fn check_seasonings(
         &self,
-        item: impl Fn(ItemId) -> Option<ItemId>,
-    ) -> Self {
-        let meals = self.0.iter().filter_map(|meal| {
-            let requires = match meal.requires {
-                Some(seasoning) => Some(item(seasoning)?),
-                None => None,
-            };
-            let seasonings = meal.seasonings.iter();
-            let mut food = meal.food;
-            food.rots_into = item(food.rots_into)?;
-            let recipe = MealRecipe::builder()
-                .base(meal.base)
-                .extras(meal.extras.clone())
-                .seasonings(seasonings.filter_map(|&it| item(it)).collect())
-                .requires(requires)
-                .output(item(meal.output)?)
-                .preserve(meal.preserve.and_then(&item))
-                .food(food);
-            Some(recipe.build())
-        });
-        Self(meals.collect())
+        items: &ItemRegistry,
+    ) -> Result<(), ContentError> {
+        let useless = |&(id, def): &(ItemId, &ItemDef)| {
+            let mut meals = self.0.iter();
+            def.seasoning.is_some()
+                && !meals.any(|it| it.requires == Some(id) || it.takes(id, def))
+        };
+        let Some((_, def)) = items.iter().find(useless) else {
+            return Ok(());
+        };
+        let (pack, name) = def.code.split_once(':').unwrap_or_default();
+        let reason = "no meal takes this seasoning";
+        tracing::error!("{}: {reason}", def.code);
+        Err(ContentError::Invalid {
+            file: PathBuf::from(format!("{pack}/items/{name}.json")),
+            path: "seasoning".into(),
+            reason: reason.into(),
+        })
     }
 
     /// List every meal.
@@ -189,7 +246,7 @@ impl MealBook {
         items: &ItemRegistry,
     ) -> Option<&MealRecipe> {
         let [first, second, extras @ ..] = meal.items;
-        let group = |item: Option<ItemId>| items.def(item?)?.food?.category;
+        let group = |item: Option<ItemId>| items.food_group(item?);
         self.find([group(first)?, group(second)?], &extras, items)
             .ok()
     }
@@ -224,7 +281,7 @@ impl MealBook {
     ) -> Option<ItemStack> {
         let mut stacks = slots.iter().flatten();
         let first = stacks.next()?;
-        let product = content.items.def(first.item)?.boils_into?;
+        let product = content.items.def(first.item)?.heat.boils_into?;
         let pure = stacks
             .clone()
             .all(|it| (it.item, it.count) == (first.item, first.count));
@@ -259,9 +316,9 @@ impl MealBook {
                 }
                 continue;
             }
-            let food = def.and_then(|def| def.food);
+            let food = def.and_then(|def| def.food?.plain());
             let food = food.filter(|food| food.stew.is_some());
-            *group = food.and_then(|food| food.category);
+            *group = food.map(|food| food.category);
             if group.is_none() {
                 return Err(MixError::Spoilt);
             }
@@ -275,15 +332,11 @@ impl MealBook {
         let meal = Meal::from(slots);
         let extras = &meal.items[Pot::BASE..];
         let recipe = self.find([first, second], extras, &content.items)?;
-        let spoil = slots.iter().flatten().filter_map(|stack| {
-            let food = content.items.def(stack.item)?.food?;
-            Some(recipe.food.as_stale_as(&food, stack.spoil?))
-        });
-        Ok(ItemStack::builder()
-            .item(recipe.output)
-            .count(portions)
-            .spoil(Some(spoil.max().unwrap_or_default()))
-            .meal(Some(meal))
-            .build())
+        let sources = slots.iter().flatten();
+        let made =
+            ItemStack::made_of(recipe.output, portions, sources, content);
+        let mut made = made.ok_or(MixError::Unknown)?;
+        made.meal = Some(meal);
+        Ok(made)
     }
 }

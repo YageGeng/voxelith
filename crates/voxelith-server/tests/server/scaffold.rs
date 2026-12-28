@@ -226,7 +226,7 @@ fn missing_layers_keep_their_parts() {
 fn climbing_is_no_fall() {
     let mut h = Harness::shaft();
     let feet = h.spawn;
-    let base = BlockPos(feet.floor().as_ivec3());
+    let base = BlockPos::from(feet);
     h.pile(base, 0..12);
     let top = feet + DVec3::Y * 12.;
     // The client leaves the last part a little above its top and drops onto it.
@@ -259,7 +259,7 @@ fn scaffolds_cancel_no_fall() {
     ] {
         let mut h = Harness::shaft();
         let feet = h.spawn;
-        let base = BlockPos(feet.floor().as_ivec3());
+        let base = BlockPos::from(feet);
         for x in 0..3 {
             let ground = BlockPos(base.0 + IVec3::new(x, -1, 0));
             h.stamp(ground, h.id("base:granite"));
@@ -281,7 +281,7 @@ fn scaffolds_cancel_no_fall() {
 fn hands_stay_free_while_climbing() {
     let mut h = Harness::shaft();
     let feet = h.spawn;
-    let base = BlockPos(feet.floor().as_ivec3());
+    let base = BlockPos::from(feet);
     h.pile(base, 0..4);
     h.glide(feet, feet + DVec3::Y * 2.5, 0.15);
     let wall = BlockPos(base.0 + IVec3::new(1, 3, 0));

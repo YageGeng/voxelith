@@ -43,7 +43,7 @@ impl Harness {
     ) -> (ServerHandle, App, std::path::PathBuf) {
         let (server, client) = LocalTransport::pair();
         // Seed the threaded player through the same v6 file used at admission.
-        let content = Content::load(&save.0.content_root).expect("base pack");
+        let content = save.content();
         let spawn = save.files().expect("threaded world").spawn();
         let mut inventory = Inventory::default();
         // Use stack defaults so non-food fixtures carry no spoilage.
@@ -64,7 +64,7 @@ impl Harness {
                 CalendarConfig::default().new_world().whole_hours(),
             )
             .game_mode(Some(GameMode::Creative))
-            .inventory((&inventory, &content).into())
+            .inventory((&inventory, &*content).into())
             .build();
         let player_path = save.player_path("Ada");
         fs::write(
@@ -280,7 +280,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 25,
+            "format_version": 26,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 1518.0,
             "rules": {
@@ -328,7 +328,7 @@ fn incompatible_world_files_remain_untouched() {
     save.wait_for_writer();
     // A complete header alone cannot guarantee that all chunk tables are present.
     fs::write(save.chunk_path(ChunkPos(IVec3::ZERO)), b"old chunk").unwrap();
-    assert_eq!(Chunk::SAVE_FORMAT, 25);
+    assert_eq!(Chunk::SAVE_FORMAT, 26);
     let dir = &save.0.world_dir;
     let files = || -> BTreeMap<_, _> {
         let dirs = [dir.clone(), dir.join("chunks"), dir.join("players")];
@@ -340,7 +340,7 @@ fn incompatible_world_files_remain_untouched() {
             .collect()
     };
     let mut meta = save.metadata();
-    for version in [24, 26] {
+    for version in [Chunk::SAVE_FORMAT - 1, Chunk::SAVE_FORMAT + 1] {
         meta["format_version"] = version.into();
         save.write_metadata(&meta);
         for crashed in [false, true] {
@@ -567,7 +567,7 @@ fn format_version_mismatch_errors() {
 #[test]
 fn unknown_block_code_in_save_errors() {
     let mut h = Harness::connected(1);
-    let spawn = BlockPos(h.spawn.floor().as_ivec3()).chunk();
+    let spawn = BlockPos::from(h.spawn).chunk();
     let pos = ChunkPos(spawn.0 + IVec3::X);
     let path = h.save.chunk_path(pos);
     // Only the name of the block is wrong.
@@ -633,10 +633,9 @@ fn invalid_content_creates_no_world() {
     save.0.content_root.clone_from(&pack.0.content_root);
     // Its guides may go along, because a pack does not need any.
     let base = save.0.content_root.join("base");
-    fs::remove_file(base.join("blocks/torch-out.json")).unwrap();
+    fs::remove_dir_all(base.join("hearths")).unwrap();
     fs::remove_dir_all(base.join("handbook")).unwrap();
-    Content::load(&save.0.content_root)
-        .expect("a loadable pack without spent torches");
+    Content::load(&save.0.content_root).expect("a loadable pack without fires");
     let (server, _client) = LocalTransport::pair();
     assert!(matches!(
         save.0.clone().build_app(server),
@@ -811,7 +810,8 @@ fn player_name_sanitized() {
         .query::<&voxelith_server::PlayerVitals>()
         .single(world)
         .unwrap()
-        .vitals;
+        .vitals
+        .clone();
     h.clients.clear();
     // Wait for the background rename before reading the sanitized path.
     h.pump_until(|h| h.save.player_path("evil").is_file(), 300);
@@ -1026,7 +1026,7 @@ fn edits_survive_regeneration() {
     let mut h = Harness::playing(1);
     h.edit_spawn();
     let target = Harness::target(h.spawn);
-    let column = target.chunk().0.xz();
+    let column = target.column();
     h.round_trip();
     let chunks = &h.server.world().resource::<ChunkMap>().0;
     for (pos, generated) in ChunkPos::column_layers(column)
@@ -1140,7 +1140,7 @@ fn inventory_persists_in_player_save() {
         .load_player("Player0")
         .unwrap()
         .unwrap();
-    assert_eq!(saved.inventory, (&inventory, &h.content).into());
+    assert_eq!(saved.inventory, (&inventory, &*h.content).into());
     assert_eq!(saved.game_mode, None);
     assert_eq!(h.received::<InventorySnapshot>(0)[0].inventory, inventory);
 
@@ -1172,7 +1172,7 @@ fn inventory_persists_in_player_save() {
     // The survival override drains satiety while the creative default does not.
     let departed = disk.load_player("Player0").unwrap().unwrap();
     assert!(departed.vitals.satiety < player.vitals.satiety);
-    player.vitals = departed.vitals;
+    player.vitals = departed.vitals.clone();
     // Creative mode has not counted the tool, but survival does.
     player.deeds.items.insert("base:stone-pickaxe".into());
     assert_eq!(departed, player);

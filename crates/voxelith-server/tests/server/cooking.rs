@@ -49,7 +49,7 @@ impl Harness {
         };
         Pot::Raw {
             slots: slots.map(stack),
-            cooked_hours,
+            cooked_hours: Some(cooked_hours),
         }
     }
 
@@ -217,7 +217,7 @@ fn a_pot_cooks_two_portions() {
         5.,
         Pot::Raw {
             slots,
-            cooked_hours: 1.09,
+            cooked_hours: Some(1.09),
         },
     );
     let meal = h.content.meals.mix(&slots, &h.content).unwrap();
@@ -288,10 +288,14 @@ fn a_pot_leaves_the_fire_in_reach() {
     assert!(*fuel_hours > 1.5, "{fuel_hours}");
     let client = h.clients[0].world_mut();
     let shown = client.query::<&FirePit>().single(client).unwrap();
-    let Some(PitTop::Pot(Pot::Raw { cooked_hours, .. })) = shown.top else {
+    let Some(PitTop::Pot(Pot::Raw {
+        cooked_hours: Some(cooked),
+        ..
+    })) = shown.top
+    else {
         unreachable!("no raw pot in {shown:?}")
     };
-    assert_eq!((cooked_hours * 60.).round(), 30.);
+    assert_eq!((cooked * 60.).round(), 30.);
 }
 
 /// A cold pot waits where it is, and any change to the ingredients starts over.
@@ -314,7 +318,7 @@ fn only_the_same_pot_goes_on_cooking() {
     else {
         unreachable!()
     };
-    assert_eq!((slots[0], cooked_hours), (None, 0.));
+    assert_eq!((slots[0], cooked_hours), (None, None));
     // Nobody can put more than six into a slot, or anything that does not cook.
     h.player(0).inventory.cursor = None;
     h.in_hand(0, "base:carrot", 9);
@@ -586,7 +590,7 @@ fn a_meal_leaves_its_bowl() {
     h.dine();
     let bowl = h.player(0).inventory.hotbar[0].expect("the bowl");
     assert_eq!((bowl.item, bowl.count), (h.item("base:bowl"), 1));
-    let vitals = h.survival().vitals;
+    let vitals = h.survival().vitals.clone();
     let food = stew.nourishment(&h.content).unwrap();
     // Nothing went down again since the last bite.
     assert_eq!(vitals.satiety.to_bits(), food.total().to_bits());
@@ -618,7 +622,7 @@ fn fruit_is_no_meal() {
     h.in_hand(0, "base:blueberry", 1);
     h.dine();
     assert_eq!(h.player(0).inventory.hotbar[0], None);
-    let vitals = h.survival().vitals;
+    let vitals = h.survival().vitals.clone();
     assert!(vitals.nutrition.get(FoodCategory::Fruit) > 39.);
     assert_eq!(vitals.sated_hours, 0.);
     assert!(!h.deeds().feats.contains(&Feat::Meal));
@@ -656,7 +660,7 @@ fn nutrition_survives_death_and_a_restart() {
     h.survival().vitals.nutrition.0 = [90., 85., 0., 0., 0.];
     h.pump(2);
     let mut h = h.restart();
-    let vitals = h.survival().vitals;
+    let vitals = h.survival().vitals.clone();
     assert!(vitals.nutrition.0[0] > 89.9, "{vitals:?}");
     assert!((vitals.max_health() - 20.).abs() < 1e-3);
     let reborn = vitals.respawned();
@@ -699,7 +703,8 @@ fn a_pot_cooks_offline() {
                 cooked_hours,
             } => {
                 assert!(cooked < 1., "{lit} {fuel} {hours}");
-                assert!((cooked_hours - cooked).abs() < 0.05, "{cooked_hours}");
+                let done = cooked_hours.expect("a stew");
+                assert!((done - cooked).abs() < 0.05, "{done}");
                 assert_eq!(slots.iter().flatten().count(), 2);
             },
             Pot::Meal(meal) => {
@@ -768,7 +773,7 @@ fn absence_equals_presence() {
             Pot::Raw {
                 slots,
                 cooked_hours,
-            } => (slots, cooked_hours),
+            } => (slots, cooked_hours.unwrap_or_default()),
             Pot::Meal(meal) => ([Some(meal), None, None, None], 9.),
             _ => ([None; Pot::SLOTS], 9.),
         };

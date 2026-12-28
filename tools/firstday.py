@@ -9,16 +9,18 @@ from __future__ import annotations
 
 import random
 
-from common import RGB, TEXTURES, Grid, Output
-from texgen import (
+from canvas import (
     OPAQUE,
+    RGB,
     SIZE,
+    Grid,
     blank_canvas,
     blend_rgb,
     paint_pixel,
     periodic_field,
     shift,
 )
+from common import TEXTURES, Output
 
 # Quiet sun-dried reed palette: calm warm straw-wheat, paler and softer than dry_grass,
 # clearly distinct from oak planks and the dark wood chest.

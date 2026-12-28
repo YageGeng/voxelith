@@ -23,7 +23,7 @@ fn herds_live_near_most_spawns() {
             config.clone(),
         );
         let spawn = world.spawn_point().floor().as_ivec3();
-        let center = BlockPos(spawn).chunk().0.xz();
+        let center = BlockPos(spawn).column();
         let around = (-REACH..=REACH)
             .flat_map(|z| (-REACH..=REACH).map(move |x| IVec2::new(x, z)));
         let dens: Vec<_> = around
@@ -67,7 +67,7 @@ fn herds_live_near_most_spawns() {
     // Meat and wolves belong to the first days of every ordinary world.
     let game = worlds.iter().filter(|dens| {
         dens.iter().any(|(it, ..)| {
-            animals.def(*it).is_some_and(|def| def.bite.is_none())
+            animals.def(*it).is_some_and(|def| def.predator.is_none())
         })
     });
     let game = game.count();

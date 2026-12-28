@@ -1,5 +1,6 @@
 {
   "holds": "hay",
+  "portions": 8,
   "levels": [
     "trough",
     "trough-hay-1",

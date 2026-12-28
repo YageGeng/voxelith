@@ -218,7 +218,7 @@ fn replaced_pots_release_their_plant() {
         assert_eq!(ground.len(), expected.len(), "{block} {inner:?}");
         let solid = block != "core:air";
         for (at, ..) in ground {
-            let inside = BlockPos(at.floor().as_ivec3()) == pos;
+            let inside = BlockPos::from(at) == pos;
             assert_eq!(inside, !solid, "{block} {inner:?}: {at}");
         }
     }

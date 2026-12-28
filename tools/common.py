@@ -3,30 +3,30 @@
 import io
 import json
 import random
-from collections.abc import Callable, Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from canvas import RGB, Grid, Painter, Sprite, encode, item_icon
 from PIL import Image
-from texgen import TEXTURES, encode, item_icon
 
-RGB = tuple[int, int, int]
-RGBA = tuple[int, int, int, int]
-Grid = list[list[RGBA]]
 Card = dict[str, Any]
-Painter = Callable[[random.Random], Grid]
-# Left and upper margin on the 16x16 sprite, and its rows of palette keys
-Sprite = tuple[int, int, list[str]]
 
 # The last chunk of every PNG file: no data, its name and the checksum
 PNG_END = b"\0\0\0\0IEND\xaeB`\x82"
 # The base pack below the assets root
 PACK = "content/base"
+# Its textures, below the assets root as well
+TEXTURES = f"{PACK}/textures"
+# Where every file is generated, apart from the few that are listed as made by hand
+FOLDERS = (f"{PACK}/models", TEXTURES, "ui")
 
 
 def tidy(value: Any) -> Any:
     """Round floats to three decimals and write whole ones, also -0.0, as integers."""
+    if isinstance(value, dict):
+        return {key: tidy(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [tidy(item) for item in value]
     if isinstance(value, float):
@@ -118,14 +118,13 @@ class Output:
             rows = painter(random.Random(f"{seed}:{name}"))
             self.add(f"{folder}/{name}.png", encode(rows))
 
-    def animal(self, model: dict[str, Any], grown: Grid, young: Grid | None) -> None:
+    def animal(self, model: dict[str, Any], grown: Grid, young: Grid) -> None:
         """Add the model of a species with its coats, named after the texture of the model."""
         species = model["texture"].split("/", 1)[1]
         path = f"{PACK}/models/animal/{species}.json"
         self.add(path, (json.dumps(model, indent=2) + "\n").encode())
         self.add(f"{TEXTURES}/animal/{species}.png", encode(grown))
-        if young is not None:
-            self.add(f"{TEXTURES}/animal/{species}_young.png", encode(young))
+        self.add(f"{TEXTURES}/animal/{species}_young.png", encode(young))
 
     def icons(self, sprites: Mapping[str, Sprite], palette: Mapping[str, RGB]) -> None:
         """Paint the inventory icon of every sprite."""
@@ -156,3 +155,14 @@ class Output:
             if old != data and not (path.endswith(".png") and same_picture(old, data)):
                 found[path] = "differs"
         return found
+
+    def orphans(self, assets: Path, handmade: Collection[str]) -> list[str]:
+        """Find the files on disk that neither a run writes nor anyone made by hand."""
+        return [
+            path
+            for folder in FOLDERS
+            for file in sorted((assets / folder).rglob("*"))
+            if file.is_file()
+            and (path := file.relative_to(assets).as_posix()) not in self.files
+            and path not in handmade
+        ]

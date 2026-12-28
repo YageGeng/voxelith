@@ -26,11 +26,15 @@ mod items;
 mod kilns;
 // Merge saved, pinned and generated terrain off the main thread.
 mod loader;
+// Whatever is left to chance starts from the seed of the world.
+mod luck;
 mod mining;
 mod movement;
 // Notes on play for balancing, which the simulation never reads.
 mod playlog;
 mod processing;
+// Whoever acts tells about it in the same way.
+mod reports;
 mod rooms;
 mod rules;
 // Expose the catalog and save types only through the crate root.
@@ -48,6 +52,7 @@ mod terrain;
 mod thread;
 // Survival runs only on authoritative poses.
 mod vitals;
+mod weather;
 // Herds, their animals, and everything that players do to them.
 mod wildlife;
 mod world;
@@ -81,8 +86,8 @@ pub use thread::ServerHandle;
 pub use vitals::PlayerVitals;
 pub use wildlife::Carried;
 use wildlife::{
-    Arms, Herds, HiveChanged, Locale, Minds, Prey, Stirred, Swarm, Traps,
-    Wildlife,
+    Arms, Beasts, Herds, HiveChanged, Hives, Locale, Minds, Stirred, Swarm,
+    Traps, Wildlife,
 };
 pub use world::ChunkMap;
 
@@ -172,9 +177,10 @@ impl Plugin for ServerPlugin {
                             // Another trap can stand there by now, which is for others.
                             Traps::release,
                             Arms::receive,
-                            Prey::receive,
+                            Beasts::receive,
                             Herds::watch,
                             Herds::follow,
+                            Hives::tend,
                             Minds::live,
                             // What they ate must be gone before anybody digs up the trough.
                             Traps::settle,
@@ -231,7 +237,7 @@ impl Plugin for ServerPlugin {
                     fire::Fires::publish,
                     Interest::send,
                     // Tick the timer only during gameplay and coalesce coincident saves.
-                    (save::SaveQueue::autosave, Playlog::save).run_if(
+                    (save::SaveQueue::autosave, Playlog::save).chain().run_if(
                         WorldClock::running.and_then(
                             on_timer(Self::AUTOSAVE)
                                 .or_else(WorldClock::suspending)

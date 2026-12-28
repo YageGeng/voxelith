@@ -77,7 +77,7 @@ impl From<&Content> for Atlas {
                     .or_default()
                     .cutout = true;
             }
-            for model in item.model.as_deref().into_iter().chain(&item.drawn) {
+            for model in item.models() {
                 atlas.terrain.include(
                     &model.textures,
                     &model.part_textures,

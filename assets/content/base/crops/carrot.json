@@ -10,8 +10,7 @@
     "crop-carrot-5",
     "crop-carrot-6"
   ],
-  "dead": "crop-dead",
   "seed": "carrot-seeds",
   "needs": {"potassium": 20},
-  "wild": {"ripe": "wild-carrot", "young": "wild-carrot-young", "days": [9, 6]}
+  "wild": {"ripe": "wild-carrot", "young": "wild-carrot-young"}
 }

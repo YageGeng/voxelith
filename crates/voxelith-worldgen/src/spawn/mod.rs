@@ -295,7 +295,7 @@ mod tests {
             let feet = world.spawn_point();
             let pos = feet.floor().as_ivec3();
             assert_ne!(pos.xz(), IVec2::ZERO);
-            let chunks = world.generate_column(BlockPos(pos).chunk().0.xz());
+            let chunks = world.generate_column(BlockPos(pos).column());
             let body = Aabb {
                 min: feet - DVec3::new(0.3, 0.0, 0.3),
                 max: feet + DVec3::new(0.3, 1.8, 0.3),

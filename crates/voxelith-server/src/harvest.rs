@@ -159,7 +159,7 @@ impl Simulation {
         for (pos, plant, since) in plants {
             let Some(growth) = blocks
                 .def(plant.occupant())
-                .and_then(|def| def.regrows())
+                .and_then(|def| def.timed())
                 .filter(|growth| time.total_hours >= growth.due(pos, since))
             else {
                 continue;

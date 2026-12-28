@@ -6,35 +6,66 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     BlockId, BlockRegistry, CellState, Chunk, Content, ContentError, ItemDef,
-    ItemId, ItemRegistry, ItemStack, LocalIndex, ToolKind,
+    ItemId, ItemRegistry, ItemStack, Kiln, LocalIndex, ToolKind,
+    content::Quotable,
 };
 
-/// Runtime IDs are valid only for the registry order that resolved them.
+/// Everything that burns and cooks, as the packs describe it. The IDs are valid only for the
+/// registry order that resolved them.
 #[derive(Clone, Copy, Debug, TypedBuilder)]
 pub struct FireContent {
-    pub pit: BlockId,
-    pub lit: BlockId,
-    pub torch: BlockId,
-    pub spent: BlockId,
-    pub stick: ItemId,
-    pub torch_item: ItemId,
-    pub spent_item: ItemId,
+    pub pit: HearthDef,
+    /// Packs can do without one.
     #[builder(default)]
-    pub oven: Option<Oven>,
-    /// What burnt fuel leaves behind.
-    #[builder(default)]
-    pub ash: Option<ItemId>,
-    #[builder(default)]
-    pub kiln: Option<KilnFire>,
+    pub oven: Option<HearthDef>,
+    /// The most fuel that a pit or an oven takes, in hours of a fire pit.
+    pub fuel_hours: f32,
+    pub ash: Ash,
+    pub torch: Torch,
+    /// Packs can do without one, and then nobody cooks a meal.
     #[builder(default)]
     pub pot: Option<CookingPot>,
+    /// Comes from the file of the kiln.
+    #[builder(default)]
+    pub kiln: Option<KilnFire>,
 }
 
-/// The two forms of an oven in the world.
-#[derive(Clone, Copy, Debug)]
-pub struct Oven {
+/// A fire pit or an oven: its two forms in the world, and what its fire can do.
+#[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
+pub struct HearthDef {
     pub cold: BlockId,
     pub lit: BlockId,
+    /// The most pieces that lie in there at the same time.
+    pub batch: u16,
+    /// The hours of heat that a batch of any size needs.
+    pub cook_hours: f32,
+    /// The hours that it burns before the food gets any heat.
+    pub preheat_hours: f32,
+    /// The fuel that one hour of fire takes, in hours of a fire pit. That makes it one for
+    /// the pit itself.
+    pub fuel_rate: f32,
+}
+
+/// What burnt fuel leaves behind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ash {
+    pub item: Option<ItemId>,
+    /// The fuel that leaves one portion, in hours of a fire pit.
+    pub hours: f32,
+    /// How much finds room below the fire. Any more of it is lost.
+    pub most: u8,
+}
+
+/// A torch in the world and in the hand, burning and burnt out.
+#[derive(Clone, Copy, Debug, TypedBuilder)]
+pub struct Torch {
+    pub lit: BlockId,
+    pub spent: BlockId,
+    pub item: ItemId,
+    pub spent_item: ItemId,
+    /// Becomes a torch in a fire, like one that has burnt out.
+    pub stick: ItemId,
+    pub hours: f32,
 }
 
 /// The two kinds of fire that take fuel and food.
@@ -45,43 +76,24 @@ pub enum Hearth {
     Oven,
 }
 
+impl Quotable for HearthDef {
+    /// Tell how much fits on this kind of rack, and how long it takes.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match field {
+            "rack" => self.batch.to_string(),
+            "cook" => self.cook_hours.to_string(),
+            "preheat" => self.preheat_hours.to_string(),
+            "burns" => self.fuel_rate.recip().to_string(),
+            _ => return None,
+        })
+    }
+}
+
 impl Hearth {
-    /// The most pieces that lie in there at the same time.
-    pub const fn batch(self) -> u16 {
-        match self {
-            Self::Pit => 4,
-            Self::Oven => 12,
-        }
-    }
-
-    /// The hours of heat that a batch of any size needs.
-    pub const fn cook_hours(self) -> f32 {
-        match self {
-            Self::Pit => 0.25,
-            Self::Oven => 0.5,
-        }
-    }
-
-    /// The hours that it burns before the food gets any heat.
-    pub const fn preheat_hours(self) -> f32 {
-        match self {
-            Self::Pit => 0.,
-            Self::Oven => 0.5,
-        }
-    }
-
-    /// The fuel that one hour of fire takes, in hours of a fire pit.
-    pub const fn fuel_rate(self) -> f32 {
-        match self {
-            Self::Pit => 1.,
-            Self::Oven => 0.5,
-        }
-    }
-
     /// Tell what this fire makes of a piece of food.
     pub fn product(self, item: &ItemDef) -> Option<ItemId> {
-        let baked = item.bakes_into.filter(|_| self == Self::Oven);
-        baked.or(item.cooks_into)
+        let baked = item.heat.bakes_into.filter(|_| self == Self::Oven);
+        baked.or(item.heat.cooks_into)
     }
 }
 
@@ -100,21 +112,29 @@ pub struct HearthView<'a> {
 }
 
 /// The pot as an item. Only one with water in it goes on a fire pit.
-#[derive(Clone, Copy, Debug, TypedBuilder)]
+#[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
 pub struct CookingPot {
     pub filled: ItemId,
     pub empty: ItemId,
     /// The only water that people cook with.
     pub water: BlockId,
+    /// The time for a single portion, and for each one more.
+    pub hours: f32,
+    pub portion_hours: f32,
+    /// Packs can do without salt.
     #[builder(default)]
     pub brine: Option<Brine>,
 }
 
 /// The pot with salt water, and what is left when that has boiled away.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
 pub struct Brine {
     pub pot: ItemId,
     pub salt: ItemId,
+    /// How much salt one pot of sea water gives.
+    pub count: u16,
+    /// How long it boils.
+    pub hours: f32,
 }
 
 /// The two stages of a kiln that carry a clock, and the time from one end to the other.
@@ -129,80 +149,46 @@ pub struct KilnFire {
 impl TryFrom<&Content> for FireContent {
     type Error = ContentError;
 
-    /// Require both inputs and outputs before accepting any fire interactions.
+    /// Require a description of fire, without which nobody can play.
     fn try_from(content: &Content) -> Result<Self, Self::Error> {
-        let block = |code: &str| {
-            content
-                .blocks
-                .id(code)
-                .ok_or_else(|| ContentError::MissingBlocks(vec![code.into()]))
-        };
-        let item = |code: &str| {
-            content
-                .items
-                .id(code)
-                .ok_or_else(|| ContentError::MissingItems(vec![code.into()]))
-        };
-        Ok(Self::builder()
-            .pit(block(Self::PIT)?)
-            .lit(block(Self::LIT)?)
-            .torch(block(Self::TORCH)?)
-            .spent(block(Self::SPENT)?)
-            .stick(item(Self::STICK)?)
-            .torch_item(item(Self::TORCH)?)
-            .spent_item(item(Self::SPENT)?)
-            .oven(Oven::find(content))
-            .ash(content.items.id(Self::ASH))
-            .kiln(content.kiln.as_ref().map(KilnFire::from))
-            .pot(CookingPot::find(content))
-            .build())
-    }
-}
-
-impl Oven {
-    const COLD: &str = "base:oven";
-    const LIT: &str = "base:oven-lit";
-
-    /// Look for the oven, which a set of packs can do without.
-    fn find(content: &Content) -> Option<Self> {
-        Some(Self {
-            cold: content.blocks.id(Self::COLD)?,
-            lit: content.blocks.id(Self::LIT)?,
+        content.fire.ok_or_else(|| {
+            tracing::error!("no pack on both sides tells how fires burn");
+            ContentError::MissingFire
         })
     }
 }
 
-impl Brine {
-    const POT: &str = "base:cooking-pot-brine";
-    const SALT: &str = "base:salt";
-    /// How much salt one pot of sea water gives.
-    pub const YIELD: u16 = 2;
-    /// How long it boils.
-    pub const HOURS: f32 = 1.;
+impl Quotable for Brine {
+    /// Tell what is left of a pot of sea water, and when.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match field {
+            "hours" => self.hours.to_string(),
+            "salt" => self.count.to_string(),
+            _ => return None,
+        })
+    }
+}
 
-    /// Look for the salt, which a set of packs can do without.
-    fn find(content: &Content) -> Option<Self> {
-        Some(Self {
-            pot: content.items.id(Self::POT)?,
-            salt: content.items.id(Self::SALT)?,
+impl Quotable for CookingPot {
+    /// Tell what goes into a pot, and how long it cooks.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match field {
+            "slots" => Pot::SLOTS.to_string(),
+            "portions" => Pot::PORTIONS.to_string(),
+            "hours" => self.hours.to_string(),
+            "more" => Self::minutes(self.portion_hours.into()).to_string(),
+            _ => return None,
         })
     }
 }
 
 impl CookingPot {
-    const FILLED: &str = "base:cooking-pot-water";
-    const EMPTY: &str = "base:cooking-pot";
-    const WATER: &str = "base:water-fresh";
-
-    /// Look for the pot, which a set of packs can do without.
-    fn find(content: &Content) -> Option<Self> {
-        let pot = Self::builder()
-            .filled(content.items.id(Self::FILLED)?)
-            .empty(content.items.id(Self::EMPTY)?)
-            .water(content.blocks.id(Self::WATER)?)
-            .brine(Brine::find(content))
-            .build();
-        Some(pot)
+    /// Tell how long these ingredients take. One slot shows the number of portions, even
+    /// where everything boils down to a single stack.
+    pub fn time(&self, slots: &[Option<ItemStack>; Pot::SLOTS]) -> f32 {
+        let first = slots.iter().flatten().next();
+        let more = first.map_or(0, |stack| stack.count.saturating_sub(1));
+        self.hours + self.portion_hours * f32::from(more)
     }
 
     /// Name what stays in the hand when this pot comes off the fire.
@@ -252,23 +238,43 @@ pub enum PitAction {
     Serve,
 }
 
+impl Quotable for FireContent {
+    /// Tell what a fire pit does, and how fires start, burn and leave ash.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match field {
+            "fuel" => self.fuel_hours.to_string(),
+            "torch" => self.torch.hours.to_string(),
+            "drill" => FireState::IGNITE_DURATION.as_secs_f64().to_string(),
+            "ash" => self.ash.hours.to_string(),
+            "ashes" => self.ash.most.to_string(),
+            _ => return self.pit.quote(field),
+        })
+    }
+}
+
 impl FireContent {
-    const PIT: &str = "base:fire-pit";
-    const LIT: &str = "base:fire-pit-lit";
-    const TORCH: &str = "base:torch";
-    const SPENT: &str = "base:torch-out";
-    const STICK: &str = "base:stick";
-    const ASH: &str = "base:ash";
+    /// Add the kiln, whose own file says when it burns.
+    pub(crate) fn with_kiln(self, kiln: Option<&Kiln>) -> Self {
+        let kiln = kiln.map(KilnFire::from);
+        Self { kiln, ..self }
+    }
+
+    /// Look up a kind of fire that takes fuel and food. Only the oven can be missing.
+    pub fn def(&self, kind: Hearth) -> Option<&HearthDef> {
+        match kind {
+            Hearth::Pit => Some(&self.pit),
+            Hearth::Oven => self.oven.as_ref(),
+        }
+    }
 
     /// Distinguish fire pits and ovens from unrelated targets without looking up codes,
     /// and tell whether they burn.
     pub fn hearth(&self, block: BlockId) -> Option<(Hearth, bool)> {
-        let oven = self.oven.map(|it| (Hearth::Oven, it.cold, it.lit));
-        [(Hearth::Pit, self.pit, self.lit)]
-            .into_iter()
-            .chain(oven)
-            .find(|(_, cold, lit)| [*cold, *lit].contains(&block))
-            .map(|(kind, _, lit)| (kind, block == lit))
+        [Hearth::Pit, Hearth::Oven].into_iter().find_map(|kind| {
+            let def = self.def(kind)?;
+            let known = [def.cold, def.lit].contains(&block);
+            known.then_some((kind, block == def.lit))
+        })
     }
 
     /// Tell whether a saved fire can belong to this block. A pit or an oven burns only with
@@ -276,13 +282,13 @@ impl FireContent {
     pub(crate) fn fits(&self, block: BlockId, fire: &FireState) -> bool {
         match (self.hearth(block), fire) {
             (Some((kind, true)), _) => {
-                fire.hearth() == Some(kind) && fire.hours_left() > 0.
+                fire.hearth() == Some(kind) && fire.hours_left(self) > 0.
             },
             (Some((Hearth::Oven, false)), FireState::Oven { heat, .. }) => {
                 *heat == 0.
             },
             (Some((kind, false)), _) => fire.hearth() == Some(kind),
-            (None, FireState::Torch { .. }) => block == self.torch,
+            (None, FireState::Torch { .. }) => block == self.torch.lit,
             (None, FireState::Kiln { .. }) => self.kiln_lit(block).is_some(),
             (None, _) => false,
         }
@@ -307,7 +313,7 @@ impl FireContent {
         stack: &ItemStack,
         items: &ItemRegistry,
     ) -> Option<Lighter> {
-        if stack.item == self.torch_item {
+        if stack.item == self.torch.item {
             Some(Lighter::Torch)
         } else {
             (stack.usable_tool(items) == Some(ToolKind::Firestarter))
@@ -319,7 +325,7 @@ impl FireContent {
     pub fn kindled(&self, cell: CellState) -> Option<CellState> {
         let oven = self.oven.filter(|oven| cell.block == oven.cold);
         let block = match cell.block {
-            block if block == self.pit => self.lit,
+            block if block == self.pit.cold => self.pit.lit,
             block => oven.map(|oven| oven.lit).or_else(|| {
                 Some(self.kiln.filter(|kiln| block == kiln.ready)?.lit)
             })?,
@@ -331,8 +337,8 @@ impl FireContent {
     pub fn extinguished(&self, cell: CellState) -> Option<CellState> {
         let oven = self.oven.filter(|oven| cell.block == oven.lit);
         let block = match cell.block {
-            block if block == self.lit => self.pit,
-            block if block == self.torch => self.spent,
+            block if block == self.pit.lit => self.pit.cold,
+            block if block == self.torch.lit => self.torch.spent,
             block => oven.map(|oven| oven.cold).or_else(|| {
                 Some(self.kiln.filter(|kiln| block == kiln.lit)?.ready)
             })?,
@@ -383,11 +389,11 @@ impl FireContent {
             chunk.fires.insert(index, fire);
             return Vec::new();
         }
-        if block == self.torch {
+        if block == self.torch.lit {
             chunk.fires.insert(
                 index,
                 FireState::Torch {
-                    hours_left: FireState::TORCH_HOURS,
+                    hours_left: self.torch.hours,
                 },
             );
         }
@@ -409,7 +415,7 @@ impl FireContent {
         let Some(old) = old else {
             return Vec::new();
         };
-        let ash = self.ash.zip(Some(old.ash()).filter(|&ash| ash > 0));
+        let ash = self.ash.item.zip(Some(old.ash()).filter(|&ash| ash > 0));
         let ash = ash.map(|(item, count)| {
             ItemStack::builder().item(item).count(count.into()).build()
         });
@@ -509,7 +515,9 @@ impl FireContent {
         if let Some(hours) = def.fuel_hours {
             return Some(PitAction::AddFuel(hours));
         }
-        if lit && (stack.item == self.stick || stack.item == self.spent_item) {
+        if lit
+            && [self.torch.stick, self.torch.spent_item].contains(&stack.item)
+        {
             return Some(PitAction::LightTorch);
         }
         let raw = match top {
@@ -529,10 +537,10 @@ impl FireContent {
                 None
             },
         };
+        let batch = self.def(kind)?.batch;
         (kind.product(def).is_some()
-            && raw.is_none_or(|raw| {
-                raw.item == stack.item && raw.count < kind.batch()
-            }))
+            && raw
+                .is_none_or(|raw| raw.item == stack.item && raw.count < batch))
         .then_some(PitAction::PutRack(*stack))
     }
 }
@@ -562,7 +570,7 @@ pub enum FireState<S = ItemStack> {
         /// Never a pot.
         top: Option<PitTop<S>>,
         ash: f64,
-        /// How long it has been getting hot, at most [`Hearth::preheat_hours`].
+        /// How long it has been getting hot, at most [`HearthDef::preheat_hours`].
         heat: f32,
     },
 }
@@ -588,7 +596,8 @@ pub enum Pot<S = ItemStack> {
     /// Water and ingredients. The time starts again with every change to them.
     Raw {
         slots: [Option<S>; Pot::SLOTS],
-        cooked_hours: f64,
+        /// Nothing if no meal comes of them, which [`FireState::settle_pot`] finds out.
+        cooked_hours: Option<f64>,
     },
     /// One piece for each portion that is left.
     Meal(S),
@@ -607,26 +616,47 @@ impl Rack {
         clippy::cast_sign_loss,
         reason = "validated cooking progress is nonnegative"
     )]
-    pub fn percent(&self, kind: Hearth, items: &ItemRegistry) -> u8 {
-        let raw = |item| kind.product(items.def(item)?);
-        if raw(self.stack.item).is_none() {
+    pub fn percent(&self, kind: Hearth, content: &Content) -> u8 {
+        let raw = |item| kind.product(content.items.def(item)?);
+        let fires = content.fire.filter(|_| raw(self.stack.item).is_some());
+        let Some(def) = fires.as_ref().and_then(|fires| fires.def(kind)) else {
             return 100;
-        }
-        let percent = self.cooked_hours / f64::from(kind.cook_hours()) * 100.;
+        };
+        let percent = self.cooked_hours / f64::from(def.cook_hours) * 100.;
         percent.round().min(100.) as u8
+    }
+
+    /// Lay more of the same food on, and tell how many pieces found room.
+    ///
+    /// All pieces share one progress, and the new ones have none. The heat so far therefore
+    /// spreads over all of them, or raw food would be done as soon as the first piece.
+    pub fn add(&mut self, food: ItemStack, batch: u16) -> u16 {
+        let before = f64::from(self.stack.count);
+        let moved = self.stack.merge_from(food, batch);
+        self.cooked_hours *= before / f64::from(self.stack.count.max(1));
+        moved
     }
 
     /// Give the food some hours of heat, and tell whether it has become something else.
     ///
     /// Finished food has no product and retains its existing spoilage.
     fn cook(&mut self, kind: Hearth, hours: f64, content: &Content) -> bool {
+        // An oven can take all of the heat for itself.
+        if hours <= 0. {
+            return false;
+        }
         let product =
             |rack: &Self| kind.product(content.items.def(rack.stack.item)?);
+        let fires = content.fire.as_ref();
+        let Some(def) = fires.and_then(|fires| fires.def(kind)) else {
+            return false;
+        };
+        let needed = f64::from(def.cook_hours);
         let mut heat = hours;
         let mut cooked = false;
         while let Some(next) = product(self) {
             self.cooked_hours += std::mem::take(&mut heat);
-            let over = self.cooked_hours - f64::from(kind.cook_hours());
+            let over = self.cooked_hours - needed;
             if over < -FireState::SLACK_HOURS {
                 break;
             }
@@ -644,6 +674,8 @@ impl Rack {
 }
 
 impl Pot {
+    // These shape the screen, the messages and the vessels of the packs. Everything that only
+    // takes time is up to `CookingPot`.
     pub const SLOTS: usize = 4;
     /// The first slots, which decide what kind of meal it is.
     pub const BASE: usize = 2;
@@ -651,14 +683,11 @@ impl Pot {
     pub const PORTIONS: u16 = 6;
     /// The most that is left when full slots boil dry.
     pub(crate) const DRY_MAX: u16 = Self::PORTIONS * Self::SLOTS as u16;
-    /// The time for a single portion, and for each one more.
-    pub const BASE_HOURS: f32 = 1.;
-    pub const PORTION_HOURS: f32 = 0.1;
 
     /// A pot of water without anything in it.
     pub const WATER: Self = Self::Raw {
         slots: [None; Self::SLOTS],
-        cooked_hours: 0.,
+        cooked_hours: None,
     };
 
     /// Count the slots that players can reach. A finished meal needs bowls instead.
@@ -683,64 +712,49 @@ impl Pot {
         slots.into_iter().flatten()
     }
 
-    /// Tell how long this many portions take.
-    pub fn hours(portions: u16) -> f32 {
-        Self::BASE_HOURS
-            + Self::PORTION_HOURS * f32::from(portions.saturating_sub(1))
-    }
-
-    /// Tell how long these ingredients take. One slot shows the number of portions, even
-    /// where everything boils down to a single stack.
-    pub fn time(slots: &[Option<ItemStack>; Self::SLOTS]) -> f32 {
-        let first = slots.iter().flatten().next();
-        Self::hours(first.map_or(0, |stack| stack.count))
-    }
-
     /// Cook the ingredients for some hours over the fire, and tell whether they are done.
     ///
-    /// The recipe matters only at the start and in the end. In between the time just goes
-    /// on, because every change to the ingredients sets it back.
+    /// The recipe matters only in the end. Until then the time just goes on, because every
+    /// change to the ingredients sets it back.
     fn boil(&mut self, hours: f64, content: &Content) -> bool {
-        let (slots, cooked_hours) = match self {
+        let Some(rules) = content.fire.as_ref().and_then(|fires| fires.pot)
+        else {
+            return false;
+        };
+        let (cooked_hours, needed) = match self {
             Self::Raw {
                 slots,
-                cooked_hours,
-            } => (slots, cooked_hours),
+                cooked_hours: Some(cooked_hours),
+            } => (cooked_hours, rules.time(slots)),
             Self::Brine { cooked_hours } => {
-                *cooked_hours += hours;
-                let left = f64::from(Brine::HOURS) - *cooked_hours;
-                let done = left <= FireState::SLACK_HOURS;
-                if done {
-                    let salt = Brine::find(content).and_then(|brine| {
-                        ItemStack::fresh(brine.salt, Brine::YIELD, content)
-                    });
-                    *self = salt.map_or(Self::Empty, Self::Dry);
-                }
-                return done;
+                (cooked_hours, rules.brine.map_or(0., |brine| brine.hours))
             },
             _ => return false,
         };
-        if slots.iter().all(Option::is_none) {
+        *cooked_hours += hours;
+        if *cooked_hours + FireState::SLACK_HOURS < f64::from(needed) {
             return false;
         }
-        let needed = f64::from(Self::time(slots));
-        let done = *cooked_hours + hours + FireState::SLACK_HOURS >= needed;
-        if *cooked_hours > 0. && !done {
-            *cooked_hours += hours;
-            return false;
-        }
-        let Ok(meal) = content.meals.mix(slots, content) else {
-            *cooked_hours = 0.;
-            return false;
+        let made = match self {
+            Self::Raw { slots, .. } => {
+                let mixed = content.meals.mix(slots, content).ok();
+                mixed.map(|made| match made.meal {
+                    Some(_) => Self::Meal(made),
+                    None => Self::Dry(made),
+                })
+            },
+            _ => {
+                let salt = rules.brine.and_then(|brine| {
+                    ItemStack::fresh(brine.salt, brine.count, content)
+                });
+                Some(salt.map_or(Self::Empty, Self::Dry))
+            },
         };
-        if !done {
-            *cooked_hours += hours;
-        } else if meal.meal.is_some() {
-            *self = Self::Meal(meal);
-        } else {
-            *self = Self::Dry(meal);
+        // Nothing comes of it only if somebody has changed the slots behind our back.
+        if let Self::Raw { cooked_hours, .. } = self {
+            *cooked_hours = None;
         }
-        done
+        made.map(|made| *self = made).is_some()
     }
 
     /// Take one portion of the finished meal, or as many as a vessel holds.
@@ -755,7 +769,7 @@ impl Pot {
         let mut served = *meal;
         served.count = 1;
         let mut taken = 1;
-        if let Some(vessel) = content.items.def(vessel)?.holds {
+        if let Some(holds) = content.items.def(vessel)?.holds {
             let food = |item| content.items.def(item)?.food;
             let spoil = served.spoil.unwrap_or_default();
             // Some meals keep longer in there than others.
@@ -763,10 +777,10 @@ impl Pot {
                 .meal
                 .and_then(|meal| content.meals.kind(&meal, &content.items));
             let item = recipe
-                .and_then(|recipe| recipe.preserve)
-                .unwrap_or(vessel.meal);
+                .and_then(|recipe| recipe.preserved_in(vessel, &content.items))
+                .unwrap_or(holds.meal);
             let into = food(item)?;
-            taken = meal.count.min(vessel.portions.into());
+            taken = meal.count.min(holds.portions.into());
             served.spoil = Some(into.as_stale_as(&food(meal.item)?, spoil));
             served.item = item;
             served.meal.as_mut()?.portions = taken as u8;
@@ -781,14 +795,18 @@ impl Pot {
 
 impl PitTop {
     /// Drop the digits that no player sees, so that a replica changes only now and then.
-    pub fn rounded(mut self, kind: Hearth) -> Self {
+    pub fn rounded(mut self, def: &HearthDef) -> Self {
         match &mut self {
             Self::Rack(rack) => {
-                let step = f64::from(kind.cook_hours()) / 100.;
+                let step = f64::from(def.cook_hours) / 100.;
                 rack.cooked_hours = (rack.cooked_hours / step).round() * step;
             },
             Self::Pot(
-                Pot::Raw { cooked_hours, .. } | Pot::Brine { cooked_hours },
+                Pot::Raw {
+                    cooked_hours: Some(cooked_hours),
+                    ..
+                }
+                | Pot::Brine { cooked_hours },
             ) => {
                 *cooked_hours = (*cooked_hours * 60.).floor() / 60.;
             },
@@ -825,7 +843,7 @@ impl<S> PitTop<S> {
                         let stack = convert(slot?);
                         if stack.is_none() {
                             // What is left is something else.
-                            cooked_hours = 0.;
+                            cooked_hours = None;
                         }
                         stack
                     });
@@ -845,14 +863,14 @@ impl<S> PitTop<S> {
 
 impl<S> FireState<S> {
     /// Read the same remaining duration for all clock corrections.
-    pub fn hours_left(&self) -> f32 {
+    pub fn hours_left(&self, fires: &FireContent) -> f32 {
         match self {
             Self::Torch { hours_left } | Self::Kiln { hours_left, .. } => {
                 *hours_left
             },
             Self::Pit { fuel_hours, .. } => *fuel_hours,
             Self::Oven { fuel_hours, .. } => {
-                *fuel_hours / Hearth::Oven.fuel_rate()
+                *fuel_hours / fires.oven.map_or(1., |oven| oven.fuel_rate)
             },
         }
     }
@@ -902,14 +920,9 @@ impl<S> FireState<S> {
 }
 
 impl FireState {
-    pub const MAX_FUEL_HOURS: f32 = 12.;
-    /// The fuel that leaves one portion of ash, in hours of a fire pit.
-    pub const ASH_HOURS: f32 = 4.;
-    /// The ash that finds room below the fire. Any more of it is lost.
-    pub const ASH_MAX: f64 = 8.;
     /// Fuel that was added in several parts may fall short of their sum by its rounding.
     const SLACK_HOURS: f64 = 1e-5;
-    pub const TORCH_HOURS: f32 = 48.;
+    /// How long a hand turns the drill, like for everything else that it holds.
     pub const IGNITE_DURATION: Duration = Duration::from_secs(3);
 
     /// Build a new fire pit or oven without anything in it.
@@ -952,14 +965,40 @@ impl FireState {
         }
     }
 
+    /// Forget the ash, for packs without an item for it.
+    pub(crate) fn clear_ash(&mut self) {
+        if let Self::Pit { ash, .. } | Self::Oven { ash, .. } = self {
+            *ash = 0.;
+        }
+    }
+
     /// Tell how far an oven is from its full heat, from 0 to 100.
     #[expect(clippy::cast_sign_loss, reason = "heat is nonnegative")]
-    pub fn heat_percent(&self) -> Option<u8> {
+    pub fn heat_percent(&self, fires: &FireContent) -> Option<u8> {
         let Self::Oven { heat, .. } = self else {
             return None;
         };
-        let full = Hearth::Oven.preheat_hours();
-        Some((heat / full * 100.).round().min(100.) as u8)
+        let full = fires.oven?.preheat_hours;
+        // Some ovens may need no time at all.
+        let share = if full > 0. { heat / full } else { 1. };
+        Some((share * 100.).round().min(100.) as u8)
+    }
+
+    /// Show a pit or an oven the way that a click on it looks at it.
+    pub fn view(
+        &self,
+        lit: bool,
+        fires: &FireContent,
+    ) -> Option<HearthView<'_>> {
+        Some(
+            HearthView::builder()
+                .kind(self.hearth()?)
+                .lit(lit)
+                .fuel(self.hours_left(fires))
+                .top(self.top())
+                .ash(self.ash())
+                .build(),
+        )
     }
 
     /// Look into the pot over the fire of a pit.
@@ -998,8 +1037,8 @@ impl FireState {
         one.into_iter().chain(slots.into_iter().flatten().flatten())
     }
 
-    /// Look at a pot again after its contents have aged. A meal that is none any more
-    /// leaves it empty, and ingredients that rotted away stop the cooking.
+    /// Look at a pot again after its contents have changed or rotted. A meal that is none any
+    /// more leaves it empty, and only ingredients that make something have a time.
     pub fn settle_pot(&mut self, content: &Content) {
         match self.pot_mut() {
             Some(pot @ Pot::Meal(ItemStack { meal: None, .. })) => {
@@ -1008,10 +1047,9 @@ impl FireState {
             Some(Pot::Raw {
                 slots,
                 cooked_hours,
-            }) if *cooked_hours > 0.
-                && content.meals.mix(slots, content).is_err() =>
-            {
-                *cooked_hours = 0.;
+            }) => {
+                let mixed = content.meals.mix(slots, content).ok();
+                *cooked_hours = mixed.map(|_| cooked_hours.unwrap_or_default());
             },
             _ => {},
         }
@@ -1019,18 +1057,19 @@ impl FireState {
 
     /// Tell whether more heat would change the food on a pit that has fuel.
     fn cooks(&self, content: &Content) -> bool {
-        let Some((kind, top)) = self.hearth().zip(self.top()) else {
+        let hearth = self.hearth().zip(self.top());
+        let Some(((kind, top), fires)) = hearth.zip(content.fire) else {
             return false;
         };
-        self.hours_left() > 0.
+        self.hours_left(&fires) > 0.
             && match top {
                 PitTop::Rack(rack) => {
                     let def = content.items.def(rack.stack.item);
                     def.is_some_and(|def| kind.product(def).is_some())
                 },
                 PitTop::Pot(Pot::Brine { .. }) => true,
-                PitTop::Pot(Pot::Raw { slots, .. }) => {
-                    content.meals.mix(slots, content).is_ok()
+                PitTop::Pot(Pot::Raw { cooked_hours, .. }) => {
+                    cooked_hours.is_some()
                 },
                 PitTop::Pot(_) => false,
             }
@@ -1038,7 +1077,11 @@ impl FireState {
 
     /// Advance a burning fire, limiting heat exposure to the fuel actually spent.
     pub fn burn(&mut self, hours: f32, content: &Content) -> FireEvents {
-        let kind = self.hearth().unwrap_or(Hearth::Pit);
+        let fires = content.fire.as_ref();
+        let kind = self.hearth();
+        let def = kind.zip(fires).and_then(|(kind, fires)| fires.def(kind));
+        // A torch and a kiln count plain hours.
+        let rate = def.map_or(1., |def| def.fuel_rate);
         let (remaining, ash, heat, top) = match self {
             Self::Pit {
                 fuel_hours,
@@ -1055,7 +1098,7 @@ impl FireState {
                 (hours_left, None, None, None)
             },
         };
-        let spent = (hours.max(0.) * kind.fuel_rate()).min(*remaining);
+        let spent = (hours.max(0.) * rate).min(*remaining);
         if spent <= 0. {
             return FireEvents::default();
         }
@@ -1067,14 +1110,16 @@ impl FireState {
             went_out: *remaining <= 0.,
             cooked: false,
         };
-        if let Some(ash) = ash {
-            *ash =
-                (*ash + spent / f64::from(Self::ASH_HOURS)).min(Self::ASH_MAX);
+        // Without an item for it, nobody could ever take the ash away.
+        let rule = fires.map(|it| it.ash).filter(|it| it.item.is_some());
+        if let Some((ash, rule)) = ash.zip(rule) {
+            *ash = (*ash + spent / f64::from(rule.hours)).min(rule.most.into());
         }
-        let mut hours = spent / f64::from(kind.fuel_rate());
+        let mut hours = spent / f64::from(rate);
         if let Some(heat) = heat {
             // The dome takes the first heat, and loses it all with the fire.
-            let missing = f64::from(kind.preheat_hours() - *heat);
+            let full = def.map_or(0., |def| def.preheat_hours);
+            let missing = f64::from(full - *heat);
             let taken = missing.clamp(0., hours);
             hours -= taken;
             *heat = if events.went_out {
@@ -1085,7 +1130,9 @@ impl FireState {
         }
         events.cooked = match top {
             Some(PitTop::Pot(pot)) => pot.boil(hours, content),
-            Some(PitTop::Rack(rack)) => rack.cook(kind, hours, content),
+            Some(PitTop::Rack(rack)) => {
+                kind.is_some_and(|kind| rack.cook(kind, hours, content))
+            },
             None => false,
         };
         events

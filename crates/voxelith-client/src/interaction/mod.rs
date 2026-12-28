@@ -22,6 +22,7 @@ use crate::{
     ClientInventory, ClientSet, ClientState,
     animals::Arms,
     chunks::TerrainQuery,
+    hud::Notice,
     input::{Action, Input},
     player::Motion,
     session::SessionResources,
@@ -96,27 +97,41 @@ struct Interaction<'w, 's> {
     player: ResMut<'w, ClientInventory>,
     progress: ResMut<'w, MiningProgress>,
     time: Res<'w, Time>,
-    edits: MessageWriter<'w, PlaceBlock>,
-    // Food holds are independent of the mining target and can start on a miss.
     local: Res<'w, crate::vitals::LocalVitals>,
+    pressed: Pressed<'w, 's>,
+    requests: Requests<'w>,
+    fight: Fight<'w, 's>,
+    bed: Res<'w, Bed>,
+    arms: Res<'w, Arms>,
+    notice: ResMut<'w, Notice>,
+}
+
+/// What the buttons that stay down have begun, each until its button comes up.
+#[derive(SystemParam)]
+struct Pressed<'w, 's> {
+    // Food holds are independent of the mining target and can start on a miss.
     active: ActiveUse<'w>,
     stops: MessageReader<'w, 's, WorkStopped>,
-    interactions: MessageWriter<'w, Interact>,
-    requests: MessageWriter<'w, InventoryRequest>,
-    // Starts and cancellations must share the same ordered channel.
-    targets: MessageWriter<'w, MiningTarget>,
-    strokes: Local<'s, Strokes>,
-    sowing: Local<'s, Option<Sowing>>,
-    crafts: MessageWriter<'w, Craft>,
-    choices: MessageWriter<'w, OpenScreen>,
-    bed: ResMut<'w, Bed>,
-    rises: MessageWriter<'w, Rise>,
-    fight: Fight<'w, 's>,
-    arms: Res<'w, Arms>,
-    set_downs: MessageWriter<'w, SetDown>,
-    pats: MessageWriter<'w, Pat>,
     /// The animal that a hand works on.
     animal: Local<'s, Option<Entity>>,
+    sowing: Local<'s, Option<Sowing>>,
+    strokes: Local<'s, Strokes>,
+}
+
+/// Everything that a click can ask for.
+#[derive(SystemParam)]
+struct Requests<'w> {
+    edits: MessageWriter<'w, PlaceBlock>,
+    interactions: MessageWriter<'w, Interact>,
+    inventory: MessageWriter<'w, InventoryRequest>,
+    // Starts and cancellations must share the same ordered channel.
+    targets: MessageWriter<'w, MiningTarget>,
+    crafts: MessageWriter<'w, Craft>,
+    rises: MessageWriter<'w, Rise>,
+    set_downs: MessageWriter<'w, SetDown>,
+    pats: MessageWriter<'w, Pat>,
+    /// This one stays on the client.
+    screens: MessageWriter<'w, OpenScreen>,
 }
 
 /// The primary window owns capture and consumes the initial click.
@@ -227,17 +242,17 @@ impl Pointer<'_, '_> {
                 .any(|action| input.just_pressed(action))
         {
             if lying {
-                interaction.rises.write(Rise);
+                interaction.requests.rises.write(Rise);
             } else if carrying {
                 tracing::debug!("asking to set the animal down");
                 let PlayerPose { yaw, pitch, .. } = motion.pose;
-                interaction.set_downs.write(SetDown { yaw, pitch });
+                interaction.requests.set_downs.write(SetDown { yaw, pitch });
             }
         }
         if blocked || lying || carrying || front {
             interaction.target.aim.set_if_neq(Aim::Other);
             interaction.hold(Some(HoldUse::Cancel));
-            *interaction.sowing = None;
+            *interaction.pressed.sowing = None;
             interaction.mine(None, &terrain);
             return;
         }
@@ -246,11 +261,11 @@ impl Pointer<'_, '_> {
         let hit = Self::target(&motion.pose, dir, |pos, out| {
             terrain.selection_boxes(pos, out)
         });
-        if let Some(animal) = interaction.target.animal(&motion.pose, &terrain)
-        {
-            interaction.target.aim.set_if_neq(animal);
-        } else {
-            interaction.target.update(hit, &terrain);
+        match interaction.target.animal(hit, &motion.pose, &terrain) {
+            Some(animal) => {
+                interaction.target.aim.set_if_neq(animal);
+            },
+            None => interaction.target.update(hit, &terrain),
         }
         let stroke = interaction.aimed_stroke(&motion.pose.ray(dir));
         if let Some(hit) = hit {
@@ -258,7 +273,12 @@ impl Pointer<'_, '_> {
             interaction.progress.bounds = outline.draw(hit, reach, &terrain);
         }
         // A second binding cannot interrupt a bite or inherit it on release.
-        let owner = interaction.active.progress.press().map(|press| press.key);
+        let owner = interaction
+            .pressed
+            .active
+            .progress
+            .press()
+            .map(|press| press.key);
         let released = owner.is_some_and(|key| {
             !input.key_down(key) || input.just_released(key)
         });
@@ -269,7 +289,7 @@ impl Pointer<'_, '_> {
             Some(HoldUse::Cancel)
         });
         if captured
-            && interaction.active.progress.press().is_none()
+            && interaction.pressed.active.progress.press().is_none()
             && let Some((action, key)) = [Action::Use, Action::UseItem]
                 .into_iter()
                 .find_map(|action| {
@@ -289,6 +309,7 @@ impl Pointer<'_, '_> {
         interaction.sweep(down, &motion.pose, &terrain);
         if captured
             && input.just_pressed(Action::PlaceBasket)
+            && !matches!(*interaction.target.aim, Aim::Animal { .. })
             && let Some(hit) = hit
         {
             let slot = HeldSlot::Basket;

@@ -17,6 +17,7 @@
     {"item": "bone", "count": 4}
   ],
   "husbandry": {
+    "led": true,
     "feeds": ["hay", "mash"],
     "appetite": 4,
     "breeds_after": 32,
@@ -25,7 +26,8 @@
     "nursing_days": 27,
     "grazes": true,
     "milk": {"vessel": "bowl", "filled": "milk-bowl", "count": 6},
-    "kick": 2
+    "kick": 2,
+    "cub_seconds": 90
   },
   "model": "animal/cow",
   "sounds": {

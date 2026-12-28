@@ -13,37 +13,71 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import camp
-import ecology
 import era_one
-import farming
 import firstday
-import hunting
-import husbandry
+import garments
 import pottery
-import process
 import texgen
-import warm
-from common import PACK, Output
+import ui
+from animals import bear, chicken, cow, deer, goat, pig, rabbit, sheep, wolf
+from blocks import granary, hives, pens, soil, traps, vessels, workbenches
+from common import PACK, TEXTURES, Output
 from flora import plants, reef, sea, trees, water
+from flora.crops import (
+    beet,
+    carrot,
+    corn,
+    flax,
+    grain,
+    potato,
+    pumpkin,
+    soybean,
+    sunflower,
+)
+from items import food, gear, produce
+from references import References
 
+# Every module that draws assets, by the name that the command line takes
 MODULES: dict[str, Callable[[Output], None]] = {
-    "texgen": texgen.build,
-    "trees": trees.build,
-    "plants": plants.build,
-    "water": water.build,
-    "sea": sea.build,
-    "reef": reef.build,
-    "pottery": pottery.build,
-    "firstday": firstday.build,
-    "camp": camp.build,
-    "era_one": era_one.build,
-    "farming": farming.build,
-    "warm": warm.build,
-    "process": process.build,
-    "hunting": hunting.build,
-    "husbandry": husbandry.build,
-    "ecology": ecology.build,
+    module.__name__.rpartition(".")[2]: module.build
+    for module in (
+        texgen,
+        *(trees, plants, water, sea, reef),
+        *(beet, carrot, corn, flax, grain, potato, pumpkin, soybean, sunflower),
+        *(pottery, firstday, camp, era_one),
+        *(soil, granary, vessels, workbenches, pens, traps, hives),
+        *(produce, food, gear),
+        *(rabbit, chicken, pig, deer, wolf, sheep, goat, cow, bear),
+        *(garments, ui),
+    )
 }
+
+REPOSITORY = Path(__file__).resolve().parents[1]
+
+# The only files in the generated folders that people edit. A file that a module paints or builds
+# has no place here.
+HANDMADE = {
+    f"{PACK}/models/cattail-cut-1.json",
+    f"{PACK}/models/cattail-cut-2.json",
+    f"{PACK}/models/dry-grass.json",
+    f"{PACK}/models/reed.json",
+    f"{PACK}/models/reed-cut-1.json",
+    f"{PACK}/models/reed-cut-2.json",
+    f"{PACK}/models/simple-bow-full.json",
+    f"{PACK}/models/simple-bow-half.json",
+    f"{PACK}/models/simple-bow-rest.json",
+    f"{TEXTURES}/handbook/landform.png",
+}
+
+
+def leftovers(out: Output, assets: Path) -> dict[str, str]:
+    """Find files that no module writes and pictures that nothing shows, with what is wrong."""
+    found = dict.fromkeys(out.orphans(assets, HANDMADE), "no source")
+    named = References(assets, REPOSITORY / "crates")
+    for path in sorted((*out.files, *HANDMADE)):
+        if path.endswith(".png") and path not in named:
+            found[path] = "unused"
+    return found
 
 
 def main(argv: Sequence[str]) -> int:
@@ -54,13 +88,14 @@ def main(argv: Sequence[str]) -> int:
         "--assets",
         type=Path,
         metavar="DIR",
-        default=Path(__file__).resolve().parents[1] / "assets",
+        default=REPOSITORY / "assets",
         help="the assets root, which holds content/ and ui/ (default: the one of this repository)",
     )
     parser.add_argument(
         "--check",
         action="store_true",
-        help="write nothing, list missing and differing files, and fail if there are any",
+        help="write nothing, and fail if files are missing or differ, or, without a list of modules, "
+        "if files have no source or pictures no use",
     )
     parser.add_argument(
         "modules",
@@ -91,7 +126,17 @@ def main(argv: Sequence[str]) -> int:
                 "These files are generated. Change their module under tools/, then run:\n"
                 f"  {shlex.join(['uv', 'run', 'python', 'tools/generate.py', *fix])}"
             )
-        return 1 if stale else 0
+        # Some modules alone do not know the files of the others.
+        left = {} if args.modules else leftovers(out, args.assets)
+        for path, problem in left.items():
+            print(f"{problem}: {args.assets / path}")
+        if left:
+            print(
+                "Generating again does not remove these. Delete each file together with its painter, "
+                "or name it in the content or the code. HANDMADE in tools/generate.py lists the few "
+                "files that are not generated."
+            )
+        return 1 if stale or left else 0
 
     for path in stale:
         file = args.assets / path

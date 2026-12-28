@@ -9,10 +9,12 @@ from __future__ import annotations
 import math
 import random
 
-from common import RGB, RGBA, TEXTURES, Card, Grid, Output
-from texgen import (
+from canvas import (
     OPAQUE,
+    RGB,
+    RGBA,
     SIZE,
+    Grid,
     blank_canvas,
     blend_rgb,
     flecks,
@@ -22,10 +24,11 @@ from texgen import (
     periodic_field,
     shift,
     stratified_points,
-    tinted,
 )
+from common import TEXTURES, Card, Output
+from texgen import tinted
 
-# Mean luminance for biome-tinted clay turf overlay pixels (matches pottery.py).
+# Mean luminance for biome-tinted clay turf overlay pixels, as for the grass in TINTED_TARGETS.
 TURF_OVERLAY_LUMINANCE = 205
 
 # ---------------------------------------------------------------------------

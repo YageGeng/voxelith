@@ -6,7 +6,7 @@ use voxelith_protocol::InventorySnapshot;
 use crate::{
     InventoryScreen,
     i18n::ItemNames,
-    ui::{UiFont, palette},
+    ui::{Shown, UiFont, palette},
 };
 
 /// The line about a tool above the hotbar, and the seconds for which it stays.
@@ -61,11 +61,7 @@ impl WearNotice {
                 notice.0 = Self::SECONDS;
             }
         }
-        visibility.set_if_neq(if notice.0 > 0. {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        visibility.set_if_neq(Visibility::shown(notice.0 > 0.));
     }
 }
 

@@ -1,4 +1,6 @@
 //! Player state, the actions a player requests and the server's answers.
+use std::time::Duration;
+
 use bevy::{
     math::{DQuat, DVec3},
     prelude::*,
@@ -136,9 +138,7 @@ pub struct Correction {
 type Meters = (f32, f32, f32, Option<DamageCause>, Nutrition);
 
 /// Share meters and the lethal cause without server-side hazard timers.
-#[derive(
-    Component, Deref, Clone, Copy, Debug, PartialEq, Serialize, Deserialize,
-)]
+#[derive(Component, Deref, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "Meters", into = "Meters")]
 pub struct ReplicatedVitals(pub Vitals);
 
@@ -164,9 +164,9 @@ impl From<Meters> for ReplicatedVitals {
     }
 }
 
-impl From<Vitals> for ReplicatedVitals {
+impl From<&Vitals> for ReplicatedVitals {
     /// Round to what a meter can show, since hunger alone changes on every tick.
-    fn from(vitals: Vitals) -> Self {
+    fn from(vitals: &Vitals) -> Self {
         // Neither a living nor a breathing player may look empty.
         let tenths = |level: f32| (level * 10.).ceil() / 10.;
         Self(
@@ -175,7 +175,7 @@ impl From<Vitals> for ReplicatedVitals {
                 // Only a completely full player cannot eat.
                 .satiety(vitals.satiety.floor())
                 .air(tenths(vitals.air))
-                .dead(vitals.dead)
+                .dead(vitals.dead.clone())
                 // The time of the last meal stays on the server.
                 .nutrition(vitals.nutrition.floor())
                 // Only the owner hears about the warmth, see [`BodyWarmth`].
@@ -186,10 +186,19 @@ impl From<Vitals> for ReplicatedVitals {
 
 /// Tell one player how warm and how sick the own body is, which nobody else needs to know.
 #[derive(
-    Message, Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize,
+    Message,
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    TypedBuilder,
 )]
 pub struct BodyWarmth {
     wetness: f32,
+    #[builder(default)]
     felt: Option<f32>,
     chill_hours: f64,
     sick_hours: f64,
@@ -201,12 +210,12 @@ impl From<&Vitals> for BodyWarmth {
     /// Rounding down keeps every limit in whole degrees where it is, and does not end the
     /// time that is left before the cold does harm.
     fn from(vitals: &Vitals) -> Self {
-        Self {
-            wetness: (vitals.wetness * 20.).ceil() / 20.,
-            felt: vitals.felt.map(f32::floor),
-            chill_hours: (vitals.chill_hours * 60.).floor() / 60.,
-            sick_hours: (vitals.sick_hours * 60.).ceil() / 60.,
-        }
+        Self::builder()
+            .wetness((vitals.wetness * 20.).ceil() / 20.)
+            .felt(vitals.felt.map(f32::floor))
+            .chill_hours((vitals.chill_hours * 60.).floor() / 60.)
+            .sick_hours((vitals.sick_hours * 60.).ceil() / 60.)
+            .build()
     }
 }
 
@@ -221,9 +230,7 @@ impl BodyWarmth {
 }
 
 /// Notify only the hit player, independently of public meter updates.
-#[derive(
-    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
-)]
+#[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hurt {
     pub cause: voxelith_core::DamageCause,
 }
@@ -259,6 +266,11 @@ pub enum BedNotice {
     Blocked,
     /// The same, because the files of the world could not be read around the bed.
     Unreadable,
+}
+
+impl BedNotice {
+    /// The night passes only after the screen of everybody has turned black for this long.
+    pub const FALL_ASLEEP: Duration = Duration::from_secs(2);
 }
 
 /// Tell one player that the server has ended their work at a station.

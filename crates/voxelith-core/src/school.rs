@@ -12,6 +12,8 @@ pub struct School {
     pub stock: f64,
     /// It has caught up with this hour.
     pub hour: f64,
+    /// How many the water had room for at that hour.
+    pub room: f64,
 }
 
 /// How many fish there are for whoever holds a rod.
@@ -54,17 +56,19 @@ impl School {
         Self {
             stock: room,
             hour: now,
+            room,
         }
     }
 
-    /// Catch up with this hour. The water can have got smaller meanwhile.
+    /// Catch up with this hour in the water as it was at the last look. Nobody knows when it
+    /// changed since then, so any new room only counts from now on.
     pub fn pass(&mut self, room: f64, now: f64) {
-        if room > 0. {
+        if self.room > 0. {
             let hours = (now - self.hour).max(0.);
-            self.stock = Herd::regrown(self.stock.min(room), room, hours);
-        } else {
-            self.stock = 0.;
+            self.stock = Herd::regrown(self.stock, self.room, hours);
         }
+        self.stock = self.stock.min(room);
+        self.room = room;
         self.hour = now;
     }
 
@@ -97,7 +101,9 @@ impl School {
 
     /// Refuse a damaged file.
     pub(crate) fn is_valid(&self) -> bool {
-        self.stock.is_finite() && self.stock >= 0. && self.hour.is_finite()
+        self.room.is_finite()
+            && (0. ..=self.room).contains(&self.stock)
+            && self.hour.is_finite()
     }
 }
 

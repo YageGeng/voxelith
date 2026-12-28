@@ -1,47 +1,20 @@
 //! Fence animals in, lead, feed, breed and milk them, and take their kicks.
-use std::time::Duration;
-
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
     BlockPos, Care, DamageCause, Feat, GameMode, HeldSlot::Hotbar,
-    HeldSlot::Offhand, Herd, Individual, ItemStack, Kin, Plight, Pregnancy,
-    Sex, Sire, Traits,
+    HeldSlot::Offhand, Individual, Kin, Pen, Plight, Pregnancy, Sex, Sire,
+    Traits,
 };
 use voxelith_protocol::{
-    AnimalAct, AnimalCare, AnimalLook, AnimalPose, Carrying, Hold, HoldUse,
-    Hurt, LedBy, Pat, PlayerPose, Progress, Stab,
+    AnimalAct, AnimalCare, Carrying, Hold, HoldUse, Hurt, LedBy, Pat,
+    PlayerPose, Stab,
 };
 
-use voxelith_server::{ServerConfig, WorldClock};
+use voxelith_server::WorldClock;
 
-use super::{harness::Harness, hunting::NOON};
+use super::harness::{Harness, NOON, Seen};
 
 impl Harness {
-    /// The middle of a pen, a few blocks north of the player.
-    pub(super) const PEN: DVec3 = DVec3::new(0., 0., -5.);
-
-    /// Make a grown female that is tame, fat and calm.
-    pub(super) fn mother(own: &mut Individual) {
-        own.sex = Sex::Female;
-        own.generation = Individual::TAME;
-    }
-
-    /// Put a fence of this radius around the pen, with things on the ground inside.
-    pub(super) fn fence_in(&mut self, radius: i32, things: &[(IVec3, &str)]) {
-        let middle = self.middle();
-        for x in -radius..=radius {
-            for z in -radius..=radius {
-                if x.abs().max(z.abs()) == radius {
-                    let at = BlockPos(middle.0 + IVec3::new(x, 0, z));
-                    self.put_up(at, "base:fence-planks");
-                }
-            }
-        }
-        for &(offset, code) in things {
-            self.put_up(BlockPos(middle.0 + offset), code);
-        }
-    }
-
     /// Clean the ground inside of a fence of this radius.
     fn sweep(&mut self, radius: i32) {
         let side = 1 - radius..radius;
@@ -55,87 +28,9 @@ impl Harness {
         }
     }
 
-    /// Measure so many ticks of the server, while some hours pass at once in every twentieth.
-    /// Returns the median, the slowest hundredth and the slowest of them.
-    pub(super) fn spend(&mut self, hours: f64, count: usize) -> [Duration; 3] {
-        let mut hour = self.server.world().resource::<WorldClock>().time();
-        let mut ticks: Vec<_> = (0..count)
-            .map(|tick| {
-                self.clients.iter_mut().for_each(App::update);
-                let start = std::time::Instant::now();
-                if tick % 20 == 0 {
-                    // The jump is a tick of its own, in which the hours pass.
-                    hour.total_hours += hours;
-                    self.jump_to(hour.total_hours);
-                }
-                self.server.update();
-                start.elapsed()
-            })
-            .collect();
-        ticks.sort_unstable();
-        let at = |index: usize| ticks.get(index).copied().unwrap_or_default();
-        [at(count / 2), at(count * 99 / 100), at(count - 1)]
-    }
-
-    /// Leave, and come back once all blocks and herds are on the disk.
-    pub(super) fn come_back(mut self) -> Self {
-        let world = self.server.world_mut();
-        world.resource_mut::<ServerConfig>().pausable = true;
-        self.saved();
-        self.restart()
-    }
-
-    /// Name the cell in the middle of the pen.
-    pub(super) fn middle(&self) -> BlockPos {
-        BlockPos((self.spawn + Harness::PEN).floor().as_ivec3())
-    }
-
     /// Read a cell of the pen by its offset from the middle.
     fn inside(&self, offset: IVec3) -> &str {
         self.code(BlockPos(self.middle().0 + offset))
-    }
-
-    /// Let some game hours pass at once.
-    pub(super) fn wait_hours(&mut self, hours: f64) {
-        let clock = self.server.world().resource::<WorldClock>();
-        let now = clock.time().total_hours;
-        self.jump_to(now + hours);
-        // The next roll call lets the pens catch up, and the one after it shows that.
-        self.pump(45);
-    }
-
-    /// List how the animals fare, with their looks.
-    pub(super) fn cares(&self) -> Vec<(AnimalLook, AnimalCare, DVec3)> {
-        let world = self.server.world();
-        let mut query = world
-            .try_query::<(&AnimalLook, &AnimalCare, &AnimalPose)>()
-            .expect("replicated components");
-        let found = query.iter(world);
-        found
-            .map(|(look, care, pose)| (look.clone(), *care, pose.position))
-            .collect()
-    }
-
-    /// Read all herds of the kept or of the wild animals around the spawn from the disk.
-    pub(super) fn stabled(&self, wild: bool) -> Vec<Herd> {
-        let mut herds = self.herds_on_disk();
-        herds.retain(|it| it.is_wild() == wild && !it.animals.is_empty());
-        herds
-    }
-
-    /// List what the first player has been praised for.
-    pub(super) fn praise(&self) -> Vec<Feat> {
-        let news = self.received::<Progress>(0).iter();
-        news.flat_map(|it| it.0.feats.iter().copied()).collect()
-    }
-
-    /// Give the first player something in the first hotbar slot.
-    pub(super) fn hold(&mut self, code: &str, count: u16) -> ItemStack {
-        let stack = self.stack(code, count);
-        let mut player = self.player(0);
-        player.inventory.hotbar[0] = Some(stack);
-        player.inventory.selected = 0;
-        stack
     }
 }
 
@@ -157,7 +52,10 @@ fn a_fence_and_a_trough_tame_wild_sheep() {
         h.wait_hours(1.5);
         let cares = h.cares();
         assert_eq!(cares.len(), 2);
-        assert!(cares.iter().all(|(_, care, _)| care.kept == kept));
+        assert!(
+            cares.iter().all(|(_, care, _)| care.kept == kept),
+            "{cares:?}"
+        );
         assert_eq!(
             cares.iter().all(|(_, care, _)| care.fed),
             kept,
@@ -197,7 +95,7 @@ fn ropes_lead_animals() {
         let mut h = Harness::meadow_with(NOON, 1, &herds, |own| {
             own.generation = generation;
         });
-        h.hold("base:rope", 1);
+        h.in_hand(0, "base:rope", 1);
         h.follow(0, 2, 2., 0.6);
         // Nobody hands out praise in creative mode.
         h.player(0).mode = GameMode::Survival;
@@ -219,7 +117,7 @@ fn ropes_lead_animals() {
         let end = start + DVec3::X * 40.;
         assert!(care.led && at.distance(end) < 4., "{at} {end}");
         // The herd lives where the animal is, not where it was found.
-        let column = BlockPos(at.floor().as_ivec3()).chunk().0.xz();
+        let column = BlockPos::from(at).column();
         assert_ne!(column, h.center());
         h.pump(1800);
         assert_eq!(h.cares()[0].1.led, generation > 0);
@@ -249,7 +147,7 @@ fn a_rope_leads_through_a_gate() {
     h.fence_in(3, &[]);
     let gate = BlockPos(h.middle().0 + IVec3::Z * 3);
     h.put_up(gate, "base:fence-gate-open-south");
-    h.hold("base:rope", 1);
+    h.in_hand(0, "base:rope", 1);
     h.hold_at(0, 25, 2., 0.6);
     // Walk to the gate and in, as a player does.
     let door = gate.0.as_dvec3() + DVec3::new(0.5, 0., 0.5);
@@ -324,12 +222,12 @@ fn a_pen_reaches_over_the_border_of_columns() {
         own.sex = if male { Sex::Male } else { Sex::Female };
         own.care = Care::builder().food(9.).water(9.).reserve(99.).build();
         own.generation = Individual::TAME;
-        herd.home = BlockPos(own.pos.floor().as_ivec3());
+        herd.home = BlockPos::from(own.pos);
         herd.room = 0;
         herd.stock = 0.;
     });
     let at = h.spawn + (places[0] + places[1]) / 2. - DVec3::Z * 2.;
-    h.put_up(BlockPos(at.floor().as_ivec3()), "base:trough-hay-8");
+    h.put_up(BlockPos::from(at), "base:trough-hay-8");
     let begin = h.stabled(false)[0].hour;
     h.wait_hours(0.6);
     let mut h = h.come_back();
@@ -380,7 +278,7 @@ fn ropes_calm_those_caught_before() {
             herd.room = room;
             herd.stock = f64::from(room);
         });
-        h.hold(item, 1);
+        h.in_hand(0, item, 1);
         h.player(0).mode = GameMode::Survival;
         let mut scared = false;
         for _ in 0..100 {
@@ -391,7 +289,7 @@ fn ropes_calm_those_caught_before() {
         assert_eq!(scared, !calm, "{room} {item}");
         // Taking a rope out calms down those that run already.
         if scared && room == 0 {
-            h.hold("base:rope", 1);
+            h.in_hand(0, "base:rope", 1);
             h.pump(400);
             let at = h.animals()[0].at;
             h.face_from(at, 3., 0.6);
@@ -424,7 +322,10 @@ fn a_lamb_is_born_and_its_mother_gives_milk() {
             own.pregnancy = Some(Pregnancy {
                 due: herd.hour + 3.,
                 father: Sire {
-                    kin: Kin::default(),
+                    kin: Kin {
+                        own: 0,
+                        parents: None,
+                    },
                     traits,
                 },
                 litter: 1,
@@ -461,7 +362,7 @@ fn a_lamb_is_born_and_its_mother_gives_milk() {
     assert!(!h.cares()[ewe(&h)].1.milk);
     h.wait_hours(25.);
     assert!(h.cares()[ewe(&h)].1.milk);
-    h.hold("base:bowl", 5);
+    h.in_hand(0, "base:bowl", 5);
     let at = ewe(&h);
     h.follow(at, 2, 2., 0.6);
     // She may step aside in between.
@@ -471,7 +372,8 @@ fn a_lamb_is_born_and_its_mother_gives_milk() {
         }
     }
     assert_eq!(h.owned(0, "base:milk-bowl"), 2);
-    assert_eq!(h.owned(0, "base:bowl"), 3);
+    // A builder keeps the bowls.
+    assert_eq!(h.owned(0, "base:bowl"), 5);
     h.pump(25);
     assert!(!h.cares()[ewe(&h)].1.milk);
     h.hold_at(at, 45, 2., 0.6);
@@ -488,12 +390,14 @@ fn wild_mothers_kick() {
     let herds = [("base:cow", &[Harness::PEN][..])];
     let mut kicks = 0;
     let mut milkings = 0;
-    // Chance decides each time, so go on until both have happened.
-    for _ in 0..30 {
+    // The same world in the same minute always decides the same, so begin a little later each
+    // time until both have happened.
+    for minutes in 0..30 {
         if kicks > 0 && milkings > 0 {
             break;
         }
-        let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
+        let hour = NOON + f64::from(minutes) / 60.;
+        let mut h = Harness::meadow_of(hour, 1, &herds, |herd| {
             herd.room = 0;
             herd.stock = 0.;
             for own in &mut herd.animals {
@@ -501,7 +405,7 @@ fn wild_mothers_kick() {
                 own.care.nursing = herd.hour + 99.;
             }
         });
-        h.hold("base:bowl", 16);
+        h.in_hand(0, "base:bowl", 16);
         h.follow(0, 2, 2., 0.6);
         h.send(
             0,
@@ -590,6 +494,10 @@ fn hens_fill_a_nest_and_hatch_chicks() {
     let hen = sits.iter().find(|it| it.act == AnimalAct::Rest);
     let hen = hen.expect("a hen on her nest").at;
     assert!(hen.distance(at.0.as_dvec3() + DVec3::splat(0.5)) < 1.2);
+    // She does not slip off, although her body has weight.
+    h.pump(60);
+    let still = |it: &Seen| it.act == AnimalAct::Rest && it.at == hen;
+    assert!(h.animals().iter().any(still), "{hen} {:?}", h.animals());
     // She may have sat there for four hours before anybody looked. An ill hen would stop.
     for _ in 0..16 {
         h.sweep(4);
@@ -653,12 +561,12 @@ fn hands_fill_the_troughs() {
         h.pump(2);
     };
     h.put_up(at, "base:trough");
-    h.hold("base:dry-grass", 20);
+    h.in_hand(0, "base:dry-grass", 20);
     fill(&mut h, 60);
     assert_eq!(h.code(at), "trough-hay-2");
     assert_eq!(h.owned(0, "base:dry-grass"), 4);
     // Grain does not go on top of hay.
-    h.hold("base:grain", 6);
+    h.in_hand(0, "base:grain", 6);
     fill(&mut h, 40);
     assert_eq!(h.code(at), "trough-hay-2");
     h.put_up(at, "base:trough");
@@ -666,7 +574,7 @@ fn hands_fill_the_troughs() {
     assert_eq!(h.code(at), "trough-mash-3");
     assert_eq!(h.owned(0, "base:grain"), 0);
     h.put_up(at, "base:water-trough");
-    h.hold("base:cooking-pot-water", 1);
+    h.in_hand(0, "base:cooking-pot-water", 1);
     fill(&mut h, 30);
     assert_eq!(h.code(at), "water-trough-1");
     assert_eq!(h.owned(0, "base:cooking-pot"), 1);
@@ -677,13 +585,6 @@ fn hands_fill_the_troughs() {
 #[test]
 fn generations_open_up_step_by_step() {
     let place = DVec3::new(0., 0., -2.);
-    let pat = |h: &mut Harness| {
-        let at = h.animals()[0].at;
-        h.face_from(at, 1.5, 0.3);
-        let PlayerPose { yaw, pitch, .. } = *h.pose(0);
-        h.send(0, Pat { yaw, pitch });
-        h.pump(3);
-    };
     for (code, generation, young, basket, lifted) in [
         ("base:goat", 0, true, true, false),
         ("base:goat", 4, true, true, false),
@@ -705,12 +606,11 @@ fn generations_open_up_step_by_step() {
         });
         let pack = h.stack("base:basket", 1);
         h.player(0).inventory.basket = basket.then_some(pack);
-        // It may step aside just then, and only the first time of a day counts.
-        for _ in 0..4 {
-            if !h.animals().is_empty() {
-                pat(&mut h);
-            }
-        }
+        h.act_on(0, [1.5, 0.3], |PlayerPose { yaw, pitch, .. }| Pat {
+            yaw,
+            pitch,
+        });
+        h.pump(2);
         let world = h.server.world_mut();
         let mut loads = world.query::<&Carrying>();
         let arms = loads.iter(world).count();
@@ -722,19 +622,29 @@ fn generations_open_up_step_by_step() {
             assert_eq!(own.tameness > 0., generation > 0, "{generation}");
         }
     }
-    for (generation, falls) in [(2, false), (3, true)] {
+    for (generation, wild, falls) in
+        [(2, true, false), (2, false, false), (3, true, true)]
+    {
         let herds = [("base:cow", &[place][..])];
-        let mut h = Harness::meadow_with(NOON, 1, &herds, |own| {
-            own.generation = generation;
+        let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
+            for own in &mut herd.animals {
+                own.generation = generation;
+            }
+            if !wild {
+                (herd.room, herd.stock) = (0, 0.);
+            }
         });
-        h.hold("base:stone-spear", 1);
+        h.in_hand(0, "base:stone-spear", 1);
         h.pump(2);
-        let at = h.animals()[0].at;
-        h.face_from(at, 2., 0.7);
-        h.send(0, Stab);
-        h.pump(5);
+        // It has no time to notice anybody.
+        h.player(0).mode = GameMode::Survival;
+        h.act_on(0, [2., 0.7], |_| Stab);
+        h.pump(4);
         let dead = h.animals()[0].act == AnimalAct::Dead;
         assert_eq!(dead, falls, "{generation}");
+        // Whoever trusts people or lives with them is no game that anybody has crept up to.
+        let ambush = h.deeds().feats.contains(&Feat::Ambush);
+        assert_eq!(ambush, wild && !falls, "{generation} {wild}");
     }
 }
 
@@ -817,6 +727,316 @@ fn kept_animals_survive_the_disk() {
     assert!((own.tameness - 0.75).abs() < 0.01);
 }
 
+/// Whoever leaves a pen with chickens for weeks finds them in the traps inside of it, one in
+/// each, and never in one that stands on the other side of the fence.
+#[test]
+fn fences_keep_chickens_out_of_traps() {
+    let inside = [IVec3::new(1, 0, 2), IVec3::new(-2, 0, 2)];
+    let outside = [IVec3::new(5, 0, 0), IVec3::new(0, 0, -5)];
+    // The last ones are fenced in only a moment before everybody leaves.
+    for (cages, shut, kept) in [
+        (inside, true, true),
+        (outside, false, true),
+        (outside, false, false),
+    ] {
+        let places = [-1., 0., 1.].map(|x| Harness::PEN + DVec3::X * x);
+        let herds = [("base:chicken", &places[..])];
+        let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
+            if kept {
+                (herd.room, herd.stock) = (0, 0.);
+            }
+        });
+        h.fence_in(3, &[(IVec3::new(2, 0, -2), "base:trough-mash-8")]);
+        for cage in cages {
+            h.put_up(BlockPos(h.middle().0 + cage), "base:cage-trap-baited");
+        }
+        let now = h.hours();
+        let mut h = h.come_back().reopen_at(now + 500.);
+        h.pump_until(|h| h.animals().len() == 3, 200);
+        h.pump(5);
+        let want = if shut {
+            "cage-trap-shut"
+        } else {
+            "cage-trap-baited"
+        };
+        assert_eq!(cages.map(|it| h.inside(it)), [want; 2]);
+    }
+}
+
+/// More traps give more room, but no better chance: in the same world and at the same hour a
+/// herd loses somebody to three traps only if it does to a single one.
+#[test]
+fn more_traps_bring_no_more_luck() {
+    let mut outcomes = [0; 2];
+    for minutes in 0..8 {
+        let hour = NOON + f64::from(minutes) / 60.;
+        let caught = [1, 3].map(|count| {
+            let herds = [("base:chicken", &[Harness::PEN][..])];
+            let mut h = Harness::meadow(hour, 1, &herds);
+            let cages: Vec<_> = (0..count)
+                .map(|x| BlockPos(h.middle().0 + IVec3::new(x * 2, 0, 3)))
+                .collect();
+            for &cage in &cages {
+                h.put_up(cage, "base:cage-trap-baited");
+            }
+            let now = h.hours();
+            let mut h = h.come_back().reopen_at(now + 17.);
+            h.pump_until(|h| !h.animals().is_empty(), 200);
+            h.pump(5);
+            cages.iter().any(|&it| h.code(it) == "cage-trap-shut")
+        });
+        assert_eq!(caught[0], caught[1], "{minutes}");
+        outcomes[usize::from(caught[0])] += 1;
+    }
+    assert!(outcomes.iter().all(|&count| count > 0), "{outcomes:?}");
+}
+
+impl Harness {
+    /// Put a fence around a strip of land with a single row of cells, between these ends, and
+    /// a trough beside the row, so that it blocks nobody.
+    fn strip(&mut self, from: i32, to: i32, trough: &str) {
+        let middle = self.middle().0;
+        for x in from..=to {
+            for z in -1..=2 {
+                let at = BlockPos(middle + IVec3::new(x, 0, z));
+                if (x, z) == (4, 1) {
+                    self.put_up(at, trough);
+                } else if z != 0 || x == from || x == to {
+                    self.put_up(at, "base:fence-planks");
+                }
+            }
+        }
+    }
+}
+
+/// What one animal sees from the end of a long pen is wrong for another in its middle, also
+/// for one of another species: the middle is fenced in, and its traps are those inside.
+#[test]
+fn a_long_pen_looks_closed_only_from_its_middle() {
+    let places = [-8., 0.].map(|x| Harness::PEN + DVec3::X * x);
+    // Wild sheep: the one in the middle belongs to people after an hour.
+    let row = [places[0], places[0] + DVec3::X, places[1]];
+    let mut h = Harness::meadow(NOON, 1, &[("base:sheep", &row)]);
+    h.strip(-12, 12, "base:trough-hay-8");
+    h.wait_hours(2.);
+    let kept = |h: &Harness| h.cares().iter().filter(|it| it.1.kept).count();
+    assert!(kept(&h) > 0, "{:?}", h.cares());
+
+    // A pig at the end and a chicken in the middle, with a cage right behind the fence.
+    let herds = [("base:pig", &places[..1]), ("base:chicken", &places[1..])];
+    let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
+        (herd.room, herd.stock) = (0, 0.);
+    });
+    h.strip(-12, 12, "base:trough-mash-8");
+    let cage = BlockPos(h.middle().0 - IVec3::X * 13);
+    h.put_up(cage, "base:cage-trap-baited");
+    let now = h.hours();
+    let mut h = h.come_back().reopen_at(now + 500.);
+    h.pump_until(|h| h.animals().len() == 2, 200);
+    h.pump(5);
+    assert_eq!(h.code(cage), "cage-trap-baited");
+}
+
+/// Animals drop farther than they climb. Whoever has fallen into a pit eats nothing out of a
+/// trough above it, although those above could get down there.
+#[test]
+fn a_pit_is_no_part_of_the_pen_above() {
+    let low = DVec3::new(2., 0., 2.);
+    // The herd wakes up from its end, so the one above looks around first.
+    let places = [Harness::PEN + low, Harness::PEN - low];
+    let herds = [("base:sheep", &places[..])];
+    let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
+        (herd.room, herd.stock) = (0, 0.);
+    });
+    h.fence_in(4, &[(IVec3::new(-3, 0, 0), "base:trough-hay-8")]);
+    let bottom = BlockPos::from(h.spawn + places[0]);
+    for down in 1..=2 {
+        h.put_up(BlockPos(bottom.0 - IVec3::Y * down), "core:air");
+    }
+    h.pump(20);
+    h.wait_hours(6.);
+    let mut fed: Vec<_> = h.cares();
+    fed.sort_by(|(.., a), (.., b)| a.y.total_cmp(&b.y));
+    let fed: Vec<_> = fed.iter().map(|(_, care, _)| care.fed).collect();
+    assert_eq!(fed, [false, true], "{:?}", h.cares());
+}
+
+/// A low roof leaves room for the way up a step, but not for the way back.
+#[test]
+fn a_low_roof_cuts_off_the_step_below() {
+    // The herd wakes up from its end, so the one below looks around first.
+    let places = [2., -2.].map(|x| Harness::PEN + DVec3::X * x);
+    let herds = [("base:sheep", &places[..])];
+    let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
+        (herd.room, herd.stock) = (0, 0.);
+    });
+    h.fence_in(3, &[]);
+    // Half of the pen lies a step lower, with just enough room below the roof.
+    for (x, z) in (-2..0).flat_map(|x| (-2..=2).map(move |z| (x, z))) {
+        let at = |y| BlockPos(h.middle().0 + IVec3::new(x, y, z));
+        let (floor, roof) = (at(-1), at(1));
+        h.put_up(floor, "core:air");
+        h.put_up(roof, "base:planks");
+    }
+    let trough = BlockPos(h.middle().0 + IVec3::new(-2, -1, 2));
+    h.put_up(trough, "base:trough-hay-8");
+    h.pump(10);
+    h.wait_hours(6.);
+    let mut cares = h.cares();
+    cares.sort_by(|(.., a), (.., b)| a.y.total_cmp(&b.y));
+    let fed: Vec<_> = cares.iter().map(|(_, care, _)| care.fed).collect();
+    assert_eq!(fed, [true, false], "{:?}", h.cares());
+}
+
+/// The ice on a lake was water before the frost. Whoever drinks there gets well in the autumn,
+/// also if somebody comes back to see it only in winter.
+#[test]
+fn ice_hides_no_water_of_the_autumn() {
+    let ends = [false, true].map(|leaves| {
+        let herds = [("base:goat", &[Harness::PEN][..])];
+        // The frost comes some days later.
+        let mut h = Harness::meadow_of(1000., 1, &herds, |herd| {
+            (herd.room, herd.stock) = (0, 0.);
+            for own in &mut herd.animals {
+                Harness::mother(own);
+                own.care.illness = Pen::ILLNESS_DAYS;
+            }
+        });
+        let shore = IVec3::new(-3, -1, -3);
+        h.fence_in(4, &[(IVec3::new(2, 0, 2), "base:trough-hay-8")]);
+        h.put_up(BlockPos(h.middle().0 + shore), "base:water-fresh");
+        h.wait_hours(1.);
+        let now = h.hours().floor();
+        let mut h = if leaves {
+            let mut h = h.come_back().reopen_at(now + 240.);
+            h.pump_until(|h| h.animals().len() == 1, 200);
+            h
+        } else {
+            for hours in (6..=240).step_by(6) {
+                h.jump_to(now + f64::from(hours));
+                h.pump(45);
+            }
+            h
+        };
+        assert_eq!(h.inside(shore), "lake-ice");
+        h.saved();
+        let own = h.stabled(false)[0].animals[0];
+        assert!(!own.is_ill(), "leaves: {leaves}");
+        own.weight
+    });
+    assert!((ends[0] - ends[1]).abs() < 0.02, "{ends:?}");
+}
+
+impl Harness {
+    /// Lay another ground as far around the spawn as a herd spreads.
+    fn pave(&mut self, code: &str) {
+        let ground = self.spawn.floor().as_ivec3() - IVec3::Y;
+        for (x, z) in (-14..=14).flat_map(|x| (-14..=14).map(move |z| (x, z))) {
+            self.put_up(BlockPos(ground + IVec3::new(x, 0, z)), code);
+        }
+    }
+}
+
+/// Newcomers settle on any natural ground, but nobody grazes on what players have made.
+#[test]
+fn herds_settle_only_in_the_wild() {
+    for (ground, heads) in [
+        ("base:soil-medium-grass", 3),
+        ("base:sand", 3),
+        ("base:rammed-earth", 1),
+        ("base:farmland-medium", 1),
+    ] {
+        let places = [DVec3::new(0., 0., -8.)];
+        let herds = [("base:sheep", &places[..])];
+        let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
+            (herd.room, herd.stock) = (3, 3.);
+        });
+        // Nobody appears in front of a player, who has to stay for the work.
+        h.pave(ground);
+        h.face(0, h.spawn + DVec3::X * 40., 0.);
+        h.pump(400);
+        assert_eq!(h.animals().len(), heads, "{ground}");
+    }
+}
+
+/// In the desert nobody who lives on grass gets as fat as on a meadow, whether awake or
+/// asleep. Hunters do not mind.
+#[test]
+fn nobody_gets_fat_on_sand() {
+    let weigh = |species: &str, ground: &str, leaves: bool| {
+        let herds = [(species, &[Harness::PEN][..])];
+        let mut h = Harness::meadow(0., 1, &herds);
+        h.pave(ground);
+        let end = h.hours().floor() + 24. * 40.;
+        let mut h = if leaves {
+            let mut h = h.come_back().reopen_at(end);
+            h.pump_until(|h| !h.animals().is_empty(), 200);
+            h
+        } else {
+            h.jump_to(end);
+            h
+        };
+        h.pump(45);
+        h.saved();
+        h.stabled(true)[0].animals[0].weight
+    };
+    for leaves in [false, true] {
+        let sheep = ["base:soil-medium-grass", "base:sand"]
+            .map(|ground| weigh("base:sheep", ground, leaves));
+        assert!(sheep[0] > 0.8 && sheep[1] < 0.65, "{leaves} {sheep:?}");
+        let wolf = weigh("base:wolf", "base:sand", leaves);
+        assert!((wolf - sheep[0]).abs() < 0.01, "{leaves} {wolf}");
+    }
+}
+
+/// Grass inside of a fence feeds the sheep, and sand does not.
+#[test]
+fn sand_is_no_pasture() {
+    let ends = ["base:soil-medium-grass", "base:sand"].map(|ground| {
+        let herds = [("base:sheep", &[Harness::PEN][..])];
+        let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
+            (herd.room, herd.stock) = (0, 0.);
+        });
+        h.pave(ground);
+        h.fence_in(4, &[(IVec3::new(2, 0, 2), "base:trough-hay-8")]);
+        h.wait_hours(24. * 5.);
+        h.inside(IVec3::new(2, 0, 2)).to_owned()
+    });
+    // The sheep on the grass takes less out of the trough.
+    assert!(ends[0] > ends[1], "{ends:?}");
+}
+
+/// A pen is not surveyed again while nothing in it changes, but every change counts at once.
+#[test]
+fn pens_notice_what_somebody_builds() {
+    let herds = [("base:sheep", &[Harness::PEN][..])];
+    let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
+        (herd.room, herd.stock) = (0, 0.);
+    });
+    let trough = IVec3::new(2, 0, 2);
+    let place = BlockPos(h.middle().0 + trough);
+    h.fence_in(3, &[]);
+    h.wait_hours(3.);
+    h.put_up(place, "base:trough-hay-8");
+    h.wait_hours(240.);
+    let level = h.code(place).to_owned();
+    assert_ne!(level, "trough-hay-8");
+    // Nobody gets to it behind another fence, unless somebody stands right there.
+    let away = |h: &Harness| {
+        let way = h.animals()[0].at - (place.0.as_dvec3() + 0.5);
+        way.xz().abs().max_element() > 2.
+    };
+    h.pump_until(away, 1200);
+    for side in [IVec3::NEG_X, IVec3::NEG_Z] {
+        h.put_up(BlockPos(place.0 + side), "base:fence-planks");
+    }
+    h.wait_hours(240.);
+    assert_eq!(h.code(place), level);
+    h.put_up(BlockPos(place.0 + IVec3::NEG_X), "core:air");
+    h.wait_hours(240.);
+    assert_ne!(h.code(place), level);
+}
+
 /// Print what one tick of the server costs with ever more pens around one player, while the
 /// hours fly by, and what a whole year costs that nobody has seen.
 #[test]
@@ -849,5 +1069,45 @@ fn measure_kept_animals() {
         let hourly = h.spend(1., 600);
         let [.., year] = h.spend(365. * 24., 60);
         eprintln!("{pens} pens: {hourly:?}, a year {year:?}");
+    }
+}
+
+/// Print what the hourly look for wild animals beside a trough costs, by the land around it,
+/// and what kept animals without any fence do.
+#[test]
+#[ignore = "a measurement for release builds"]
+fn measure_open_land() {
+    for heads in [0, 6, 24] {
+        let spread = |step: f64| -> Vec<_> {
+            let places = (0..heads).map(|n| {
+                let cell = IVec3::new(n % 5 - 2, 0, n / 5 - 2);
+                Harness::PEN + cell.as_dvec3() * step
+            });
+            places.collect()
+        };
+        let trough = [(IVec3::new(4, 0, 4), "base:trough-hay-8")];
+        for (name, radius, things) in [
+            ("no trough", -1, &[][..]),
+            ("open", -1, &trough[..]),
+            ("fenced", 5, &trough[..]),
+        ] {
+            let places = spread(1.);
+            let herds = [("base:sheep", &places[..])];
+            let mut h = Harness::meadow(NOON, 1, &herds);
+            h.fence_in(radius, things);
+            let spent = h.spend(1.05, 400);
+            eprintln!("{heads} wild sheep, {name}: {spent:?}");
+        }
+        for trough in [None, trough.first()] {
+            let places = spread(3.);
+            let herds = [("base:sheep", &places[..])];
+            let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
+                (herd.room, herd.stock) = (0, 0.);
+            });
+            h.fence_in(-1, trough.map_or(&[][..], std::slice::from_ref));
+            let spent = h.spend(1.05, 400);
+            let name = if trough.is_some() { "trough" } else { "none" };
+            eprintln!("{heads} kept sheep at large, trough {name}: {spent:?}");
+        }
     }
 }

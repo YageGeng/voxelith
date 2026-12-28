@@ -1,10 +1,7 @@
-use std::{fs, os::unix::fs::symlink, path::Path};
-
 use glam::IVec3;
-use serde_json::Value;
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CellState, Chunk, Content, ContentError,
-    Farm, FarmWater, FarmWeather, Fertility, LocalIndex,
+    BlockId, BlockPos, CellState, Chunk, Content, ContentError, Farm,
+    FarmWater, FarmWeather, Fertility, LocalIndex,
 };
 
 use super::Fixtures;
@@ -12,35 +9,7 @@ use super::Fixtures;
 impl Fixtures {
     /// Load the shipped pack with another growing time for the carrot.
     fn carrot_days(days: f64) -> Result<Content, ContentError> {
-        let shipped = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let shipped =
-            fs::canonicalize(shipped.join("base")).expect("a copy of the pack");
-        let root = tempfile::tempdir().expect("a copy of the pack");
-        let pack = root.path().join("base");
-        fs::create_dir(&pack).expect("a copy of the pack");
-        for entry in fs::read_dir(&shipped).expect("a copy of the pack") {
-            let entry = entry.expect("a copy of the pack");
-            if entry.file_name() != "crops" {
-                symlink(entry.path(), pack.join(entry.file_name()))
-                    .expect("a copy of the pack");
-            }
-        }
-        fs::create_dir(pack.join("crops")).expect("a copy of the pack");
-        for entry in
-            fs::read_dir(shipped.join("crops")).expect("a copy of the pack")
-        {
-            let entry = entry.expect("a copy of the pack");
-            let file = pack.join("crops").join(entry.file_name());
-            fs::copy(entry.path(), file).expect("a copy of the pack");
-        }
-        let file = pack.join("crops/carrot.json");
-        let mut crop: Value = serde_json::from_slice(
-            &fs::read(&file).expect("a copy of the pack"),
-        )
-        .expect("a copy of the pack");
-        *crop.get_mut("days").expect("the days of a crop") = days.into();
-        fs::write(file, crop.to_string()).expect("a copy of the pack");
-        Content::load(root.path())
+        Self::shipped_with(&[("crops/carrot", "days", days.into())])
     }
 
     /// Grow a crop in perfect weather, and count the hours until it is ripe.

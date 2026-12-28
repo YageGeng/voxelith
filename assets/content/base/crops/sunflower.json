@@ -10,8 +10,7 @@
     "crop-sunflower-5",
     "crop-sunflower-6"
   ],
-  "dead": "crop-dead",
   "seed": "sunflower-seeds",
   "needs": {"phosphorus": 20},
-  "wild": {"ripe": "wild-sunflower", "young": "wild-sunflower-young", "days": [9, 6]}
+  "wild": {"ripe": "wild-sunflower", "young": "wild-sunflower-young"}
 }

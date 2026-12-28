@@ -1,15 +1,18 @@
 //! Resolve instant actions serially so the next request sees every previous transfer.
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
+use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, Content, Feat, FireState, Furniture, HearthView, HeldSlot,
-    ItemStack, Lighter, PitAction, PitTop, Pot, Rack, Trap,
+    BlockId, BlockPos, BlockRole, Content, Feat, FireContent, FireState,
+    HeldSlot, ItemStack, Lighter, PitAction, PitTop, Pot, Rack, Trap,
 };
 use voxelith_protocol::{Interact, PlayerPose};
 
 use crate::{
     DropSpawn, Edits, PlayerInventory,
     deeds::Record,
+    edits::Reach,
+    luck::Luck,
     session::Session,
     sleep::Beds,
     wildlife::{Catch, Hands},
@@ -22,7 +25,7 @@ pub(crate) struct Interactions<'w, 's> {
     edits: Edits<'w, 's>,
     beds: Beds<'w, 's>,
     catch: Catch<'w, 's>,
-    rng: Local<'s, fastrand::Rng>,
+    rng: Local<'s, Luck>,
     // What the tools have changed in this tick, where a second one comes too late.
     worked: Local<'s, Vec<BlockPos>>,
     // Who has lifted an animal in this tick and has no hand left for the next click.
@@ -64,8 +67,8 @@ impl Interactions<'_, '_> {
         }
     }
 
-    /// Pick ripe bushes and crops before inspecting the hand, then handle only a pot of
-    /// water, beds, doors, fire pits, pots, soil for a tool and kilns.
+    /// Pick ripe bushes and crops before inspecting the hand. Then compost and pots of water
+    /// come before whatever else the block is there for.
     fn interact(
         &mut self,
         client: ClientId,
@@ -79,14 +82,15 @@ impl Interactions<'_, '_> {
         }: Interact,
     ) {
         if self.laden.contains(&id) {
-            let reason = "both arms carry an animal";
-            self.edits.refuse(id, "click", Some(pos), reason);
+            self.edits
+                .reports
+                .refuse(id, "click", Some(pos), Reach::LADEN);
             return;
         }
         // Validate each click against the live selection, even for target-only actions.
         if !player.inventory.wields(slot) {
             let reason = "the slot is not in the hand any more";
-            self.edits.refuse(id, "click", Some(pos), reason);
+            self.edits.reports.refuse(id, "click", Some(pos), reason);
             return;
         }
         // An earlier swap in this tick must not turn fuel into a rack transfer or vice versa.
@@ -94,95 +98,102 @@ impl Interactions<'_, '_> {
         {
             player.queue_snapshot();
             let reason = "the hand holds another item than the click names";
-            self.edits.refuse(id, "click", Some(pos), reason);
+            self.edits.reports.refuse(id, "click", Some(pos), reason);
             return;
         }
         // A crop can be ripe or dead since the last job, but only a valid click may ask.
-        let block = self.edits.target(id, pos).and_then(|_| {
+        let block = self.edits.reach().target(id, pos).and_then(|_| {
             self.edits.catch_up(pos);
-            self.edits.target(id, pos)
+            self.edits.reach().target(id, pos)
         });
-        let whole = self.edits.unhidden(pos);
+        let whole = self.edits.reach().unhidden(pos);
         let block = match whole.and(block) {
             Ok(block) => block,
             Err(reason) => {
-                self.edits.refuse(id, "click", Some(pos), reason);
+                self.edits.reports.refuse(id, "click", Some(pos), reason);
                 return;
             },
         };
+        let content = self.edits.content();
+        let role = content.role(block, &self.edits.terrain.fires.blocks);
         // Harvest is always a main-hand action, independent of its contents.
-        if matches!(slot, HeldSlot::Hotbar(_))
-            && let Some(berry) = self.edits.pick(pos, block)
-        {
-            let count = self.rng.u16(berry.count);
-            let content = self.edits.content();
-            let stack = ItemStack::fresh(berry.fruit, count, content)
-                .expect("registered berry");
-            // Harvest and passive block rewards originate from the same cell center.
-            self.edits
-                .terrain
-                .drops
-                .writer
-                .write(DropSpawn::at_block(pos, stack));
-            return;
-        }
-        if matches!(slot, HeldSlot::Hotbar(_))
-            && self.edits.reap(id, pos, block)
+        let main = matches!(slot, HeldSlot::Hotbar(_));
+        let ripe = matches!(role, BlockRole::Berries | BlockRole::Harvest);
+        // The main hand harvests what is ripe. Otherwise compost and water come first, also on
+        // farmland, which is there for the hammer as well.
+        if !(main && ripe)
+            && (self.edits.fertilize(id, pos, slot, player)
+                || self.edits.pour(id, pose, pos, slot, player))
         {
             return;
         }
-        // Farmland is also there for the hammer, but never for a pot or for compost.
-        if self.edits.fertilize(id, pos, slot, player)
-            || self.edits.pour(id, pose, pos, slot, player)
-        {
-            return;
+        match role {
+            BlockRole::Berries if main => self.pick(pos, block),
+            BlockRole::Harvest if main => self.edits.reap(id, pos, block),
+            BlockRole::Trap(trap) => {
+                self.open_trap(id, pos, slot, player, &trap);
+            },
+            BlockRole::Bed => {
+                if self.edits.terrain.half(pos, block) == Some(Half::Missing) {
+                    let reason = "the other half of the bed is missing";
+                    self.edits.reports.refuse(id, "sleep", Some(pos), reason);
+                } else {
+                    self.beds.lie_down(client, id, pose, pos);
+                }
+            },
+            BlockRole::Door => {
+                if let Err(reason) = self.edits.toggle(pos) {
+                    self.edits.reports.refuse(id, "toggle", Some(pos), reason);
+                }
+            },
+            BlockRole::Hearth(..) => self.hearth(id, pos, player, pose, slot),
+            BlockRole::Station => {
+                // Work on something takes a timed HoldUse. A click only takes things out.
+                if main && player.inventory.held(slot).is_none() {
+                    self.edits.process(id, pose, pos, slot, player);
+                }
+            },
+            BlockRole::Pot => self.edits.plant(id, pos, slot, player),
+            BlockRole::Field | BlockRole::Ground => {
+                if self.worked.contains(&pos) {
+                    let reason = "another tool has just worked on it";
+                    self.edits.reports.refuse(id, "work", Some(pos), reason);
+                } else if self.edits.work(id, pos, slot, player) {
+                    self.worked.push(pos);
+                }
+            },
+            BlockRole::Kiln => self.edits.tend_kiln(id, pos, slot, player),
+            // Slots, texts and shapes have requests of their own. The rest is only there
+            // for the mouse to point at.
+            BlockRole::Berries
+            | BlockRole::Harvest
+            | BlockRole::Container
+            | BlockRole::Sign
+            | BlockRole::Blank
+            | BlockRole::Hive
+            | BlockRole::Cutting
+            | BlockRole::Column
+            | BlockRole::Plain => {
+                tracing::debug!("{id} clicked in vain at {pos:?}: {role:?}");
+            },
         }
+    }
 
-        let blocks = self.edits.terrain.fires.blocks;
-        let def = self.edits.content().blocks.def(block);
-        let toggles = def.is_some_and(|def| def.toggles().is_some());
-        let bed =
-            def.is_some_and(|def| def.furniture() == Some(Furniture::Bed));
-        let pot = def.is_some_and(|def| def.soil().is_some());
-        let workable = def.is_some_and(|def| !def.worked().is_empty());
-        let processing = &self.edits.content().processing;
-        let station = processing.at(block).next().is_some();
-        let trap = self.edits.content().traps.of(block);
-        let trap = trap.filter(|trap| trap.shut == block).copied();
-        if let Some(trap) = trap {
-            self.open_trap(id, pos, slot, player, &trap);
-        } else if bed {
-            if self.edits.terrain.half(pos, block) == Some(Half::Missing) {
-                let reason = "the other half of the bed is missing";
-                self.edits.refuse(id, "sleep", Some(pos), reason);
-            } else {
-                self.beds.lie_down(client, id, pose, pos);
-            }
-        } else if toggles {
-            if let Err(reason) = self.edits.toggle(pos) {
-                self.edits.refuse(id, "toggle", Some(pos), reason);
-            }
-        } else if blocks.hearth(block).is_some() {
-            self.hearth(id, pos, player, pose, slot);
-        } else if station {
-            // Work on something takes a timed HoldUse. A click only takes things out.
-            if matches!(slot, HeldSlot::Hotbar(_))
-                && player.inventory.held(slot).is_none()
-            {
-                self.edits.process(id, pose, pos, slot, player);
-            }
-        } else if pot {
-            self.edits.plant(id, pos, slot, player);
-        } else if workable {
-            if self.worked.contains(&pos) {
-                let reason = "another tool has just worked on it";
-                self.edits.refuse(id, "work", Some(pos), reason);
-            } else if self.edits.work(id, pos, slot, player) {
-                self.worked.push(pos);
-            }
-        } else {
-            self.edits.tend_kiln(id, pos, slot, player);
-        }
+    /// Pick a ripe bush, and drop its berries beside it.
+    fn pick(&mut self, pos: BlockPos, block: BlockId) {
+        let Some(berry) = self.edits.pick(pos, block) else {
+            return;
+        };
+        let count = self.rng.u16(berry.count);
+        let content = self.edits.content();
+        let stack = ItemStack::fresh(berry.fruit, count, content)
+            .expect("registered berry");
+        // Harvest and passive block rewards originate from the same cell center.
+        self.edits
+            .terrain
+            .drops
+            .writer
+            .write(DropSpawn::at_block(pos, stack));
     }
 
     /// Lift the animal out of a trap with both hands empty, and leave the trap open.
@@ -194,30 +205,26 @@ impl Interactions<'_, '_> {
         player: &PlayerInventory,
         trap: &Trap,
     ) {
-        let hands = &player.inventory;
-        let empty = [hands.main_hand(), HeldSlot::Offhand]
-            .into_iter()
-            .all(|hand| hands.held(hand).is_none());
-        if !empty || slot == HeldSlot::Offhand {
+        if !player.inventory.is_empty_handed() || slot == HeldSlot::Offhand {
             let reason = "it takes both hands to lift an animal";
-            self.edits.refuse(id, "lift", Some(pos), reason);
+            self.edits.reports.refuse(id, "lift", Some(pos), reason);
             return;
         }
-        if let Err(reason) = self.edits.exposed(id, pos) {
-            self.edits.refuse(id, "lift", Some(pos), reason);
+        if let Err(reason) = self.edits.reach().exposed(id, pos) {
+            self.edits.reports.refuse(id, "lift", Some(pos), reason);
             return;
         }
         match self.catch.lift(id, pos) {
             Hands::Full => {
                 self.laden.push(id);
-                self.edits.did(id, Feat::Capture);
+                self.edits.reports.did(id, Feat::Capture);
             },
             // Something else has taken the animal, such as a spear before the last save.
             Hands::Empty => {
                 tracing::debug!("{id} opened the empty trap at {pos:?}");
             },
             Hands::Refused(reason) => {
-                self.edits.refuse(id, "lift", Some(pos), reason);
+                self.edits.reports.refuse(id, "lift", Some(pos), reason);
                 return;
             },
         }
@@ -242,7 +249,16 @@ impl Interactions<'_, '_> {
         else {
             return;
         };
-        let portions = fire.ash();
+        let content = &terrain.registry.0;
+        let Some((view, def)) = fire.view(lit, &blocks).zip(blocks.def(kind))
+        else {
+            return;
+        };
+        // Re-evaluate each click against the live pit, even within one server tick.
+        let action =
+            blocks.choose(view, player.inventory.held(slot), &content.items);
+        tracing::debug!("{id} at the fire {pos:?} with {view:?}: {action:?}");
+        let portions = view.ash;
         let (FireState::Pit {
             fuel_hours,
             top,
@@ -257,119 +273,48 @@ impl Interactions<'_, '_> {
         else {
             return;
         };
-        let content = &terrain.registry.0;
-        let view = HearthView::builder()
-            .kind(kind)
-            .lit(lit)
-            .fuel(*fuel_hours)
-            .top(top.as_ref())
-            .ash(portions)
-            .build();
-        // Re-evaluate each click against the live pit, even within one server tick.
-        let action =
-            blocks.choose(view, player.inventory.held(slot), &content.items);
-        // Each hand-over ends with what found no room in the bags.
-        let mut rest = Vec::new();
-        match action {
-            Some(PitAction::AddFuel(hours)) => {
-                // Reserve the click at the cap without consuming a partial unit.
-                if *fuel_hours + hours > FireState::MAX_FUEL_HOURS {
-                    let reason = "there is no room for more fuel";
-                    self.edits.refuse(id, "fuel", Some(pos), reason);
-                    return;
-                }
-                *fuel_hours += hours;
-                player.inventory.take_held(slot);
-            },
+        let action = match action {
             Some(PitAction::LightTorch) => {
                 // Spend the named input first, then store the torch outside the off-hand.
-                player.inventory.take_held(slot);
-                if let Some(stack) = player.give(blocks.torch_item, content) {
+                player.spend(slot, 1);
+                if let Some(stack) = player.give(blocks.torch.item, content) {
                     self.edits.overflow(id, DropSpawn::at_feet(pose, stack));
                 }
                 return;
-            },
-            Some(PitAction::PutRack(stack)) => {
-                if !player.fill_rack(slot, top, stack, kind.batch()) {
-                    return;
-                }
-            },
-            // Only an empty main hand can take anything off a pit.
-            Some(
-                PitAction::TakeRack | PitAction::TakePot | PitAction::TakeAsh,
-            ) if slot == HeldSlot::Offhand => {
-                let reason = "only the main hand takes things off a fire";
-                self.edits.refuse(id, "fire pit", Some(pos), reason);
-                return;
-            },
-            Some(PitAction::TakeRack) => {
-                if !player.take_rack(top, content) {
-                    return;
-                }
-            },
-            Some(PitAction::PutPot(pot)) => {
-                tracing::debug!("{id} put {pot:?} over the fire at {pos:?}");
-                player.inventory.take_held_count(slot, 1);
-                *top = Some(PitTop::Pot(pot));
-            },
-            Some(PitAction::TakeAsh) => {
-                let Some(item) = blocks.ash else { return };
-                tracing::debug!("{id} took {portions} ash at {pos:?}");
-                *ash -= f64::from(portions);
-                // Less than a crumb can be missing after many short steps.
-                *ash = ash.max(0.);
-                let taken = ItemStack::fresh(item, portions.into(), content);
-                rest.extend(
-                    taken.and_then(|it| player.inventory.insert(it, content)),
-                );
-            },
-            Some(PitAction::TakePot) => {
-                let (Some(PitTop::Pot(pot)), Some(vessel)) =
-                    (&*top, blocks.pot)
-                else {
-                    return;
-                };
-                if matches!(pot, Pot::Meal(_)) {
-                    let reason = "there is a meal in the pot";
-                    self.edits.refuse(id, "take pot", Some(pos), reason);
-                    return;
-                }
-                tracing::debug!("{id} took {pot:?} at {pos:?}");
-                let (vessel, loose) = (vessel.vessel(pot), pot.loose());
-                *top = None;
-                rest.extend(
-                    loose.filter_map(|it| player.inventory.insert(it, content)),
-                );
-                rest.extend(player.give(vessel, content));
-                // Nobody can look into it any more.
-                terrain.lost.0.push(pos);
-            },
-            Some(PitAction::Serve) => {
-                let Some(PitTop::Pot(pot)) = top else { return };
-                let vessel = player.inventory.held(slot).map(|it| it.item);
-                let Some(meal) = vessel.and_then(|it| pot.serve(it, content))
-                else {
-                    return;
-                };
-                tracing::debug!(
-                    "{id} filled {vessel:?} with {meal:?} at {pos:?}"
-                );
-                player.inventory.take_held_count(slot, 1);
-                rest.extend(player.inventory.insert(meal, content));
             },
             Some(PitAction::Light(Lighter::Torch)) => {
                 return self.edits.light(id, pos);
             },
             // Ignition requires a timed HoldUse, never a single Interact.
             Some(PitAction::Light(Lighter::Drill(_))) => return,
-            None => {
-                let reason = "nothing to do with this in the hand";
-                self.edits.refuse(id, "fire pit", Some(pos), reason);
+            action => action,
+        };
+        let stoked = Stoking::builder()
+            .batch(def.batch)
+            .fuel_hours(fuel_hours)
+            .top(top)
+            .ash(ash)
+            .portions(portions)
+            .player(&mut *player)
+            .slot(slot)
+            .blocks(blocks)
+            .content(content)
+            .build()
+            .stoke(action);
+        let rest = match stoked {
+            Ok(rest) => rest,
+            Err(Idle::Useless) => return,
+            Err(Idle::Refused(action, reason)) => {
+                self.edits.reports.refuse(id, action, Some(pos), reason);
                 return;
             },
-        }
+        };
         // The replica is published from this same chunk after all requests settle.
         *dirty = true;
+        if matches!(action, Some(PitAction::TakePot)) {
+            // Nobody can look into it any more.
+            terrain.lost.0.push(pos);
+        }
         player.queue_snapshot();
         for stack in rest {
             self.edits.overflow(id, DropSpawn::at_feet(pose, stack));
@@ -377,21 +322,91 @@ impl Interactions<'_, '_> {
     }
 }
 
-impl PlayerInventory {
-    /// Transfer raw units without losing the batch's cooking progress or weighted age.
-    fn fill_rack(
-        &mut self,
-        slot: HeldSlot,
-        top: &mut Option<PitTop>,
-        mut stack: ItemStack,
-        batch: u16,
-    ) -> bool {
-        let moved = match top {
-            Some(PitTop::Rack(rack)) => rack.stack.merge_from(stack, batch),
+/// Why a click on a fire has changed nothing.
+enum Idle {
+    /// The rules forbid this action, for this reason.
+    Refused(&'static str, &'static str),
+    /// Nothing would have moved.
+    Useless,
+}
+
+/// What a click on a fire has done. Each hand-over ends with what found no room in the bags.
+type Stoked = Result<Vec<ItemStack>, Idle>;
+
+/// One click on a fire pit or an oven, with everything that it can move.
+#[derive(TypedBuilder)]
+struct Stoking<'a> {
+    /// The most that lies on the rack at once.
+    batch: u16,
+    fuel_hours: &'a mut f32,
+    top: &'a mut Option<PitTop>,
+    ash: &'a mut f64,
+    /// How much of the ash can be taken.
+    portions: u8,
+    player: &'a mut PlayerInventory,
+    slot: HeldSlot,
+    blocks: FireContent,
+    content: &'a Content,
+}
+
+impl Stoking<'_> {
+    /// Move whatever the action is about between the hand, the bags and the fire.
+    fn stoke(self, action: Option<PitAction>) -> Stoked {
+        match action {
+            Some(PitAction::AddFuel(hours)) => self.add_fuel(hours),
+            Some(PitAction::PutRack(stack)) => self.put_rack(stack),
+            // Only an empty main hand can take anything off a pit.
+            Some(
+                PitAction::TakeRack | PitAction::TakePot | PitAction::TakeAsh,
+            ) if self.slot == HeldSlot::Offhand => Err(Idle::Refused(
+                "fire pit",
+                "only the main hand takes things off a fire",
+            )),
+            Some(PitAction::TakeRack) => self
+                .player
+                .take_rack(self.top, self.content)
+                .then(Vec::new)
+                .ok_or(Idle::Useless),
+            Some(PitAction::PutPot(pot)) => {
+                self.player.spend(self.slot, 1);
+                *self.top = Some(PitTop::Pot(pot));
+                Ok(Vec::new())
+            },
+            Some(PitAction::TakeAsh) => self.take_ash(),
+            Some(PitAction::TakePot) => self.take_pot(),
+            Some(PitAction::Serve) => self.serve(),
+            // Whoever lights something never gets here.
+            Some(PitAction::Light(_) | PitAction::LightTorch) => {
+                Err(Idle::Useless)
+            },
+            None => Err(Idle::Refused(
+                "fire pit",
+                "nothing to do with this in the hand",
+            )),
+        }
+    }
+
+    /// Lay fuel on the fire. The click counts even at the cap, without using a part of it.
+    fn add_fuel(self, hours: f32) -> Stoked {
+        if *self.fuel_hours + hours > self.blocks.fuel_hours {
+            return Err(Idle::Refused(
+                "fuel",
+                "there is no room for more fuel",
+            ));
+        }
+        *self.fuel_hours += hours;
+        self.player.spend(self.slot, 1);
+        Ok(Vec::new())
+    }
+
+    /// Transfer raw units, which share the progress of the batch and its age by weight.
+    fn put_rack(self, mut stack: ItemStack) -> Stoked {
+        let moved = match self.top {
+            Some(PitTop::Rack(rack)) => rack.add(stack, self.batch),
             Some(PitTop::Pot(_)) => 0,
             None => {
-                stack.count = stack.count.min(batch);
-                *top = Some(PitTop::Rack(Rack {
+                stack.count = stack.count.min(self.batch);
+                *self.top = Some(PitTop::Rack(Rack {
                     stack,
                     cooked_hours: 0.,
                 }));
@@ -399,13 +414,63 @@ impl PlayerInventory {
             },
         };
         if moved == 0 {
-            return false;
+            return Err(Idle::Useless);
         }
         // Withdraw only the units that fit, preserving the rest in the same hand.
-        self.inventory.take_held_count(slot, moved);
-        true
+        self.player.spend(self.slot, moved);
+        Ok(Vec::new())
     }
 
+    /// Scrape together all whole portions of ash.
+    fn take_ash(self) -> Stoked {
+        let item = self.blocks.ash.item.ok_or(Idle::Useless)?;
+        // Less than a crumb can be missing after many short steps.
+        *self.ash = (*self.ash - f64::from(self.portions)).max(0.);
+        let portions = self.portions.into();
+        let taken = ItemStack::fresh(item, portions, self.content);
+        let bags = &mut self.player.inventory;
+        let rest = taken.and_then(|it| bags.insert(it, self.content));
+        Ok(Vec::from_iter(rest))
+    }
+
+    /// Take a pot off, with everything that comes out of it by itself.
+    fn take_pot(self) -> Stoked {
+        let (Some(PitTop::Pot(pot)), Some(vessels)) =
+            (&*self.top, self.blocks.pot)
+        else {
+            return Err(Idle::Useless);
+        };
+        if matches!(pot, Pot::Meal(_)) {
+            return Err(Idle::Refused(
+                "take pot",
+                "there is a meal in the pot",
+            ));
+        }
+        let (vessel, loose) = (vessels.vessel(pot), pot.loose());
+        *self.top = None;
+        let bags = &mut self.player.inventory;
+        let mut rest: Vec<_> = loose
+            .filter_map(|it| bags.insert(it, self.content))
+            .collect();
+        rest.extend(self.player.give(vessel, self.content));
+        Ok(rest)
+    }
+
+    /// Fill the bowl or the crock in the hand.
+    fn serve(self) -> Stoked {
+        let Some(PitTop::Pot(pot)) = self.top else {
+            return Err(Idle::Useless);
+        };
+        let vessel = self.player.inventory.held(self.slot).map(|it| it.item);
+        let meal = vessel.and_then(|it| pot.serve(it, self.content));
+        let meal = meal.ok_or(Idle::Useless)?;
+        self.player.spend(self.slot, 1);
+        let rest = self.player.inventory.insert(meal, self.content);
+        Ok(Vec::from_iter(rest))
+    }
+}
+
+impl PlayerInventory {
     /// Keep both age and cooking time on the portion that did not fit.
     fn take_rack(
         &mut self,

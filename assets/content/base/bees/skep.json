@@ -3,18 +3,11 @@
   "settled": "skep-bees",
   "full": "skep-full",
   "wild": "wild-beehive",
-  "flowers": [
-    "flower-cornflower",
-    "flower-daisy",
-    "flower-dandelion",
-    "flower-heather",
-    "flower-lupine-lower",
-    "flower-orchid",
-    "flower-poppy",
-    "crop-flax-6",
-    "crop-sunflower-6",
-    "wild-flax",
-    "wild-sunflower"
-  ],
-  "decoy": "straw-dummy"
+  "flower_tag": "flower",
+  "decoy": "straw-dummy",
+  "reach": [8, 4],
+  "decoy_reach": 6,
+  "swarm_days": 6,
+  "honey_days": 12,
+  "sting": 2
 }

@@ -18,4 +18,5 @@ pub use block::{MeshBlock, MeshOverlay, MeshPart, UvRect};
 pub use input::MeshInput;
 pub use model::MeshModel;
 pub use output::{ChunkMeshData, ChunkMeshes};
+pub use sway::Sway;
 pub use tint::{ColumnTints, PackedTint};

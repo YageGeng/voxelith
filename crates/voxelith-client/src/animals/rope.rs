@@ -1,12 +1,13 @@
 //! Show the ropes between the player and the animals on the other end.
 use bevy::{math::DVec3, prelude::*};
-use voxelith_core::{HeldSlot, ToolKind};
+use voxelith_core::{Individual, ToolKind};
 use voxelith_protocol::LedBy;
 
-use super::{Animal, AnimalModels};
+use super::Animal;
 use crate::{
     ClientContent, ClientInventory,
-    cord::{Cords, Hold, Slack},
+    avatar::Side,
+    cord::{Cords, Slack},
     vitals::LocalVitals,
 };
 
@@ -15,14 +16,11 @@ use crate::{
 pub(super) struct Rope;
 
 impl Rope {
-    /// A rope this long hangs straight. A longer one has slipped off a moment ago.
-    const LENGTH: f32 = 11.;
+    /// A rope this long hangs straight. A longer one has slipped off a moment ago, though the
+    /// hand and the neck may lie a block farther apart than the feet that the server measures.
+    const LENGTH: f32 = Individual::ROPE as f32 + 1.;
     const SEGMENTS: u8 = 12;
     const COLOR: Vec3 = Vec3::new(0.42, 0.32, 0.17);
-    const HOLD: Hold = Hold {
-        near: Vec3::new(0.32, -0.3, -0.7),
-        body: Vec3::new(0.35, 0.95, -0.3),
-    };
 
     /// Tell how thick ropes are.
     pub(super) fn config() -> GizmoConfig {
@@ -38,32 +36,26 @@ impl Rope {
             Res<'_, LocalVitals>,
             Res<'_, ClientContent>,
         ),
-        models: Res<'_, AnimalModels>,
         cords: Cords<'_, '_>,
         animals: Query<'_, '_, (&Animal, &LedBy)>,
     ) {
         let bags = &player.inventory;
-        let holds = |hand| {
-            let tool = bags.held(hand);
-            tool.and_then(|it| it.usable_tool(&content.0.items))
-                == Some(ToolKind::Rope)
-        };
-        let right = holds(bags.main_hand());
-        if !right && !holds(HeldSlot::Offhand) {
-            return;
-        }
-        let hand = cords.hand(&Self::HOLD, right);
+        let coil = Side::ALL.into_iter().find_map(|side| {
+            let stack = bags.held(side.slot(bags))?;
+            let kind = stack.usable_tool(&content.0.items)?;
+            (kind == ToolKind::Rope).then(|| cords.start(side, stack.item))?
+        });
+        let Some(hand) = coil else { return };
         for (animal, holder) in &animals {
-            let species = models.0.get(&animal.figure.look.species);
-            let Some(species) = species.filter(|_| vitals.is(&holder.0)) else {
+            if !vitals.is(&holder.0) {
+                continue;
+            }
+            // The rope follows the neck wherever the present clip bends it.
+            let neck = animal.figure.neck();
+            let Some(neck) = neck.and_then(|id| cords.joint(id)) else {
                 continue;
             };
             let pose = animal.course.shown();
-            let scale = species.model.scale(animal.figure.look.grown);
-            let neck = Quat::from_rotation_y(pose.yaw)
-                * Vec3::new(0., species.height, -0.4)
-                * scale;
-            let neck = cords.relative(pose.position) + neck;
             let long = hand.distance(neck);
             if long > Self::LENGTH {
                 continue;

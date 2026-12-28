@@ -39,6 +39,12 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>)
     let motion = (flags >> 12u) & 7u;
     // Restore quarter-level sums and shade percentages before interpolation.
     var light = vec3(flags & 63u, (flags >> 6u) & 63u, words.w >> 24u);
+    @if(TAGGED_LIGHT) {
+        // One tag lights the whole mesh with the levels of the cell around it. The kind of a
+        // motion stays below the sky level.
+        let tag = mesh_functions::get_tag(instance);
+        light = vec3(((tag & 15u) << 2u) | (light.x & 3u), ((tag >> 4u) & 15u) << 2u, light.z);
+    }
     let transform = mesh_functions::get_world_from_local(instance);
     out.world_position = mesh_functions::mesh_position_local_to_world(transform, vec4(position, 1.0));
     var sheen = 1.0;
@@ -69,11 +75,6 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>)
     // Decode exact binary atlas coordinates before interpolation.
     out.uv = vec2<f32>(vec2(low.z, high.z)) / 65536.0;
     out.light = vec3<f32>(light) / vec3(4.0, 4.0, 100.0 / sheen);
-    @if(TAGGED_LIGHT) {
-        // One tag lights the whole mesh with the levels of the cell around it.
-        let tag = mesh_functions::get_tag(instance);
-        out.light = vec3(vec2<f32>(vec2(tag & 15u, (tag >> 4u) & 15u)), out.light.z);
-    }
     // The tint is stored as the square root of its linear channels.
     let root = vec3<f32>((vec3(words.w) >> vec3(0u, 8u, 16u)) & vec3(255u)) / 255.0;
     out.color = vec4(root * root, 1.0);

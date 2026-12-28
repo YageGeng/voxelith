@@ -9,8 +9,9 @@ use serde::{
 use typed_builder::TypedBuilder;
 
 use super::{
-    ContentError, ItemDef, ItemId, ItemRegistry, TagId, ToolKind,
-    pack::{PackFile, PackLoader},
+    ContentError, FoodDef, ItemDef, ItemId, ItemRegistry, TagId, ToolKind,
+    def::Remap,
+    pack::{Known, PackBook, PackFile},
 };
 use crate::ItemStack;
 
@@ -61,8 +62,14 @@ pub struct Recipe {
     pub temporary: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct RecipeBook(Vec<Recipe>);
+/// Every recipe in pack and file order. No two of them suit the same grid.
+#[derive(Debug, Clone, Default)]
+pub struct RecipeBook {
+    recipes: Vec<Recipe>,
+    /// The file of each recipe, to name both if another one contradicts it. Only the
+    /// loader needs them, so a book for a server has none.
+    files: Vec<PathBuf>,
+}
 
 /// One input: an item code alone, or an object that names an item, a group or a tool.
 // The derived function reads only the object. The trait below accepts the code as well.
@@ -140,81 +147,74 @@ pub(super) struct RecipeLoader<'a> {
 }
 
 impl RecipeBook {
-    /// Omit local recipes whose inputs or output are absent from the negotiated subset.
-    pub(super) fn remapped(
-        &self,
-        resolve: impl Fn(ItemId) -> Option<ItemId>,
-    ) -> Self {
-        let mut recipes = self.clone();
-        recipes.0.retain_mut(|recipe| {
-            let Some(output) = resolve(recipe.output.0) else {
-                return false;
-            };
-            recipe.output.0 = output;
-            if let Some((byproduct, _)) = &mut recipe.byproduct {
-                let Some(known) = resolve(*byproduct) else {
-                    return false;
-                };
-                *byproduct = known;
-            }
-            if let Some(carried) = recipe.carries {
-                let Some(carried) = resolve(carried) else {
-                    return false;
-                };
-                recipe.carries = Some(carried);
-            }
-            let remap = |input: &mut RecipeInput| {
-                let Some(mapped) = input.item.remapped(&resolve) else {
-                    return false;
-                };
-                input.item = mapped;
-                true
-            };
-            match &mut recipe.shape {
-                RecipeShape::Shaped { cells, .. } => {
-                    cells.iter_mut().flatten().all(remap)
-                },
-                RecipeShape::Shapeless(inputs) => inputs.iter_mut().all(remap),
-            }
-        });
-        recipes
-    }
-
     /// Expose the validated recipes in deterministic pack and file order.
     pub fn all(&self) -> &[Recipe] {
-        &self.0
+        &self.recipes
+    }
+}
+
+impl PackBook for RecipeBook {
+    const DIRECTORY: &'static str = "recipes";
+
+    /// Add a recipe that no grid could confuse with another one.
+    fn read(
+        &mut self,
+        file: &PackFile<'_>,
+        known: Known<'_>,
+    ) -> Result<(), ContentError> {
+        let items = known.items;
+        let recipe = RecipeLoader { file, items }.load()?;
+        let mut others = self.recipes.iter().zip(&self.files);
+        if let Some((_, source)) =
+            others.find(|(it, _)| recipe.shape.overlaps(&it.shape, items))
+        {
+            let key = match recipe.shape {
+                RecipeShape::Shaped { .. } => "shape",
+                RecipeShape::Shapeless(_) => "ingredients",
+            };
+            let reason =
+                format!("ambiguous recipe, also matches {}", source.display());
+            return Err(file.invalid(key, reason));
+        }
+        self.recipes.push(recipe);
+        self.files.push(file.path.clone());
+        Ok(())
     }
 
-    /// Retain source paths only while checking for conflicting definitions.
-    pub(super) fn load(
-        packs: &[PackLoader],
-        items: &ItemRegistry,
-    ) -> Result<Self, ContentError> {
-        let mut recipes: Vec<(Recipe, PathBuf)> = Vec::new();
-        for pack in packs {
-            for file in pack.json_files("recipes")? {
-                let recipe = RecipeLoader { file: &file, items }.load()?;
-                if let Some((_, source)) = recipes.iter().find(|(other, _)| {
-                    recipe.shape.overlaps(&other.shape, items)
-                }) {
-                    let key = match recipe.shape {
-                        RecipeShape::Shaped { .. } => "shape",
-                        RecipeShape::Shapeless(_) => "ingredients",
-                    };
-                    return Err(file.invalid(
-                        key,
-                        format!(
-                            "ambiguous recipe, also matches {}",
-                            source.display()
-                        ),
-                    ));
-                }
-                recipes.push((recipe, file.path));
-            }
+    /// Omit recipes with anything that the server does not know.
+    fn remapped(&self, ids: &Remap<'_>) -> Self {
+        let recipes = self.recipes.iter().filter_map(|it| it.remapped(ids));
+        Self {
+            recipes: recipes.collect(),
+            files: Vec::new(),
         }
-        Ok(Self(
-            recipes.into_iter().map(|(recipe, _)| recipe).collect(),
-        ))
+    }
+}
+
+impl Recipe {
+    /// Translate everything that goes in and comes out.
+    fn remapped(&self, ids: &Remap<'_>) -> Option<Self> {
+        let mut recipe = self.clone();
+        let Self {
+            shape,
+            output: (output, _),
+            byproduct,
+            carries,
+            temporary: _,
+        } = &mut recipe;
+        *output = (ids.item)(*output)?;
+        let byproduct = byproduct.iter_mut().map(|(item, _)| item);
+        for item in byproduct.chain(carries) {
+            *item = (ids.item)(*item)?;
+        }
+        let (cells, loose): (&mut [_], &mut [_]) = match shape {
+            RecipeShape::Shaped { cells, .. } => (cells, &mut []),
+            RecipeShape::Shapeless(inputs) => (&mut [], inputs),
+        };
+        for input in cells.iter_mut().flatten().chain(loose) {
+            *input = input.remapped(ids)?;
+        }
+        Some(recipe)
     }
 }
 
@@ -222,8 +222,16 @@ impl RecipeLoader<'_> {
     /// Resolve the output and require exactly one input representation.
     fn load(&self) -> Result<Recipe, ContentError> {
         let raw: RecipeFile = self.file.read()?;
-        let output = self.output(&raw.output, "output")?;
-        let (_, count) = output;
+        let carries = raw
+            .carries
+            .map(|name| self.file.item("carries", &name, self.items))
+            .transpose()?;
+        // Only the contents of another meal make a new one here.
+        let output = match carries {
+            Some(_) => self.stack(&raw.output, "output")?,
+            None => self.output(&raw.output, "output")?,
+        };
+        let (made, count) = output;
         let byproduct = raw.byproduct.as_ref();
         let byproduct = byproduct
             .map(|it| self.output(it, "byproduct"))
@@ -252,10 +260,6 @@ impl RecipeLoader<'_> {
                 ));
             },
         };
-        let carries = raw
-            .carries
-            .map(|name| self.file.item("carries", &name, self.items))
-            .transpose()?;
         // One stack cannot live on in two, and somebody has to put it in.
         if let Some(carried) = carries
             && (count != 1
@@ -270,6 +274,14 @@ impl RecipeLoader<'_> {
                 "expected one output and exactly one such input",
             ));
         }
+        if let Some(carried) = carries
+            && !self.suits(carried, made)
+        {
+            return Err(self.file.invalid(
+                "carries",
+                "expected an output that lasts as long, and takes a meal in the same vessel",
+            ));
+        }
         Ok(Recipe::builder()
             .shape(shape)
             .output(output)
@@ -279,8 +291,34 @@ impl RecipeLoader<'_> {
             .build())
     }
 
-    /// Resolve something that a batch makes, which has to fit one stack.
+    /// Tell whether one item can go on as another one, with the same wear and the same
+    /// contents.
+    ///
+    /// Plain food would keep the ingredients of a meal on top of its own value, and a
+    /// meal without ingredients is worth nothing.
+    fn suits(&self, carried: ItemId, made: ItemId) -> bool {
+        let traits = |item| {
+            let def = self.items.def(item)?;
+            let meal = def.food.filter(FoodDef::is_meal);
+            Some((def.durability(), meal.map(|food| food.rots_into)))
+        };
+        traits(carried) == traits(made)
+    }
+
+    /// Resolve something that a batch makes anew.
     pub(super) fn output(
+        &self,
+        output: &OutputFile,
+        path: &str,
+    ) -> Result<(ItemId, u16), ContentError> {
+        let made = self.stack(output, path)?;
+        let key = format!("{path}.item");
+        self.file.check_product(&key, made.0, self.items)?;
+        Ok(made)
+    }
+
+    /// Resolve an item with a count that fits one stack.
+    fn stack(
         &self,
         output: &OutputFile,
         path: &str,
@@ -396,12 +434,9 @@ impl RecipeLoader<'_> {
 
 impl Ingredient {
     /// Translate an item to the server's IDs, unless the server does not know it.
-    pub(super) fn remapped(
-        self,
-        item: impl Fn(ItemId) -> Option<ItemId>,
-    ) -> Option<Self> {
+    pub(super) fn remapped(self, ids: &Remap<'_>) -> Option<Self> {
         match self {
-            Self::Item(id) => item(id).map(Self::Item),
+            Self::Item(id) => (ids.item)(id).map(Self::Item),
             // Tag IDs and tool kinds are local predicates, independent of wire order.
             Self::Tag(_) | Self::Tool(_) => Some(self),
         }
@@ -412,7 +447,7 @@ impl Ingredient {
         match self {
             Self::Item(item) => id == item,
             Self::Tag(tag) => def.tags.contains(&tag),
-            Self::Tool(kind) => def.tool.is_some_and(|tool| tool.kind == kind),
+            Self::Tool(kind) => def.gear().is_some_and(|it| it.kind() == kind),
         }
     }
 
@@ -451,6 +486,13 @@ impl Ingredient {
 }
 
 impl RecipeInput {
+    /// Translate what goes in. The count stays.
+    pub(super) fn remapped(self, ids: &Remap<'_>) -> Option<Self> {
+        let Self { item, count } = self;
+        let item = item.remapped(ids)?;
+        Some(Self { item, count })
+    }
+
     /// Require a whole batch from this stack.
     pub(crate) fn accepts(
         self,

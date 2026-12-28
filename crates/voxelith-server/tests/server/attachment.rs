@@ -1,6 +1,6 @@
 use std::fs;
 
-use bevy::math::{DVec3, IVec3, Vec3Swizzles};
+use bevy::math::{DVec3, IVec3};
 use serde_json::json;
 use voxelith_climate::CalendarConfig;
 use voxelith_core::{BlockId, BlockPos, Chunk, GameMode, LocalIndex, PitTop};
@@ -75,7 +75,7 @@ impl Harness {
             Some(WorldRules::for_directory(&save.0.world_dir, seed));
         let mut h = Self::open(save, 1);
         assert_ne!(plant.chunk(), anchor.chunk());
-        let column = h.generator().generate_column(plant.chunk().0.xz());
+        let column = h.generator().generate_column(plant.column());
         // Move the original layer into the fixture without copying its palette.
         let layer = anchor.chunk().0.y.cast_unsigned() as usize;
         let mut saved =
@@ -128,7 +128,7 @@ fn mixed_seam_removes_lily_pad_over_saved_granite() {
     let pad = BlockPos(IVec3::new(545, 160, 21219));
     let below = BlockPos(pad.0 - IVec3::Y);
     let h = Harness::with_saved_anchor(2, pad, below, "base:granite");
-    let raw = h.generator().generate_column(pad.chunk().0.xz());
+    let raw = h.generator().generate_column(pad.column());
     assert_eq!(raw[5].get(pad.local()), h.id("base:lily-pad"));
     let snapshot = h
         .received::<ChunkData>(0)
@@ -145,7 +145,7 @@ fn mixed_seam_removes_vine_tail_below_saved_air() {
     let vine = BlockPos(IVec3::new(-9888, 191, 11313));
     let leaf = BlockPos(vine.0 + IVec3::Y);
     let h = Harness::with_saved_anchor(0, vine, leaf, "core:air");
-    let raw = h.generator().generate_column(vine.chunk().0.xz());
+    let raw = h.generator().generate_column(vine.column());
     let snapshot = h
         .received::<ChunkData>(0)
         .iter()
@@ -179,7 +179,7 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
         fs::write(file, def.to_string()).unwrap();
     }
     let mut h = Harness::open(save, 1);
-    let mut layer = BlockPos(h.spawn.floor().as_ivec3()).chunk();
+    let mut layer = BlockPos::from(h.spawn).chunk();
     layer.0.y = CHUNK_LAYERS - 1;
     let [pit, chest, fern] = [1, 2, 3].map(|x| LocalIndex::new(x, 0, 1));
     // Seasonal ice returns below a blank or a shell only after the seam has been repaired.

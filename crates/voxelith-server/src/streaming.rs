@@ -142,7 +142,7 @@ impl Interest {
             let Ok(pose) = players.get(session.player) else {
                 continue;
             };
-            let chunk = BlockPos(pose.position.floor().as_ivec3()).chunk();
+            let chunk = BlockPos::from(pose.position).chunk();
             // Movement needs both layers, so a damaged one would trap the player.
             if [chunk, ChunkPos(chunk.0 - IVec3::Y)]
                 .into_iter()

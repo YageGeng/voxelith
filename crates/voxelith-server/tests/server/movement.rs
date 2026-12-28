@@ -170,7 +170,7 @@ fn absent_chunk_not_solid_for_movement() {
         .world_mut()
         .resource_mut::<ChunkMap>()
         .0
-        .remove(&BlockPos(target.floor().as_ivec3()).chunk())
+        .remove(&BlockPos::from(target).chunk())
         .expect("loaded ground");
     h.pump(1);
     assert!(h.received::<Correction>(0).is_empty());

@@ -1,9 +1,11 @@
 //! Hang ropes and fishing lines between the player and whatever is at the other end.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
-use voxelith_core::BlockPos;
+use voxelith_core::{BlockPos, ItemId};
 
 use crate::{
-    ClientLight, Motion,
+    ClientLight,
+    avatar::{Hand, LocalAvatar, Side},
+    items::HeldItems,
     render::RenderOrigin,
     view::{Perspective, WorldCamera},
 };
@@ -13,15 +15,15 @@ use crate::{
 pub(crate) struct Cords<'w, 's> {
     origin: Res<'w, RenderOrigin>,
     light: Res<'w, ClientLight>,
-    motion: Res<'w, Motion>,
     view: Res<'w, Perspective>,
-    camera: Single<'w, 's, &'static Transform, With<WorldCamera>>,
-}
-
-/// The hand that holds a cord: in front of the camera, and on the visible body.
-pub(crate) struct Hold {
-    pub near: Vec3,
-    pub body: Vec3,
+    camera: Single<
+        'w,
+        's,
+        (&'static Transform, &'static Projection),
+        With<WorldCamera>,
+    >,
+    held: HeldItems<'w, 's>,
+    body: Query<'w, 's, &'static Visibility, With<LocalAvatar>>,
 }
 
 /// How a cord looks while it hangs.
@@ -46,15 +48,26 @@ impl Cords<'_, '_> {
         }
     }
 
-    /// Find the hand of the player, on the right or mirrored to the left.
-    pub(crate) fn hand(&self, hold: &Hold, right: bool) -> Vec3 {
-        let side = Vec3::new(if right { 1. } else { -1. }, 1., 1.);
-        if *self.view == Perspective::First {
-            return self.camera.transform_point(hold.near * side);
+    /// Find where a cord leaves the item in one hand, or nothing while nobody sees it there.
+    pub(crate) fn start(&self, side: Side, item: ItemId) -> Option<Vec3> {
+        let first_person = *self.view == Perspective::First;
+        let start = self.held.cord(Hand { side, first_person }, item)?;
+        if !first_person {
+            // The joints of a body that is out of sight stay where they were.
+            let shown = self.body.iter().any(|it| *it != Visibility::Hidden);
+            return shown.then_some(start);
         }
-        let pose = &self.motion.pose;
-        let turn = Quat::from_rotation_y(pose.yaw);
-        self.origin.relative(pose.position) + turn * (hold.body * side)
+        let (camera, projection) = *self.camera;
+        let Projection::Perspective(lens) = projection else {
+            return Some(start);
+        };
+        let seen = camera.compute_affine().inverse().transform_point3(start);
+        Some(camera.transform_point(Hand::in_world(seen, lens.fov)))
+    }
+
+    /// Find a joint of a figure in render space, wherever its clip has bent it.
+    pub(crate) fn joint(&self, entity: Entity) -> Option<Vec3> {
+        self.held.place(entity).map(|it| it.translation())
     }
 
     /// Bring a place in the world to where the camera sees it.
@@ -64,7 +77,7 @@ impl Cords<'_, '_> {
 
     /// Darken a color by the light at a place, though never to black.
     pub(crate) fn shade(&self, color: Vec3, at: DVec3) -> Color {
-        let level = self.light.sample(BlockPos(at.floor().as_ivec3()));
+        let level = self.light.sample(BlockPos::from(at));
         let level = f32::from((level & 15).max(level >> 4)) / 15.;
         let color = color * level.max(0.15);
         Color::linear_rgb(color.x, color.y, color.z)

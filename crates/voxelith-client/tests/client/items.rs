@@ -1,7 +1,7 @@
 //! Check prediction and visual attachment through the real session schedule.
 use super::harness::Harness;
 use bevy::ecs::system::RunSystemOnce;
-use bevy::{math::DVec3, prelude::*};
+use bevy::{math::DVec3, mesh::MeshTag, prelude::*};
 use voxelith_client::{ClientContent, ClientInventory, TerrainMaterial};
 use voxelith_core::{
     GameMode, HeldSlot::Hotbar, Inventory, InventoryAction, ItemId, ItemStack,
@@ -166,22 +166,14 @@ fn dropped_item_entity_gets_mesh() {
     session.block(pos, torch);
     session.light(IVec2::ZERO);
     let world = session.0.world();
-    let lit = world.get::<Mesh3d>(layer).unwrap();
-    assert_ne!(lit.0, mesh.0);
-    let assets = world.resource::<Assets<Mesh>>();
-    let data = assets.get(lit).unwrap();
-    let vertices = data
-        .attributes()
-        .find_map(|(_, values)| match values {
-            bevy::mesh::VertexAttributeValues::Uint32x4(values) => Some(values),
-            _ => None,
-        })
-        .unwrap();
-    // Above Z lie the sums of four sky and four block levels.
-    let light = vertices[0][1] >> 16;
-    assert_eq!([light & 63, (light >> 6) & 63], [60, 52]);
-    // Removing the torch should reuse the original sky-only mesh.
+    // The light reaches the shader through the tag, so the geometry stays shared.
+    assert_eq!(world.get::<Mesh3d>(layer).unwrap().0, mesh.0);
+    // Full sky in the low nibble, the torch two blocks away in the high one.
+    assert_eq!(world.get::<MeshTag>(layer), Some(&MeshTag::new(0xdf)));
+    // Removing the torch leaves only the sky light.
     session.block(pos, voxelith_core::BlockId::AIR);
     session.0.update();
-    assert_eq!(session.0.world().get::<Mesh3d>(layer).unwrap().0, mesh.0);
+    let world = session.0.world();
+    assert_eq!(world.get::<MeshTag>(layer), Some(&MeshTag::new(0x0f)));
+    assert_eq!(world.get::<Mesh3d>(layer).unwrap().0, mesh.0);
 }

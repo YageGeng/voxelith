@@ -6,7 +6,7 @@ use crate::{
     ClientInventory, LocalWeather,
     i18n::ItemNames,
     rooms::Larder,
-    ui::{Displayed, Freshness, Slot, UiFont},
+    ui::{Displayed, Freshness, Shown, Slot, UiFont},
 };
 
 /// Follows the pointer with everything that hangs from it.
@@ -27,34 +27,24 @@ impl Tooltip {
         ItemNames { content, locale }: &ItemNames<'_>,
     ) -> Option<String> {
         let def = content.0.items.def(stack.item)?;
-        let mut label = locale.stack(stack, &content.0)?;
+        let words = locale.words();
+        let mut lines = vec![locale.stack(stack, &content.0)?];
         if let Some(food) = stack.nourishment(&content.0) {
-            label.push('\n');
-            label.push_str(&locale.nourishment(&food));
+            lines.push(locale.nourishment(&food));
         }
         if let Some(food) = def.food
-            && let Some((group, stew)) = food.category.zip(food.stew)
+            && let Some(food) = food.plain()
         {
-            let args = [
-                ("group", locale.text(group.key()).to_owned()),
-                ("satiety", format!("{stew:.0}")),
-            ];
-            let key = if food.cook_only {
+            let key = if food.satiety.is_none() {
                 "food.cook_only"
             } else {
                 "food.stew"
             };
-            label.push('\n');
-            label.push_str(&locale.format(key, &args));
+            lines.extend(words.stewed(key, &food));
         }
-        if let Some(satiety) = def.seasoning {
-            let args = [("satiety", satiety.to_string())];
-            label.push('\n');
-            label.push_str(&locale.format("handbook.seasoning", &args));
-        }
+        lines.extend(words.seasoning(def));
         if def.fertilizer.is_some() {
-            label.push('\n');
-            label.push_str(locale.text("farm.spread"));
+            lines.push(locale.text("farm.spread").to_owned());
         }
         // Estimate game hours at the current temperature, without forecasting weather.
         if let Some((food, age)) = def.food.zip(stack.spoil) {
@@ -65,51 +55,26 @@ impl Tooltip {
             } else {
                 "food.spoiling"
             };
-            label.push('\n');
-            label.push_str(&locale.format(line, &[("hours", hours)]));
+            lines.push(locale.format(line, &[("hours", hours)]));
         }
-        if let Some((garment, hours)) =
+        if let Some((garment, left)) =
             def.garment.as_ref().zip(stack.durability)
         {
-            label.push('\n');
-            label.push_str(&match garment.armor {
-                Some(armor) => locale.format(
-                    "armor.tip",
-                    &[
-                        ("flat", armor.flat.to_string()),
-                        ("share", (armor.share * 100.).round().to_string()),
-                        ("blows", hours.to_string()),
-                    ],
-                ),
-                None => {
-                    let warmth = (garment.warmth(hours) * 10.).round() / 10.;
-                    locale.format(
-                        "garment.tip",
-                        &[
-                            ("warmth", warmth.to_string()),
-                            ("hours", hours.to_string()),
-                        ],
-                    )
-                },
-            });
+            lines.push(words.garment(garment, Some(left)));
         }
-        if let Some(shield) = def.shield {
-            let args = [
-                ("lowered", shield.lowered.to_string()),
-                ("raised", shield.raised.to_string()),
-            ];
-            label.push('\n');
-            label.push_str(&locale.format("shield.tip", &args));
-        }
+        lines.extend(words.shield(def));
         // Nothing else in the game tells that this can be laid down and shaped.
         if let Some(work) = content.0.becomes_blank(def) {
-            label.push('\n');
-            label.push_str(locale.text(match work {
-                Work::Knapping => "knapping.stone",
-                Work::Clay => "clay.tip",
-            }));
+            lines.push(
+                locale
+                    .text(match work {
+                        Work::Knapping => "knapping.stone",
+                        Work::Clay => "clay.tip",
+                    })
+                    .to_owned(),
+            );
         }
-        Some(label)
+        Some(lines.join("\n"))
     }
 
     /// Position the carried stack and the hovered item name at the pointer.
@@ -161,11 +126,7 @@ impl Tooltip {
                 Self::label(shown.0.as_ref()?, rate, &names)
             });
         let (mut text, mut visibility) = tooltip.into_inner();
-        visibility.set_if_neq(if label.is_some() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        visibility.set_if_neq(Visibility::shown(label.is_some()));
         // Only a different text schedules another layout.
         if let Some(label) = label {
             text.set_if_neq(Text(label));

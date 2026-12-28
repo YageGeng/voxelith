@@ -79,6 +79,12 @@ impl Harness {
         layer.set_environment(pos.local(), cell);
     }
 
+    /// Put one block down with all consequences.
+    pub fn put_up(&mut self, pos: BlockPos, code: &str) {
+        let id = self.id(code);
+        assert!(ChunkMap::set_block(self.server.world_mut(), pos, id));
+    }
+
     /// Edit a cell with all consequences and let the clients hear of it.
     pub fn set(&mut self, pos: BlockPos, cell: CellState) {
         assert!(ChunkMap::set_block(self.server.world_mut(), pos, cell));

@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use bevy::{
     ecs::system::SystemParam, platform::collections::HashSet, prelude::*,
 };
@@ -18,7 +16,7 @@ use crate::{
     movement::Allowance,
     save::{ModeOverride, SaveQueue, SavedPlayer},
     sleep::RespawnBed,
-    spoilage::Spoilage,
+    spoilage::{Spoilage, Storage},
     streaming::Interest,
     wildlife::Arms,
     world::Registry,
@@ -29,8 +27,6 @@ use crate::{
 pub(crate) struct Session {
     pub player: Entity,
     pub allowance: Allowance,
-    // Track accepted samples separately because a burst can span multiple server ticks.
-    pub horizontal_motion: Option<(f64, Duration, u32)>,
 }
 
 /// Send a reason ahead of every disconnect that the server starts.
@@ -159,19 +155,22 @@ impl Session {
             let pose = saved.pose;
             // Resolve saved item codes before aging the food for the time away.
             let mut inventory = saved.inventory.resolve(&admission.registry.0);
+            let now = admission.clock.time();
+            let model = &admission.environment.simulation.model;
+            let weather = model.past_weather();
             if let Some(decay) = Spoilage::since(
                 saved.last_spoil_hour,
-                admission.clock.time(),
-                &admission.environment,
+                now,
+                &weather,
                 &admission.registry.0,
             ) {
                 decay.age(
                     pose.position,
-                    Spoilage::OPEN,
+                    Storage::OPEN,
                     inventory.slots_mut().flatten(),
                 );
             }
-            let hour = admission.clock.time().total_hours;
+            let hour = now.total_hours;
             let load = saved
                 .carried
                 .and_then(|it| Arms::resume(it, &admission.registry.0, hour));
@@ -191,8 +190,8 @@ impl Session {
                         .mode(mode)
                         .build(),
                     // Replicate meters immediately, without publishing the fall peak.
+                    ReplicatedVitals::from(&vitals),
                     PlayerVitals::from(vitals),
-                    ReplicatedVitals::from(vitals),
                     RespawnBed(saved.bed),
                     Record::builder()
                         .deeds(saved.deeds)
@@ -213,7 +212,6 @@ impl Session {
                 Self {
                     player,
                     allowance: default(),
-                    horizontal_motion: None,
                 },
                 Interest::builder().radius(view_radius).build(),
             ));

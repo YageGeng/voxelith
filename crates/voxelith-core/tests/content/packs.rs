@@ -16,10 +16,20 @@ fn worldgen_only_pack_loads_but_metadata_alone_fails() {
     std::fs::write(pack.join("pack.json"), r#"{"id":"terrain"}"#).unwrap();
     let error = Content::load(dir.path()).unwrap_err().to_string();
     assert!(error.contains("terrain/pack.json"), "{error}");
-    // A misspelled directory adds no content either.
-    std::fs::create_dir(pack.join("block")).unwrap();
-    let error = Content::load(dir.path()).unwrap_err().to_string();
-    assert!(error.contains("terrain/pack.json"), "{error}");
+    // Pictures alone are nothing to play with, and a misspelled directory would otherwise
+    // go missing without a word.
+    for (name, reason) in [
+        ("textures", "no content"),
+        ("block", "unknown directory block"),
+    ] {
+        std::fs::create_dir(pack.join(name)).unwrap();
+        let error = Content::load(dir.path()).unwrap_err().to_string();
+        assert!(
+            error.contains("terrain/pack.json") && error.contains(reason),
+            "{error}"
+        );
+    }
+    std::fs::remove_dir(pack.join("block")).unwrap();
     std::fs::create_dir(pack.join("worldgen")).unwrap();
     let blocks = Fixtures::load(dir.path()).expect("worldgen-only pack");
     assert!(blocks.id("test:andesite").is_some());

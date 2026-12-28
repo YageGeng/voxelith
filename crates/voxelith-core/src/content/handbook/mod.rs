@@ -1,4 +1,5 @@
 //! The handbook inside the game: guides written by packs, and a page for every item.
+mod quote;
 mod text;
 mod ways;
 
@@ -7,13 +8,15 @@ use std::{collections::BTreeSet, path::PathBuf};
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
+pub(crate) use quote::Quotable;
 pub use text::{GuideText, GuideWriter, Paragraph};
 pub use ways::{Step, Way, Ways};
 
 use super::{
     BlockDef, BlockRegistry, Content, ContentError, ItemId, ItemRegistry,
     Translations,
-    pack::{PackFile, PackLoader},
+    def::Remap,
+    pack::{Known, PackBook, PackFile},
 };
 use crate::{BlockId, Deeds, Feat};
 
@@ -264,33 +267,41 @@ impl GuideLoader<'_> {
     }
 }
 
-impl Handbook {
-    /// Read the guides of all packs into one list.
-    pub(super) fn load(
-        packs: &[PackLoader],
-        blocks: &BlockRegistry,
-        items: &ItemRegistry,
-    ) -> Result<Self, ContentError> {
-        let mut guides: Vec<Guide> = Vec::new();
-        for pack in packs {
-            for file in pack.json_files("handbook")? {
-                let loader = GuideLoader {
-                    file: &file,
-                    blocks,
-                    items,
-                };
-                let guide = loader.load()?;
-                if guides.iter().any(|other| other.code == guide.code) {
-                    let reason = format!("duplicate guide {}", guide.code);
-                    return Err(file.invalid("code", reason));
-                }
-                guides.push(guide);
-            }
+impl PackBook for Handbook {
+    const DIRECTORY: &'static str = "handbook";
+
+    /// Put one guide in its place among those of all packs.
+    fn read(
+        &mut self,
+        file: &PackFile<'_>,
+        known: Known<'_>,
+    ) -> Result<(), ContentError> {
+        let Known { blocks, items, .. } = known;
+        let loader = GuideLoader {
+            file,
+            blocks,
+            items,
+        };
+        let guide = loader.load()?;
+        if self.guides.iter().any(|other| other.code == guide.code) {
+            let reason = format!("duplicate guide {}", guide.code);
+            return Err(file.invalid("code", reason));
         }
-        guides.sort_by(|a, b| (a.order, &a.code).cmp(&(b.order, &b.code)));
-        Ok(Self { guides })
+        let place = (guide.order, &guide.code);
+        let place = self
+            .guides
+            .partition_point(|it| (it.order, &it.code) < place);
+        self.guides.insert(place, guide);
+        Ok(())
     }
 
+    /// Guides name everything by its code, which is the same everywhere.
+    fn remapped(&self, _: &Remap<'_>) -> Self {
+        self.clone()
+    }
+}
+
+impl Handbook {
     /// List the guides that explain something, or that share a subject with another guide.
     pub fn related<'a>(
         &'a self,

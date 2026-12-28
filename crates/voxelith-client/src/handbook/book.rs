@@ -7,7 +7,7 @@ use voxelith_core::{
 
 use super::scribe::Scribe;
 use crate::{
-    i18n::Locale,
+    i18n::{Locale, Words},
     input::{Action, Keymap},
 };
 
@@ -84,6 +84,7 @@ impl Book {
                 .lang(lang)
                 .locale(locale)
                 .hour_seconds(1.)
+                .winter_days(1.)
                 .key(&key)
                 .start(&Self::start)
                 .build();
@@ -158,6 +159,7 @@ impl From<Press<'_>> for Book {
                 .lang(lang)
                 .locale(code)
                 .hour_seconds(hour)
+                .winter_days(f64::from(calendar.days_per_year()) / 4.)
                 .key(&key)
                 .start(&Self::start)
                 .build();
@@ -166,8 +168,7 @@ impl From<Press<'_>> for Book {
         let ways = Ways::from(content);
         let scribe = |code| Scribe {
             content,
-            lang,
-            locale: code,
+            words: Words { lang, code },
         };
         // All texts were checked at startup, but with everything that the own packs have.
         let guides = content.handbook.guides.iter();

@@ -127,7 +127,7 @@ fn landing_and_starvation_resolve_together() {
 fn landing_in_water_no_damage() {
     let mut h = Harness::shaft();
     let water = h.id("base:water-fresh");
-    let feet = BlockPos(h.spawn.floor().as_ivec3());
+    let feet = BlockPos::from(h.spawn);
     h.stamp(feet, water);
     h.fall(8);
     h.stamp(feet, voxelith_core::BlockId::AIR);

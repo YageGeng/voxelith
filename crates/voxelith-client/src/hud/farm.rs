@@ -6,11 +6,12 @@ use voxelith_core::{
     Crop, Farm, FarmStall, Fertility, Glut, HeldSlot, Nutrient,
 };
 
+use super::Insight;
 use crate::{
     ClientInventory,
     i18n::ItemNames,
     interaction::Aim,
-    ui::{Embedded, UiFont, palette},
+    ui::{Embedded, Shown, UiFont, palette},
 };
 
 /// Two lines of pictures and numbers below the block-name label.
@@ -68,15 +69,17 @@ struct FarmLine {
 impl FarmLine {
     /// Sum up the field under the crosshair, if there is one.
     fn new(
-        aim: &Aim,
+        (aim, insight): (&Aim, &Insight),
         names: &ItemNames<'_>,
         player: &ClientInventory,
     ) -> Option<Self> {
-        let Aim::Field {
-            block, above, view, ..
-        } = *aim
-        else {
+        let Aim::Field { block, above, .. } = *aim else {
             return None;
+        };
+        // The soil and its record can arrive in different frames.
+        let view = match *insight {
+            Insight::Farm(view) => Some(view),
+            _ => None,
         };
         let blocks = &names.content.0.blocks;
         let soil = blocks.def(block)?.fertility()?;
@@ -127,8 +130,6 @@ impl FarmLine {
 }
 
 impl FarmPanel {
-    /// A reason to act, but no alarm.
-    const TROUBLE: Color = Color::srgb(0.851, 0.643, 0.604);
     const GAP: Val = Val::Px(6.);
 
     /// Lay out the lines, which take no room until the crosshair finds a field.
@@ -226,7 +227,7 @@ impl FarmPanel {
 
     /// Follow the crosshair, and write only what has changed.
     pub(super) fn update(
-        aim: Res<'_, Aim>,
+        (aim, insight): (Res<'_, Aim>, Res<'_, Insight>),
         player: Res<'_, ClientInventory>,
         names: ItemNames<'_>,
         mut panel: Single<'_, '_, &mut Node, (With<Self>, Without<FarmPart>)>,
@@ -234,13 +235,14 @@ impl FarmPanel {
         mut texts: Query<'_, '_, (&FarmPart, &mut Text, &mut TextColor)>,
     ) {
         if !aim.is_changed()
+            && !insight.is_changed()
             && !player.is_changed()
             && !names.locale.is_changed()
         {
             return;
         }
-        let shown = |shown| if shown { Display::Flex } else { Display::None };
-        let line = FarmLine::new(&aim, &names, &player);
+        let shown = Display::shown;
+        let line = FarmLine::new((&aim, &insight), &names, &player);
         let display = shown(line.is_some());
         if panel.display != display {
             panel.display = display;
@@ -269,7 +271,7 @@ impl FarmPanel {
                     line.moisture
                         .map_or_else(|| "—".into(), |it| format!("{it}%")),
                     if line.stall == Some(FarmStall::Dry) {
-                        Self::TROUBLE
+                        palette::TROUBLE
                     } else {
                         palette::TEXT
                     },
@@ -292,7 +294,7 @@ impl FarmPanel {
                     };
                     let name = locale.text(nutrient.key());
                     let tone = if f32::from(level) < Farm::HUNGRY {
-                        Self::TROUBLE
+                        palette::TROUBLE
                     } else {
                         palette::TEXT
                     };
@@ -314,12 +316,12 @@ impl FarmPanel {
                             Glut::Feed => "farm.glut.feed",
                             Glut::Ash => "farm.glut.ash",
                         };
-                        (locale.text(key).to_owned(), Self::TROUBLE)
+                        (locale.text(key).to_owned(), palette::TROUBLE)
                     },
                     (None, Some(nutrient)) => {
                         let name = locale.text(nutrient.key()).to_owned();
                         let args = [("nutrient", name)];
-                        (locale.format("farm.lacks", &args), Self::TROUBLE)
+                        (locale.format("farm.lacks", &args), palette::TROUBLE)
                     },
                     (None, None) => {
                         (locale.text("farm.fed").to_owned(), palette::MUTED)
@@ -332,7 +334,7 @@ impl FarmPanel {
                         FarmStall::Hot => "farm.hot",
                         FarmStall::Dry => "farm.dry",
                     });
-                    (locale.text(key).to_owned(), Self::TROUBLE)
+                    (locale.text(key).to_owned(), palette::TROUBLE)
                 },
             };
             text.set_if_neq(Text(words));
@@ -451,15 +453,19 @@ mod tests {
                     soil,
                     block: id(&format!("farmland-{block}")),
                     above: CellState::from(above),
-                    view: view.map(|(moisture, stall)| {
-                        FarmView::builder()
+                    watered: true,
+                });
+                world.insert_resource(view.map_or(
+                    Insight::None,
+                    |(moisture, stall)| {
+                        let view = FarmView::builder()
                             .moisture(moisture)
                             .stall(stall)
                             .nutrients([50; 3])
-                            .build()
-                    }),
-                    watered: true,
-                });
+                            .build();
+                        Insight::Farm(view)
+                    },
+                ));
                 app.update();
                 let lines = FarmPanel::read(&mut app).unwrap();
                 assert_eq!(lines.lines().next(), Some(expected));
@@ -578,16 +584,16 @@ mod tests {
                     soil,
                     block: id("farmland-medium"),
                     above: CellState::from(above),
-                    view: Some(
-                        FarmView::builder()
-                            .moisture(50)
-                            .nutrients(nutrients)
-                            .ash(ash)
-                            .feed(feed)
-                            .build(),
-                    ),
                     watered: false,
                 });
+                world.insert_resource(Insight::Farm(
+                    FarmView::builder()
+                        .moisture(50)
+                        .nutrients(nutrients)
+                        .ash(ash)
+                        .feed(feed)
+                        .build(),
+                ));
                 let item = content.items.id(&format!("base:{held}"));
                 let hand =
                     item.and_then(|item| ItemStack::fresh(item, 1, &content));

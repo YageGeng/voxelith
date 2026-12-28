@@ -1,7 +1,21 @@
 //! The hours of darkness, in which beds work and a roof counts.
 
+use crate::content::Quotable;
+
 /// The night as the players know it, in hours of the day.
 pub struct Night;
+
+impl Quotable for Night {
+    /// Tell when players can sleep.
+    fn rule(field: &str) -> Option<f64> {
+        Some(match field {
+            "from" => Self::EVENING,
+            "until" => Self::LAST_CALL,
+            "morning" => Self::MORNING,
+            _ => return None,
+        })
+    }
+}
 
 impl Night {
     /// From this hour on people lie down.

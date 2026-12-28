@@ -61,5 +61,26 @@ fn main() {
             BatchSize::PerIteration,
         )
     });
+    // Sixteen columns of fields within one region come back after a year.
+    let start = 2592_i64;
+    criterion.bench_function("snow_history_16_columns_year", |b| {
+        b.iter_batched_ref(
+            || {
+                EnvironmentModel::new(
+                    Arc::clone(&generator),
+                    &registry,
+                    CalendarConfig::default(),
+                )
+                .expect("environment blocks")
+            },
+            |cold| {
+                for cell in 0..16 {
+                    let column = column + IVec2::new(cell % 4, cell / 4);
+                    black_box(cold.snow_history(column, start..2 * start));
+                }
+            },
+            BatchSize::PerIteration,
+        )
+    });
     criterion.final_summary();
 }

@@ -10,8 +10,7 @@
     "crop-soybean-5",
     "crop-soybean-6"
   ],
-  "dead": "crop-dead",
   "seed": "soybean",
   "needs": {"nitrogen": -15},
-  "wild": {"ripe": "wild-soybean", "young": "wild-soybean-young", "days": [9, 6]}
+  "wild": {"ripe": "wild-soybean", "young": "wild-soybean-young"}
 }

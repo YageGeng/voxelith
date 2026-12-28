@@ -3,8 +3,9 @@ use std::{collections::HashMap, path::Path};
 
 use glam::{IVec2, IVec3};
 use voxelith_core::{
-    Angling, Apiary, BlockId, BlockPos, BlockRegistry, ChunkCells, ChunkPos,
-    ChunkStorage, Content, Fauna, Hive, HiveStage, Meadow, Plenty, Ray, School,
+    Angling, Apiary, BlockId, BlockPos, BlockRegistry, CellState, ChunkCells,
+    ChunkPos, ChunkStorage, Content, Fauna, Hive, HiveStage, Meadow, Plenty,
+    Ray, School,
 };
 
 /// The bundled pack with some blocks in the air.
@@ -44,6 +45,15 @@ impl Garden {
         let layer = self.layers.entry(at.chunk());
         let layer = layer.or_insert_with(Self::air);
         layer.set(at.local(), id.into());
+    }
+
+    /// Let snow cover whatever stands some steps away from the hive.
+    fn bury(&mut self, step: [i32; 3]) {
+        let at = BlockPos(Self::HIVE.0 + IVec3::from_array(step));
+        let snow = self.content.blocks.id("base:snow-layer-2").expect("snow");
+        let layer = self.layers.get_mut(&at.chunk()).expect("something");
+        let inner = Some(layer.get(at.local()));
+        layer.set(at.local(), CellState { block: snow, inner });
     }
 
     /// Fill a layer with nothing.
@@ -88,6 +98,12 @@ fn bees_look_around() {
     let meadow = garden.survey(true).expect("all of it");
     assert_eq!((meadow.flowers, meadow.colonies), (4, 2));
     assert_eq!(meadow.need(), 11);
+    // Snow hides them from people, but the bees will find them again. It hides no more of
+    // them than there are.
+    garden.bury([-8, 0, 3]);
+    garden.bury([8, -4, 8]);
+    garden.bury([9, 0, 0]);
+    assert_eq!(garden.survey(true), Some(meadow));
     // Nobody can tell while some of the land is missing.
     assert_eq!(garden.survey(false), None);
 }
@@ -96,11 +112,13 @@ fn bees_look_around() {
 /// however long the steps are, and cold stops everything.
 #[test]
 fn hives_fill_with_the_flowers() {
+    let garden = Garden::new();
+    let bees = garden.bees();
     let days = |stage, flowers, colonies, step: f64| {
         let mut hive = Garden::hive(stage, 100.);
         let meadow = Meadow { flowers, colonies };
         while hive.stage == stage && hive.hour < 100. + 24. * 60. {
-            hive.pass(&meadow, 15., step);
+            hive.pass(bees, &meadow, 15., step);
         }
         (hive.stage != stage).then_some((hive.hour - 100.) / 24.)
     };
@@ -121,16 +139,16 @@ fn hives_fill_with_the_flowers() {
         colonies: 0,
     };
     let mut hive = Garden::hive(Settled, 0.);
-    hive.pass(&meadow, 15., 144.);
+    hive.pass(bees, &meadow, 15., 144.);
     assert!((hive.progress - 0.5).abs() < 1e-9);
-    hive.pass(&meadow, -5., 1000.);
+    hive.pass(bees, &meadow, -5., 1000.);
     assert!((hive.progress - 0.5).abs() < 1e-9);
-    hive.pass(&meadow, -10.5, 6.);
+    hive.pass(bees, &meadow, -10.5, 6.);
     assert_eq!((hive.progress, hive.stage), (0., Settled));
     // The frost does not care whether there is still a colony that could move in.
     let mut hive = Garden::hive(Empty, 0.);
     hive.progress = 0.5;
-    hive.pass(&meadow, -10.5, 6.);
+    hive.pass(bees, &meadow, -10.5, 6.);
     assert_eq!(hive.progress, 0.);
 }
 
@@ -190,6 +208,16 @@ fn fish_become_rare_and_come_back() {
     pond.pass(least, 24. * 49.);
     assert_eq!(pond.plenty(least), Plenty::Many);
     assert!(pond.take());
+    // Whoever digs a larger lake finds the fish of the old one in there, and only from now
+    // on more of them.
+    let mut dug = pond;
+    dug.pass(room, 24. * 400.);
+    assert!(dug.stock <= least);
+    let before = dug.stock;
+    dug.pass(room, 24. * 401.);
+    assert!(before < dug.stock && dug.stock < 1.5, "{}", dug.stock);
+    dug.pass(room, 24. * 500.);
+    assert!(dug.stock > 7.9);
     school.pass(0., 24. * 31.);
     assert_eq!(school.patience(0.), None);
 }
@@ -241,6 +269,7 @@ fn saved_bees_and_fish_are_exact_and_checked() {
     let school = School {
         stock: 3.5,
         hour: 7.25,
+        room: 8.,
     };
     let fauna = Fauna {
         herds: Vec::new(),
@@ -252,12 +281,14 @@ fn saved_bees_and_fish_are_exact_and_checked() {
         Fauna::from_saved_bytes(&bytes, IVec2::ZERO, &garden.content)
     };
     assert_eq!(read(&fauna).expect("valid"), fauna);
-    let bad: [fn(&mut Fauna); 5] = [
+    let bad: [fn(&mut Fauna); 7] = [
         |it| it.hives[0].progress = 1.5,
         |it| it.hives[0].hour = f64::NAN,
         |it| it.hives[0].pos.0.x += 32,
         |it| it.school.as_mut().expect("fish").stock = -1.,
         |it| it.school.as_mut().expect("fish").hour = f64::INFINITY,
+        |it| it.school.as_mut().expect("fish").room = 3.,
+        |it| it.school.as_mut().expect("fish").room = f64::NAN,
     ];
     for (i, harm) in bad.into_iter().enumerate() {
         let mut fauna = fauna.clone();

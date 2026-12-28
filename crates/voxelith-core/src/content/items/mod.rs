@@ -1,0 +1,223 @@
+//! Items follow the blocks, first the inventory form of each block and then all others.
+mod drops;
+mod file;
+mod food;
+mod garment;
+mod gear;
+mod registry;
+
+use std::path::PathBuf;
+
+pub use drops::DropEntry;
+pub(super) use drops::DropFile;
+pub use food::{
+    FoodCategory, FoodDef, FoodKind, MealVessel, PlainFood, Sickness,
+};
+pub use garment::{Armor, Garment, GarmentSlot};
+pub use gear::{
+    Angling, BowDef, Gear, Shield, Shot, ToolDef, ToolKind, WeaponDef,
+};
+use glam::Vec3;
+pub use registry::ItemRegistry;
+use serde::{Deserialize, Serialize};
+use typed_builder::TypedBuilder;
+
+use super::{BlockRegistry, ContentError, ItemDisplay, ItemModel, Quotable};
+use crate::{BlockId, Fertilizer};
+
+/// One-based runtime ID. Zero is reserved for air and never resolves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ItemId(pub u16);
+
+/// An item group shared across packs and independent of negotiated item IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TagId(pub u16);
+
+/// A handle passes through the block-shaped hand. Other items rest on its surface.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemGrip {
+    #[default]
+    Palm,
+    Handle,
+}
+
+/// What becomes of something over a fire.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Heat {
+    /// What the rack of a fire pit or an oven makes of it.
+    pub cooks_into: Option<ItemId>,
+    /// What only an oven makes of it.
+    pub bakes_into: Option<ItemId>,
+    /// What a pot makes of it if nothing else is in there.
+    pub boils_into: Option<ItemId>,
+}
+
+#[derive(Debug, Clone, TypedBuilder)]
+pub struct ItemDef {
+    pub code: String,
+    pub texture: PathBuf,
+    // Keep the six model textures out of the common block-item allocation.
+    #[builder(default)]
+    pub model: Option<Box<ItemModel>>,
+    #[builder(default)]
+    pub grip: ItemGrip,
+    /// How large it appears outside of the inventory.
+    #[builder(default)]
+    pub display: ItemDisplay,
+    /// Resolve names once so recipe previews need only compare small IDs.
+    #[builder(default)]
+    pub tags: Box<[TagId]>,
+    #[builder(default = 64)]
+    pub max_stack: u16,
+    #[builder(default)]
+    pub tool: Option<ToolDef>,
+    #[builder(default)]
+    pub food: Option<FoodDef>,
+    #[builder(default)]
+    pub garment: Option<Garment>,
+    #[builder(default)]
+    pub fuel_hours: Option<f32>,
+    #[builder(default)]
+    pub heat: Heat,
+    /// Flavors a meal, and feeds this much with each portion without nourishing.
+    #[builder(default)]
+    pub seasoning: Option<f32>,
+    #[builder(default)]
+    pub fertilizer: Option<Fertilizer>,
+    /// What this empty vessel becomes when a pot fills it.
+    #[builder(default)]
+    pub holds: Option<MealVessel>,
+    #[builder(default, setter(strip_option))]
+    pub block: Option<BlockId>,
+    /// The block that a right click lays down, while the item keeps its own look.
+    #[builder(default)]
+    pub places: Option<BlockId>,
+}
+
+impl Quotable for ItemDef {
+    /// Tell a property of the item itself, or else of what it is good for.
+    fn quote(&self, field: &str) -> Option<String> {
+        match field {
+            "seasoning" => Some(self.seasoning?.to_string()),
+            "fuel" => Some(self.fuel_hours?.to_string()),
+            "portions" => Some(self.holds?.portions.to_string()),
+            _ => self
+                .food
+                .quote(field)
+                .or_else(|| self.tool.quote(field))
+                .or_else(|| self.garment.quote(field))
+                .or_else(|| self.fertilizer.quote(field)),
+        }
+    }
+}
+
+impl ItemDef {
+    /// Something with this share of its life left is about to break.
+    const LOW: f32 = 0.15;
+
+    /// Tell how long a new one lasts, in uses of a tool or in the life of a garment.
+    pub fn durability(&self) -> Option<u16> {
+        let tool = self.tool.as_ref().map(|tool| tool.durability);
+        tool.or_else(|| self.garment.as_ref().map(|garment| garment.life))
+    }
+
+    /// Tell whether the owner should soon make another one.
+    pub fn is_low(&self, left: u16) -> bool {
+        self.durability()
+            .is_some_and(|max| f32::from(left) <= f32::from(max) * Self::LOW)
+    }
+
+    /// Find out what a bite of this does, unless it is only good for a pot.
+    pub fn edible(&self) -> Option<FoodDef> {
+        self.food.filter(|food| {
+            food.plain().is_none_or(|food| food.satiety.is_some())
+        })
+    }
+
+    /// Lend every model of it: the one at rest, and those of a bow that is drawn.
+    pub fn models(&self) -> impl Iterator<Item = &ItemModel> {
+        let drawn = self.gear().map_or(&[][..], Gear::drawn);
+        self.model.as_deref().into_iter().chain(drawn)
+    }
+
+    /// Tell what kind of tool it is, with everything that only this kind has.
+    pub fn gear(&self) -> Option<&Gear> {
+        self.tool.as_ref().map(|tool| &tool.gear)
+    }
+
+    /// Translate every ID. A server without one of the products would turn food into
+    /// nothing, so it is refused.
+    fn remap(
+        &mut self,
+        blocks: impl Fn(BlockId) -> Option<BlockId>,
+        product: impl Fn(ItemId) -> Result<ItemId, ContentError>,
+    ) -> Result<(), ContentError> {
+        let Self {
+            tool,
+            food,
+            heat:
+                Heat {
+                    cooks_into,
+                    bakes_into,
+                    boils_into,
+                },
+            holds,
+            block,
+            places,
+            code: _,
+            texture: _,
+            model: _,
+            grip: _,
+            display: _,
+            // Tags keep their local IDs in every registry.
+            tags: _,
+            max_stack: _,
+            garment: _,
+            fuel_hours: _,
+            seasoning: _,
+            fertilizer: _,
+        } = self;
+        *block = block.and_then(&blocks);
+        *places = places.and_then(&blocks);
+        if let Some(food) = food {
+            food.remap(&product)?;
+        }
+        if let Some(ToolDef {
+            gear,
+            tier: _,
+            speed: _,
+            durability: _,
+        }) = tool
+        {
+            gear.remap(&product)?;
+        }
+        if let Some(MealVessel { meal, portions: _ }) = holds {
+            *meal = product(*meal)?;
+        }
+        for into in [cooks_into, bakes_into, boils_into] {
+            *into = into.map(&product).transpose()?;
+        }
+        Ok(())
+    }
+
+    /// Tell how much each axis of its model shrinks or grows in the world.
+    ///
+    /// `native` holds the edges of the model in blocks.
+    pub fn display_factors(&self, native: Vec3) -> Vec3 {
+        let tool = self.grip == ItemGrip::Handle
+            || matches!(self.gear(), Some(Gear::Bow { .. }));
+        self.display.factors(native, tool)
+    }
+
+    /// Name the block that this item puts into the world.
+    pub fn placed(&self) -> Option<BlockId> {
+        self.block.or(self.places)
+    }
+
+    /// Return the block used to bake an icon unless a sprite overrides it. World geometry is unchanged.
+    pub fn icon_block(&self, blocks: &BlockRegistry) -> Option<BlockId> {
+        let id = self.block?;
+        blocks.def(id)?.art.item_texture.is_none().then_some(id)
+    }
+}

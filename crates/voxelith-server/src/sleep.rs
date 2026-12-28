@@ -101,7 +101,7 @@ impl Requests<'_, '_> {
 
 impl Asleep {
     /// The clock jumps only after the screen has turned black.
-    const FALL_ASLEEP: Duration = Duration::from_secs(2);
+    const FALL_ASLEEP: Duration = BedNotice::FALL_ASLEEP;
     /// Blocks that a body may still slide after the click, without getting up.
     const SLACK: f64 = 0.05;
 

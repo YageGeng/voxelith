@@ -3,5 +3,6 @@
   "input": {"tag": "bait", "count": 1},
   "outputs": [],
   "becomes": "basket-trap-baited",
-  "seconds": 1
+  "seconds": 1,
+  "exposed": true
 }

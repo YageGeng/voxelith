@@ -33,6 +33,7 @@ impl Default for Translations {
 }
 
 impl Translations {
+    pub(super) const DIRECTORY: &str = "lang";
     /// Language consulted when the selected one lacks a key.
     pub const FALLBACK: &str = "en_us";
     /// Key holding a language's name written in that language.
@@ -42,22 +43,21 @@ impl Translations {
     /// packs win.
     pub fn load(content_root: &Path) -> Result<Self, ContentError> {
         let mut translations = Self::default();
-        for pack in PackLoader::discover(content_root)? {
-            for file in pack.json_files("lang")? {
-                let table: HashMap<String, String> = file.read()?;
-                let code = file
-                    .path
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .ok_or_else(|| {
-                        file.invalid(".", "invalid language filename")
-                    })?;
-                translations
-                    .locales
-                    .entry(code.to_owned())
-                    .or_default()
-                    .extend(table);
-            }
+        let packs = PackLoader::discover(content_root)?;
+        for file in PackLoader::files(&packs, Self::DIRECTORY)? {
+            let table: HashMap<String, String> = file.read()?;
+            let code = file
+                .path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .ok_or_else(|| {
+                    file.invalid(".", "invalid language filename")
+                })?;
+            translations
+                .locales
+                .entry(code.to_owned())
+                .or_default()
+                .extend(table);
         }
         Ok(translations)
     }

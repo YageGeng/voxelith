@@ -1,67 +1,106 @@
 //! Age food by whole game hours in bags, on racks, in chests and on the ground.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 use bevy::{math::DVec3, platform::collections::HashSet, prelude::*};
-use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
     BlockPos, Chunk, ChunkPos, Content, FireState, FoodDef, ItemStack,
 };
 use voxelith_protocol::{DroppedItem, ItemPosition, PlayerPose};
-use voxelith_worldgen::EnvironmentModel;
+use voxelith_worldgen::PastWeather;
 
 use crate::{
-    ChunkMap, PlayerInventory, PlayerVitals, WorldClock,
-    environment::Environment, fire::Fires, rooms::ServerRooms, world::Registry,
+    ChunkMap, PlayerInventory, WorldClock,
+    environment::{Environment, Simulation},
+    fire::Fires,
+    rooms::ServerRooms,
+    world::Registry,
 };
 
-/// Track live decay independently of the asynchronous overlay scheduler.
+/// The last hour that has passed over all food and clothes in memory. The overlay scheduler
+/// counts on its own.
 #[derive(Resource)]
-pub(crate) struct SpoilageHour(pub i64);
+pub(crate) struct SettledHour(pub i64);
 
-/// Apply the weather of every hour in one interval of live or suspended game time.
-#[derive(TypedBuilder)]
-pub(crate) struct Spoilage<'a> {
-    model: &'a EnvironmentModel,
-    content: &'a Content,
-    time: GameTime,
-    start: i64,
+/// What some hours have made of the food of one owner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Aged {
+    /// There was none, or they were too short.
+    #[default]
+    Not,
+    /// All of it is older, which a reload works out again from the time of the last save.
+    Older,
+    /// Something has rotted.
+    Turned,
 }
 
-impl<'a> Spoilage<'a> {
-    /// Out of any container, where nothing slows the decay.
-    pub(crate) const OPEN: (f32, Option<f32>) = (1., None);
+/// How well food keeps where it lies.
+#[derive(Clone, Copy)]
+pub(crate) struct Storage {
+    /// Slows down or speeds up the weather, as some containers do.
+    factor: f32,
+    /// In a cellar the weather itself does not count for more than this rate.
+    cellar: Option<f32>,
+}
 
+impl Storage {
+    /// Out of any container, where nothing slows the decay.
+    pub(crate) const OPEN: Self = Self {
+        factor: 1.,
+        cellar: None,
+    };
+}
+
+/// Apply the weather of every hour in one interval of live or suspended game time.
+pub(crate) struct Spoilage<'a, 'w> {
+    weather: &'a PastWeather<'w>,
+    content: &'a Content,
+    /// Everything after the first one counts, up to the last one.
+    hours: Range<i64>,
+}
+
+impl<'a, 'w> Spoilage<'a, 'w> {
     /// Cover the hours since an earlier one. A clock that was set back spoils nothing.
+    ///
+    /// Whoever shares the weather looks at each hour once.
     pub(crate) fn since(
         hour: i64,
         time: GameTime,
-        environment: &'a Environment,
+        weather: &'a PastWeather<'w>,
         content: &'a Content,
     ) -> Option<Self> {
-        (time.whole_hours() > hour).then(|| {
-            Self::builder()
-                .model(&environment.simulation.model)
-                .content(content)
-                .time(time)
-                .start(hour)
-                .build()
+        let hours = hour..time.whole_hours();
+        (!hours.is_empty()).then_some(Self {
+            weather,
+            content,
+            hours,
         })
     }
 
-    /// Age the food of one owner and report whether any stack changed.
+    /// Tell whether a chunk has to be saved with what has become of its food.
     ///
-    /// The factor slows or speeds up the weather, as some containers do. In a cellar the
-    /// weather itself does not count for more than the given rate.
+    /// Between two checkpoints the age alone never needs the disk. The hours since the last
+    /// save pass again after a crash, with the same weather, containers and cellars, since
+    /// every change of those is saved.
+    pub(crate) fn is_durable(&self, chunk: ChunkPos, aged: Aged) -> bool {
+        let Range { start, end } = self.hours;
+        match aged {
+            Aged::Not => false,
+            Aged::Older => Simulation::is_checkpoint(chunk.0.xz(), start, end),
+            Aged::Turned => true,
+        }
+    }
+
+    /// Age the food of one owner and report what has become of it.
     ///
     /// Every hour counts with its own weather. Food in a loaded chunk therefore ages like
     /// the food in one that somebody comes back to much later.
     pub(crate) fn age<'s>(
         &self,
         pos: DVec3,
-        (factor, cellar): (f32, Option<f32>),
+        Storage { factor, cellar }: Storage,
         stacks: impl IntoIterator<Item = &'s mut ItemStack>,
-    ) -> bool {
+    ) -> Aged {
         // Food that keeps equally well ages by the same minutes.
         let mut kinds = BTreeMap::new();
         let fresh: Vec<_> = stacks
@@ -72,14 +111,14 @@ impl<'a> Spoilage<'a> {
                 Some((stack, food))
             })
             .collect();
-        let cell = BlockPos(pos.floor().as_ivec3());
-        let hours = self.start + 1..=self.time.whole_hours();
+        let cell = BlockPos::from(pos);
+        let hours = self.hours.start + 1..=self.hours.end;
         let mut left = fresh.iter().peekable();
         // Only an owner of food needs the temperature.
         if left.peek().is_none() {
-            return false;
+            return Aged::Not;
         }
-        for (hour, temperature) in self.model.temperatures(cell, hours) {
+        for (hour, temperature) in self.weather.temperatures(cell, hours) {
             for (keeps, minutes) in &mut kinds {
                 let factor = factor * f32::from_bits(*keeps);
                 let rate = FoodDef::decay(temperature, cellar, factor);
@@ -98,19 +137,26 @@ impl<'a> Spoilage<'a> {
             }
         }
         // Rot is never food, so all the hours may count at once.
-        fresh.into_iter().fold(false, |changed, (stack, food)| {
+        let ages = fresh.into_iter().map(|(stack, food)| {
             let minutes = kinds.get(&food.keeps.to_bits()).copied();
-            stack.age(minutes.unwrap_or_default(), self.content) | changed
-        })
+            let kind = stack.item;
+            let older = stack.age(minutes.unwrap_or_default(), self.content);
+            match older {
+                _ if stack.item != kind => Aged::Turned,
+                true => Aged::Older,
+                false => Aged::Not,
+            }
+        });
+        ages.max().unwrap_or_default()
     }
 
     /// Age what is over a fire, where a meal that has gone bad leaves an empty pot.
-    pub(crate) fn fire(&self, pos: BlockPos, fire: &mut FireState) -> bool {
-        let changed = self.age(pos.0.as_dvec3(), Self::OPEN, fire.food_mut());
-        if changed {
+    pub(crate) fn fire(&self, pos: BlockPos, fire: &mut FireState) -> Aged {
+        let aged = self.age(pos.0.as_dvec3(), Storage::OPEN, fire.food_mut());
+        if aged == Aged::Turned {
             fire.settle_pot(self.content);
         }
-        changed
+        aged
     }
 
     /// Age what the containers of one chunk store, and report each one with changes. The
@@ -126,12 +172,15 @@ impl<'a> Spoilage<'a> {
             // The container may stand in water.
             let def = self.content.blocks.def(cell.occupant());
             let container = def.and_then(|def| def.container);
-            let factor = container.map_or(1., |container| container.spoilage);
-            let place = (factor, chunk.cellars.get(&index).copied());
+            let place = Storage {
+                factor: container.map_or(1., |container| container.spoilage),
+                cellar: chunk.cellars.get(&index).copied(),
+            };
             let at = pos.block(index);
             let stacks = chest.0.iter_mut().flatten();
-            if self.age(at.0.as_dvec3(), place, stacks) {
-                chunk.dirty = true;
+            let aged = self.age(at.0.as_dvec3(), place, stacks);
+            if aged != Aged::Not {
+                chunk.dirty |= self.is_durable(pos, aged);
                 spoiled(at);
             }
         }
@@ -143,14 +192,15 @@ impl<'a> Spoilage<'a> {
         // Nobody can look into a container before its chunk is there.
         self.containers(pos, chunk, |_| {});
         for item in &mut chunk.items {
-            chunk.dirty |= self.age(item.pos, Self::OPEN, [&mut item.stack]);
+            let aged = self.age(item.pos, Storage::OPEN, [&mut item.stack]);
+            chunk.dirty |= self.is_durable(pos, aged);
         }
     }
 
     /// Settle the previous hour before the loader publishes any caught-up stacks.
     pub(crate) fn hourly(
         environment: Res<'_, Environment>,
-        (clock, mut settled): (Res<'_, WorldClock>, ResMut<'_, SpoilageHour>),
+        (clock, mut settled): (Res<'_, WorldClock>, ResMut<'_, SettledHour>),
         // Pair the resident index with the chunks it addresses.
         (mut chunks, mut rooms, fires): (
             ResMut<'_, ChunkMap>,
@@ -158,27 +208,25 @@ impl<'a> Spoilage<'a> {
             Res<'_, Fires>,
         ),
         registry: Res<'_, Registry>,
-        mut players: Query<
-            '_,
-            '_,
-            (&PlayerPose, &mut PlayerInventory, &PlayerVitals),
-        >,
+        mut players: Query<'_, '_, (&PlayerPose, &mut PlayerInventory)>,
         mut drops: Query<'_, '_, (&ItemPosition, &mut DroppedItem)>,
     ) {
         let time = clock.time();
         let hour = std::mem::replace(&mut settled.0, time.whole_hours());
-        let Some(decay) =
-            Spoilage::since(hour, time, &environment, &registry.0)
+        let weather = environment.simulation.model.past_weather();
+        let Some(decay) = Spoilage::since(hour, time, &weather, &registry.0)
         else {
             return;
         };
         let mut spoiled = HashSet::new();
         // Only resident pits participate here. The loader settles new ones separately.
         for pos in fires.pits() {
-            if let Some((fire, dirty)) = chunks.fire_mut(pos)
-                && decay.fire(pos, fire)
-            {
-                *dirty = true;
+            let Some((fire, dirty)) = chunks.fire_mut(pos) else {
+                continue;
+            };
+            let aged = decay.fire(pos, fire);
+            *dirty |= decay.is_durable(pos.chunk(), aged);
+            if aged != Aged::Not {
                 spoiled.insert(pos);
             }
         }
@@ -188,25 +236,20 @@ impl<'a> Spoilage<'a> {
                 spoiled.insert(pos);
             });
         }
-        let passed = time.whole_hours() - hour;
-        for (pose, mut player, state) in &mut players {
-            // Nobody wears anything out while waiting for a new life.
-            if state.vitals.dead.is_none() {
-                player.wear_garments(
-                    u16::try_from(passed).unwrap_or(u16::MAX),
-                    &registry.0,
-                );
-            }
+        for (pose, mut player) in &mut players {
             let stacks = player.inventory.slots_mut().flatten();
-            let own = decay.age(pose.position, Spoilage::OPEN, stacks);
-            if own || player.chest.is_some_and(|pos| spoiled.contains(&pos)) {
+            let aged = decay.age(pose.position, Storage::OPEN, stacks);
+            if aged != Aged::Not
+                || player.chest.is_some_and(|pos| spoiled.contains(&pos))
+            {
                 player.queue_snapshot();
             }
         }
         for (pos, mut drop) in &mut drops {
             // Avoid dirtying replicated components without food.
             let mut aged = *drop;
-            if decay.age(pos.0, Spoilage::OPEN, [&mut aged.stack]) {
+            let stack = [&mut aged.stack];
+            if decay.age(pos.0, Storage::OPEN, stack) != Aged::Not {
                 *drop = aged;
             }
         }

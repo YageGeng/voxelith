@@ -1,11 +1,14 @@
 //! World directories that tests prepare, damage and read back.
 use std::{
     fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
-use voxelith_core::{BlockRegistry, Chunk, ChunkPos, Content};
+use voxelith_core::{BlockRegistry, Chunk, ChunkPos, Content, ContentError};
 use voxelith_server::{
     OpenWorld, ServerConfig, ServerError, WorldRules, WorldSave,
 };
@@ -54,9 +57,26 @@ impl TestWorld {
         self.set_metadata("/total_hours", hour);
     }
 
+    /// Load a pack. The bundled one never changes, so all tests share a single copy of it.
+    fn pack(root: &Path) -> Result<Arc<Content>, ContentError> {
+        static BUNDLED: LazyLock<Arc<Content>> = LazyLock::new(|| {
+            let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+            Arc::new(Content::load(root).expect("base pack"))
+        });
+        if root == Path::new(BlockRegistry::BUNDLED_CONTENT) {
+            return Ok(Arc::clone(&BUNDLED));
+        }
+        Content::load(root).map(Arc::new)
+    }
+
+    /// Read the pack of this world, with the IDs that the server gives out as well.
+    pub fn content(&self) -> Arc<Content> {
+        Self::pack(&self.0.content_root).expect("the pack of this world")
+    }
+
     /// Create or reopen the files as the server does, and keep them locked with the result.
     pub fn create(config: &ServerConfig) -> Result<WorldSave, ServerError> {
-        let content = Content::load(&config.content_root)?;
+        let content = Self::pack(&config.content_root)?;
         let (save, ..) = OpenWorld::load(config, &content.blocks)?.commit()?;
         Ok(save)
     }
@@ -70,6 +90,20 @@ impl TestWorld {
     pub fn write_chunk(&self, pos: ChunkPos, chunk: &Chunk, content: &Content) {
         fs::write(self.chunk_path(pos), chunk.to_saved_bytes(content))
             .expect("chunk fixture");
+    }
+
+    /// Change a layer that has a file already.
+    pub fn edit_chunk(
+        &self,
+        pos: ChunkPos,
+        content: &Content,
+        change: impl FnOnce(&mut Chunk),
+    ) {
+        let bytes = fs::read(self.chunk_path(pos)).expect("saved layer");
+        let mut chunk =
+            Chunk::from_saved_bytes(&bytes, content).expect("valid layer");
+        change(&mut chunk);
+        self.write_chunk(pos, &chunk, content);
     }
 
     /// Locate the save of a player by the name without any unsafe letters.

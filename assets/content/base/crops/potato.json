@@ -10,8 +10,7 @@
     "crop-potato-5",
     "crop-potato-6"
   ],
-  "dead": "crop-dead",
   "seed": "potato",
   "needs": {"potassium": 20},
-  "wild": {"ripe": "wild-potato", "young": "wild-potato-young", "days": [9, 6]}
+  "wild": {"ripe": "wild-potato", "young": "wild-potato-young"}
 }

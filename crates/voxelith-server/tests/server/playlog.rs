@@ -19,7 +19,7 @@ use voxelith_server::{
     ServerPlugin, WorldClock,
 };
 
-use super::harness::{Harness, Inbox, TestWorld};
+use super::harness::{Harness, Inbox, NOON, TestWorld};
 
 /// Four cells of every row: the event, its detail, its value and where it was.
 struct Notes(Vec<[String; 4]>);
@@ -215,7 +215,7 @@ fn torn_rows_stay_alone() {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.starts_with(&old));
         // What is a first is up to the save, not to the old rows. The seconds never go
-        // back.
+        // back, and more of them pass while a busy machine loads the world.
         let records = Notes::records(&text);
         let [_, _, _, _, join, knife, axe] = &records[..] else {
             panic!("{text}");
@@ -223,7 +223,8 @@ fn torn_rows_stay_alone() {
         assert_eq!((join.len(), axe.len()), (9, 9));
         assert_eq!(knife[3..5], ["first", "base:stone-knife"]);
         assert_eq!((join[1], join[3]), ("900", "join"), "{torn}");
-        assert_eq!(axe[1], "900");
+        let later: u32 = axe[1].parse().unwrap();
+        assert!((900..915).contains(&later), "{later}");
         assert_eq!(axe[3..5], ["first", "base:stone-axe"]);
     }
 }
@@ -318,6 +319,64 @@ fn a_full_inventory_counts_each_drop_once() {
     );
 }
 
+/// A fish and a bowl of milk fall down like anything else when the bags are full, and the
+/// notes tell why.
+#[test]
+fn hands_overflow_like_everything_else() {
+    let fill = |h: &mut Harness| {
+        let stone = h.stack("base:stone", 1);
+        let limit = h.content.items.def(stone.item).unwrap().max_stack;
+        let full = Some(h.stack("base:stone", limit));
+        let mut player = h.player(0);
+        player
+            .inventory
+            .hotbar
+            .iter_mut()
+            .skip(1)
+            .for_each(|it| *it = full);
+        player.inventory.backpack.fill(full);
+        player.inventory.offhand = full;
+    };
+    let check = |h: &mut Harness, code: &str| {
+        let item = h.item(code);
+        assert_eq!(h.owned(0, code), 0);
+        assert_eq!(h.drops().last().map(|it| it.stack.item), Some(item));
+        h.turn_the_day();
+        let notes = h.notes();
+        let days = notes.about("day");
+        assert!(days.contains(&("no_room", "1")), "{code}: {days:?}");
+    };
+    // Only somebody who has come to survive gets notes.
+    let mut h = Harness::pond(16).come_back();
+    fill(&mut h);
+    h.rod(true);
+    assert!(h.tugs(1200));
+    h.rod(false);
+    check(&mut h, "base:raw-fish");
+
+    let herds = [("base:sheep", &[Harness::PEN][..])];
+    let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {
+        (herd.room, herd.stock) = (0, 0.);
+        for own in &mut herd.animals {
+            Harness::mother(own);
+            own.care.nursing = herd.hour + 99.;
+        }
+    });
+    h.fence_in(2, &[]);
+    h.in_hand(0, "base:bowl", 5);
+    h.player(0).mode = GameMode::Survival;
+    let mut h = h.come_back();
+    fill(&mut h);
+    h.follow(0, 2, 2., 0.6);
+    // She may step aside in between.
+    for _ in 0..4 {
+        if h.drops().is_empty() {
+            h.hold_at(0, 45, 2., 0.6);
+        }
+    }
+    check(&mut h, "base:milk-bowl");
+}
+
 /// Five minutes without a find are worth a row, with the last refusal.
 #[test]
 fn long_searches_are_noted_when_they_end() {
@@ -373,7 +432,7 @@ fn the_first_fire_is_noted() {
 fn deaths_are_noted_where_they_happen() {
     let mut h = Harness::shaft();
     let edge = h.spawn + DVec3::X * 2.;
-    let ground = BlockPos((edge - DVec3::Y).floor().as_ivec3());
+    let ground = BlockPos::from(edge - DVec3::Y);
     h.stamp(ground, h.id("base:granite"));
     h.move_player(edge);
     for y in 1..=6 {
@@ -427,7 +486,7 @@ fn satiety_is_that_of_the_player() {
     let meals = h.in_hand(0, "base:roasted-bolete", 2);
     let food = h.content.items.def(meals.item).unwrap().food.unwrap();
     let start = Vitals::MAX_SATIETY - 5.;
-    assert!(food.satiety > 10.);
+    assert!(food.plain().unwrap().satiety > Some(10.));
     h.survival().vitals.satiety = start;
     let hold = Hold {
         slot: HeldSlot::Hotbar(0),

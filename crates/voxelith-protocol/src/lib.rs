@@ -22,8 +22,10 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 27 adds the traits and illnesses of animals, bears, bees and fishing.
-pub const PROTOCOL_VERSION: u32 = 27;
+/// Version 28 sends what killed a player with its species, and the process that a hand works
+/// at. The hum of bees is up to the clients, which hear it by themselves. A pot tells whether
+/// anything cooks in it.
+pub const PROTOCOL_VERSION: u32 = 28;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

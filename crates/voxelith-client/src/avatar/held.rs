@@ -82,7 +82,7 @@ impl HeldLight {
 }
 
 /// A fixed joint and projection, independent of the currently equipped item.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Hand {
     pub side: Side,
     pub first_person: bool,
@@ -97,12 +97,14 @@ struct Placement {
 
 impl Side {
     /// Anchor every grip to the same point near the end of the block-shaped arm.
-    pub(super) fn palm(self) -> Vec3 {
+    pub(crate) fn palm(self) -> Vec3 {
         Vec3::new(self.sign(), -8.5, 0.) * super::AvatarPart::UNIT
     }
 }
 
 impl Hand {
+    /// The shader shows hands with this vertical field of view, whatever the world has.
+    pub(crate) const LENS: f32 = 70_f32.to_radians();
     const FIRST_PALM: Placement = Placement {
         // The bottom of the model meets the arm's -Z face.
         offset: Vec3::new(-0.01, -0.025, -2. * super::AvatarPart::UNIT),
@@ -136,6 +138,14 @@ impl Hand {
     // pixel of a tool would let the short handle of the knife end inside it.
     const RAISE: f32 = 0.95 / 16. * ItemDisplay::TOOL;
 
+    /// Find the point that the world camera shows where a hand shows this one.
+    ///
+    /// Both lie in the space of the camera and at the same depth.
+    pub(crate) fn in_world(point: Vec3, fov: f32) -> Vec3 {
+        let widening = (fov * 0.5).tan() / (Self::LENS * 0.5).tan();
+        point * Vec3::new(widening, widening, 1.)
+    }
+
     /// Rotate about the actual shaft centre or place a bottom-aligned model on the palm.
     ///
     /// `size` holds the factors that turn a mesh of one unit into blocks.
@@ -160,7 +170,7 @@ impl Hand {
         // The cached left mesh is already reflected and wound outwards. Reflect its
         // local anchor and conjugate the rotation, keeping the transform scale positive.
         let sign = self.side.sign();
-        let mirror = Vec3::new(sign, 1., 1.);
+        let mirror = self.side.mirror();
         let angles = placement.angles * Vec3::new(1., sign, sign);
         let rotation = Quat::from_euler(
             EulerRot::XYZ,
@@ -192,6 +202,25 @@ mod tests {
     };
     use std::fs;
     use voxelith_core::{BlockId, BlockPos, DamageCause, Vitals};
+
+    /// Whatever the world lens is, a point of a hand and its place in the world meet on the
+    /// screen.
+    #[test]
+    fn hands_and_the_world_meet_on_the_screen() {
+        use super::Hand;
+        // Both axes share one focal length.
+        let screen = |point: Vec3, fov: f32| {
+            point.truncate() / -point.z / (fov * 0.5).tan()
+        };
+        let tip = Vec3::new(0.33, 0.235, -1.25);
+        for degrees in [50_f32, 70., 90., 110.] {
+            let fov = degrees.to_radians();
+            let place = Hand::in_world(tip, fov);
+            assert_eq!(place.z, tip.z);
+            let gap = screen(place, fov) - screen(tip, Hand::LENS);
+            assert!(gap.length() < 1e-6, "{degrees}: {gap}");
+        }
+    }
 
     impl Harness {
         /// Start a real two-handed session before its first presentation tick.
@@ -318,7 +347,7 @@ mod tests {
     fn held_light_interpolates_with_the_camera() {
         let mut session = Harness::with_held_light();
         let start = Harness::pose().position;
-        let chunk = BlockPos(start.floor().as_ivec3()).chunk();
+        let chunk = BlockPos::from(start).chunk();
         // Load the air column so a real gravity step can move the traveller.
         session.block(chunk, BlockId::AIR);
         session.0.update();

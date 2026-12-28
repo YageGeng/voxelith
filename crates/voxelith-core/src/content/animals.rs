@@ -1,16 +1,20 @@
 //! Read the kinds of animals: where they live, how they move, and what a hunter gets.
-use std::{collections::HashMap, ops::RangeInclusive, path::PathBuf};
+use std::{
+    collections::HashMap, ops::RangeInclusive, path::PathBuf, sync::Arc,
+    time::Duration,
+};
 
 use glam::DVec3;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use typed_builder::TypedBuilder;
 
 use super::{
-    ContentError, Habitat, ItemId, ItemRegistry, StoreKind,
-    pack::{PackFile, PackLoader},
+    ContentError, Habitat, ItemId, ItemRegistry, Quotable, StoreKind,
+    def::Remap,
+    pack::{Known, PackBook, PackFile, PackLoader},
 };
 use crate::{
-    Aabb, DamageCause, Hull, UseAction,
+    Aabb, Hull, UseAction,
     herd::{Individual, Sex},
 };
 
@@ -30,6 +34,13 @@ pub enum Call {
     Growl,
     /// Heard from far away, always from where the pack really is.
     Howl,
+}
+
+impl Quotable for Call {
+    /// Tell how far a howl carries.
+    fn rule(field: &str) -> Option<f64> {
+        (field == "reach").then(|| Self::Howl.reach())
+    }
 }
 
 impl Call {
@@ -52,19 +63,104 @@ pub struct Gait {
     pub run: f32,
 }
 
-/// The teeth of a hunter.
+/// An animal that attacks players: its teeth, how long it goes on, and what makes it start.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Bite {
+pub struct Predator {
+    /// The health that one bite takes.
     pub damage: f32,
     /// The time between two bites of one animal.
     pub seconds: f32,
-    /// What a player reads who died of it.
-    pub cause: DamageCause,
+    /// It gives up after so many seconds without a bite.
+    pub patience: f32,
+    /// And then leaves everybody alone for so many hours.
+    pub rests: f64,
+    pub habit: Habit,
 }
 
-/// The land around a hunter that lives alone, which attacks by day and by night whoever
-/// does not leave it. All other hunters go out at night and look for prey.
+impl Quotable for Predator {
+    /// Tell how it hunts somebody, whatever makes it start.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match (field, self.habit) {
+            ("bite", _) => self.damage.to_string(),
+            ("patience", _) => self.patience.to_string(),
+            ("follows", _) => self.follows().to_string(),
+            ("stalks", Habit::Prowl(it)) => it.stalks.to_string(),
+            ("company", Habit::Prowl(it)) => it.company.to_string(),
+            (_, Habit::Territory(it)) => return it.quote(field),
+            _ => return None,
+        })
+    }
+}
+
+impl Predator {
+    /// Tell the time between two bites of one animal.
+    pub fn pause(&self) -> Duration {
+        Duration::from_secs_f32(self.seconds)
+    }
+
+    /// Tell how far it goes after somebody.
+    pub fn follows(&self) -> f64 {
+        match self.habit {
+            Habit::Prowl(it) => it.follows,
+            Habit::Territory(it) => it.follows,
+        }
+    }
+
+    /// Refuse teeth that never bite, and hunts without a beginning or an end.
+    fn is_valid(&self) -> bool {
+        let times = [self.seconds, self.patience];
+        let habit = match self.habit {
+            Habit::Prowl(it) => it.is_valid(),
+            Habit::Territory(it) => it.is_valid(),
+        };
+        self.damage.is_finite()
+            && self.damage > 0.
+            && times.iter().all(|it| *it > 0. && *it <= 60.)
+            && (0. ..=24.).contains(&self.rests)
+            && habit
+    }
+}
+
+/// What makes a predator attack.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Habit {
+    /// Goes out at night and looks for somebody who is alone.
+    Prowl(Prowl),
+    /// Attacks by day and by night whoever does not leave its land.
+    Territory(Territory),
+}
+
+/// The way of a pack that goes out at night, in blocks and seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prowl {
+    /// It circles its prey for so long, so that anybody can see it coming.
+    pub stalks: f32,
+    /// The distance of that circle.
+    pub ring: f64,
+    /// How far it looks for prey.
+    pub searches: f64,
+    /// How far the nearest of the pack may fall behind.
+    pub follows: f64,
+    /// Nobody with company this near is prey.
+    pub company: f64,
+}
+
+impl Prowl {
+    /// Refuse distances that contradict each other.
+    fn is_valid(&self) -> bool {
+        0. < self.ring
+            && self.ring <= self.searches
+            && self.searches <= self.follows
+            && self.follows <= 64.
+            && (0. ..=64.).contains(&self.company)
+            && (0. ..=60.).contains(&self.stalks)
+    }
+}
+
+/// The land around an animal that lives alone, in blocks and seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Territory {
@@ -73,12 +169,29 @@ pub struct Territory {
     /// It does not warn anybody who is nearer than this.
     pub charges: f64,
     /// How long it waits for somebody to leave.
-    pub seconds: f32,
+    pub waits: f32,
     /// How far it goes after somebody.
     pub follows: f64,
     /// It lies in its den from December to February.
     #[serde(default)]
     pub sleeps: bool,
+}
+
+impl Quotable for Territory {
+    /// Tell what wakes any of them.
+    fn rule(field: &str) -> Option<f64> {
+        (field == "wakes").then_some(Self::WAKES)
+    }
+
+    /// Tell how one of them defends its land.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match field {
+            "warns" => self.warns.to_string(),
+            "charges" => self.charges.to_string(),
+            "waits" => self.waits.to_string(),
+            _ => return None,
+        })
+    }
 }
 
 impl Territory {
@@ -98,14 +211,16 @@ impl Territory {
             && self.charges <= self.warns
             && self.warns <= self.follows
             && self.follows <= 64.
-            && (0. ..=60.).contains(&self.seconds)
+            && (0. ..=60.).contains(&self.waits)
     }
 }
 
-/// One line of what a knife gets out of a grown animal in full weight.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Yield {
-    pub item: ItemId,
+/// One line of what a knife gets out of a grown animal in full weight. A file names the
+/// item by its code, as in all types here that leave the kind of an item open.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Yield<I = ItemId> {
+    pub item: I,
     pub count: u16,
     /// Only animals of this sex have it.
     pub only: Option<Sex>,
@@ -144,58 +259,75 @@ impl Yield {
 }
 
 /// What an animal gives to whoever comes with an empty vessel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Milk {
-    pub vessel: ItemId,
-    pub filled: ItemId,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Milk<I = ItemId> {
+    pub vessel: I,
+    pub filled: I,
     /// How many vessels an average mother in full weight fills in a day.
     pub count: u16,
 }
 
 /// The eggs of a species, which breeds on a nest instead of being pregnant.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Laying {
-    pub item: ItemId,
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Laying<I = ItemId> {
+    pub item: I,
     /// The hours between two eggs of an average hen.
     pub hours: f64,
 }
 
 /// How a species lives with people. Without it, it never breeds in their care.
-#[derive(Debug, Clone, PartialEq, TypedBuilder)]
-pub struct Husbandry {
+#[derive(Debug, Clone, PartialEq, TypedBuilder, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Husbandry<I = ItemId> {
     /// What it eats out of a trough.
     pub feeds: Box<[StoreKind]>,
-    /// The portions that a grown one needs in a day. See [`StoreKind::portions`].
+    /// The portions that a grown one needs in a day. See [`crate::Store::portions`].
     pub appetite: f32,
     /// Finds half of its food by itself while the grass grows.
-    #[builder(default)]
+    #[serde(default)]
     pub grazes: bool,
+    /// Follows somebody who holds a rope.
+    #[serde(default)]
+    pub led: bool,
     /// The portions that a female eats before she is ready for young.
     pub breeds_after: f32,
     /// The days until a birth, or until the eggs hatch.
     pub gestation_days: f64,
+    #[serde(deserialize_with = "AnimalBook::span")]
     pub litter: RangeInclusive<u8>,
     /// The days that a mother then looks after her young, and has milk if any.
     pub nursing_days: f64,
     #[builder(default)]
-    pub milk: Option<Milk>,
+    pub milk: Option<Milk<I>>,
     #[builder(default)]
-    pub laying: Option<Laying>,
+    pub laying: Option<Laying<I>>,
     /// How much a kick hurts whoever milks a wild one.
-    #[builder(default)]
+    #[serde(default)]
     pub kick: f32,
+    /// How many seconds a tame young one stays in the arms of somebody.
+    pub cub_seconds: f32,
 }
 
-#[derive(Debug, Clone, TypedBuilder)]
-pub struct AnimalDef {
-    pub code: String,
+/// A species. Its file has the same fields, but names items and assets instead of linking
+/// them.
+#[derive(Debug, Clone, TypedBuilder, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimalDef<I = ItemId, P = PathBuf> {
+    /// Messages and saves use this instead of an ID, so many of them share it.
+    pub code: Arc<str>,
     pub health: f32,
     /// The width and the height of a grown one, in blocks.
     pub size: [f32; 2],
     pub speed: Gait,
     /// How far it notices somebody who walks in front of it.
     pub sight: f32,
+    /// Sees as far at night as by day.
+    #[serde(default)]
+    pub night_vision: bool,
     /// How many live together.
+    #[serde(deserialize_with = "AnimalBook::span")]
     pub herd: RangeInclusive<u8>,
     /// Every square of this many columns has at most one herd.
     pub spacing: u8,
@@ -205,26 +337,158 @@ pub struct AnimalDef {
     pub forest: [f32; 2],
     /// The days in which an average one grows up.
     pub mature_days: f32,
-    pub yields: Box<[Yield]>,
-    /// Hunts players at night instead of running away.
+    pub yields: Box<[Yield<I>]>,
+    /// Attacks players.
     #[builder(default)]
-    pub bite: Option<Bite>,
+    pub predator: Option<Predator>,
+    /// Goes for whoever hits it instead of running away, which takes a predator.
+    #[serde(default)]
+    pub fights_back: bool,
+    /// Stays this many blocks away from any flame.
     #[builder(default)]
-    pub territory: Option<Territory>,
-    /// Small enough for a trap and for two arms, for this many seconds.
+    pub shuns_fire: Option<f64>,
+    /// Has nothing to do with grass.
+    #[serde(default)]
+    pub carnivore: bool,
+    /// Goes after the bait of traps.
+    #[serde(default)]
+    pub eats_bait: bool,
+    /// Eats what grows on farmland.
+    #[serde(default)]
+    pub eats_crops: bool,
+    /// Walks over a covered pit without breaking in.
+    #[serde(default)]
+    pub light: bool,
+    /// Fits from a trap into two arms, for this many seconds.
     #[builder(default)]
     pub carried_seconds: Option<f32>,
-    /// Eats what grows on farmland.
     #[builder(default)]
-    pub eats_crops: bool,
-    #[builder(default)]
-    pub husbandry: Option<Husbandry>,
-    pub model: PathBuf,
-    #[builder(default)]
-    pub sounds: HashMap<Call, Box<[PathBuf]>>,
+    pub husbandry: Option<Husbandry<I>>,
+    pub model: P,
+    #[serde(default)]
+    pub sounds: HashMap<Call, Box<[P]>>,
+}
+
+impl Quotable for Husbandry {
+    /// Tell what it needs and gives in the care of people.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match field {
+            "appetite" => self.appetite.to_string(),
+            "gestation" => self.gestation_days.to_string(),
+            "nursing" => self.nursing_days.to_string(),
+            "litter" => Self::range(self.litter.clone()),
+            "least" => self.litter.start().to_string(),
+            "bowls" => self.milk?.count.to_string(),
+            "laying" => self.laying?.hours.to_string(),
+            "kick" => self.kick.to_string(),
+            _ => return None,
+        })
+    }
+}
+
+impl Husbandry {
+    /// Translate the products of the living, and forget what the server lacks.
+    fn remap(&mut self, ids: &Remap<'_>) {
+        let Self {
+            milk,
+            laying,
+            feeds: _,
+            appetite: _,
+            grazes: _,
+            breeds_after: _,
+            gestation_days: _,
+            litter: _,
+            nursing_days: _,
+            kick: _,
+            led: _,
+            cub_seconds: _,
+        } = self;
+        *milk = milk.and_then(|it| {
+            let Milk {
+                vessel,
+                filled,
+                count,
+            } = it;
+            Some(Milk {
+                vessel: (ids.item)(vessel)?,
+                filled: (ids.item)(filled)?,
+                count,
+            })
+        });
+        *laying = laying.and_then(|Laying { item, hours }| {
+            let item = (ids.item)(item)?;
+            Some(Laying { item, hours })
+        });
+    }
+}
+
+impl Quotable for AnimalDef {
+    /// Tell what a hunter or a herder has to know.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match field {
+            "health" => self.health.to_string(),
+            "sight" => self.sight.to_string(),
+            "sneaking" => (self.sight * Self::SNEAKS).round().to_string(),
+            "behind" => {
+                let range = f64::from(self.sight * Self::SNEAKS);
+                (range * Self::UNSEEN).round().to_string()
+            },
+            "herd" => Self::range(self.herd.clone()),
+            "held" => self.carried_seconds?.to_string(),
+            "flames" => self.shuns_fire?.to_string(),
+            "grown" => self.mature_days.to_string(),
+            _ => {
+                let hunt = self.predator.quote(field);
+                return hunt.or_else(|| self.husbandry.quote(field));
+            },
+        })
+    }
 }
 
 impl AnimalDef {
+    /// What is left of the sight of an animal if somebody sneaks.
+    pub const SNEAKS: f32 = 0.35;
+    /// What is left of it once more by a wall and from behind.
+    pub const UNSEEN: f64 = 0.5;
+
+    /// Translate everything that comes from it, alive or dead.
+    fn remap(&mut self, ids: &Remap<'_>) {
+        let Self {
+            yields,
+            husbandry,
+            code: _,
+            health: _,
+            size: _,
+            speed: _,
+            sight: _,
+            herd: _,
+            spacing: _,
+            chance: _,
+            habitat: _,
+            forest: _,
+            mature_days: _,
+            night_vision: _,
+            predator: _,
+            fights_back: _,
+            shuns_fire: _,
+            carnivore: _,
+            eats_bait: _,
+            eats_crops: _,
+            light: _,
+            carried_seconds: _,
+            model: _,
+            sounds: _,
+        } = self;
+        let known = yields.iter().filter_map(|&Yield { item, count, only }| {
+            let item = (ids.item)(item)?;
+            Some(Yield { item, count, only })
+        });
+        *yields = known.collect();
+        if let Some(husbandry) = husbandry {
+            husbandry.remap(ids);
+        }
+    }
+
     /// The size of a newborn as a part of a grown animal.
     pub const YOUNG_SIZE: f32 = 0.6;
     /// No width and no height exceeds this many blocks.
@@ -258,15 +522,13 @@ impl AnimalDef {
     /// allows while it is small, and after generations with people.
     pub fn cub_seconds(&self, own: &Individual, now: f64) -> Option<f32> {
         let tame = own.generation >= Individual::CARRIED;
-        (self.husbandry.is_some() && tame && !own.is_grown(self, now))
-            .then_some(Self::CUB_SECONDS)
+        let rules = self.husbandry.as_ref()?;
+        (tame && !own.is_grown(self, now)).then_some(rules.cub_seconds)
     }
-
-    const CUB_SECONDS: f32 = 90.;
 
     /// Tell whether a rope is of any use on it.
     pub fn is_led(&self) -> bool {
-        self.husbandry.is_some() && self.is_heavy()
+        self.husbandry.as_ref().is_some_and(|it| it.led)
     }
 
     /// Tell whether this can be done to one of its kind at all.
@@ -282,9 +544,12 @@ impl AnimalDef {
         }
     }
 
-    /// Tell whether it breaks through a covered pit.
-    pub fn is_heavy(&self) -> bool {
-        self.carried_seconds.is_none()
+    /// Look up the land that it defends, if it does that.
+    pub fn territory(&self) -> Option<&Territory> {
+        match &self.predator.as_ref()?.habit {
+            Habit::Territory(land) => Some(land),
+            Habit::Prowl(_) => None,
+        }
     }
 }
 
@@ -292,81 +557,18 @@ impl AnimalDef {
 #[derive(Debug, Clone, Default)]
 pub struct AnimalBook(Vec<AnimalDef>);
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AnimalFile {
-    code: String,
-    health: f32,
-    size: [f32; 2],
-    speed: Gait,
-    sight: f32,
-    herd: [u8; 2],
-    spacing: u8,
-    chance: f32,
-    habitat: Habitat,
-    forest: [f32; 2],
-    mature_days: f32,
-    yields: Vec<YieldFile>,
-    bite: Option<Bite>,
-    territory: Option<Territory>,
-    carried_seconds: Option<f32>,
-    #[serde(default)]
-    eats_crops: bool,
-    husbandry: Option<HusbandryFile>,
-    model: String,
-    #[serde(default)]
-    sounds: HashMap<Call, Vec<String>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct YieldFile {
-    item: String,
-    count: u16,
-    only: Option<Sex>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MilkFile {
-    vessel: String,
-    filled: String,
-    count: u16,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LayingFile {
-    item: String,
-    hours: f64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HusbandryFile {
-    feeds: Vec<StoreKind>,
-    appetite: f32,
-    #[serde(default)]
-    grazes: bool,
-    breeds_after: f32,
-    gestation_days: f64,
-    litter: [u8; 2],
-    nursing_days: f64,
-    milk: Option<MilkFile>,
-    laying: Option<LayingFile>,
-    #[serde(default)]
-    kick: f32,
-}
+/// What a pack writes about a species.
+type AnimalFile = AnimalDef<String, String>;
+type HusbandryFile = Husbandry<String>;
 
 impl HusbandryFile {
     /// Refuse numbers with which a herd would eat or grow without an end.
-    fn check(&self) -> Result<(), (&'static str, &'static str)> {
+    fn check(&self, file: &PackFile<'_>) -> Result<(), ContentError> {
         let days = |value: f64| (0.1..=1000.).contains(&value);
-        let fodder =
-            |it: &StoreKind| matches!(it, StoreKind::Hay | StoreKind::Mash);
-        [
+        file.check([
             (
-                !self.feeds.is_empty() && self.feeds.iter().all(fodder),
+                !self.feeds.is_empty()
+                    && self.feeds.iter().all(|it| it.is_feed()),
                 "husbandry.feeds",
                 "expected hay, mash or both",
             ),
@@ -386,17 +588,21 @@ impl HusbandryFile {
                 "expected 0.1 to 1000 days, also for nursing_days",
             ),
             (
-                matches!(self.litter, [least, most] if (1..=most).contains(&least) && most <= 16),
+                AnimalBook::is_group(&self.litter),
                 "husbandry.litter",
                 "expected the smallest and the largest litter of up to 16",
             ),
             (
-                self.milk.as_ref().is_none_or(|it| (1..=64).contains(&it.count)),
+                self.milk
+                    .as_ref()
+                    .is_none_or(|it| (1..=64).contains(&it.count)),
                 "husbandry.milk",
                 "expected 1 to 64 vessels",
             ),
             (
-                self.laying.as_ref().is_none_or(|it| (1. ..=1000.).contains(&it.hours)),
+                self.laying
+                    .as_ref()
+                    .is_none_or(|it| (1. ..=1000.).contains(&it.hours)),
                 "husbandry.laying",
                 "expected 1 to 1000 hours",
             ),
@@ -405,10 +611,12 @@ impl HusbandryFile {
                 "husbandry.kick",
                 "expected a finite nonnegative value",
             ),
-        ]
-        .into_iter()
-        .find(|(valid, ..)| !valid)
-        .map_or(Ok(()), |(_, key, reason)| Err((key, reason)))
+            (
+                self.cub_seconds > 0. && self.cub_seconds <= 3600.,
+                "husbandry.cub_seconds",
+                "expected up to an hour",
+            ),
+        ])
     }
 
     /// Link the products of the living.
@@ -417,10 +625,9 @@ impl HusbandryFile {
         file: &PackFile<'_>,
         items: &ItemRegistry,
     ) -> Result<Husbandry, ContentError> {
-        self.check()
-            .map_err(|(key, reason)| file.invalid(key, reason))?;
+        self.check(file)?;
         let item = |key: &str, name: &str| {
-            file.item(format!("husbandry.{key}"), name, items)
+            file.product(&format!("husbandry.{key}"), name, items)
         };
         let milk = self.milk.map(|it| {
             Ok::<_, ContentError>(Milk {
@@ -435,28 +642,29 @@ impl HusbandryFile {
                 hours: it.hours,
             })
         });
-        let [least, most] = self.litter;
         Ok(Husbandry::builder()
-            .feeds(self.feeds.into())
+            .feeds(self.feeds)
             .appetite(self.appetite)
             .grazes(self.grazes)
+            .led(self.led)
             .breeds_after(self.breeds_after)
             .gestation_days(self.gestation_days)
-            .litter(least..=most)
+            .litter(self.litter)
             .nursing_days(self.nursing_days)
             .milk(milk.transpose()?)
             .laying(laying.transpose()?)
             .kick(self.kick)
+            .cub_seconds(self.cub_seconds)
             .build())
     }
 }
 
 impl AnimalFile {
     /// Refuse numbers that would stop the simulation or make an animal immortal.
-    fn check(&self) -> Result<(), (&'static str, &'static str)> {
+    fn check(&self, file: &PackFile<'_>) -> Result<(), ContentError> {
         let positive = |value: f32| value.is_finite() && value > 0.;
-        let bite = self.bite.as_ref();
-        [
+        self.habitat.check(file, "habitat")?;
+        file.check([
             (positive(self.health), "health", "expected a positive value"),
             (
                 self.size.into_iter().all(|side| positive(side) && side <= AnimalDef::LONGEST),
@@ -476,7 +684,7 @@ impl AnimalFile {
                 "expected up to 64 blocks",
             ),
             (
-                matches!(self.herd, [least, most] if (1..=most).contains(&least) && most <= 16),
+                AnimalBook::is_group(&self.herd),
                 "herd",
                 "expected the smallest and the largest herd of up to 16",
             ),
@@ -497,19 +705,20 @@ impl AnimalFile {
                 "expected a positive value",
             ),
             (
-                bite.is_none_or(|it| {
-                    positive(it.damage)
-                        && positive(it.seconds)
-                        && it.seconds <= 60.
-                }),
-                "bite",
-                "expected positive values, and up to a minute between two",
+                self.predator.is_none_or(|it| it.is_valid()),
+                "predator",
+                "expected positive values up to a minute and a day, and distances \
+                 in rising order up to 64 blocks",
             ),
             (
-                self.territory
-                    .is_none_or(|it| bite.is_some() && it.is_valid()),
-                "territory",
-                "expected a bite, and 4 blocks or more in rising order up to 64",
+                !self.fights_back || self.predator.is_some(),
+                "fights_back",
+                "expected a predator, or it has nothing to fight with",
+            ),
+            (
+                self.shuns_fire.is_none_or(|it| (0. ..=32.).contains(&it)),
+                "shuns_fire",
+                "expected up to 32 blocks",
             ),
             (
                 self.carried_seconds
@@ -527,10 +736,7 @@ impl AnimalFile {
                 "sounds",
                 "expected one to four files for each call",
             ),
-        ]
-        .into_iter()
-        .find(|(valid, ..)| !valid)
-        .map_or(Ok(()), |(_, key, reason)| Err((key, reason)))
+        ])
     }
 
     /// Link the yields and find the files of the model and the sounds.
@@ -539,12 +745,11 @@ impl AnimalFile {
         file: &PackFile<'_>,
         items: &ItemRegistry,
     ) -> Result<AnimalDef, ContentError> {
-        self.check()
-            .map_err(|(key, reason)| file.invalid(key, reason))?;
+        self.check(file)?;
         let yields = self.yields.iter().enumerate().map(|(i, it)| {
             Ok::<_, ContentError>(Yield {
-                item: file.item(
-                    format!("yields[{i}].item"),
+                item: file.product(
+                    &format!("yields[{i}].item"),
                     &it.item,
                     items,
                 )?,
@@ -554,31 +759,35 @@ impl AnimalFile {
         });
         let sounds = self.sounds.iter().map(|(&call, names)| {
             let files = names.iter().map(|name| {
-                file.asset("sounds", name, "ogg").ok_or_else(|| {
+                file.asset(PackLoader::SOUNDS, name, "ogg").ok_or_else(|| {
                     file.invalid("sounds", format!("missing sound {name}"))
                 })
             });
             Ok::<_, ContentError>((call, files.collect::<Result<_, _>>()?))
         });
         let husbandry = self.husbandry.map(|it| it.resolve(file, items));
-        let [least, most] = self.herd;
         Ok(AnimalDef::builder()
-            .code(file.code(&self.code))
+            .code(file.code(&self.code).into())
             .health(self.health)
             .size(self.size)
             .speed(self.speed)
             .sight(self.sight)
-            .herd(least..=most)
+            .herd(self.herd)
             .spacing(self.spacing)
             .chance(self.chance)
             .habitat(self.habitat)
             .forest(self.forest)
             .mature_days(self.mature_days)
             .yields(yields.collect::<Result<_, _>>()?)
-            .bite(self.bite)
-            .territory(self.territory)
-            .carried_seconds(self.carried_seconds)
+            .night_vision(self.night_vision)
+            .predator(self.predator)
+            .fights_back(self.fights_back)
+            .shuns_fire(self.shuns_fire)
+            .carnivore(self.carnivore)
+            .eats_bait(self.eats_bait)
             .eats_crops(self.eats_crops)
+            .light(self.light)
+            .carried_seconds(self.carried_seconds)
             .husbandry(husbandry.transpose()?)
             .model(file.model("model", &self.model)?.path)
             .sounds(sounds.collect::<Result<_, _>>()?)
@@ -586,62 +795,50 @@ impl AnimalFile {
     }
 }
 
-impl AnimalBook {
-    /// Read the animals of all packs, whose items have IDs.
-    pub(super) fn load(
-        packs: &[PackLoader],
-        items: &ItemRegistry,
-    ) -> Result<Self, ContentError> {
-        let mut book = Self::default();
-        for pack in packs {
-            for file in pack.json_files("animals")? {
-                let raw: AnimalFile = file.read()?;
-                let def = raw.resolve(&file, items)?;
-                if book.id(&def.code).is_some() {
-                    let reason = format!("duplicate animal {}", def.code);
-                    return Err(file.invalid("code", reason));
-                }
-                if book.0.len() == usize::from(u16::MAX) {
-                    return Err(file.invalid("code", "too many animals"));
-                }
-                book.0.push(def);
-            }
+impl PackBook for AnimalBook {
+    const DIRECTORY: &'static str = "animals";
+
+    /// Add one species.
+    fn read(
+        &mut self,
+        file: &PackFile<'_>,
+        known: Known<'_>,
+    ) -> Result<(), ContentError> {
+        let raw: AnimalFile = file.read()?;
+        let def = raw.resolve(file, known.items)?;
+        if self.id(&def.code).is_some() {
+            let reason = format!("duplicate animal {}", def.code);
+            return Err(file.invalid("code", reason));
         }
-        Ok(book)
+        if self.0.len() == usize::from(u16::MAX) {
+            return Err(file.invalid("code", "too many animals"));
+        }
+        self.0.push(def);
+        Ok(())
     }
 
-    /// Follow the items into the registry of a server. Unknown ones yield nothing.
-    pub(super) fn remapped(
-        &self,
-        resolve: impl Fn(ItemId) -> Option<ItemId>,
-    ) -> Self {
+    /// Every species stays. Items that the server does not know are never seen.
+    fn remapped(&self, ids: &Remap<'_>) -> Self {
         let mut book = self.clone();
         for def in &mut book.0 {
-            def.yields = def
-                .yields
-                .iter()
-                .filter_map(|it| {
-                    Some(Yield {
-                        item: resolve(it.item)?,
-                        ..*it
-                    })
-                })
-                .collect();
-            if let Some(husbandry) = &mut def.husbandry {
-                husbandry.milk = husbandry.milk.and_then(|it| {
-                    Some(Milk {
-                        vessel: resolve(it.vessel)?,
-                        filled: resolve(it.filled)?,
-                        ..it
-                    })
-                });
-                husbandry.laying = husbandry.laying.and_then(|it| {
-                    let item = resolve(it.item)?;
-                    Some(Laying { item, ..it })
-                });
-            }
+            def.remap(ids);
         }
         book
+    }
+}
+
+impl AnimalBook {
+    /// Read the smallest and the largest number of a group.
+    fn span<'de, D: Deserializer<'de>>(
+        file: D,
+    ) -> Result<RangeInclusive<u8>, D::Error> {
+        <[u8; 2]>::deserialize(file).map(|[least, most]| least..=most)
+    }
+
+    /// Tell whether so many can live together.
+    fn is_group(count: &RangeInclusive<u8>) -> bool {
+        let (least, most) = (*count.start(), *count.end());
+        (1..=most).contains(&least) && most <= 16
     }
 
     /// Tell whether some animal gives milk into this vessel.
@@ -659,7 +856,7 @@ impl AnimalBook {
     /// Look up a fully qualified code.
     pub fn id(&self, code: &str) -> Option<AnimalId> {
         self.iter()
-            .find(|(_, def)| def.code == code)
+            .find(|(_, def)| &*def.code == code)
             .map(|(id, _)| id)
     }
 

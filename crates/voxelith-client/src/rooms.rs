@@ -108,11 +108,13 @@ impl Larder<'_> {
         pos: BlockPos,
         factor: f32,
     ) -> Option<Keeping> {
-        let rate = Rate::from(self.rate(pos, factor)?);
+        let weather = self.climate.weather_at(pos, &self.clock.now())?;
         let blocks = &self.content.0.blocks;
         let layer = |chunk| self.chunks.snapshot(chunk);
         let rooms = &mut self.rooms.bypass_change_detection().0;
-        let survey = rooms.survey(pos, blocks, layer);
+        let (survey, leak) = rooms.inspect(pos, blocks, layer);
+        let cellar = survey.space.cellar();
+        let rate = FoodDef::decay(weather.temperature, cellar, factor).into();
         let place = match &survey.space {
             Space::Closed(room) => match room.flaw() {
                 None => Place::Cellar,
@@ -140,7 +142,7 @@ impl Larder<'_> {
                 let gap = |(cell, face): AirSide| {
                     Place::Draft(BlockPos(cell.0 + face.normal()))
                 };
-                match rooms.leak(pos, blocks, layer) {
+                match leak {
                     Some(Leak::Gap(side)) => gap(side),
                     Some(Leak::Limit(_)) => Place::Large,
                     // Out in the open the sky is no news.
@@ -171,12 +173,12 @@ impl RoomView<'_> {
     /// Judge the cell of the eyes, so that shallow water or a chest do not matter. A
     /// drafty space comes with the way out from there.
     fn survey(&mut self) -> (Arc<Survey>, Option<AirSide>) {
-        let eye = BlockPos(self.motion.pose.eye().floor().as_ivec3());
+        let eye = BlockPos::from(self.motion.pose.eye());
         let blocks = &self.content.0.blocks;
         let layer = |chunk| self.chunks.snapshot(chunk);
         let rooms = &mut self.rooms.0;
-        let survey = rooms.survey(eye, blocks, layer);
-        (survey, rooms.leak(eye, blocks, layer).map(Leak::side))
+        let (survey, leak) = rooms.inspect(eye, blocks, layer);
+        (survey, leak.map(Leak::side))
     }
 
     /// Describe the space in one line of the debug panel.
@@ -575,7 +577,7 @@ mod tests {
         let world = visit.0.0.world_mut();
         world.resource_mut::<Motion>().pose.position.x -= 5.;
         assert_eq!(visit.line(), "房间: 没有空气");
-        let column = BlockPos(Visit::AT).chunk().0.xz();
+        let column = BlockPos(Visit::AT).column();
         let world = visit.0.0.world_mut();
         world.write_message(TerrainEvent::Unload(ColumnUnload(column)));
         visit.0.0.update();
@@ -599,7 +601,7 @@ mod tests {
         // Without a climate there is nothing to tell.
         assert_eq!(look(&mut visit), None);
         let summer = ColumnClimate::builder()
-            .column(chest.chunk().0.xz())
+            .column(chest.column())
             .temperature(Box::new(std::array::from_fn(|_| 35)))
             .rainfall(Box::new(std::array::from_fn(|_| 0)))
             .sea(Box::new(std::array::from_fn(|_| 0)))

@@ -11,7 +11,7 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    Chunk, ChunkPos, Content, Face, Fauna, LocalIndex,
+    Chunk, ChunkPos, Content, Face, Fauna, FireContent, LocalIndex,
 };
 use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::ColumnEnvironment;
@@ -19,6 +19,7 @@ use voxelith_worldgen::ColumnEnvironment;
 use crate::{
     Interest, ItemBody, ServerError, WorldClock, WorldSave,
     environment::{Environment, Simulation},
+    fire::Fires,
     save::SaveQueue,
     terrain::TerrainWriter,
     wildlife::Wildlife,
@@ -124,7 +125,8 @@ struct LoadedColumn {
     // The main thread checks support only after installing all new siblings.
     changed: Vec<BlockPos>,
     climate: ColumnClimate,
-    fauna: Fauna,
+    // Nothing if their file is damaged, and an error if nobody could read it.
+    fauna: Result<Option<Fauna>, ServerError>,
     // A damaged column cannot take part in seasonal changes.
     #[builder(default)]
     potentials: Option<Arc<ColumnEnvironment>>,
@@ -142,6 +144,7 @@ struct ColumnJob {
     registry: Arc<Content>,
     save: WorldSave,
     simulation: Arc<Simulation>,
+    fires: FireContent,
     time: GameTime,
 }
 
@@ -155,6 +158,7 @@ impl ColumnJob {
             registry,
             save,
             simulation,
+            fires,
             time,
         } = self;
         let generator = &save.generator;
@@ -195,8 +199,18 @@ impl ColumnJob {
         let mut changed = Vec::new();
         let potentials =
             simulation.materialize(&mut layers, column, time, &mut changed);
+        // Food and fires can have a whole year to catch up on. What little time passes
+        // before the publication follows there.
+        let catch_up = ChunkCatchUp::until(time, &simulation, fires);
+        for (pos, layer) in ChunkPos::column_layers(column).zip(&mut layers) {
+            if let Ok(chunk) = layer {
+                // Remember even torches that expire before the first snapshot.
+                changed.extend(chunk.fires.keys().map(|&at| pos.block(at)));
+                catch_up.apply(pos, chunk);
+            }
+        }
         let fauna = match fauna {
-            Some(fauna) => Arc::unwrap_or_clone(fauna),
+            Some(fauna) => Ok(Some(Arc::unwrap_or_clone(fauna))),
             None => save.fauna(column, &registry, time),
         };
         LoadedColumn::builder()
@@ -251,7 +265,7 @@ impl ColumnLoader {
         mut terrain: TerrainWriter<'_, '_>,
         mut environment: ResMut<'_, Environment>,
         mut wildlife: ResMut<'_, Wildlife>,
-        clock: Res<'_, WorldClock>,
+        (clock, save): (Res<'_, WorldClock>, Res<'_, WorldSave>),
     ) {
         let Self {
             tasks,
@@ -261,7 +275,7 @@ impl ColumnLoader {
         tasks.retain(|&column, task| {
             let Some(LoadedColumn {
                 layers,
-                mut changed,
+                changed,
                 climate,
                 fauna,
                 potentials,
@@ -270,26 +284,33 @@ impl ColumnLoader {
                 return true;
             };
             climates.insert(column, climate);
-            wildlife.load(column, fauna);
+            // The land goes on without those that nobody can read. Their file must not get lost
+            // with the next save.
+            let fauna = fauna.and_then(|fauna| match fauna {
+                Some(fauna) => Ok(fauna),
+                None => save.put_fauna_aside(column).map(|()| default()),
+            });
+            let fauna = fauna.inspect_err(|err| {
+                tracing::error!(
+                    "no animals of {column} until a restart: {err}"
+                );
+            });
+            wildlife.load(column, fauna.ok());
             // Crossing an hour only invalidates overlays, never terrain or climate.
             if let Some(potentials) = potentials {
                 environment.publish(column, potentials);
             }
             // Sample at publication because the worker may have crossed an hour.
-            let catch_up = ChunkCatchUp {
-                environment: &environment,
-                content: &terrain.registry.0,
-                blocks: terrain.fires.blocks,
-            };
+            let catch_up = ChunkCatchUp::until(
+                clock.time(),
+                &environment.simulation,
+                terrain.fires.blocks,
+            );
             for (pos, layer) in ChunkPos::column_layers(column).zip(layers) {
                 match layer {
                     // Pinned and disk snapshots share a single publication path.
                     Ok(mut chunk) => {
-                        // Remember even torches that expire before the first snapshot.
-                        changed.extend(
-                            chunk.fires.keys().map(|&index| pos.block(index)),
-                        );
-                        catch_up.apply(pos, &mut chunk, clock.time());
+                        catch_up.apply(pos, &mut chunk);
                         for item in &chunk.items {
                             ItemBody::restore(&mut terrain.commands, item);
                         }
@@ -327,6 +348,7 @@ pub(crate) struct ColumnRequests<'w> {
     // Only column jobs need access to the backing files and generator.
     save: Res<'w, WorldSave>,
     registry: Res<'w, Registry>,
+    fires: Res<'w, Fires>,
 }
 
 impl ColumnRequests<'_> {
@@ -362,6 +384,7 @@ impl ColumnRequests<'_> {
             .registry(Arc::clone(&self.registry.0))
             .save(self.save.reader())
             .simulation(Arc::clone(&self.environment.simulation))
+            .fires(self.fires.blocks)
             .time(self.clock.time())
             .build();
         entry.insert(
@@ -598,7 +621,6 @@ mod tests {
                     player,
                     allowance: default(),
                     // No validated samples yet.
-                    horizontal_motion: None,
                 },
                 Interest::builder().radius(3).build(),
             ));

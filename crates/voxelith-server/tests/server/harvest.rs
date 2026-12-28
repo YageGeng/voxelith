@@ -2,7 +2,7 @@
 //! cuttings grow into new ones where the climate suits them.
 use bevy::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, Chunk, Climate, Content, GameMode, HeldSlot::Hotbar,
+    BlockId, BlockPos, Chunk, Climate, GameMode, HeldSlot::Hotbar,
 };
 use voxelith_protocol::{
     BlockBatch, BlockChanged, ChunkData, ColumnClimate, MiningTarget,
@@ -18,7 +18,7 @@ impl Harness {
     /// Publish a saved green bush in summer with all clients in reach.
     fn berry_patch(count: usize) -> (Self, BlockPos) {
         let world = TestWorld::new();
-        let content = Content::load(&world.0.content_root).expect("base pack");
+        let content = world.content();
         let pos = Self::target(world.files().expect("new world").spawn());
         // A non-default calendar catches hard-coded nine-day months.
         world.set_metadata("/rules/calendar/days_per_month", 4);
@@ -198,7 +198,7 @@ impl Harness {
         let blocks = &self.content.blocks;
         let mut kinds =
             cells.into_iter().zip(Self::CUTTINGS).map(|(pos, kind)| {
-                let column = pos.chunk().0.xz();
+                let column = pos.column();
                 let grid = self.generator().column_climate(column);
                 let grid = ColumnClimate::from((column, &grid));
                 let (mean, rain) = grid.annual_at(pos);

@@ -7,7 +7,8 @@ use voxelith_protocol::Hurt;
 
 use super::{Slot, UiFont, UiPlugin, palette};
 use crate::{
-    ClientInventory, ClientSet, ClientState, sky::SkyEye, vitals::LocalVitals,
+    ClientInventory, ClientSet, ClientState, sky::SkyEye, ui::Shown,
+    vitals::LocalVitals,
 };
 
 impl UiPlugin {
@@ -177,7 +178,10 @@ impl VitalBar {
         mut parts: Query<'_, '_, (&Part, &mut Node)>,
         readout: Single<'_, '_, (&mut Readout, &mut Text, &mut Visibility)>,
     ) {
-        let meters = local.meters.filter(|_| player.mode == GameMode::Survival);
+        let meters = local
+            .meters
+            .as_ref()
+            .filter(|_| player.mode == GameMode::Survival);
         let breathless = |v: &Vitals| v.air < Vitals::MAX_AIR || eye.underwater;
         for (bar, children, mut visibility) in &mut tracks {
             let value = meters.as_ref().and_then(|v| match bar {
@@ -185,11 +189,7 @@ impl VitalBar {
                 Self::Satiety => Some((v.satiety, Vitals::MAX_SATIETY)),
                 Self::Air => breathless(v).then_some((v.air, Vitals::MAX_AIR)),
             });
-            visibility.set_if_neq(if value.is_some() {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            });
+            visibility.set_if_neq(Visibility::shown(value.is_some()));
             let Some((value, max)) = value else { continue };
             let split = if matches!(bar, Self::Health) {
                 Vitals::BASE_HEALTH
@@ -206,11 +206,7 @@ impl VitalBar {
         let shown = meters
             .filter(|v| v.max_health() > Vitals::BASE_HEALTH && !breathless(v));
         let (mut readout, mut text, mut visibility) = readout.into_inner();
-        visibility.set_if_neq(if shown.is_some() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        visibility.set_if_neq(Visibility::shown(shown.is_some()));
         let shown = shown.map(|v| (v.health, v.max_health()));
         if let Some((health, limit)) = shown
             && readout.0 != shown
@@ -231,7 +227,7 @@ impl Part {
             Self::Bonus => (share(split), share(value - split), value > split),
             Self::Tick(at) => (share(at), node.width, at < max),
         };
-        let display = if shown { Display::Flex } else { Display::None };
+        let display = Display::shown(shown);
         if (node.left, node.width, node.display) != (left, width, display) {
             (node.left, node.width, node.display) = (left, width, display);
         }
@@ -361,7 +357,9 @@ mod tests {
             meters.nutrition.0[..fed].fill(80.);
             meters.health = health;
             let world = session.0.world_mut();
-            world.entity_mut(owner).insert(ReplicatedVitals(meters));
+            world
+                .entity_mut(owner)
+                .insert(ReplicatedVitals(meters.clone()));
             session.0.update();
             let world = session.0.world();
             let (bar, _) = bars
@@ -396,7 +394,9 @@ mod tests {
         meters.nutrition.0.fill(80.);
         meters.health = 27.5;
         let world = session.0.world_mut();
-        world.entity_mut(owner).insert(ReplicatedVitals(meters));
+        world
+            .entity_mut(owner)
+            .insert(ReplicatedVitals(meters.clone()));
         session.0.update();
         let mut texts = session
             .0
@@ -406,7 +406,9 @@ mod tests {
             meters.health = health;
             let world = session.0.world_mut();
             texts.single_mut(world).unwrap().0 = "old".into();
-            world.entity_mut(owner).insert(ReplicatedVitals(meters));
+            world
+                .entity_mut(owner)
+                .insert(ReplicatedVitals(meters.clone()));
             session.0.update();
             texts.single(session.0.world()).unwrap().0.clone()
         };
@@ -421,7 +423,10 @@ mod tests {
         let world = session.0.world_mut();
         let mut meters = Vitals::fresh().respawned();
         let owner = world
-            .spawn((PlayerName("Player".into()), ReplicatedVitals(meters)))
+            .spawn((
+                PlayerName("Player".into()),
+                ReplicatedVitals(meters.clone()),
+            ))
             .id();
         session.0.update();
         let world = session.0.world_mut();
@@ -445,7 +450,9 @@ mod tests {
         );
         world.resource_mut::<SkyEye>().underwater = false;
         meters.air -= 1.;
-        world.entity_mut(owner).insert(ReplicatedVitals(meters));
+        world
+            .entity_mut(owner)
+            .insert(ReplicatedVitals(meters.clone()));
         session.0.update();
         let world = session.0.world_mut();
         assert_eq!(

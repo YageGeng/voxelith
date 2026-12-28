@@ -96,7 +96,7 @@ fn baskets_follow_the_rules_of_blocks() {
     let far = BlockPos(pos.0 + IVec3::X * 20);
     let deep = BlockPos(IVec3::new(pos.0.x, -1, pos.0.z));
     let below = BlockPos(pos.0 - IVec3::Y);
-    let body = BlockPos(h.spawn.floor().as_ivec3());
+    let body = BlockPos::from(h.spawn);
     for target in [air, far, deep, below, body] {
         h.place(0, target, HeldSlot::Basket);
         h.pump(2);

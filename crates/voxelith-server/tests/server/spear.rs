@@ -286,7 +286,7 @@ fn spears_wait_for_their_owner() {
     };
     assert_eq!(lifetime(&mut h), Duration::from_secs(1800));
     h.round_trip();
-    let chunk = BlockPos(pos.floor().as_ivec3()).chunk();
+    let chunk = BlockPos::from(pos).chunk();
     let chunks = |h: &Harness| {
         let chunks = h.server.world().resource::<ChunkMap>();
         chunks.0.contains_key(&chunk)
@@ -671,7 +671,7 @@ fn stuck_spears_stay_in_their_wall() {
         let before = h.lodged();
         let (pos, heading) = before;
         assert!(heading.expect("a thrown spear").z < -0.8);
-        let place = BlockPos(pos.floor().as_ivec3());
+        let place = BlockPos::from(pos);
         assert_ne!(place.chunk(), wall[0].chunk(), "{pos}");
         for at in wall {
             // Only an edit reaches the disk.

@@ -1,0 +1,461 @@
+//! Read one item file, whose references may name any other item.
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use super::{
+    Angling, BowDef, FoodDef, FoodKind, Garment, Gear, Heat, ItemDef, ItemGrip,
+    ItemId, ItemRegistry, MealVessel, ToolDef, ToolKind, WeaponDef,
+    food::{FoodFile, VesselFile},
+    garment::GarmentFile,
+    gear::{AnglingFile, BowFile, Shield, ToolFile},
+};
+use crate::{
+    BlockRegistry, Fertilizer, Pot,
+    content::{
+        BlockModel, ContentError, DisplayScale, DisplaySize, ItemDisplay,
+        ItemModel,
+        blocks::Hours,
+        model::{ModelFile, Textures},
+        pack::PackFile,
+    },
+    shape::{ModelKind, ShapeFile},
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ItemFile {
+    pub(super) code: String,
+    texture: String,
+    // Model textures are independent of the required flat inventory icon.
+    #[serde(default, deserialize_with = "ShapeFile::deserialize_model")]
+    model: Option<ShapeFile>,
+    // Boxes stay straight. Turned cards add what sticks out, such as loose stalks.
+    cards: Option<String>,
+    textures: Option<Textures>,
+    #[serde(default)]
+    grip: ItemGrip,
+    // Without a size, tools keep that of their model and all others are equally long.
+    display_size: Option<DisplaySize>,
+    #[serde(default)]
+    display_scale: DisplayScale,
+    // Existing item files need no declaration when they belong to no group.
+    #[serde(default)]
+    tags: Vec<String>,
+    max_stack: Option<u16>,
+    tool: Option<ToolFile>,
+    // Each of these four belongs to one kind of tool, which cannot do without it.
+    weapon: Option<WeaponDef>,
+    shield: Option<Shield>,
+    bow: Option<BowFile>,
+    angling: Option<AnglingFile>,
+    food: Option<FoodFile>,
+    garment: Option<GarmentFile>,
+    fuel_hours: Option<Hours>,
+    cooks_into: Option<String>,
+    bakes_into: Option<String>,
+    boils_into: Option<String>,
+    seasoning: Option<f32>,
+    fertilizer: Option<Fertilizer>,
+    holds: Option<VesselFile>,
+    places: Option<String>,
+}
+
+impl ItemFile {
+    /// Check every value that needs no other file, and the fields against each other.
+    fn check(
+        &self,
+        file: &PackFile<'_>,
+        max_stack: u16,
+    ) -> Result<(), ContentError> {
+        let (tool, garment) = (self.tool.as_ref(), self.garment.as_ref());
+        file.check([
+            (
+                tool.is_none() || max_stack == 1,
+                "max_stack",
+                "tools require a stack limit of 1",
+            ),
+            (
+                garment.is_none() || max_stack == 1 && tool.is_none(),
+                "garment",
+                "clothes are no tools and do not stack",
+            ),
+            (max_stack > 0, "max_stack", "expected positive stack limit"),
+            // The drawing hand reaches for the string of a bow in its usual size.
+            (
+                self.bow.is_none() || self.display_size.is_none(),
+                "display_size",
+                "a bow always has the size of its model",
+            ),
+            (
+                self.bow.is_none()
+                    || self.display_scale == DisplayScale::default(),
+                "display_scale",
+                "a bow always has the size of its model",
+            ),
+            (
+                self.cards.is_none() || self.model.is_some(),
+                "cards",
+                "expected a model for cards",
+            ),
+            (
+                tool.is_none_or(|it| it.speed.is_finite() && it.speed > 0.),
+                "tool.speed",
+                "expected positive finite speed",
+            ),
+            (
+                tool.is_none_or(|it| it.durability > 0),
+                "tool.durability",
+                "expected positive durability",
+            ),
+            (
+                self.seasoning.is_none_or(|it| it.is_finite() && it >= 0.),
+                "seasoning",
+                "expected a finite nonnegative value",
+            ),
+            (
+                self.seasoning.is_none() || self.food.is_none(),
+                "seasoning",
+                "food goes into a pot as itself",
+            ),
+            (
+                self.fertilizer.is_none_or(|it| it.is_useful()),
+                "fertilizer",
+                "expected finite nonnegative values that fit on farmland",
+            ),
+        ])
+    }
+}
+
+/// Resolve one file, once all blocks and items have IDs.
+pub(super) struct ItemLoader<'a> {
+    pub(super) file: &'a PackFile<'a>,
+    pub(super) blocks: &'a BlockRegistry,
+    pub(super) items: &'a mut ItemRegistry,
+}
+
+impl ItemLoader<'_> {
+    /// Resolve every part of the file. What its products are in turn is still open.
+    pub(super) fn load(
+        mut self,
+        mut raw: ItemFile,
+    ) -> Result<ItemDef, ContentError> {
+        // Only an omitted limit may inherit the tool default.
+        let single = raw.tool.is_some() || raw.garment.is_some();
+        let max_stack = raw.max_stack.unwrap_or(if single { 1 } else { 64 });
+        raw.check(self.file, max_stack)?;
+        let tool = self.tool(&mut raw)?;
+        let model = self.model(&mut raw)?;
+        let tags = self.items.intern_tags(self.file, &raw.tags)?;
+        let (file, items) = (self.file, &*self.items);
+        let link = |key: &str, name: &Option<String>| {
+            let name = name.as_deref();
+            name.map(|name| file.item(key, name, items)).transpose()
+        };
+        let heat = Heat {
+            cooks_into: link("cooks_into", &raw.cooks_into)?,
+            bakes_into: link("bakes_into", &raw.bakes_into)?,
+            boils_into: link("boils_into", &raw.boils_into)?,
+        };
+        let food =
+            raw.food.map(|food| food.resolve(file, items)).transpose()?;
+        let holds = raw.holds.map(|VesselFile { meal, portions }| {
+            let meal = file.item("holds.meal", &meal, items)?;
+            Ok::<_, ContentError>(MealVessel { meal, portions })
+        });
+        let places = raw.places.as_ref();
+        let places = places.map(|it| file.block("places", it, self.blocks));
+        Ok(ItemDef::builder()
+            .code(file.code(&raw.code))
+            .texture(file.texture("texture", &raw.texture)?)
+            .model(model)
+            .grip(raw.grip)
+            .display(ItemDisplay::resolve(
+                raw.display_size,
+                raw.display_scale,
+                file,
+            )?)
+            .tags(tags)
+            .max_stack(max_stack)
+            .tool(tool)
+            .food(food)
+            .garment(raw.garment.map(|it| it.resolve(file)).transpose()?)
+            .fuel_hours(raw.fuel_hours.map(|hours| hours.0))
+            .heat(heat)
+            .seasoning(raw.seasoning)
+            .fertilizer(raw.fertilizer)
+            .holds(holds.transpose()?)
+            .places(places.transpose()?)
+            .build())
+    }
+
+    /// Join a tool with what only its kind has. Nothing may be left over in the end.
+    fn tool(
+        &mut self,
+        raw: &mut ItemFile,
+    ) -> Result<Option<ToolDef>, ContentError> {
+        let file = self.file;
+        let gear = match raw.tool.map(|tool| tool.kind) {
+            None => None,
+            Some(ToolKind::Pickaxe) => Some(Gear::Pickaxe),
+            Some(ToolKind::Axe) => Some(Gear::Axe),
+            Some(ToolKind::Shovel) => Some(Gear::Shovel),
+            Some(ToolKind::Knife) => Some(Gear::Knife),
+            Some(ToolKind::Firestarter) => Some(Gear::Firestarter),
+            Some(ToolKind::Hoe) => Some(Gear::Hoe),
+            Some(ToolKind::Hammer) => Some(Gear::Hammer),
+            Some(ToolKind::Rope) => Some(Gear::Rope),
+            Some(ToolKind::Spear) => {
+                let weapon = raw.weapon.take().filter(|it| it.hurts());
+                let weapon = weapon.ok_or_else(|| {
+                    file.invalid("weapon", "expected positive finite damage")
+                });
+                Some(Gear::Spear(weapon?))
+            },
+            Some(ToolKind::Shield) => {
+                let shield = raw.shield.take().filter(|it| it.is_valid());
+                let shield = shield.ok_or_else(|| {
+                    let reason =
+                        "expected to stop more when the shield is raised";
+                    file.invalid("shield", reason)
+                });
+                Some(Gear::Shield(shield?))
+            },
+            Some(ToolKind::Bow) => {
+                let bow = raw.bow.take().filter(BowFile::is_valid);
+                let bow = bow.ok_or_else(|| {
+                    let reason =
+                        "expected a bow that shoots better the longer it is drawn";
+                    file.invalid("bow", reason)
+                });
+                Some(self.bow(bow?)?)
+            },
+            Some(ToolKind::Rod) => {
+                let line = raw.angling.take();
+                let line = line.filter(|it| (0.1..=600.).contains(&it.seconds));
+                let AnglingFile { catch, seconds } = line.ok_or_else(|| {
+                    file.invalid("angling", "expected 0.1 to 600 seconds")
+                })?;
+                let catch = file.item("angling.catch", &catch, self.items)?;
+                Some(Gear::Rod(Angling { catch, seconds }))
+            },
+        };
+        file.check([
+            (raw.weapon.is_none(), "weapon", "expected a spear"),
+            (raw.shield.is_none(), "shield", "expected a shield"),
+            (raw.bow.is_none(), "bow", "expected a bow"),
+            (raw.angling.is_none(), "angling", "expected a rod"),
+        ])?;
+        Ok(raw.tool.zip(gear).map(|(tool, gear)| {
+            ToolDef::builder()
+                .gear(gear)
+                .tier(tool.tier)
+                .speed(tool.speed)
+                .durability(tool.durability)
+                .build()
+        }))
+    }
+
+    /// Resolve how a bow shoots, and how it looks at each stage of its draw.
+    fn bow(&mut self, raw: BowFile) -> Result<Gear, ContentError> {
+        let stages = raw.drawn.into_iter().enumerate();
+        let drawn = stages.map(|(stage, it)| {
+            let shape = it.model.ok_or_else(|| {
+                let key = format!("bow.drawn[{stage}].model");
+                self.file.invalid(key, "expected a model for every stage")
+            })?;
+            self.shaped(shape, &it.textures, it.cards)
+        });
+        let drawn = drawn.collect::<Result<_, _>>()?;
+        let tag = std::slice::from_ref(&raw.arrows);
+        let tags = self.items.intern_tags(self.file, tag)?;
+        let bow = BowDef::builder()
+            .arrows(*tags.first().expect("one tag"))
+            .damage(raw.damage)
+            .speed(raw.speed)
+            .spread(raw.spread)
+            .draw(Duration::from_secs_f32(raw.seconds))
+            .build();
+        Ok(Gear::Bow { bow, drawn })
+    }
+
+    /// Keep malformed model pairs from silently degrading to a sprite.
+    fn model(
+        &self,
+        raw: &mut ItemFile,
+    ) -> Result<Option<Box<ItemModel>>, ContentError> {
+        let invalid = |key, reason| Err(self.file.invalid(key, reason));
+        match (raw.model.take(), &raw.textures) {
+            // Empty block shapes are valid, but a declared item model must render geometry.
+            (Some(shape), _) if shape.shape.boxes().is_empty() => {
+                invalid("model.boxes", "expected at least one box")
+            },
+            (Some(shape), Some(textures)) => {
+                let model = self.shaped(shape, textures, raw.cards.take())?;
+                Ok(Some(Box::new(model)))
+            },
+            (Some(_), None) => {
+                invalid("textures", "expected face textures for model")
+            },
+            (None, Some(_)) => {
+                invalid("model", "expected a model for textures")
+            },
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// Resolve the boxes and the cards of one model.
+    fn shaped(
+        &self,
+        shape: ShapeFile,
+        textures: &Textures,
+        cards: Option<String>,
+    ) -> Result<ItemModel, ContentError> {
+        let file = self.file;
+        let kind = ModelKind::Item;
+        let mut model = ModelFile { file, kind }.resolve(shape, textures)?;
+        model.cards = cards
+            .map(|name| BlockModel::load(&file.model("cards", &name)?))
+            .transpose()?;
+        Ok(model)
+    }
+}
+
+impl GarmentFile {
+    /// Resolve the picture on the body.
+    fn resolve(self, file: &PackFile<'_>) -> Result<Garment, ContentError> {
+        let life = self.life().ok_or_else(|| {
+            let reason =
+                "expected warm clothes with hours, or armor with blows";
+            file.invalid("garment", reason)
+        })?;
+        Ok(Garment::builder()
+            .slot(self.slot)
+            .warmth(self.warmth)
+            .life(life)
+            .texture(file.texture("garment.texture", &self.texture)?)
+            .armor(self.armor)
+            .build())
+    }
+}
+
+impl ItemDef {
+    /// Check everything that depends on what the products are themselves.
+    pub(super) fn check_products(
+        &self,
+        id: ItemId,
+        file: &PackFile<'_>,
+        blocks: &BlockRegistry,
+        items: &ItemRegistry,
+    ) -> Result<(), ContentError> {
+        if let Some(food) = &self.food {
+            self.check_rot(food, file, blocks, items)?;
+        }
+        if let Some(MealVessel { meal, portions }) = self.holds {
+            // The empty vessel has to come back in the end.
+            let meal = items.def(meal).and_then(|it| it.food);
+            let meal = meal.filter(FoodDef::is_meal);
+            file.check([
+                (
+                    meal.is_some_and(|food| food.rots_into == id),
+                    "holds.meal",
+                    "expected a meal that rots into this vessel",
+                ),
+                (
+                    (1..=Pot::PORTIONS).contains(&portions.into()),
+                    "holds.portions",
+                    "expected portions that one pot can fill",
+                ),
+            ])?;
+        }
+        if let Some(Gear::Rod(Angling { catch, .. })) = self.gear() {
+            file.check_product("angling.catch", *catch, items)?;
+        }
+        let Heat {
+            cooks_into,
+            bakes_into,
+            boils_into,
+        } = self.heat;
+        for (key, product) in
+            [("cooks_into", cooks_into), ("bakes_into", bakes_into)]
+        {
+            let Some(product) = product else { continue };
+            // Nothing but food comes off a rack.
+            let made = items.def(product).expect("linked product");
+            file.check([(
+                made.food.is_some(),
+                key,
+                "expected a food product",
+            )])?;
+            file.check_product(key, product, items)?;
+        }
+        // A pot can boil down to anything, but it leaves the pot all at once.
+        if let Some(product) = boils_into {
+            file.check_product("boils_into", product, items)?;
+            let made = items.def(product).expect("linked product");
+            file.check([(
+                usize::from(made.max_stack)
+                    >= Pot::SLOTS * usize::from(Pot::PORTIONS),
+                "boils_into",
+                "expected a product of which a full pot is one stack",
+            )])?;
+        }
+        Ok(())
+    }
+
+    /// Check what is left of food. Conversion replaces a whole stack without wear.
+    fn check_rot(
+        &self,
+        food: &FoodDef,
+        file: &PackFile<'_>,
+        blocks: &BlockRegistry,
+        items: &ItemRegistry,
+    ) -> Result<(), ContentError> {
+        let product = items.def(food.rots_into).expect("linked product");
+        let block = product.block.and_then(|block| blocks.def(block));
+        let key = "food.rots_into";
+        file.check([
+            (
+                product.durability().is_none(),
+                key,
+                "rot product cannot be a tool or a garment",
+            ),
+            (product.food.is_none(), key, "rot product cannot be food"),
+            (
+                // Food rots wherever it is, also in a basket.
+                !block
+                    .and_then(|def| def.container)
+                    .is_some_and(|container| container.carried),
+                key,
+                "rot product cannot go on the back",
+            ),
+            (
+                product.max_stack >= self.max_stack,
+                key,
+                "rot product must hold a full stack of the source food",
+            ),
+        ])?;
+        match food.kind {
+            FoodKind::Plain(plain) => plain.leaves.map_or(Ok(()), |vessel| {
+                file.check_product("food.leaves", vessel, items)
+            }),
+            // The first bite breaks a seal, or the other portions would go on keeping
+            // longer. It never turns one vessel into another.
+            FoodKind::Meal { opens_into } => {
+                let open = match opens_into {
+                    Some(open) => items.def(open).and_then(|it| it.food),
+                    None => Some(*food),
+                };
+                file.check([(
+                    open.is_some_and(|open| {
+                        open.is_meal()
+                            && open.keeps >= 1.
+                            && open.rots_into == food.rots_into
+                    }),
+                    "food.opens_into",
+                    "expected an open meal in the same vessel",
+                )])
+            },
+        }
+    }
+}

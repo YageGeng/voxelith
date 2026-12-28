@@ -32,11 +32,14 @@ use crate::{
     MenuScreen, Motion,
     chunks::TerrainQuery,
     climate::ClientClimate,
-    i18n::{Lang, Locale, LocalizedText},
+    i18n::{Lang, Locale, LocalizedText, Words},
     input::{Action, Input, Keymap},
     interaction::Pointer,
     session::SessionResources,
-    ui::{Displayed, Embedded, ItemIcons, ScrollTrack, Style, UiFont, palette},
+    ui::{
+        Displayed, Embedded, ItemIcons, ScrollTrack, Shown, Style, UiFont,
+        palette,
+    },
 };
 
 pub(crate) struct HandbookPlugin;
@@ -296,11 +299,7 @@ impl SearchBox {
         } else {
             palette::EDGE
         }));
-        hint.set_if_neq(if focused || text.value() != "" {
-            Visibility::Hidden
-        } else {
-            Visibility::Inherited
-        });
+        hint.set_if_neq(Visibility::shown(!focused && text.value() == ""));
     }
 }
 
@@ -530,8 +529,10 @@ impl Reader {
         }
         let scribe = Scribe {
             content: &library.content.0,
-            lang: &library.lang.0,
-            locale: &book.locale,
+            words: Words {
+                lang: &library.lang.0,
+                code: &book.locale,
+            },
         };
         let sheet = Sheet::builder()
             .scribe(scribe)
@@ -1039,7 +1040,7 @@ mod tests {
         let mut pose = Harness::pose();
         pose.pitch = -std::f32::consts::FRAC_PI_2;
         let pos = BlockPos(pose.position.floor().as_ivec3() - 2 * IVec3::Y);
-        let layers = ChunkPos::column_layers(pos.chunk().0.xz());
+        let layers = ChunkPos::column_layers(pos.column());
         for layer in layers {
             desk.0
                 .send_layer(layer, ChunkStorage::Uniform(BlockId::AIR));

@@ -171,7 +171,7 @@ fn climate_query_none_without_column() {
 #[test]
 fn climate_leaves_with_its_column() {
     let Harness(mut app, _peer) = Harness::climate();
-    let pos = BlockPos(Harness::pose().position.floor().as_ivec3());
+    let pos = BlockPos::from(Harness::pose().position);
     let column = IVec2::new(-1, 1);
     let mut data = Harness::climate_of(column, 0, 0, 0);
     data.temperature[3 * CHUNK_SIZE as usize - 1] = 40;

@@ -61,6 +61,8 @@ impl LocalWind {
 
 #[cfg(test)]
 mod tests {
+    use voxelith_mesh::Sway;
+
     use super::*;
     use crate::tests::Harness;
 
@@ -96,12 +98,14 @@ mod tests {
             format!("vec4({a:?}, {b:?}, {c:?}, {d:?})")
         };
         let (dark, open) = Wind::SHELTER;
+        let (even, gust) = Wind::PUSH;
         for (name, value) in [
             ("repeat", format!("{:?}", Wind::REPEAT)),
             ("waves_x", row(|wave| wave.0)),
             ("waves_z", row(|wave| wave.1)),
             ("parts", row(|wave| wave.2)),
             ("contrast", format!("{:?}", Wind::CONTRAST)),
+            ("push", format!("vec2({even:?}, {gust:?})")),
             ("eddy_x", {
                 let [a, b] = Wind::EDDIES.map(|eddy| eddy.0);
                 format!("vec2({a:?}, {b:?})")
@@ -115,12 +119,19 @@ mod tests {
                 format!("vec2({a:?}, {b:?})")
             }),
             ("shelter", format!("vec2({dark}.0, {open}.0)")),
+            ("leaves", format!("{}u", Sway::LEAVES >> 3)),
+            ("current", format!("{}u", Sway::CURRENT >> 3)),
         ] {
             let line = format!("const {name} = {value};");
             assert!(source.contains(&line), "{line}");
         }
+        let (step, fine, growth) = Sway::REACH;
+        let reach = format!(
+            "{step:?} * count + {growth:?} * max(count - {fine}.0, 0.0)"
+        );
+        assert!(source.contains(&reach), "{reach}");
         // The best gust of the worst storm takes the whole way, and no more.
-        let most = Wind::STRONGEST * (0.34 + 0.215);
+        let most = Wind::STRONGEST * (even + gust);
         assert!((0.99..=1.).contains(&most), "{most}");
     }
 }

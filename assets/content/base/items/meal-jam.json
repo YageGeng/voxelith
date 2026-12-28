@@ -14,5 +14,5 @@
   },
   "textures": {"all": "block/clay_fired", "up": "block/cooking_pot_top"},
   "max_stack": 4,
-  "food": {"satiety": 0, "fresh_hours": 120, "rot_hours": 48, "rots_into": "bowl"}
+  "food": {"fresh_hours": 120, "rot_hours": 48, "rots_into": "bowl"}
 }

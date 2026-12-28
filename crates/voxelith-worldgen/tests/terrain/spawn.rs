@@ -10,8 +10,8 @@ use glam::{IVec2, IVec3};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{ClimateClock, StartSeason};
 use voxelith_core::{
-    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Content, LocalIndex,
-    WORLD_HEIGHT, WorldBorder,
+    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Content, ItemDef,
+    LocalIndex, WORLD_HEIGHT, WorldBorder,
 };
 use voxelith_worldgen::Generator;
 
@@ -429,11 +429,14 @@ impl Larder {
             .expect("bundled content");
         let satiety = |item| {
             let def = content.items.def(item).expect("an item");
-            let raw = def.food?.satiety;
+            // Nobody can bite into what only goes into a pot.
+            let bite = |def: &ItemDef| {
+                Some(def.food?.plain()?.satiety.unwrap_or_default())
+            };
+            let raw = bite(def)?;
             let roasted =
-                def.cooks_into.and_then(|item| content.items.def(item));
-            let roasted = roasted.and_then(|def| def.food);
-            Some([raw, roasted.map_or(raw, |food| food.satiety)])
+                def.heat.cooks_into.and_then(|item| content.items.def(item));
+            Some([raw, roasted.and_then(bite).unwrap_or(raw)])
         };
         let mean = |count: &RangeInclusive<u16>| {
             f32::midpoint((*count.start()).into(), (*count.end()).into())

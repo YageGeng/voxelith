@@ -1,7 +1,7 @@
 //! Check the arithmetic of herds, and what the disk keeps of an animal.
 use std::path::Path;
 
-use glam::{DVec3, IVec3, Vec3Swizzles};
+use glam::{DVec3, IVec3};
 use voxelith_core::{
     AnimalDef, BlockPos, BlockRegistry, Care, Content, Fauna, Herd, Individual,
     Plight, Pregnancy, Sex, Sire,
@@ -147,7 +147,7 @@ fn saved_herds_are_exact_and_checked() {
     };
     let mut herd = deer.herd(6, 3.7);
     herd.animals.push(animal);
-    let column = herd.home.chunk().0.xz();
+    let column = herd.home.column();
     let write = |herds: Vec<Herd>| {
         let fauna = Fauna {
             herds,

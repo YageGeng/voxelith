@@ -1,68 +1,61 @@
 //! What weapons and knives do to animals.
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
-use bevy::{
-    ecs::system::SystemParam, math::DVec3, platform::collections::HashSet,
-    prelude::*,
-};
-use bevy_replicon::prelude::*;
+use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    AnimalDef, BlockPos, Call, DamageCause, Feat, HeldSlot, Individual, ItemId,
-    ItemStack, Plight, Ray, ShapeBox, WeaponDef,
+    AnimalBook, AnimalDef, BlockPos, Call, Feat, Individual, ItemStack, Plight,
+    Ray, WeaponDef,
 };
-use voxelith_protocol::{AnimalAct, Carrying, Noise, Pat, PlayerPose};
+use voxelith_protocol::Noise;
 
-use super::{
-    Animal, Arms, Chore, Hunt, Leash, Mood, Threat, Voices, Wildlife,
-    body::Body,
-};
-use crate::{
-    PlayerInventory, PlayerVitals, WorldClock, deeds::Did, movement::Movement,
-    session::Session, vitals::Assault, world::Registry,
-};
-
-/// What comes of an attempt to milk an animal.
-pub(crate) enum Milking {
-    /// So many full vessels, if there are as many empty ones.
-    Milk(ItemStack),
-    Kick(Assault),
-}
+use super::{Animal, Chore, Hunt, Mood, Threat, Voices, Wildlife, body::Body};
+use crate::{WorldClock, deeds::Did, movement::Movement, world::Registry};
 
 /// Everything that a weapon can hit besides players.
 #[derive(SystemParam)]
-pub(crate) struct Prey<'w, 's> {
-    commands: Commands<'w, 's>,
-    wildlife: ResMut<'w, Wildlife>,
-    animals: Query<'w, 's, (Entity, &'static mut Animal)>,
-    registry: Res<'w, Registry>,
-    clock: Res<'w, WorldClock>,
-    deeds: MessageWriter<'w, Did>,
-    pub(crate) voices: Voices<'w, 's>,
+pub(crate) struct Beasts<'w, 's> {
+    pub(super) commands: Commands<'w, 's>,
+    pub(super) wildlife: ResMut<'w, Wildlife>,
+    pub(super) animals: Query<'w, 's, (Entity, &'static mut Animal)>,
+    pub(super) registry: Res<'w, Registry>,
+    pub(super) clock: Res<'w, WorldClock>,
+    pub(super) deeds: MessageWriter<'w, Did>,
+    pub(super) voices: Voices<'w, 's>,
 }
 
-impl Prey<'_, '_> {
-    /// The first hit on an animal that suspects nothing counts this many times.
-    const AMBUSH: f32 = 2.;
-
-    const KICK_TICKS: u32 = 12;
-
-    /// Find the first animal on a line, alive or dead.
-    fn first(&self, line: &Ray, alive: bool) -> Option<(f64, Entity)> {
+impl Animal {
+    /// Find the first of some animals on a line, alive or dead.
+    pub(super) fn first<'a>(
+        animals: impl Iterator<Item = (Entity, &'a Self)>,
+        book: &AnimalBook,
+        line: &Ray,
+        alive: bool,
+    ) -> Option<(f64, Entity)> {
         // No body is larger than this, so most animals need no closer look.
         let reach = line.max_dist + AnimalDef::RADIUS;
-        self.animals
-            .iter()
+        animals
             .filter(|(_, animal)| animal.own.is_alive() == alive)
             .filter(|(_, animal)| {
                 let away = animal.own.pos.distance_squared(line.origin);
                 away <= reach * reach
             })
             .filter_map(|(entity, animal)| {
-                let def = self.registry.0.animals.def(animal.pack.species)?;
+                let def = book.def(animal.pack.species)?;
                 let body = def.bounds(animal.own.pos, animal.grown, !alive);
                 Some((line.distance(&body)?, entity))
             })
             .min_by(|(a, _), (b, _)| a.total_cmp(b))
+    }
+}
+
+impl Beasts<'_, '_> {
+    /// The first hit on an animal that suspects nothing counts this many times.
+    const AMBUSH: f32 = 2.;
+
+    /// Find the first animal on a line, alive or dead.
+    fn first(&self, line: &Ray, alive: bool) -> Option<(f64, Entity)> {
+        let animals = self.animals.iter();
+        Animal::first(animals, &self.registry.0.animals, line, alive)
     }
 
     /// Find the first living animal on a line.
@@ -83,80 +76,13 @@ impl Prey<'_, '_> {
             ..sight
         };
         let (max_dist, animal) = self.first(&sight, !dead)?;
-        let wall = Ray { max_dist, ..sight }.cast(|pos, out| {
-            if world.cell(pos).is_some() {
-                world.collision_boxes(pos, out);
-            } else {
-                // Nobody can tell what is there.
-                out.push(ShapeBox::FULL.to_aabb(pos));
-            }
-            pos
-        });
+        let wall = world.wall(&Ray { max_dist, ..sight });
         wall.is_none().then_some(animal)
-    }
-
-    /// Let players with empty hands reach out for the animals in front of them.
-    pub(crate) fn receive(
-        mut prey: Prey<'_, '_>,
-        world: Movement<'_>,
-        sessions: Query<'_, '_, &Session>,
-        players: Query<
-            '_,
-            '_,
-            (&PlayerPose, &PlayerInventory, &PlayerVitals),
-            Without<Carrying>,
-        >,
-        mut requests: MessageReader<'_, '_, FromClient<Pat>>,
-    ) {
-        // A second hand in this tick would lift the same animal again.
-        let mut busy = HashSet::new();
-        for request in requests.read() {
-            let ClientId::Client(client) = request.client_id else {
-                continue;
-            };
-            let Ok(&Session { player, .. }) = sessions.get(client) else {
-                continue;
-            };
-            let Ok((pose, inventory, state)) = players.get(player) else {
-                continue;
-            };
-            let Pat { yaw, pitch } = request.message;
-            let mut pose = *pose;
-            (pose.yaw, pose.pitch) = (yaw, pitch);
-            let bags = &inventory.inventory;
-            let empty = [bags.main_hand(), HeldSlot::Offhand]
-                .into_iter()
-                .all(|hand| bags.held(hand).is_none());
-            if !pose.is_finite()
-                || !empty
-                || state.vitals.dead.is_some()
-                || !busy.insert(player)
-            {
-                tracing::debug!("rejected pat of {player}: no free hands");
-                continue;
-            }
-            let sight = pose.ray(pose.look());
-            let Some(animal) = prey.in_reach(&world, sight, false) else {
-                continue;
-            };
-            match prey.pat(animal, player, bags.basket.is_some()) {
-                Ok(Some(load)) => {
-                    prey.commands.entity(player).insert(load);
-                },
-                Ok(None) => {},
-                Err(reason) => {
-                    tracing::debug!("rejected pat of {player}: {reason}");
-                },
-            }
-        }
     }
 
     /// Tell which trap an animal sits in, whose walls stop no weapon.
     pub(crate) fn cage(&self, target: Entity) -> Option<BlockPos> {
-        match self.animals.get(target).ok()?.1.own.plight {
-            Plight::Trapped { trap, .. } => Some(trap),
-            _ => None,
-        }
+        self.animals.get(target).ok()?.1.own.trap()
     }
 
     /// Hit an animal, and let its whole herd know about it.
@@ -164,6 +90,10 @@ impl Prey<'_, '_> {
         let Ok((_, mut animal)) = self.animals.get_mut(target) else {
             return;
         };
+        if !animal.own.is_alive() {
+            tracing::debug!("{who} hit {target}, which is dead already");
+            return;
+        }
         let content = Arc::clone(&self.registry.0);
         let Some(def) = content.animals.def(animal.pack.species) else {
             return;
@@ -179,8 +109,10 @@ impl Prey<'_, '_> {
         let Some(pack) = animal.pack.find(&mut self.wildlife.columns) else {
             return;
         };
-        let unaware = matches!(pack.mood, Mood::Calm) && animal.is_free();
-        let damage = if animal.own.generation >= Individual::DOCILE {
+        let docile = animal.own.generation >= Individual::DOCILE;
+        let unaware =
+            matches!(pack.mood, Mood::Calm) && animal.is_free() && !docile;
+        let damage = if docile {
             // It holds still for whoever has raised it.
             animal.own.health
         } else if unaware {
@@ -189,17 +121,16 @@ impl Prey<'_, '_> {
             damage
         };
         animal.own.health = (animal.own.health - damage).max(0.);
-        // It answers in this very tick.
-        animal.rest = 0;
+        // It answers with its next thought, as soon as its turn comes.
+        animal.idle_ticks = 0;
         let dead = animal.own.health <= 0.;
         pack.weak |= animal.is_weak(def);
         let now = self.clock.elapsed;
-        let flees = def.bite.is_none() || truce;
+        let flees = !def.fights_back || truce;
         pack.mood = if flees || dead || pack.weak {
-            let until = now + Mood::CALMING;
-            Mood::Flee { threat, until }
+            Mood::flee(threat, now)
         } else {
-            let post = def.territory.is_some().then_some(at);
+            let post = def.territory().map(|_| at);
             Mood::Hunt(Hunt::revenge(pack.mood, who, now, post))
         };
         tracing::debug!(
@@ -212,7 +143,7 @@ impl Prey<'_, '_> {
                 self.wildlife.slipped.push(leash.holder);
             }
             animal.leash = None;
-            if let Plight::Trapped { trap, .. } = animal.own.plight {
+            if let Some(trap) = animal.own.trap() {
                 self.wildlife.chores.push(Chore::Open(trap));
             }
             let since = self.clock.time().total_hours;
@@ -221,7 +152,8 @@ impl Prey<'_, '_> {
         }
         let call = if dead { Call::Death } else { Call::Hurt };
         self.voices.call(def, call, at);
-        if unaware {
+        // Whatever lives with people is no prey.
+        if unaware && animal.pack.wild {
             self.deeds.write(Did {
                 player: who,
                 feat: Feat::Ambush,
@@ -236,6 +168,10 @@ impl Prey<'_, '_> {
         who: Entity,
     ) -> Option<(DVec3, Vec<ItemStack>)> {
         let (_, animal) = self.animals.get(carcass).ok()?;
+        if animal.own.is_alive() {
+            tracing::warn!("{who} cannot cut up {carcass}, which is alive");
+            return None;
+        }
         let content = Arc::clone(&self.registry.0);
         let def: &AnimalDef = content.animals.def(animal.pack.species)?;
         let yields: Vec<_> = def
@@ -259,148 +195,6 @@ impl Prey<'_, '_> {
             feat: Feat::Butcher,
         });
         Some((at, yields))
-    }
-
-    /// Tie an animal to the rope of a player, and tell whether that worked. One from the
-    /// wild belongs to people from then on.
-    pub(crate) fn tether(
-        &mut self,
-        target: Entity,
-        who: Entity,
-        last: bool,
-    ) -> bool {
-        // The last use of a rope is good for one animal.
-        let busy = |it: &Leash| it.last && it.holder == who;
-        let mut animals = self.animals.iter();
-        if last && animals.any(|(_, it)| it.leash.as_ref().is_some_and(busy)) {
-            return false;
-        }
-        let Ok((_, mut animal)) = self.animals.get_mut(target) else {
-            return false;
-        };
-        let def = self.registry.0.animals.def(animal.pack.species);
-        if !animal.is_free() || !def.is_some_and(AnimalDef::is_led) {
-            return false;
-        }
-        // Nobody takes an animal off the rope of somebody else.
-        if animal.leash.as_ref().is_some_and(|it| it.holder != who) {
-            return false;
-        }
-        let hour = self.clock.time().total_hours;
-        if !self.wildlife.rehome(target, &mut animal, hour) {
-            return false;
-        }
-        let calm = animal.own.generation >= Individual::LED;
-        let fight = self.clock.elapsed + Leash::FIGHT;
-        let leash = Leash::builder()
-            .holder(who)
-            .until((!calm).then_some(fight))
-            .last(last);
-        animal.leash = Some(leash.build());
-        animal.rest = 0;
-        tracing::debug!("{who} leads {target}");
-        self.deeds.write(Did {
-            player: who,
-            feat: Feat::Lead,
-        });
-        true
-    }
-
-    /// Let go of an animal that hangs on the rope of this player, and tell whether it did.
-    pub(crate) fn untie(&mut self, target: Entity, who: Entity) -> bool {
-        let Ok((_, mut animal)) = self.animals.get_mut(target) else {
-            return false;
-        };
-        let Some(leash) = animal.leash.take_if(|it| it.holder == who) else {
-            return false;
-        };
-        animal.eased = self.clock.elapsed + Leash::EASE;
-        self.wildlife.slipped.extend(leash.last.then_some(who));
-        true
-    }
-
-    /// Milk an animal into this kind of vessel. It gives nothing but a kick if it does not
-    /// want to.
-    pub(crate) fn milk(
-        &mut self,
-        target: Entity,
-        who: Entity,
-        vessel: ItemId,
-    ) -> Option<Milking> {
-        let content = Arc::clone(&self.registry.0);
-        let (_, mut animal) = self.animals.get_mut(target).ok()?;
-        let def = content.animals.def(animal.pack.species)?;
-        let rules = def.husbandry.as_ref()?;
-        let milk = rules.milk.filter(|milk| milk.vessel == vessel)?;
-        let hour = self.clock.time().total_hours;
-        if !animal.own.has_milk(def, hour) {
-            return None;
-        }
-        let at = animal.own.pos;
-        if self.wildlife.rng.f32() < animal.own.kicks() {
-            tracing::debug!("a {} kicked {who}", def.code);
-            // Long enough for everybody to see it.
-            animal.stay(AnimalAct::Attack);
-            animal.rest = Self::KICK_TICKS;
-            self.voices.call(def, Call::Alarm, at);
-            let kick = Assault::builder()
-                .damage(rules.kick)
-                .cause(DamageCause::Kick)
-                .from(at)
-                .now(self.clock.elapsed);
-            return Some(Milking::Kick(kick.build()));
-        }
-        let count = animal.own.milk(def, hour);
-        tracing::debug!("{who} milked a {}: {count}", def.code);
-        self.voices.noise(Noise::Milking, at);
-        self.deeds.write(Did {
-            player: who,
-            feat: Feat::Milk,
-        });
-        ItemStack::fresh(milk.filled, count, &content).map(Milking::Milk)
-    }
-
-    /// Stroke an animal that is at least half used to people, which makes it tamer once a
-    /// day, or lift a small one into the basket of whoever has bred it for long.
-    pub(crate) fn pat(
-        &mut self,
-        target: Entity,
-        who: Entity,
-        basket: bool,
-    ) -> Result<Option<(Arms, Carrying)>, &'static str> {
-        let content = Arc::clone(&self.registry.0);
-        let hour = self.clock.time().total_hours;
-        let Ok((_, mut animal)) = self.animals.get_mut(target) else {
-            return Err("no animal");
-        };
-        let species = animal.pack.species;
-        let def = content.animals.def(species).ok_or("no such animal")?;
-        // Whoever leads it wants to keep it.
-        let taken = animal.leash.as_ref().is_some_and(|it| it.holder != who);
-        if taken || !animal.is_free() || !animal.own.pat(def, hour) {
-            return Err("it does not want to be touched");
-        }
-        self.voices.call(def, Call::Idle, animal.own.pos);
-        let seconds = def.cub_seconds(&animal.own, hour);
-        let Some(seconds) = seconds.filter(|_| basket) else {
-            return Ok(None);
-        };
-        let end = self.clock.elapsed + Duration::from_secs_f32(seconds);
-        let own = animal.own;
-        let load = Arms::hold(species, own, &content, (hour, end));
-        let load = load.ok_or("nobody can carry it")?;
-        let pack = animal.pack.find(&mut self.wildlife.columns);
-        if !pack.is_some_and(|pack| pack.dismiss(target)) {
-            return Err("somebody else has it");
-        }
-        self.commands.entity(target).despawn();
-        tracing::debug!("{who} lifted a young {}", def.code);
-        Ok(Some(load))
-    }
-
-    /// Tell whether this player crouches and really moves that slowly.
-    pub(crate) fn is_low(&self, player: Entity) -> bool {
-        self.wildlife.is_low(player)
     }
 
     /// Let something else be heard where it happens.

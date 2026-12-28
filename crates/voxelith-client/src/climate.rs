@@ -291,14 +291,14 @@ impl ClientClimate {
     /// Capture annual rain for cloud workers without cloning whole climate columns.
     pub fn annual_rainfall(&self, point: IVec2) -> Option<f32> {
         let pos = BlockPos(IVec3::new(point.x, 0, point.y));
-        let grid = &self.columns.get(&pos.chunk().0.xz())?.grid;
+        let grid = &self.columns.get(&pos.column())?.grid;
         let (x, _, z) = pos.local().xyz();
         Some(grid.rainfall_at(x, z))
     }
 
     /// Read the annual means that decide where a plant can live.
     pub fn annual_at(&self, pos: BlockPos) -> Option<(f32, f32)> {
-        let column = self.columns.get(&pos.chunk().0.xz())?;
+        let column = self.columns.get(&pos.column())?;
         Some(column.grid.annual_at(pos))
     }
 
@@ -308,14 +308,14 @@ impl ClientClimate {
         pos: BlockPos,
         now: &GameTime,
     ) -> Option<WeatherSample> {
-        let column = self.columns.get(&pos.chunk().0.xz())?;
+        let column = self.columns.get(&pos.column())?;
         Some(column.grid.weather_at(pos, &self.fields.instant(now)))
     }
 
     /// Describe a place for maps without a season, like those of water and its haze.
     pub fn annual(&self, pos: BlockPos) -> TintSample {
         let (x, _, z) = pos.local().xyz();
-        let grid = self.columns.get(&pos.chunk().0.xz()).map(|c| &c.grid);
+        let grid = self.columns.get(&pos.column()).map(|c| &c.grid);
         // Until the grid arrives, assume a mild lake.
         let mean = grid.map_or(20., |grid| grid.temperature_at(x, z));
         TintSample::builder()
@@ -346,7 +346,7 @@ impl LocalWeather {
         climate: Res<'_, ClientClimate>,
         motion: Res<'_, Motion>,
     ) {
-        let pos = BlockPos(motion.pose.position.floor().as_ivec3());
+        let pos = BlockPos::from(motion.pose.position);
         local.0 = climate.weather_at(pos, &clock.now());
     }
 }

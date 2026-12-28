@@ -14,7 +14,6 @@
   "tags": ["mash", "bait", "grain-store"],
   "cooks_into": "roasted-corn",
   "food": {
-    "satiety": 0,
     "stew": 130,
     "cook_only": true,
     "category": "grain",

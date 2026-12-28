@@ -511,6 +511,8 @@ fn creative_pick_and_held_stack_costs() {
     inv.apply(&CreativePick(blocks.item), &pack.0)
         .expect_err("survival pick");
     inv.pick(ItemId(0), &pack.0).expect_err("air");
+    let stew = pack.0.items.id("base:meal-stew").expect("a meal");
+    inv.pick(stew, &pack.0).expect_err("a meal of nothing");
     inv.pick(blocks.item, &pack.0).expect("creative pick");
     assert_eq!(inv.cursor, Some(blocks));
     pack.click(&mut inv, Hotbar(0), Left, false);
@@ -705,11 +707,12 @@ fn food_items_and_bush_blocks_load() {
         ("bolete", 120., FoodCategory::Vegetable, 48.),
     ] {
         let food = pack.held(name).expect("item").food.expect("food");
-        assert_eq!(food.category, Some(category));
+        let plain = food.plain().expect("no meal");
+        assert_eq!(plain.category, category);
         assert_eq!(food.rots_into, pack.stack("rot", 1).item);
         assert_eq!(
-            [food.satiety, food.fresh_hours, food.rot_hours],
-            [satiety, hours, 48.]
+            (plain.satiety, food.fresh_hours, food.rot_hours),
+            (Some(satiety), hours, 48.)
         );
     }
     for code in ["berry-bush-blueberry", "berry-bush-blueberry-ripe"] {

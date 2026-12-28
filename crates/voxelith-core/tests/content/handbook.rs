@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use voxelith_core::{
     BlockId, BlockRegistry, Content, ContentError, Deeds, Feat, FireContent,
-    GuideText, GuideWriter, Hearth, Ingredient, ItemId, Page, Step, ToolKind,
-    Translations, Way, Ways, Yield,
+    Gear, GuideText, GuideWriter, Hearth, Ingredient, ItemId, Page, Step,
+    ToolKind, Translations, Way, Ways, Yield,
 };
 
 use crate::Fixtures;
@@ -41,6 +41,7 @@ impl Base {
             .lang(&self.lang)
             .locale(locale)
             .hour_seconds(120.)
+            .winter_days(27.)
             .key(&key)
             .start(&Self::start)
             .build()
@@ -54,6 +55,100 @@ impl Base {
             "spring" => Some([5, 7]),
             _ => None,
         }
+    }
+
+    /// What a text may say in numbers of its own: where nothing starts or ends, how a time
+    /// or a date is written, how cells of the crafting grid lie, and loose advice.
+    const PLAIN: [&str; 20] = [
+        "At 0 ",
+        "降到 0",
+        "0 °C",
+        ":00",
+        "{} 1. ",
+        "{} 1 日",
+        "2×2",
+        "Generation 1:",
+        "第 1 代",
+        "a dozen seeds",
+        "one or two harvests",
+        "one or two portions",
+        "six months later",
+        "half a day",
+        "过半天",
+        "the two kinds",
+        "三种养分",
+        "三种各有多少",
+        "两种原料",
+        "四种食材",
+    ];
+
+    /// Leave of one line whatever could be a number of the game that somebody typed in: no
+    /// placeholders, no number of a step, and nothing of [`Self::PLAIN`].
+    fn typed(line: &str) -> String {
+        let mut rest = line;
+        let mut text = String::new();
+        while let Some((before, after)) = rest.split_once('{') {
+            text.push_str(before);
+            text.push_str("{}");
+            rest = after.split_once('}').map_or("", |(_, after)| after);
+        }
+        text.push_str(rest);
+        let step = text.split_once(". ").filter(|(number, _)| {
+            number.chars().all(|digit| digit.is_ascii_digit())
+        });
+        let text = step.map_or(text.as_str(), |(_, text)| text).to_owned();
+        Self::PLAIN
+            .iter()
+            .fold(text, |text, plain| text.replace(plain, " "))
+    }
+
+    /// Tell whether a line has a digit, or a number in words with a unit after it. A number
+    /// without a unit only counts cells, hands or pages.
+    fn has_number(line: &str) -> bool {
+        const NUMBERS: [&str; 13] = [
+            "two", "three", "four", "five", "six", "seven", "eight", "nine",
+            "ten", "twelve", "dozen", "hundred", "half",
+        ];
+        const UNITS: [&str; 18] = [
+            "kinds",
+            "groups",
+            "seconds",
+            "minutes",
+            "hour",
+            "hours",
+            "day",
+            "days",
+            "months",
+            "health",
+            "stars",
+            "seeds",
+            "portions",
+            "layers",
+            "animals",
+            "crops",
+            "generations",
+            "times",
+        ];
+        const COUNTS: &str = "两二三四五六七八九十百半";
+        const MEASURES: [&str; 14] = [
+            "种", "类", "秒", "天", "小时", "分钟", "点", "代", "层", "颗",
+            "倍", "成", "粒", "个月",
+        ];
+        let text = Self::typed(line).to_lowercase();
+        let words = text.split(|it: char| !it.is_alphanumeric());
+        let words: Vec<_> = words
+            .filter(|word| !["", "a", "an", "more", "of"].contains(word))
+            .collect();
+        let spelled = words.windows(2).any(|pair| {
+            matches!(pair, [number, unit]
+                if NUMBERS.contains(number) && UNITS.contains(unit))
+        });
+        let mut counted = text.split(|it| COUNTS.contains(it)).skip(1);
+        let counted = counted.any(|after| {
+            let after = after.trim_start();
+            MEASURES.iter().any(|measure| after.starts_with(measure))
+        });
+        spelled || counted || text.contains(|it: char| it.is_ascii_digit())
     }
 
     /// Look up an item of the base pack.
@@ -182,6 +277,77 @@ fn shipped_guides_are_filled_in() {
     assert!(find(&en, "Wooden Armor and Shield").contains("20% of the rest"));
 }
 
+/// A number that somebody types into a text is wrong as soon as the rule changes.
+#[test]
+fn shipped_guides_type_no_numbers() {
+    for wrong in [
+        "They wait for 6 seconds.",
+        "3. Wait 20 °C",
+        "Nine kinds of animals",
+        "six more crops",
+        "half an hour",
+        "野外有九种动物",
+        "约两天后",
+        "{a} 到 7:00",
+    ] {
+        assert!(Base::has_number(wrong), "{wrong}");
+    }
+    for right in ["2. Put {a.b} on both sides", "两只手都空着", "At 0 you die"]
+    {
+        assert!(!Base::has_number(right), "{right}");
+    }
+    let Base { content, lang } = Base::load();
+    let mut plain = Vec::from(Base::PLAIN);
+    for locale in ["en_us", "zh_cn"] {
+        for guide in &content.handbook.guides {
+            let goals =
+                guide.goals.iter().map(|it| format!("goal.{}", it.code));
+            let stores =
+                guide.table.iter().map(|it| format!("store.{}", it.code));
+            let names =
+                goals.chain(stores).chain(["title".into(), "text".into()]);
+            for key in names.map(|name| guide.key(&name)) {
+                let text = lang.get(locale, &key).expect(&key);
+                for line in text.lines() {
+                    assert!(!Base::has_number(line), "{locale} {key}: {line}");
+                }
+                // Only what the texts still need may stay on the list.
+                let text = text.split('{').fold(String::new(), |all, part| {
+                    let part = part.split_once('}').map_or(part, |it| it.1);
+                    all + "{}" + part
+                });
+                plain.retain(|it| !text.contains(it));
+            }
+        }
+    }
+    assert!(plain.is_empty(), "no longer in any text: {plain:?}");
+}
+
+/// The feed for a winter follows the length of the months in this world.
+#[test]
+fn winters_are_as_long_as_in_the_world() {
+    let Base { content, lang } = Base::load();
+    let key = |_: &str| Some(String::new());
+    for (days, sheep) in [(27., "54"), (9., "18"), (90., "180")] {
+        let guides = GuideWriter::builder()
+            .content(&content)
+            .lang(&lang)
+            .locale("en_us")
+            .hour_seconds(120.)
+            .winter_days(days)
+            .key(&key)
+            .start(&Base::start)
+            .build()
+            .write()
+            .unwrap();
+        let mut body = guides.iter().flat_map(|guide| &guide.body);
+        let need = format!(
+            "Winter has {days} days. In that time a sheep needs {sheep} "
+        );
+        assert!(body.any(|it| it.text.contains(&need)), "{need}");
+    }
+}
+
 /// A text can use names, properties, amounts and rules, and nothing else.
 #[test]
 fn values_come_from_the_rules() {
@@ -191,8 +357,8 @@ fn values_come_from_the_rules() {
         let guides = pack.write()?;
         Ok::<_, ContentError>(guides[0].body.clone())
     };
-    let body = write("{test:axe} {axe.uses} {fire.cook} [{key.use}]");
-    assert_eq!(body.unwrap()[0].text, "Axe 5 0.25 [<use>]");
+    let body = write("{test:axe} {axe.uses} {farm.reach} [{key.use}]");
+    assert_eq!(body.unwrap()[0].text, "Axe 5 3 [<use>]");
     let body = write("# Rocks\n\nDig {andesite}").unwrap();
     let parts: Vec<_> =
         body.iter().map(|p| (p.heading, p.text.as_str())).collect();
@@ -204,6 +370,11 @@ fn values_come_from_the_rules() {
         "{andesite.uses}",
         "{fire.colour}",
         "{kiln.hours}",
+        // This pack has no fires.
+        "{fire.cook}",
+        "{oven.cook}",
+        "{pot.hours}",
+        "{brine.hours}",
         "{key.unknown}",
         "{}",
         "{axe",
@@ -386,8 +557,9 @@ fn ways_follow_the_rules() {
     let [roast, bake, meals @ ..] = &uses("bolete")[..] else {
         panic!("expected both fires first");
     };
-    assert_eq!(roast.step, Step::Cook(Hearth::Pit));
-    assert_eq!(bake.step, Step::Cook(Hearth::Oven));
+    let cook = |hearth, hours| Step::Cook { hearth, hours };
+    assert_eq!(roast.step, cook(Hearth::Pit, 0.25));
+    assert_eq!(bake.step, cook(Hearth::Oven, 0.5));
     assert_eq!(meals.len(), 3);
     assert!(
         meals
@@ -398,7 +570,7 @@ fn ways_follow_the_rules() {
     let steps = |ways: Vec<&Way>| -> Vec<Step> {
         ways.iter().map(|way| way.step.clone()).collect()
     };
-    let hearths = [Hearth::Pit, Hearth::Oven].map(Step::Cook);
+    let hearths = [cook(Hearth::Pit, 0.25), cook(Hearth::Oven, 0.5)];
     assert_eq!(steps(sources("roasted-potato")), hearths);
     assert_eq!(steps(sources("bread")), hearths[1..]);
     assert!(!steps(sources("crock")).contains(&Step::Craft));
@@ -553,8 +725,14 @@ fn sources_keep_their_word() {
                         && kiln.hours.to_bits() == hours.to_bits()
                         && kiln.stages.len() + 1 == inputs.len()
                 },
-                Step::Cook(hearth) => hearth.product(input()) == Some(id),
-                Step::Fish => input().angling.is_some_and(|it| it.catch == id),
+                Step::Cook { hearth, hours } => {
+                    let fire = content.fire.expect(code);
+                    let cooks = fire.def(*hearth).expect(code).cook_hours;
+                    hearth.product(input()) == Some(id)
+                        && cooks.to_bits() == hours.to_bits()
+                },
+                Step::Fish => matches!(input().gear(),
+                    Some(Gear::Rod(rod)) if rod.catch == id),
                 Step::Milk(animal) | Step::Lay(animal) => {
                     let def = content.animals.def(*animal).expect(code);
                     let kept = def.husbandry.as_ref().expect(code);
@@ -569,8 +747,7 @@ fn sources_keep_their_word() {
                         it.station == way.blocks[0] && it.input == Some(wanted)
                     });
                     let process = process.expect(code);
-                    let then =
-                        process.becomes.and_then(|b| block(&b).regrows());
+                    let then = process.becomes.and_then(|b| block(&b).timed());
                     let mut all = content.processing.all().iter();
                     let taken = then.and_then(|then| {
                         all.find(|it| it.station == then.into)
@@ -596,13 +773,13 @@ fn sources_keep_their_word() {
                                 panic!("{code}: {way:?}");
                             };
                             let raw = items.def(raw).expect(code);
-                            raw.boils_into == Some(id)
+                            raw.heat.boils_into == Some(id)
                         },
                     }
                 },
                 Step::Ash { .. } => {
                     let fire = FireContent::try_from(&content).expect(code);
-                    fire.ash == Some(id)
+                    fire.ash.item == Some(id)
                 },
                 Step::Stew {
                     base,
@@ -644,9 +821,9 @@ fn sources_keep_their_word() {
                     let fire = FireContent::try_from(&content).expect(code);
                     let lit = matches!(way.step, Step::Light);
                     id == if lit {
-                        fire.torch_item
+                        fire.torch.item
                     } else {
-                        fire.spent_item
+                        fire.torch.spent_item
                     }
                 },
                 Step::Butcher(animal) => {
@@ -691,6 +868,7 @@ fn guides_fail_one_by_one() {
         .lang(&base.lang)
         .locale("en_us")
         .hour_seconds(120.)
+        .winter_days(27.)
         .key(&key)
         .start(&Base::start)
         .build();
@@ -775,6 +953,7 @@ fn food_is_compared_by_its_stores() {
         .lang(&base.lang)
         .locale("en_us")
         .hour_seconds(60.)
+        .winter_days(1.)
         .key(&|_| Some(String::new()))
         .start(&|_| Some([1, 1]))
         .build();
@@ -797,4 +976,40 @@ fn food_is_compared_by_its_stores() {
     assert_eq!(row("Stew"), "— — — 5 — 10 20 40");
     // Neither a seal nor a cellar goes below the slowest rate.
     assert_eq!(row("Sealed Crock"), "— — — 50 — 100 100 100");
+}
+
+/// The guides tell the times of the fires in the packs, whatever these are.
+#[test]
+fn guides_follow_the_file_of_the_fires() {
+    let times = [
+        ("fuel_hours", 201),
+        ("pit.cook_hours", 202),
+        ("oven.cook_hours", 203),
+        ("oven.preheat_hours", 204),
+        ("ash.hours", 205),
+        ("torch.hours", 206),
+        ("pot.hours", 207),
+        ("pot.portion_hours", 208),
+        ("pot.brine.hours", 209),
+    ];
+    let changes =
+        times.map(|(field, hours)| ("hearths/fire", field, json!(hours)));
+    let content = Fixtures::shipped_with(&changes).unwrap();
+    let base = Base {
+        content,
+        ..Base::load()
+    };
+    for locale in ["en_us", "zh_cn"] {
+        let guides = base.write(locale).unwrap();
+        for (field, hours) in times {
+            // One more portion takes so little that the guide counts minutes.
+            let minutes = field == "pot.portion_hours";
+            let shown = if minutes { hours * 60 } else { hours }.to_string();
+            let mut texts = guides.iter().flat_map(|guide| &guide.body);
+            assert!(
+                texts.any(|it| it.text.contains(&shown)),
+                "{field} in {locale}"
+            );
+        }
+    }
 }

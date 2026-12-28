@@ -1,0 +1,36 @@
+{
+  "code": "crop-pumpkin-{variant}",
+  "variants": {
+    "1": {"shape.plant[4]": 3},
+    "2": {"shape.plant[4]": 5},
+    "3": {},
+    "4": {"shape.plant[4]": 8},
+    "5": {
+      "drops": [
+        {"item": "pumpkin", "count": [1, 1], "chance": 0.5},
+        {"item": "pumpkin-seeds", "count": [1, 1], "seed": true, "chance": 0.95}
+      ],
+      "shape.plant[4]": 9
+    },
+    "6": {
+      "drops": [
+        {"item": "pumpkin", "count": [1, 2], "chance": 1.0},
+        {"item": "pumpkin-seeds", "count": [1, 1], "seed": true, "chance": 1.0},
+        {"item": "pumpkin-seeds", "count": [1, 1], "seed": true, "chance": 1.0},
+        {"item": "pumpkin-seeds", "count": [1, 1], "seed": true, "chance": 0.35}
+      ],
+      "shape.plant[4]": 9
+    }
+  },
+  "hardness": 0.0,
+  "drops": [
+    {"item": "pumpkin-seeds", "count": [1, 1], "seed": true, "chance": 0.7}
+  ],
+  "no_item": true,
+  "support": {"below_tag": "farmland"},
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 7, 15]},
+  "wind": "weak",
+  "models": ["crop-pumpkin-{variant}-1", "crop-pumpkin-{variant}-2", "crop-pumpkin-{variant}-3"]
+}

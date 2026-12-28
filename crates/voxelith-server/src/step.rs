@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use bevy::{ecs::schedule::ScheduleLabel, prelude::*, time::TimeSystems};
 
 use crate::{
-    ItemBody, PlayerVitals, WorldClock, fire::Fires, items::ItemSimulation,
-    session::Session, sleep::Asleep, spoilage::Spoilage,
+    ItemBody, PlayerInventory, PlayerVitals, WorldClock, fire::Fires,
+    items::ItemSimulation, session::Session, sleep::Asleep, spoilage::Spoilage,
 };
 
 /// Everything that goes on by itself while the players only wait, in the order of one tick.
@@ -92,6 +92,8 @@ impl Plugin for StepPlugin {
                 WorldClock::advance,
                 Fires::tick,
                 Fires::rain,
+                // The food settles the hour for both.
+                PlayerInventory::wear_hourly,
                 Spoilage::hourly,
             )
                 .chain(),
@@ -209,7 +211,7 @@ mod tests {
         save::SaveQueue,
         sleep::Sleep,
         tests::Harness,
-        wildlife::{Arms, Herds, Minds, Prey, Swarm, Traps, Wildlife},
+        wildlife::{Arms, Beasts, Herds, Hives, Minds, Swarm, Traps, Wildlife},
     };
 
     /// A system that runs once per tick, and why no step of a skipped night needs it.
@@ -232,7 +234,8 @@ mod tests {
             }
         }
 
-        /// List every system of the server that is no part of a step, in the order of a tick.
+        /// List every system of the server that is no part of a step, in the order of a tick
+        /// and as often as it runs there.
         fn all() -> Vec<Self> {
             const REQUEST: &str =
                 "answers requests, which only somebody awake sends";
@@ -253,6 +256,7 @@ mod tests {
                 Self::new(Step::World.run(), "runs the first step itself"),
                 Self::new(Movement::receive, REQUEST),
                 Self::new(HeldUse::receive, REQUEST),
+                Self::new(Step::Bodies.run(), "runs the first step itself"),
                 Self::new(
                     ColumnLoader::poll,
                     "takes columns from the workers, and lets each one catch \
@@ -289,11 +293,15 @@ mod tests {
                      animals of this tick have opened",
                 ),
                 Self::new(Arms::receive, REQUEST),
-                Self::new(Prey::receive, REQUEST),
+                Self::new(Beasts::receive, REQUEST),
                 Self::new(Herds::watch, "measures how fast awake players move"),
                 Self::new(
                     Herds::follow,
                     "lets herds catch up with any span of hours at once",
+                ),
+                Self::new(
+                    Hives::tend,
+                    "lets hives catch up with any span of hours at once",
                 ),
                 Self::new(
                     Minds::live,
@@ -301,11 +309,6 @@ mod tests {
                      them during a skipped night",
                 ),
                 Self::new(Traps::settle, "follows the animals of this tick"),
-                Self::new(Swarm::attack, "answers what hands did in this tick"),
-                Self::new(
-                    Wildlife::notice_hives,
-                    "answers what hands did in this tick",
-                ),
                 Self::new(Combat::receive, REQUEST),
                 Self::new(
                     PlayerVitals::settle,
@@ -317,7 +320,23 @@ mod tests {
                 Self::new(Edits::write_sign, REQUEST),
                 Self::new(Mining::receive, REQUEST),
                 Self::new(Mining::tick, HANDS),
+                Self::new(Traps::settle, "follows the hands of this tick"),
+                Self::new(Swarm::attack, "answers what hands did in this tick"),
+                Self::new(
+                    Wildlife::notice_hives,
+                    "answers what hands did in this tick",
+                ),
+                Self::new(
+                    PlayerInventory::close_lost,
+                    "drops what the last requests have left without a place",
+                ),
+                Self::new(Step::Drops.run(), "runs the first step itself"),
+                Self::new(Step::Items.run(), "runs the first step itself"),
                 Self::new(Step::skip_night, "repeats the steps"),
+                Self::new(
+                    Step::Drops.run(),
+                    "puts what the last step has dropped into the world",
+                ),
                 Self::new(WorldClock::publish, NEWS),
                 Self::new(
                     PlayerVitals::note,
@@ -373,38 +392,60 @@ mod tests {
         }
     }
 
+    /// All parts of a step are the same kind of system, so only a run tells their order.
+    #[test]
+    fn a_tick_runs_its_steps_in_order() {
+        #[derive(Resource, Default)]
+        struct Ran(Vec<Step>);
+        let mut h = Harness::new("steps");
+        h.app.init_resource::<Ran>();
+        for step in Step::ALL {
+            let note = move |mut ran: ResMut<'_, Ran>| ran.0.push(step);
+            h.app.add_systems(step, note);
+        }
+        h.app.world_mut().run_schedule(FixedUpdate);
+        let ran = &h.app.world().resource::<Ran>().0;
+        let [world, bodies, drops, items] = Step::ALL;
+        assert_eq!(*ran, [world, bodies, drops, items, drops]);
+    }
+
     /// Whoever adds a system has to decide whether a skipped night needs it.
     #[test]
     fn every_system_outside_the_steps_has_a_reason() {
         let mut h = Harness::new("outside");
+        let known = Outside::all();
+        assert!(known.iter().all(|system| !system.reason.is_empty()));
         let world = h.app.world_mut();
-        let mut rest = Outside::all();
-        assert!(rest.iter().all(|system| !system.reason.is_empty()));
-        let known: Vec<_> = rest.iter().map(|it| (it.id, it.name)).collect();
-        world.schedule_scope(FixedUpdate, |world, schedule| {
-            schedule.initialize(world).expect("valid schedule");
-            // Bevy does not keep the names, so a stranger is told by its neighbour.
-            let mut before = "the start of the tick";
-            for (_, system) in schedule.systems().expect("initialized") {
-                let id = system.system_type();
-                if id == TypeId::of::<ApplyDeferred>() {
-                    continue;
-                }
-                let Some(&(_, name)) = known.iter().find(|it| it.0 == id)
-                else {
-                    panic!(
-                        "FixedUpdate has an unknown system right after \
-                         {before}. A skipped night would leave it out, so \
-                         move it into a `Step`. If it has to run only once \
-                         per tick, add it to `Outside::all` with the reason."
-                    );
-                };
-                before = name;
-                rest.retain(|it| it.id != id);
-            }
+        let found: Vec<_> = world.schedule_scope(FixedUpdate, |world, it| {
+            it.initialize(world).expect("valid schedule");
+            let systems = it.systems().expect("initialized");
+            systems
+                .map(|(_, system)| system.system_type())
+                .filter(|&id| id != TypeId::of::<ApplyDeferred>())
+                .collect()
         });
-        let gone: Vec<_> = rest.iter().map(|system| system.name).collect();
+        // Bevy does not keep the names, so a stranger is told by its neighbour.
+        let mut before = "the start of the tick";
+        for (i, id) in found.iter().enumerate() {
+            let Some(system) = known.iter().find(|it| it.id == *id) else {
+                panic!(
+                    "FixedUpdate has an unknown system right after {before}. A \
+                     skipped night would leave it out, so move it into a \
+                     `Step`. If it has to run outside, add it to \
+                     `Outside::all` with the reason."
+                );
+            };
+            // The order counts too, and how often a system runs in one tick.
+            let next = known.get(i).map(|it| it.name);
+            assert_eq!(Some(system.name), next, "right after {before}");
+            before = system.name;
+        }
+        let gone: Vec<_> =
+            known.iter().skip(found.len()).map(|it| it.name).collect();
         assert!(gone.is_empty(), "not in FixedUpdate any more: {gone:?}");
+        // What a trap lets go would come out twice.
+        let release = Outside::new(Traps::release, "").id;
+        assert_eq!(found.iter().filter(|&&id| id == release).count(), 1);
     }
 
     impl Harness {
@@ -448,15 +489,14 @@ mod tests {
                     .inventory(Inventory::default())
                     .mode(GameMode::Survival)
                     .build(),
+                ReplicatedVitals::from(&vitals),
                 PlayerVitals::from(vitals),
-                ReplicatedVitals::from(vitals),
                 Sleep(Some(asleep.build())),
             ));
             let player = player.id();
             world.spawn(Session {
                 player,
                 allowance: default(),
-                horizontal_motion: None,
             });
             h
         }
@@ -475,7 +515,8 @@ mod tests {
                 .query::<&PlayerVitals>()
                 .single(world)
                 .expect("only player")
-                .vitals;
+                .vitals
+                .clone();
             let clock = world.resource::<WorldClock>();
             (clock.elapsed, clock.time().total_hours, vitals)
         }

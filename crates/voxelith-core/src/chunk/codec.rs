@@ -10,9 +10,9 @@ use super::{
     SavedItem,
 };
 use crate::{
-    Blank, BlockDef, BlockId, BlockRegistry, Brine, ChestSlots, Content, Farm,
-    FireContent, FireState, Furniture, Hearth, PitTop, Pot, SavedStack,
-    SignText, VoxelLayer,
+    Blank, BlockDef, BlockId, BlockRegistry, ChestSlots, Content, Farm,
+    FireState, Furniture, Hearth, PitTop, Pot, SavedStack, SignText,
+    VoxelLayer,
 };
 
 #[derive(Debug, Error)]
@@ -196,7 +196,9 @@ impl<'a> SavedInner<'a> {
 impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
-    pub const SAVE_FORMAT: u32 = 25;
+    ///
+    /// In version 26, a pot notes whether anything cooks in it.
+    pub const SAVE_FORMAT: u32 = 26;
 
     /// Freeze the chunk against the registries that issued its IDs.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
@@ -282,12 +284,11 @@ impl Chunk {
             return Err(CodecError::Corrupt("invalid save time".into()));
         }
         chunk.saved_time = saved.saved_time;
-        // A pack without a fire pit has nothing to compare with.
-        let blocks = FireContent::try_from(content).ok();
         for (index, fire) in SavedChunk::unique("fire", saved.fires)? {
             let fire = fire.resolve(content)?;
             let block = chunk.cell(index).block;
-            if blocks.is_some_and(|blocks| !blocks.fits(block, &fire)) {
+            // A pack without a fire pit has nothing to compare with.
+            if content.fire.is_some_and(|fires| !fires.fits(block, &fire)) {
                 let what = format!("a fire at {index:?} that no block has");
                 return Err(CodecError::Corrupt(what));
             }
@@ -413,33 +414,31 @@ impl Chunk {
 impl FireState<SavedStack> {
     /// Reject invalid timers and discard only a stack whose item disappeared.
     fn resolve(self, content: &Content) -> Result<FireState, CodecError> {
+        // Every pack sets its own limits and times, so what is above them only has to burn or
+        // cook to its end.
+        let time = |hours: f64| hours.is_finite() && hours >= 0.;
         let valid = match &self {
             Self::Torch { hours_left } => {
-                *hours_left > 0. && *hours_left <= FireState::TORCH_HOURS
+                hours_left.is_finite() && *hours_left > 0.
             },
             Self::Pit {
                 fuel_hours, ash, ..
-            }
-            | Self::Oven {
-                fuel_hours, ash, ..
+            } => time((*fuel_hours).into()) && time(*ash),
+            Self::Oven {
+                fuel_hours,
+                ash,
+                heat,
+                ..
             } => {
-                (0. ..=FireState::MAX_FUEL_HOURS).contains(fuel_hours)
-                    && (0. ..=FireState::ASH_MAX).contains(ash)
+                time((*fuel_hours).into()) && time(*ash) && time((*heat).into())
             },
-            // Every pack sets its own duration, so there is no fixed limit.
             Self::Kiln { hours_left, logs } => {
                 hours_left.is_finite()
                     && *hours_left > 0.
                     && logs.as_ref().is_none_or(|logs| logs.count > 0)
             },
         };
-        let heated = match &self {
-            Self::Oven { heat, .. } => {
-                (0. ..=Hearth::Oven.preheat_hours()).contains(heat)
-            },
-            _ => true,
-        };
-        if !(valid && heated) {
+        if !valid {
             return Err(CodecError::Corrupt("invalid fire state".into()));
         }
         if let Self::Pit { top: Some(top), .. }
@@ -449,26 +448,20 @@ impl FireState<SavedStack> {
             let portions =
                 |stack: &SavedStack| (1..=Pot::PORTIONS).contains(&stack.count);
             let valid = match top {
-                // A full interval would already have been cooked.
                 PitTop::Rack(rack) => {
-                    let done = f64::from(kind.cook_hours());
-                    (0. ..done).contains(&rack.cooked_hours)
-                        && (1..=kind.batch()).contains(&rack.stack.count)
+                    time(rack.cooked_hours) && rack.stack.count > 0
                 },
                 PitTop::Pot(_) if kind == Hearth::Oven => false,
                 PitTop::Pot(Pot::Raw {
                     slots,
                     cooked_hours,
                 }) => {
-                    let longest = f64::from(Pot::hours(Pot::PORTIONS));
-                    (0. ..longest).contains(cooked_hours)
+                    cooked_hours.is_none_or(time)
                         && slots.iter().flatten().all(portions)
                 },
                 PitTop::Pot(Pot::Meal(meal)) => portions(meal),
                 PitTop::Pot(Pot::Empty) => true,
-                PitTop::Pot(Pot::Brine { cooked_hours }) => {
-                    (0. ..f64::from(Brine::HOURS)).contains(cooked_hours)
-                },
+                PitTop::Pot(Pot::Brine { cooked_hours }) => time(*cooked_hours),
                 // What it is stays open, because the rest of a pot can age as well.
                 PitTop::Pot(Pot::Dry(rest)) => {
                     (1..=Pot::DRY_MAX).contains(&rest.count)
@@ -480,8 +473,12 @@ impl FireState<SavedStack> {
             }
         }
         let mut fire = self.map_stack(|stack| stack.resolve(content));
-        // A changed pack can turn a meal into something else.
+        // A changed pack can turn a meal into something else, or cook what it did not. It can
+        // also have no use for ash any more.
         fire.settle_pot(content);
+        if content.fire.is_some_and(|it| it.ash.item.is_none()) {
+            fire.clear_ash();
+        }
         Ok(fire)
     }
 }

@@ -217,7 +217,7 @@ impl Interaction<'_, '_> {
         let spared = self.progress.previous.is_some()
             && block.is_some_and(|block| block.regrows().is_some());
         let target = target.filter(|_| !spared);
-        self.targets.write(MiningTarget(target));
+        self.requests.targets.write(MiningTarget(target));
         self.progress.elapsed = 0.;
         self.progress.required = input.as_ref().and_then(|input| {
             let block = block.filter(|_| !spared)?;

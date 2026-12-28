@@ -111,6 +111,18 @@ fn a_quern_checks_the_hand_and_the_place() {
     assert_eq!(h.owned(0, "base:grain"), 4);
 }
 
+/// Work that takes just as long is still other work, so it needs a new press.
+#[test]
+fn a_changed_station_ends_the_work() {
+    let (mut h, pos) = Harness::workshop("basket-trap", "carrot", 4);
+    h.toil(pos, Hotbar(0), 0.6);
+    let cage = h.id("base:cage-trap");
+    h.set(pos, cage.into());
+    h.pump(Harness::ticks(Duration::from_secs(2)));
+    assert_eq!((h.owned(0, "base:carrot"), h.block(pos)), (4, cage));
+    assert_eq!(h.stops(pos), [false]);
+}
+
 /// What finds no room in full bags falls to the feet.
 #[test]
 fn full_bags_lose_no_product() {
@@ -372,7 +384,8 @@ fn an_oven_works_for_a_player() {
     h.pump(2);
     assert_eq!(h.code(pos), "oven-lit");
     let fire = h.layer(pos).fires.get(&pos.local()).expect("a fire");
-    assert!(fire.heat_percent() < Some(5));
+    let fires = h.content.fire.as_ref().expect("fires");
+    assert!(fire.heat_percent(fires) < Some(5));
 }
 
 /// Fertilizer goes into the soil once, shows on the client, and is not wasted.
@@ -472,6 +485,77 @@ fn a_rotation_spares_what_is_missing() {
     }
 }
 
+/// Whatever a builder does with a stack, it stays in the hand.
+#[test]
+fn a_builder_never_pays() {
+    let mut h = Harness::shaft();
+    h.player(0).mode = GameMode::Creative;
+    let pos = h.plot();
+    let above = BlockPos(pos.0 + IVec3::Y);
+    let ground = |h: &mut Harness, code: &str| {
+        // The same block again would keep what it holds.
+        h.set(above, voxelith_core::BlockId::AIR.into());
+        h.set(pos, voxelith_core::BlockId::AIR.into());
+        h.set(pos, h.id(&format!("base:{code}")).into());
+    };
+    let kept = |h: &mut Harness, code: &str, count| {
+        h.pump(2);
+        let held = h.player(0).inventory.hotbar[0].expect(code);
+        let name = h.content.items.def(held.item).unwrap().code.clone();
+        assert_eq!((name, held.count), (format!("base:{code}"), count));
+    };
+    // Fertilize and sow.
+    ground(&mut h, "farmland-low");
+    h.in_hand(0, "base:compost", 2);
+    h.interact(0, pos, Hotbar(0));
+    kept(&mut h, "compost", 2);
+    assert!(h.layer(pos).farms[&pos.local()].feed[0] > 0.);
+    h.in_hand(0, "base:grain-seeds", 2);
+    h.place(0, above, Hotbar(0));
+    kept(&mut h, "grain-seeds", 2);
+    assert!(h.content.blocks.crop(h.block(above)).is_some());
+    // Water the field.
+    h.in_hand(0, "base:cooking-pot-water", 1);
+    h.interact(0, pos, Hotbar(0));
+    kept(&mut h, "cooking-pot-water", 1);
+    assert!(h.layer(pos).farms[&pos.local()].moisture > 0.9);
+    // Add fuel, hang up food, and put a pot over the fire instead.
+    ground(&mut h, "fire-pit");
+    h.in_hand(0, "base:log-oak", 2);
+    h.interact(0, pos, Hotbar(0));
+    kept(&mut h, "log-oak", 2);
+    let fuel = h.layer(pos).fires[&pos.local()];
+    let FireState::Pit { fuel_hours, .. } = fuel else {
+        unreachable!("no pit but {fuel:?}")
+    };
+    assert!(fuel_hours > 0.);
+    for (code, is_there) in [
+        (
+            "bolete",
+            (|top| matches!(top, PitTop::Rack(_))) as fn(&_) -> bool,
+        ),
+        ("cooking-pot-water", |top| matches!(top, PitTop::Pot(_))),
+    ] {
+        ground(&mut h, "fire-pit");
+        h.in_hand(0, &format!("base:{code}"), 1);
+        h.interact(0, pos, Hotbar(0));
+        kept(&mut h, code, 1);
+        let top = h.layer(pos).fires[&pos.local()].top().copied();
+        assert!(top.as_ref().is_some_and(is_there), "{code}: {top:?}");
+    }
+    // Work at a station, and place a block.
+    ground(&mut h, "compost-bin");
+    h.in_hand(0, "base:rot", 8);
+    h.toil(pos, Hotbar(0), 1.2);
+    kept(&mut h, "rot", 8);
+    assert_eq!(h.block(pos), h.id("base:compost-bin-full"));
+    ground(&mut h, "granite");
+    h.in_hand(0, "base:planks", 1);
+    h.place(0, above, Hotbar(0));
+    kept(&mut h, "planks", 1);
+    assert_eq!(h.block(above), h.id("base:planks"));
+}
+
 /// Nothing fresh lasts from late summer to spring. Salted meat and pickles hardly age.
 #[test]
 fn salted_meat_outlasts_the_winter() {
@@ -509,4 +593,58 @@ fn salted_meat_outlasts_the_winter() {
     let left: Vec<_> = left.collect();
     let rot = ["rot"; 5];
     assert_eq!(left, [&["salted-meat", "pickles"][..], &rot].concat());
+}
+
+/// Raw food that joins a batch brings no heat of its own, so the progress spreads over all.
+#[test]
+fn late_food_slows_the_batch_down() {
+    for (station, food, done, late) in [
+        ("fire-pit", "bolete", 0.225, 3),
+        ("oven", "dough", 0.45, 11),
+    ] {
+        let (mut h, pos) = Harness::workshop(station, food, late);
+        h.player(0).mode = GameMode::Survival;
+        let first = Some(PitTop::Rack(Rack {
+            stack: h.stack(&format!("base:{food}"), 1),
+            cooked_hours: done,
+        }));
+        let fires = &mut h.layer_mut(pos).fires;
+        let (FireState::Pit { top, .. } | FireState::Oven { top, .. }) =
+            fires.get_mut(&pos.local()).expect("a fire")
+        else {
+            unreachable!("a hearth")
+        };
+        *top = first;
+        h.interact(0, pos, Hotbar(0));
+        h.pump(2);
+        let fire = &h.layer(pos).fires[&pos.local()];
+        let Some(PitTop::Rack(rack)) = fire.top() else {
+            unreachable!("no rack in {fire:?}")
+        };
+        assert_eq!(rack.stack.count, 1 + late);
+        let expected = done / f64::from(1 + late);
+        assert!((rack.cooked_hours - expected).abs() < 1e-9, "{rack:?}");
+        // The heat that the first piece still lacked is no longer enough for anything.
+        let mut fire = *fire;
+        let (FireState::Pit { fuel_hours, .. }
+        | FireState::Oven { fuel_hours, .. }) = &mut fire
+        else {
+            unreachable!("a hearth")
+        };
+        *fuel_hours = 12.;
+        let rules = h.content.fire.expect("fires");
+        let (kind, _) = rules.hearth(h.block(pos)).expect("a hearth");
+        let rules = rules.def(kind).expect("a hearth");
+        let missing = f64::from(rules.cook_hours) - done;
+        fire.burn(rules.preheat_hours + missing as f32, &h.content);
+        let raw = |fire: &FireState| {
+            let Some(PitTop::Rack(rack)) = fire.top() else {
+                unreachable!("no rack in {fire:?}")
+            };
+            rack.stack.item == h.item(&format!("base:{food}"))
+        };
+        assert!(raw(&fire));
+        fire.burn(rules.cook_hours, &h.content);
+        assert!(!raw(&fire));
+    }
 }

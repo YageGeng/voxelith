@@ -2,12 +2,15 @@
 
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import generate
+from canvas import blank_canvas, stamp
 from common import PACK, TEXTURES, Output
 from PIL import Image
 
@@ -114,6 +117,105 @@ class GenerateTest(unittest.TestCase):
         out.add("ui/a.png", b"first")
         with self.assertRaisesRegex(ValueError, "ui/a.png"):
             out.add("ui/a.png", b"second")
+
+    def test_a_ragged_pattern_is_refused(self) -> None:
+        """A row of another width is a typing error, wherever the pattern is stamped."""
+        with self.assertRaisesRegex(ValueError, "differ in width"):
+            stamp(blank_canvas(), 0, 0, ["ab", "a"], {"a": (1, 2, 3), "b": (4, 5, 6)})
+
+
+class LeftoverTest(unittest.TestCase):
+    """Checks a small pack of its own for files without a source and pictures without a use."""
+
+    def setUp(self) -> None:
+        """Generate five pictures that content and code name in all the ways the game knows."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.assets = self.root / "assets"
+        self.pictures = [
+            f"{TEXTURES}/block/wool_dark-red.png",
+            f"{TEXTURES}/environment/moon.png",
+            f"{TEXTURES}/item/loom.png",
+            f"{TEXTURES}/misc/crack_0.png",
+            "ui/star.png",
+        ]
+        self.write(f"assets/{PACK}/pack.json", "{}")
+        self.write(
+            f"assets/{PACK}/blocks/wool.json",
+            json.dumps(
+                {"variants": ["dark-red"], "faces": [{"all": "block/wool_{variant}"}]}
+            ),
+        )
+        self.write(f"assets/{PACK}/items/any.json", '{"looks": {"item/loom": 1}}')
+        self.write(
+            "crates/client/src/ui.rs",
+            """
+            let star = include_bytes!("../../../assets/ui/star.png");
+            let crack = format!("base/textures/misc/crack_{stage}.png");
+            let sky = root.join("base/textures/environment"); sky.join("moon.png");
+            """,
+        )
+        for patch in (
+            mock.patch.object(generate, "REPOSITORY", self.root),
+            mock.patch.object(generate, "HANDMADE", {f"{PACK}/models/reed.json"}),
+            mock.patch.dict(generate.MODULES, {"tiny": self.build}, clear=True),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.write(f"assets/{PACK}/models/reed.json", "{}")
+        self.assertEqual(self.run_tiny()[0], 0)
+
+    def write(self, path: str, text: str) -> None:
+        """Write a file of the small repository."""
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+
+    def build(self, out: Output) -> None:
+        """Stand in for the modules that draw assets."""
+        for path in self.pictures:
+            out.add(path, b"a picture")
+
+    def run_tiny(self, *options: str) -> tuple[int, list[str]]:
+        """Run the entry point and return its exit code with the lines that it printed."""
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            code = generate.main(["--assets", str(self.assets), *options])
+        return code, printed.getvalue().splitlines()
+
+    def test_named_pictures_and_handmade_files_pass(self) -> None:
+        """Variants, keys, `include_bytes!`, `format!` and joined folders all count as a use."""
+        self.assertEqual(self.run_tiny("--check"), (0, []))
+
+    def test_files_without_a_source_are_caught(self) -> None:
+        """A file that nothing generates fails, even when the content names it."""
+        self.write(f"assets/{TEXTURES}/item/loom_old.png", "left behind")
+        self.write(f"assets/{PACK}/items/old.json", '["item/loom_old"]')
+        code, lines = self.run_tiny("--check")
+        self.assertEqual(code, 1)
+        orphan = self.assets / TEXTURES / "item/loom_old.png"
+        self.assertEqual(lines[0], f"no source: {orphan}")
+        # The file and the hint
+        self.assertEqual(len(lines), 2)
+        # Modules picked by name cannot tell what the others write.
+        self.assertEqual(self.run_tiny("--check", "tiny"), (0, []))
+
+    def test_pictures_without_a_use_are_caught(self) -> None:
+        """A generated picture fails when nothing names it, however close another name comes."""
+        unused = [
+            f"{TEXTURES}/block/wool_blue.png",
+            f"{TEXTURES}/item/loom_2.png",
+            f"{TEXTURES}/misc/crack_x.png",
+            "ui/moon.png",
+        ]
+        self.pictures += unused
+        self.assertEqual(self.run_tiny()[0], 0)
+        code, lines = self.run_tiny("--check")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            lines[:-1], [f"unused: {self.assets / path}" for path in unused]
+        )
 
 
 if __name__ == "__main__":

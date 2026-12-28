@@ -9,10 +9,11 @@ from __future__ import annotations
 import math
 import random
 
-from common import RGB, TEXTURES, Grid, Output
-from texgen import (
+from canvas import (
     OPAQUE,
+    RGB,
     SIZE,
+    Grid,
     blank_canvas,
     blend_rgb,
     paint_pixel,
@@ -20,6 +21,7 @@ from texgen import (
     periodic_field,
     shift,
 )
+from common import TEXTURES, Output
 
 # Number of square 32x32 frames in animated ember and coal-bed strips (power of 2, 10 fps).
 EMBER_FRAMES = 16

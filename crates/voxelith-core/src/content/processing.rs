@@ -5,11 +5,17 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockRegistry, Content, ContentError, ItemRegistry, RecipeInput,
-    pack::{PackFile, PackLoader},
+    Content, ContentError, ItemRegistry, RecipeInput,
+    def::Remap,
+    pack::{Known, PackBook, PackFile},
     recipes::{InputFile, OutputFile, RecipeLoader},
 };
-use crate::{BlockId, ItemId, ItemStack};
+use crate::{BlockId, BlockPos, ItemId, ItemStack, UseAction};
+
+/// What a player does, whichever station of a chain is in front of it. Every step of a
+/// chain therefore has the same one, but no other process of this session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessId(u16);
 
 /// One thing that a player can do at a station.
 ///
@@ -17,6 +23,7 @@ use crate::{BlockId, ItemId, ItemStack};
 /// empty hand takes out what is ready with a single click.
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct Process {
+    pub id: ProcessId,
     pub station: BlockId,
     #[builder(default)]
     pub input: Option<RecipeInput>,
@@ -26,6 +33,9 @@ pub struct Process {
     pub becomes: Option<BlockId>,
     /// How long one batch takes.
     pub duration: Duration,
+    /// Whether nobody gets there through a wall, such as into a nest or a trough.
+    #[builder(default)]
+    pub exposed: bool,
 }
 
 /// Every process in pack and file order. No two of them share a station and an input.
@@ -43,9 +53,28 @@ struct ProcessFile {
     outputs: Vec<OutputFile>,
     becomes: Option<String>,
     seconds: Option<f32>,
+    #[serde(default)]
+    exposed: bool,
 }
 
 impl Process {
+    /// Tell whether a hand holds enough for one batch. Taking out needs nothing.
+    pub fn is_fed_by(&self, held: Option<&ItemStack>) -> bool {
+        self.input.is_none_or(|input| {
+            held.is_some_and(|stack| stack.count >= input.count)
+        })
+    }
+
+    /// Name the work of a hand that feeds this kind of item to the station here.
+    pub fn hold(&self, pos: BlockPos, item: ItemId) -> UseAction {
+        UseAction::Process {
+            pos,
+            item,
+            process: self.id,
+            duration: self.duration,
+        }
+    }
+
     /// Make one batch, no fresher than what goes into it.
     pub fn products(
         &self,
@@ -64,9 +93,10 @@ impl Process {
     /// Every step of a chain is a process of its own.
     fn load(
         file: &PackFile<'_>,
-        blocks: &BlockRegistry,
-        items: &ItemRegistry,
+        known: Known<'_>,
+        id: ProcessId,
     ) -> Result<Vec<Self>, ContentError> {
+        let Known { blocks, items, .. } = known;
         let raw: ProcessFile = file.read()?;
         let recipes = RecipeLoader { file, items };
         let input = raw.input.map(|input| recipes.input(input, "input"));
@@ -97,43 +127,64 @@ impl Process {
             .map(|(i, it)| recipes.output(it, &format!("outputs[{i}]")))
             .collect::<Result<Vec<_>, _>>()?;
         let seconds = raw.seconds.unwrap_or_default();
-        let conflict = [
+        file.check([
             (
-                input.is_some() != raw.seconds.is_some(),
+                input.is_some() == raw.seconds.is_some(),
                 "seconds",
                 "expected a time if and only if something goes in",
             ),
             (
-                input.is_some() && !(0.1..=60.).contains(&seconds),
+                input.is_none() || (0.1..=60.).contains(&seconds),
                 "seconds",
                 "expected 0.1 to 60 seconds",
             ),
             (
-                input.is_none() && !turns,
+                input.is_some() || turns,
                 "becomes",
                 "expected another block when an empty hand takes something out",
             ),
             (
-                outputs.is_empty() && !turns,
+                !outputs.is_empty() || turns,
                 "outputs",
                 "expected something to come of it",
             ),
-        ];
-        if let Some((_, key, reason)) =
-            conflict.into_iter().find(|(broken, ..)| *broken)
-        {
-            return Err(file.invalid(key, reason));
-        }
+        ])?;
         let step = |(station, becomes)| {
             Self::builder()
+                .id(id)
                 .station(station)
                 .input(input)
                 .outputs(outputs.clone())
                 .becomes(becomes)
                 .duration(Duration::from_secs_f32(seconds))
+                .exposed(raw.exposed)
                 .build()
         };
         Ok(steps.into_iter().map(step).collect())
+    }
+
+    /// Translate everything that the process needs or makes.
+    fn remapped(&self, ids: &Remap<'_>) -> Option<Self> {
+        let mut process = self.clone();
+        let Self {
+            station,
+            input,
+            outputs,
+            becomes,
+            id: _,
+            exposed: _,
+            duration: _,
+        } = &mut process;
+        for block in [station].into_iter().chain(becomes) {
+            *block = (ids.block)(*block)?;
+        }
+        if let Some(input) = input {
+            *input = input.remapped(ids)?;
+        }
+        for (output, _) in outputs {
+            *output = (ids.item)(*output)?;
+        }
+        Some(process)
     }
 
     /// Tell whether the same hand at the same station could mean both.
@@ -146,33 +197,42 @@ impl Process {
     }
 }
 
-impl ProcessBook {
-    /// Read the processes of all packs, whose blocks and items have IDs.
-    pub(super) fn load(
-        packs: &[PackLoader],
-        blocks: &BlockRegistry,
-        items: &ItemRegistry,
-    ) -> Result<Self, ContentError> {
-        let mut book = Self::default();
-        for pack in packs {
-            for file in pack.json_files("processing")? {
-                for process in Process::load(&file, blocks, items)? {
-                    if book.0.iter().any(|it| it.overlaps(&process, items)) {
-                        let reason =
-                            "another process takes the same at this station";
-                        return Err(file.invalid("input", reason));
-                    }
-                    if book.is_endless(&process) {
-                        let reason = "expected an end, but an empty hand would never stop here";
-                        return Err(file.invalid("becomes", reason));
-                    }
-                    book.0.push(process);
-                }
-            }
+impl PackBook for ProcessBook {
+    const DIRECTORY: &'static str = "processing";
+
+    /// Add one process, or every step of a chain.
+    fn read(
+        &mut self,
+        file: &PackFile<'_>,
+        known: Known<'_>,
+    ) -> Result<(), ContentError> {
+        let id = self.0.last().map_or(0, |last| last.id.0 + 1);
+        for process in Process::load(file, known, ProcessId(id))? {
+            let items = known.items;
+            file.check([
+                (
+                    !self.0.iter().any(|it| it.overlaps(&process, items)),
+                    "input",
+                    "another process takes the same at this station",
+                ),
+                (
+                    !self.is_endless(&process),
+                    "becomes",
+                    "expected an end, but an empty hand would never stop here",
+                ),
+            ])?;
+            self.0.push(process);
         }
-        Ok(book)
+        Ok(())
     }
 
+    /// Leave out what the server does not know.
+    fn remapped(&self, ids: &Remap<'_>) -> Self {
+        Self(self.0.iter().filter_map(|it| it.remapped(ids)).collect())
+    }
+}
+
+impl ProcessBook {
     /// Tell whether an empty hand would come back to the same block with this process.
     ///
     /// The book itself has no such circle, so the search ends.
@@ -181,29 +241,6 @@ impl ProcessBook {
         let next = |&block: &BlockId| self.at(block).find_map(taken);
         std::iter::successors(taken(process), next)
             .any(|block| block == process.station)
-    }
-
-    /// Leave out what the server does not know.
-    pub(super) fn remapped(
-        &self,
-        block: impl Fn(BlockId) -> Option<BlockId>,
-        item: impl Fn(ItemId) -> Option<ItemId>,
-    ) -> Self {
-        let known = self.0.iter().filter_map(|process| {
-            let mut process = process.clone();
-            process.station = block(process.station)?;
-            if let Some(becomes) = &mut process.becomes {
-                *becomes = block(*becomes)?;
-            }
-            if let Some(input) = &mut process.input {
-                input.item = input.item.remapped(&item)?;
-            }
-            for (output, _) in &mut process.outputs {
-                *output = item(*output)?;
-            }
-            Some(process)
-        });
-        Self(known.collect())
     }
 
     /// List every process.

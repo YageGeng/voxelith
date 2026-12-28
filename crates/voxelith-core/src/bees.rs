@@ -5,10 +5,12 @@ use glam::IVec3;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{BlockId, BlockPos, ChunkCells, ChunkPos, chunk::Vicinity};
+use crate::{
+    BlockId, BlockPos, ChunkCells, ChunkPos, chunk::Vicinity, content::Quotable,
+};
 
 /// The blocks that matter to bees.
-#[derive(Clone, Debug, PartialEq, Eq, TypedBuilder)]
+#[derive(Clone, Debug, PartialEq, TypedBuilder)]
 pub struct Apiary {
     /// A hive without bees, with bees, and with honey to spare.
     pub empty: BlockId,
@@ -20,6 +22,16 @@ pub struct Apiary {
     /// Angry bees go for this one instead of a player.
     #[builder(default)]
     pub decoy: Option<BlockId>,
+    /// How far bees fly from their hive, on the level and up.
+    pub reach: IVec3,
+    /// How far the decoy lures them.
+    pub decoy_reach: IVec3,
+    /// The days until a swarm moves in and until the honey is ready, where there are just
+    /// enough flowers. Twice as many flowers take half of the time.
+    pub swarm_days: f64,
+    pub honey_days: f64,
+    /// How much a swarm hurts whoever takes its honey or its home.
+    pub sting: f32,
 }
 
 /// What bees find around a hive.
@@ -76,13 +88,6 @@ impl Meadow {
 }
 
 impl Apiary {
-    /// How far bees fly, on the level and up.
-    pub const REACH: IVec3 = IVec3::new(8, 4, 8);
-    /// How far a straw man lures them.
-    pub const DECOY: IVec3 = IVec3::splat(6);
-    /// How much a swarm hurts whoever takes its honey or its home.
-    pub const STING: f32 = 2.;
-
     /// Tell how far a hive is by its block. A wild nest is no hive.
     pub fn stage(&self, block: BlockId) -> Option<HiveStage> {
         [
@@ -109,62 +114,104 @@ impl Apiary {
     }
 
     /// Name the land that the bees of a hive fly over.
-    fn flight(hive: BlockPos) -> Vicinity {
+    fn flight(&self, hive: BlockPos) -> Vicinity {
         Vicinity {
             center: hive,
-            reach: Self::REACH,
+            reach: self.reach,
         }
     }
 
     /// Tell whether the bees of two places visit each other.
-    pub fn is_near(a: BlockPos, b: BlockPos) -> bool {
-        (a.0 - b.0).abs().cmple(Self::REACH).all()
+    pub fn is_near(&self, a: BlockPos, b: BlockPos) -> bool {
+        (a.0 - b.0).abs().cmple(self.reach).all()
     }
 
     /// Tell whether all the land around a hive is in memory.
     pub fn is_known<'a>(
+        &self,
         hive: BlockPos,
         layer: impl Fn(ChunkPos) -> Option<&'a ChunkCells>,
     ) -> bool {
-        Self::flight(hive).layers().all(|pos| layer(pos).is_some())
+        self.flight(hive).layers().all(|pos| layer(pos).is_some())
     }
 
     /// Look around a hive with the eyes of a bee. Nobody can tell while some of the land is
     /// not in memory.
+    ///
+    /// A flower below the snow counts like any other. Whether bees fly at all depends on the
+    /// temperature of each hour, not on the snow of the hour in which somebody looks.
     pub fn survey<'a>(
         &self,
         hive: BlockPos,
         layer: impl Fn(ChunkPos) -> Option<&'a ChunkCells>,
     ) -> Option<Meadow> {
-        if !Self::is_known(hive, &layer) {
+        if !self.is_known(hive, &layer) {
             return None;
         }
-        let box_around = Self::flight(hive);
+        let flight = self.flight(hive);
         let wanted = |id| self.flowers.contains(&id) || self.is_colony(id);
         let mut meadow = Meadow::default();
-        for (at, id) in box_around.find(layer, wanted) {
+        for (at, id) in flight.find(&layer, wanted) {
             if self.flowers.contains(&id) {
                 meadow.flowers += 1;
             } else if at != hive {
                 meadow.colonies += 1;
             }
         }
+        for pos in flight.layers() {
+            let buried = layer(pos).into_iter().flat_map(|it| &*it.inner);
+            let flowers = buried.filter(|(index, id)| {
+                self.flowers.contains(id)
+                    && self.is_near(hive, pos.block(**index))
+            });
+            meadow.flowers += flowers.count();
+        }
         Some(meadow)
     }
 }
 
+impl Quotable for Apiary {
+    /// Tell how far the bees go, how fast they are, and what they do to people.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match field {
+            "reach" => self.reach.x.to_string(),
+            "decoy" => self.decoy_reach.x.to_string(),
+            "sting" => self.sting.to_string(),
+            "swarm" => self.swarm_days.to_string(),
+            "honey" => self.honey_days.to_string(),
+            _ => return None,
+        })
+    }
+}
+
+impl Quotable for Hive {
+    /// Tell what any bees need.
+    fn rule(field: &str) -> Option<f64> {
+        Some(match field {
+            "flowers" => Meadow::ALONE as f64,
+            "more" => Meadow::EACH as f64,
+            "plenty" => Meadow::PLENTY,
+            "cold" => Self::COLD.into(),
+            "bitter" => Self::BITTER.into(),
+            _ => return None,
+        })
+    }
+}
+
 impl Hive {
-    /// The days until a swarm moves in and until the honey is ready, where there are just
-    /// enough flowers. Twice as many flowers take half of the time.
-    pub const SWARM_DAYS: f64 = 6.;
-    pub const HONEY_DAYS: f64 = 12.;
     /// Bees sleep below the first temperature in Celsius, and lose what they had begun below
     /// the other one.
     pub const COLD: f32 = 0.;
     pub const BITTER: f32 = -10.;
 
     /// Let some hours pass at one temperature.
-    pub fn pass(&mut self, meadow: &Meadow, temperature: f32, hours: f64) {
+    pub fn pass(
+        &mut self,
+        bees: &Apiary,
+        meadow: &Meadow,
+        temperature: f32,
+        hours: f64,
+    ) {
         self.hour += hours;
         if temperature < Self::BITTER {
             self.progress = 0.;
@@ -172,8 +219,8 @@ impl Hive {
         }
         let days = match self.stage {
             // The first bees have to come from somewhere.
-            HiveStage::Empty if meadow.colonies > 0 => Self::SWARM_DAYS,
-            HiveStage::Settled => Self::HONEY_DAYS,
+            HiveStage::Empty if meadow.colonies > 0 => bees.swarm_days,
+            HiveStage::Settled => bees.honey_days,
             _ => return,
         };
         if temperature >= Self::COLD {

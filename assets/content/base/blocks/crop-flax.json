@@ -1,0 +1,33 @@
+{
+  "code": "crop-flax-{variant}",
+  "variants": {
+    "1": {"shape.plant[4]": 5},
+    "2": {"shape.plant[4]": 7},
+    "3": {},
+    "4": {"shape.plant[4]": 13},
+    "5": {
+      "drops": [
+        {"item": "flax-fiber", "count": [1, 1], "chance": 1.0},
+        {"item": "flax-seeds", "count": [1, 1], "seed": true, "chance": 0.95}
+      ],
+      "shape.plant[4]": 15
+    },
+    "6": {
+      "tags": ["flower"],
+      "drops": [
+        {"item": "flax-fiber", "count": [2, 4], "chance": 1.0},
+        {"item": "flax-seeds", "count": [1, 1], "seed": true, "chance": 1.0},
+        {"item": "flax-seeds", "count": [1, 1], "seed": true, "chance": 0.35}
+      ],
+      "shape.plant[4]": 15
+    }
+  },
+  "hardness": 0.0,
+  "drops": [{"item": "flax-seeds", "count": [1, 1], "seed": true, "chance": 0.7}],
+  "no_item": true,
+  "solid": false,
+  "support": {"below_tag": "farmland"},
+  "light_opacity": 0,
+  "shape": {"plant": [1, 0, 1, 15, 11, 15]},
+  "models": ["crop-flax-{variant}-1", "crop-flax-{variant}-2", "crop-flax-{variant}-3"]
+}

@@ -29,6 +29,27 @@ pub(crate) use widgets::{Embedded, ScrollTrack, Style};
 
 use crate::{ClientContent, ClientInventory, ClientSet, ClientState};
 
+/// Show something by a condition. A hidden node keeps its place, one without a display gives
+/// it up.
+pub(crate) trait Shown {
+    /// Choose between the usual state and nothing.
+    fn shown(shown: bool) -> Self;
+}
+
+impl Shown for Display {
+    /// Take part in the layout of a row or column, or give up the place.
+    fn shown(shown: bool) -> Self {
+        if shown { Self::Flex } else { Self::None }
+    }
+}
+
+impl Shown for Visibility {
+    /// Follow the parent, or stay out of sight.
+    fn shown(shown: bool) -> Self {
+        if shown { Self::Inherited } else { Self::Hidden }
+    }
+}
+
 /// Share one system font stack across menus and gameplay, including user-entered names.
 #[derive(Resource)]
 pub struct UiFont(FontSource);

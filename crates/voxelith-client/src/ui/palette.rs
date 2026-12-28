@@ -17,3 +17,5 @@ pub(crate) const ALARM: Color = Color::srgb(0.72, 0.18, 0.15);
 pub(crate) const ALARM_GLOW: Color = Color::srgb(0.95, 0.28, 0.22);
 // Each HUD panel and survival track sets its own opacity.
 pub(crate) const HUD: Color = Color::srgb(0.02, 0.04, 0.06);
+/// A reason to act, but no alarm.
+pub(crate) const TROUBLE: Color = Color::srgb(0.851, 0.643, 0.604);

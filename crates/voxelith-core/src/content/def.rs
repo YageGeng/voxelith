@@ -8,9 +8,9 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    Berry, BlockModel, BlockRegistry, BlockTint, Climate, ColormapId, Crop,
-    DropEntry, ItemDef, ItemGrip, ItemId, Particles, TagId, TextureRef,
-    ToolKind,
+    Berry, BlockModel, BlockRegistry, BlockTint, Climate, ColormapId,
+    ContentError, Crop, DropEntry, ItemDef, ItemGrip, ItemId, Particles,
+    Quotable, TagId, TextureRef, ToolKind, pack::PackFile,
 };
 use crate::{BlockId, BlockPos, BlockShape, Face, Facing, Fertility, Work};
 
@@ -147,6 +147,17 @@ impl From<&ContainerFile> for Container {
     }
 }
 
+impl Quotable for Container {
+    /// Tell how much it stores, and how long food keeps there.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match field {
+            "slots" => self.slots.to_string(),
+            "spoilage" => self.spoilage.to_string(),
+            _ => return None,
+        })
+    }
+}
+
 impl Container {
     /// The most slots that a block may have to be carried on the back.
     pub const CARRIED_SLOTS: usize = 12;
@@ -175,28 +186,26 @@ impl Container {
         self.slots / self.rows()
     }
 
-    /// Name the first field with an impossible value, with the reason.
-    pub(super) fn conflict(self) -> Option<(&'static str, &'static str)> {
-        [
+    /// Reject impossible values in the file that this comes from.
+    pub(super) fn check(self, file: &PackFile<'_>) -> Result<(), ContentError> {
+        file.check([
             (
-                !self.slots.is_multiple_of(self.rows())
-                    || !(1..=Self::COLUMNS).contains(&self.columns()),
+                self.slots.is_multiple_of(self.rows())
+                    && (1..=Self::COLUMNS).contains(&self.columns()),
                 "container.slots",
                 "expected a multiple of 3 up to 27 or of 2 up to 18",
             ),
             (
-                !self.spoilage.is_finite() || self.spoilage < 0.,
+                self.spoilage.is_finite() && self.spoilage >= 0.,
                 "container.spoilage",
                 "expected a finite nonnegative value",
             ),
             (
-                self.carried && usize::from(self.slots) > Self::CARRIED_SLOTS,
+                !self.carried || usize::from(self.slots) <= Self::CARRIED_SLOTS,
                 "container.carried",
                 "expected a container of at most 12 slots",
             ),
-        ]
-        .into_iter()
-        .find_map(|(broken, key, reason)| broken.then_some((key, reason)))
+        ])
     }
 }
 
@@ -208,7 +217,8 @@ pub struct Partner {
     pub side: Face,
 }
 
-/// How a stub turns into the plant again, or a cutting into a bush.
+/// What a block becomes by itself: a stub the plant again, a cutting a bush, and rot
+/// compost.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Regrowth {
     pub into: BlockId,
@@ -392,6 +402,16 @@ pub enum Furniture {
     Sign,
 }
 
+/// Land as nature makes it. Neither fields nor walls of rammed earth are any.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Ground {
+    /// Grass and bare earth, on which something grows that animals eat.
+    Pasture,
+    /// Sand, gravel and snow, where they can live but find little.
+    Barren,
+}
+
 /// Which of several looks a block has, and the blocks that change along with it.
 #[derive(Clone, Debug, TypedBuilder)]
 #[builder(builder_method(vis = "pub(super)"), builder_type(vis = "pub(super)"))]
@@ -481,11 +501,17 @@ pub struct BlockDef {
     /// Whether this is earth, pottery or stone, which keeps a cellar cool.
     #[builder(default)]
     pub cellar_wall: bool,
+    /// What animals find on this land, unless it is the work of players.
+    #[builder(default)]
+    pub(crate) ground: Option<Ground>,
     #[builder(default)]
     pub no_item: bool,
     /// The block item inherits its grip when the block prefix is registered.
     #[builder(default)]
     pub grip: ItemGrip,
+    /// What a filled bin or pan turns into after a few days. Plants regrow instead.
+    #[builder(default)]
+    pub becomes: Option<Regrowth>,
     pub mining: BlockMining,
     pub art: BlockArt,
     #[builder(default)]
@@ -517,6 +543,7 @@ impl BlockDef {
             state,
             craft,
             support,
+            becomes,
             // Colormaps keep their local IDs, and the code names a look for good.
             art:
                 BlockArt {
@@ -555,10 +582,12 @@ impl BlockDef {
             climbable: _,
             insulation: _,
             cellar_wall: _,
+            ground: _,
             no_item: _,
             grip: _,
         } = self;
         mining.remap(ids);
+        *becomes = becomes.and_then(|it| it.remapped(ids));
         if let Some(plant) = plant {
             plant.remap(ids);
         }
@@ -674,6 +703,22 @@ impl BlockCraft {
     }
 }
 
+impl Quotable for BlockDef {
+    /// Tell a property of what the block is for, or else how long it takes to change.
+    fn quote(&self, field: &str) -> Option<String> {
+        let days = || {
+            let [min, max] = self.timed().filter(|_| field == "days")?.days;
+            Some(Self::range(min..=max))
+        };
+        self.container
+            .quote(field)
+            .or_else(|| self.berry()?.quote(field))
+            .or_else(|| self.crop()?.quote(field))
+            .or_else(|| self.fertility().quote(field))
+            .or_else(days)
+    }
+}
+
 impl BlockDef {
     /// The item tag of plants for pots.
     pub(super) const POTTED: &str = "potted";
@@ -735,6 +780,11 @@ impl BlockDef {
         self.plant.as_ref()?.regrows
     }
 
+    /// Tell what the block turns into with time, whether it is a plant or not.
+    pub fn timed(&self) -> Option<Regrowth> {
+        self.becomes.or_else(|| self.regrows())
+    }
+
     /// Check whether this plant can stand in a pot.
     pub fn is_potted(&self) -> bool {
         self.plant.as_ref().is_some_and(|plant| plant.potted)
@@ -743,6 +793,17 @@ impl BlockDef {
     /// Tell how high the soil of a pot is.
     pub fn soil(&self) -> Option<u8> {
         self.craft.as_ref()?.soil
+    }
+
+    /// Tell whether animals find food on this ground.
+    pub fn is_pasture(&self) -> bool {
+        self.ground == Some(Ground::Pasture)
+    }
+
+    /// Tell whether wild animals can turn up on this ground, which nobody has made, whether
+    /// it feeds them or not.
+    pub fn is_wild_ground(&self) -> bool {
+        self.ground.is_some()
     }
 
     /// Tell how well crops grow on this block, which only farmland can answer.

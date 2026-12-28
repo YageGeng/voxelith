@@ -7,7 +7,7 @@ use bevy::{
 };
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    Aabb, BlockPos, CellState, Content, GameMode, WorldBorder,
+    Aabb, BlockPos, CellState, Content, GameMode, Ray, ShapeBox, WorldBorder,
 };
 use voxelith_protocol::{Carrying, Correction, PlayerMove, PlayerPose};
 
@@ -79,6 +79,142 @@ impl Allowance {
         if let Some((_, blocks)) = &mut self.last {
             *blocks -= way;
         }
+    }
+}
+
+/// How a player moves, as the server measures it for everybody who asks: animals, shields,
+/// bows and the hunger.
+#[derive(Component, Default)]
+pub(crate) struct Gait {
+    /// Blocks per second on the level, over the last whole stretch.
+    speed: f64,
+    /// Whether the player crouched at the end of it, and was no faster than that.
+    low: bool,
+    stretch: Stretch,
+    /// The blocks of the accepted moves since the hunger last asked, the time that they had
+    /// and their number, because a burst can span more than one tick.
+    moves: Option<(f64, Duration, u32)>,
+}
+
+/// The time over which a speed is measured.
+#[derive(Default)]
+struct Stretch {
+    since: Duration,
+    /// Where the player was a tick ago.
+    at: Option<DVec3>,
+    /// The blocks since the beginning.
+    path: f64,
+}
+
+impl Gait {
+    /// Speeds are measured over this time, since moves come in bursts.
+    const STRETCH: Duration = Duration::from_millis(250);
+    /// Slower than this counts as standing, in blocks per second.
+    const REST: f64 = 0.3;
+    /// Nobody this fast sneaks any more.
+    const SNEAK: f64 =
+        f64::midpoint(PlayerPose::SNEAK_SPEED, PlayerPose::WALK_SPEED);
+    /// Everybody faster than this runs.
+    const RUN: f64 =
+        f64::midpoint(PlayerPose::WALK_SPEED, PlayerPose::SPRINT_SPEED);
+
+    /// Follow a player for one tick. A frame that comes late gives nobody away, and nobody
+    /// hides a run by going in circles, because every step counts.
+    fn follow(&mut self, pose: &PlayerPose, now: Duration) {
+        let at = pose.position;
+        let before = self.stretch.at.replace(at).unwrap_or(at);
+        self.stretch.path += before.xz().distance(at.xz());
+        let passed = now.saturating_sub(self.stretch.since);
+        if passed < Self::STRETCH {
+            return;
+        }
+        self.speed = self.stretch.path / passed.as_secs_f64();
+        self.low = pose.sneaking && self.speed < Self::SNEAK;
+        self.stretch.since = now;
+        self.stretch.path = 0.;
+    }
+
+    /// Count one accepted move that this much time had passed before.
+    fn count(&mut self, blocks: f64, elapsed: Duration) {
+        let (path, _, samples) = self.moves.get_or_insert((0., elapsed, 0));
+        *path += blocks;
+        *samples += 1;
+    }
+
+    /// Tell whether the moves since the last call were a sprint, for somebody who gets this
+    /// part of the usual speed out of the legs.
+    pub(crate) fn sprinted(&mut self, pace: f64) -> bool {
+        self.moves.take().is_some_and(|(path, elapsed, samples)| {
+            // Six walking samples cover 100 ms even if delivered in a single 50 ms tick.
+            let sampled = f64::from(samples) / PlayerPose::MOVEMENT_HZ;
+            path > Self::RUN * pace * elapsed.as_secs_f64().max(sampled)
+        })
+    }
+
+    /// Tell whether somebody crouches, and not only says so.
+    pub(crate) fn is_low(&self) -> bool {
+        self.low
+    }
+
+    /// Tell whether the feet move at all, in any posture.
+    pub(crate) fn is_moving(&self) -> bool {
+        self.speed > Self::REST
+    }
+
+    /// Tell whether somebody is faster than any walk.
+    pub(crate) fn is_running(&self) -> bool {
+        self.speed > Self::RUN
+    }
+}
+
+impl ChunkMap {
+    /// Find the first thing that a player aims at along a line, by the rule of the
+    /// crosshair. Nobody can tell what is in terrain that is not there, so that stops every
+    /// line, also at its very beginning.
+    pub(crate) fn aim(
+        &self,
+        content: &Content,
+        line: &Ray,
+    ) -> Option<BlockPos> {
+        let cell = |at| self.cell(at);
+        self.first(line, |pos, out| {
+            content.selection_boxes(pos, self.blank(pos), cell, out)
+        })
+    }
+
+    /// Find the first thing along a line that stops a body, by the same rule.
+    pub(crate) fn wall(
+        &self,
+        content: &Content,
+        line: &Ray,
+    ) -> Option<BlockPos> {
+        self.first(line, |pos, out| {
+            if let Some(cell) = self.cell(pos) {
+                content.blocks.collision_boxes(cell, pos, out);
+            }
+            pos
+        })
+    }
+
+    /// Follow a line through these boxes, up to the end of the known terrain.
+    fn first(
+        &self,
+        line: &Ray,
+        boxes: impl Fn(BlockPos, &mut Vec<Aabb>) -> BlockPos,
+    ) -> Option<BlockPos> {
+        // A line skips whatever is around its own beginning.
+        let start = BlockPos::from(line.origin);
+        if start.in_world() && self.cell(start).is_none() {
+            return Some(start);
+        }
+        let hit = line.cast(|pos, out| {
+            if self.cell(pos).is_some() {
+                return boxes(pos, out);
+            }
+            out.push(ShapeBox::FULL.to_aabb(pos));
+            pos
+        });
+        hit.map(|hit| hit.pos)
     }
 }
 
@@ -175,15 +311,14 @@ impl Movement<'_> {
         }
     }
 
-    /// Find what a player aims at in a loaded cell, by the rule of the crosshair.
-    pub(crate) fn selection_boxes(
-        &self,
-        pos: BlockPos,
-        out: &mut Vec<Aabb>,
-    ) -> BlockPos {
-        let blank = self.chunks.blank(pos);
-        let cell = |at| self.cell(at);
-        self.content().selection_boxes(pos, blank, cell, out)
+    /// Find what a player aims at, see [`ChunkMap::aim`].
+    pub(crate) fn aim(&self, line: &Ray) -> Option<BlockPos> {
+        self.chunks.aim(self.content(), line)
+    }
+
+    /// Find what stops a hand or a look, see [`ChunkMap::wall`].
+    pub(crate) fn wall(&self, line: &Ray) -> Option<BlockPos> {
+        self.chunks.wall(self.content(), line)
     }
 
     /// Shorten the motion of a body that would leave the world.
@@ -211,6 +346,7 @@ impl Movement<'_> {
                 &mut PlayerPose,
                 &PlayerInventory,
                 &mut PlayerVitals,
+                &mut Gait,
                 Has<Carrying>,
             ),
         >,
@@ -225,7 +361,7 @@ impl Movement<'_> {
             let Ok(mut session) = sessions.get_mut(client) else {
                 continue;
             };
-            let Ok((mut pose, inventory, mut state, carries)) =
+            let Ok((mut pose, inventory, mut state, mut gait, carries)) =
                 players.get_mut(session.player)
             else {
                 continue;
@@ -267,11 +403,7 @@ impl Movement<'_> {
             if inventory.mode != GameMode::Survival {
                 continue;
             }
-            // Preserve the measured interval and count only validated samples in bursts.
-            let (total, _, samples) =
-                session.horizontal_motion.get_or_insert((0., elapsed, 0));
-            *total += distance;
-            *samples += 1;
+            gait.count(distance, elapsed);
             // Probe the same partial collision boxes used to validate the move. Grabbing
             // a scaffold ends a fall like the ground, so it saves nobody from the damage.
             let grounded = PlayerPose::is_held(next.position, |pos| {
@@ -282,10 +414,12 @@ impl Movement<'_> {
                 })
                 .1
                 .y;
-            let wet =
-                world.is_fluid(BlockPos(next.position.floor().as_ivec3()));
+            let wet = world.is_fluid(BlockPos::from(next.position));
             // Update death immediately so later samples cannot move a dead player.
             state.track_fall(next.position.y, grounded, wet, now.as_secs_f64());
+        }
+        for (pose, _, _, mut gait, _) in &mut players {
+            gait.follow(&pose, now);
         }
     }
 }

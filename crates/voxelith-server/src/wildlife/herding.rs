@@ -2,14 +2,14 @@
 use std::{sync::Arc, time::Duration};
 
 use bevy::{
-    ecs::system::SystemParam, math::DVec3, platform::collections::HashSet,
+    ecs::system::SystemParam, math::DVec3, platform::collections::HashMap,
     prelude::*,
 };
 use bevy_replicon::prelude::*;
 use voxelith_climate::{Latitude, Season};
 use voxelith_core::{
-    AnimalDef, AnimalId, BlockPos, Call, GameMode, HeldSlot, Herd, Individual,
-    Night, Plight, Spell, ToolKind,
+    AnimalDef, BlockDef, BlockPos, Call, GameMode, HeldSlot, Individual, Night,
+    Plight, Spell, ToolKind,
 };
 use voxelith_protocol::{
     AnimalCare, AnimalLook, AnimalPose, AnimalTraits, LedBy, PlayerName,
@@ -17,13 +17,19 @@ use voxelith_protocol::{
 };
 
 use super::{
-    Animal, Body, Chore, Hunter, Land, Locale, Mood, Pack, PackId, Packs,
-    Vantage, Voices, Wildlife, body::Ground,
+    Animal, Body, Chore, Chores, Hunter, Land, Locale, Mood, Pack, PackId,
+    Packs, Stray, Vantage, Voices, Wildlife, body::Ground, pens::Roll,
 };
 use crate::{
     ColumnLoader, DropSpawn, PlayerInventory, PlayerVitals, WorldClock,
-    WorldRules, deeds::Did, environment::Environment, fire::Fires,
-    movement::Movement, session::Session, world::Registry,
+    WorldRules,
+    deeds::Did,
+    environment::Environment,
+    fire::Fires,
+    movement::{Gait, Movement},
+    session::Session,
+    weather::Weather,
+    world::Registry,
 };
 
 /// Everything that decides who is awake.
@@ -43,14 +49,17 @@ pub(crate) struct Herds<'w, 's> {
     >,
     names: Query<'w, 's, &'static PlayerName>,
     pub(super) world: Movement<'w>,
-    pub(super) loader: Res<'w, ColumnLoader>,
+    loader: Res<'w, ColumnLoader>,
     pub(super) environment: Res<'w, Environment>,
+    pub(super) weather: Weather<'w>,
     pub(super) clock: Res<'w, WorldClock>,
-    pub(super) fires: Res<'w, Fires>,
+    fires: Res<'w, Fires>,
     pub(super) registry: Res<'w, Registry>,
     voices: Voices<'w, 's>,
     pub(super) drops: MessageWriter<'w, DropSpawn>,
     pub(super) deeds: MessageWriter<'w, Did>,
+    /// What the herds of one roll call share, and the yards from one to the next.
+    pub(super) roll: Local<'s, Roll>,
 }
 
 /// The players as [`Herds::watch`] measures them.
@@ -59,15 +68,14 @@ type Watched<'a> = (
     &'a PlayerPose,
     &'a PlayerInventory,
     &'a PlayerVitals,
+    &'a Gait,
 );
 
 impl Hunter {
-    pub(super) const STILL: f32 = 0.6;
-    const SNEAKS: f32 = 0.35;
+    const STILL: f32 = 0.6;
+    const SNEAKS: f32 = AnimalDef::SNEAKS;
     const WALKS: f32 = 1.;
     const RUNS: f32 = 1.6;
-    /// Slower than this counts as standing, in blocks per second.
-    const REST_SPEED: f64 = 0.3;
 
     /// Tell whether wild or caught animals are afraid of this one. Those that were caught
     /// once stay calm around whoever holds a rope, so that bringing in the next one does not
@@ -76,27 +84,16 @@ impl Hunter {
         self.minded && (wild || !self.rope)
     }
 
-    /// Tell whether somebody crouches, and not only says so.
-    pub(super) fn is_low(&self) -> bool {
-        self.bearing <= Self::SNEAKS
-    }
-
-    /// Tell how much somebody at this speed stands out. Nobody who walks sneaks, whatever the
-    /// client says, but a frame that comes late gives nobody away.
-    fn bearing(speed: f64, sneaks: bool) -> f32 {
-        if sneaks
-            && speed
-                < f64::midpoint(PlayerPose::SNEAK_SPEED, PlayerPose::WALK_SPEED)
-        {
+    /// Tell how much somebody who moves like this stands out.
+    fn bearing(gait: &Gait) -> f32 {
+        if gait.is_low() {
             Self::SNEAKS
-        } else if speed <= Self::REST_SPEED {
-            Self::STILL
-        } else if speed
-            <= f64::midpoint(PlayerPose::WALK_SPEED, PlayerPose::SPRINT_SPEED)
-        {
+        } else if gait.is_running() {
+            Self::RUNS
+        } else if gait.is_moving() {
             Self::WALKS
         } else {
-            Self::RUNS
+            Self::STILL
         }
     }
 }
@@ -104,26 +101,28 @@ impl Hunter {
 impl Herds<'_, '_> {
     /// Herds this many columns away from a player wake up, and others fall asleep.
     const WAKE: u32 = 5;
-    pub(super) const SLEEP: u32 = 6;
+    pub(super) const SLEEP: u32 = AnimalPose::COLUMNS;
     /// So many animals are awake at most, whatever the number of the players.
     const CROWD: usize = 256;
     /// Whoever comes back after so many hours finds newcomers even at night.
     const HALF_A_DAY: f64 = 10.;
     /// Herds are counted once per second.
     const ROLL_CALL: Duration = Duration::from_secs(1);
-    /// Speeds are measured over this time, since moves come in bursts.
-    const GAIT: Duration = Duration::from_millis(250);
     /// How far around its home a herd spreads, in blocks.
     const SPREAD: i32 = 12;
     /// Nobody sees an animal appear, and no fire attracts one.
     const HIDDEN: f64 = 24.;
     const FIRELESS: f64 = 16.;
     /// After this many hours alone an animal is back at its home.
-    pub(super) const HOMESICK: f64 = 1.;
+    const HOMESICK: f64 = 1.;
+    /// The chance that one baited trap catches something in an hour that nobody sees.
+    const LUCK: f64 = 0.04;
+    /// How far around its home a herd finds traps while nobody sees it.
+    const PROWL: IVec3 = IVec3::new(24, 8, 24);
     /// The seconds between two howls of a pack.
     const HOWLS: std::ops::Range<u64> = 40..120;
 
-    /// Measure the players once for all animals, and note where the clients look from.
+    /// Look at the players once for all animals, and note where the clients look from.
     pub(crate) fn watch(
         mut commands: Commands<'_, '_>,
         mut wildlife: ResMut<'_, Wildlife>,
@@ -134,7 +133,6 @@ impl Herds<'_, '_> {
         ),
         sessions: Query<'_, '_, (Entity, &Session, Option<&Vantage>)>,
         players: Query<'_, '_, Watched<'_>>,
-        mut last: Local<'_, Duration>,
     ) {
         let begin = rules.calendar.new_world_in(rules.start_season);
         let hour = clock.time().total_hours;
@@ -143,31 +141,15 @@ impl Herds<'_, '_> {
             let Ok((_, pose, ..)) = players.get(session.player) else {
                 continue;
             };
-            let at = BlockPos(pose.position.floor().as_ivec3());
-            let vantage = Vantage(at.chunk().0.xz());
+            let at = BlockPos::from(pose.position);
+            let vantage = Vantage(at.column());
             if old != Some(&vantage) {
                 commands.entity(client).insert(vantage);
             }
         }
-        let passed = clock.elapsed.saturating_sub(*last);
-        let due = passed >= Self::GAIT;
-        let old = std::mem::take(&mut wildlife.hunters);
+        wildlife.hunters.clear();
         wildlife.hunters.extend(players.iter().map(
-            |(who, pose, inventory, state)| {
-                let at = pose.position;
-                let before = old.iter().find(|it| it.who == who);
-                // Every step counts, so nobody hides a run by going in circles.
-                let path = before
-                    .map_or(0., |it| it.path + it.at.xz().distance(at.xz()));
-                let (bearing, moving, path) = if due {
-                    let speed = path / passed.as_secs_f64();
-                    let moving = speed > Hunter::REST_SPEED;
-                    (Hunter::bearing(speed, pose.sneaking), moving, 0.)
-                } else {
-                    before.map_or((Hunter::STILL, false, path), |it| {
-                        (it.bearing, it.moving, path)
-                    })
-                };
+            |(who, pose, inventory, state, gait)| {
                 let held = &inventory.inventory;
                 let rope = [held.main_hand(), HeldSlot::Offhand]
                     .into_iter()
@@ -179,10 +161,8 @@ impl Herds<'_, '_> {
                 Hunter::builder()
                     .rope(rope && state.vitals.dead.is_none())
                     .who(who)
-                    .at(at)
-                    .bearing(bearing)
-                    .moving(moving)
-                    .path(path)
+                    .at(pose.position)
+                    .bearing(Hunter::bearing(gait))
                     .minded(
                         state.vitals.dead.is_none()
                             && inventory.mode == GameMode::Survival,
@@ -190,9 +170,6 @@ impl Herds<'_, '_> {
                     .build()
             },
         ));
-        if due {
-            *last = clock.elapsed;
-        }
     }
 
     /// Call the roll of all herds once per second, and at once when an animal was put down.
@@ -207,100 +184,35 @@ impl Herds<'_, '_> {
             *last = now;
         }
         if due || arrived {
-            herds.call_roll(due);
+            herds.call_roll();
         }
     }
 
-    /// Wake up the herds near the players, let the others sleep, and tend those awake. The
-    /// hives only have their turn when a whole second has passed.
-    fn call_roll(&mut self, due: bool) {
+    /// Wake up the herds near the players, let the others sleep, and tend those awake.
+    fn call_roll(&mut self) {
         // The packs are lent out, so that everything else stays within reach.
         let mut columns = std::mem::take(&mut self.wildlife.columns);
-        let now = self.clock.time().total_hours;
-        // Whoever shares a pen with an ill herd has to know when that one got well.
-        let is_ill = |pack: &Pack| {
-            let members = pack.members.iter();
-            let mut awake = members.filter_map(|&it| self.animals.get(it).ok());
-            pack.herd.animals.iter().any(Individual::is_ill)
-                || awake.any(|animal| animal.own.is_ill())
-        };
-        let mut ill = HashSet::new();
-        for (&column, packs) in &mut columns {
-            if packs.list.iter().any(is_ill) {
-                packs.list.sort_by_cached_key(|pack| !is_ill(pack));
-                ill.insert(column);
-            }
-        }
-        let hunters = &self.wildlife.hunters;
-        let mut near: Vec<_> = columns
-            .iter()
-            .filter(|(_, packs)| !packs.list.is_empty())
-            .filter_map(|(&column, _)| {
-                let away = hunters.iter().map(|it| {
-                    let at = BlockPos(it.at.floor().as_ivec3());
-                    at.chunk().0.xz().chebyshev_distance(column)
-                });
-                Some((away.min()?, column))
-            })
-            .collect();
-        near.sort_unstable_by_key(|(away, column)| {
-            (!ill.contains(column), *away, column.to_array())
-        });
+        let turns = self.line_up(&mut columns);
         // Strays and carcasses count like everybody else.
         let packs = columns.values().flat_map(|packs| &packs.list);
         let mut crowd: usize = packs.map(|pack| pack.members.len()).sum();
-        let mut kept = Vec::new();
-        self.wildlife.rained.clear();
-        let kept_due = near.iter().any(|(away, column)| {
-            let packs = columns.get(column).into_iter();
-            packs.flat_map(|packs| &packs.list).any(|pack| {
-                pack.is_due(now, self.clock.elapsed)
-                    && (pack.awake || *away <= Self::WAKE)
-            })
-        });
-        self.wildlife.census = if kept_due {
-            self.census(&columns)
-        } else {
-            Vec::new()
-        };
-        for (away, column) in near {
-            let Some(packs) = columns.get_mut(&column) else {
+        for (_, away, column) in turns {
+            let Some(packs) = columns.get_mut(&IVec2::from(column)) else {
                 continue;
             };
+            let mut news = false;
             for pack in &mut packs.list {
-                // Falling asleep is news for the disk as well.
-                packs.dirty |= pack.awake;
-                let def = pack.herd.def(&self.registry.0);
-                let season = Wildlife::season(&self.clock, pack.herd.home);
-                let chores = &mut self.wildlife.chores;
-                packs.dirty |= pack.let_out(def, now, season, chores);
                 crowd -= pack.members.len();
-                if pack.awake && away > Self::SLEEP {
-                    pack.stow(self.animals.as_readonly(), &mut self.commands);
-                } else if pack.awake {
-                    if pack.herd.is_wild() && now - pack.kept >= Spell::SHORTEST
-                    {
-                        pack.kept = now;
-                        kept.extend(self.fenced_in(pack));
-                    }
-                    self.keep(column, pack);
-                    self.tend(column, pack, Self::CROWD.saturating_sub(crowd));
-                } else if away <= Self::WAKE
-                    && self.world.resident(pack.herd.home.0.as_dvec3())
-                    // Only the land around tells what traps it has met meanwhile.
-                    && !self.loader.is_loading_around(column)
-                {
-                    let budget = Self::CROWD.saturating_sub(crowd);
-                    let heads = pack.heads(now);
-                    // A herd wakes up as a whole, or one that is too large in parts.
-                    if heads <= budget || heads > Self::CROWD && budget > 0 {
-                        self.wake(column, pack, budget);
-                    }
-                }
-                // Waking up is news too. The herd can be gone from here before it sleeps.
-                packs.dirty |= pack.awake;
+                // Falling asleep is news for the disk, and so is waking up. The herd can be
+                // gone from here before it sleeps.
+                news |= pack.awake;
+                let budget = Self::CROWD.saturating_sub(crowd);
+                news |= self.visit(IVec2::from(column), pack, away, budget);
+                news |= pack.awake;
                 crowd += pack.members.len();
-                self.howl(pack);
+            }
+            if news {
+                packs.touch();
             }
             // Nothing is left of a herd without a place of its own.
             packs.list.retain(|pack| {
@@ -309,20 +221,110 @@ impl Herds<'_, '_> {
                     || !pack.herd.animals.is_empty()
             });
         }
-        if due {
-            self.tend_hives(&mut columns);
-        }
         self.wildlife.columns = columns;
-        for member in kept {
+        self.hand_over();
+    }
+
+    /// Put all columns with herds in the order of their turns: first those with somebody ill,
+    /// because whoever shares a pen with them has to know when they got well, and then the
+    /// nearest. Without any player all of them are far away.
+    fn line_up(
+        &mut self,
+        columns: &mut HashMap<IVec2, Packs>,
+    ) -> Vec<(bool, u32, [i32; 2])> {
+        let now = self.clock.time().total_hours;
+        let animals = self.animals.as_readonly();
+        let mut turns = Vec::new();
+        let mut any_due = false;
+        for (&column, packs) in &mut *columns {
+            if packs.list.is_empty() {
+                continue;
+            }
+            let hunters = self.wildlife.hunters.iter().map(|it| {
+                let at = BlockPos::from(it.at);
+                at.column().chebyshev_distance(column)
+            });
+            let away = hunters.min().unwrap_or(u32::MAX);
+            let is_due = |pack: &Pack| {
+                pack.is_due(now, self.clock.elapsed)
+                    && (pack.awake || away <= Self::WAKE)
+            };
+            let is_ill = |pack: &Pack| {
+                is_due(pack) && pack.everyone(animals).any(Individual::is_ill)
+            };
+            let ill = packs.list.iter().any(is_ill);
+            if ill {
+                packs.list.sort_by_cached_key(|pack| !is_ill(pack));
+            }
+            any_due |= packs.list.iter().any(is_due);
+            turns.push((!ill, away, column.to_array()));
+        }
+        turns.sort_unstable();
+        // Nobody else counts his neighbours. Those can belong to a herd that lives far away,
+        // so none of them is left out.
+        let all = turns
+            .iter()
+            .filter(|_| any_due)
+            .map(|&(.., column)| IVec2::from(column));
+        let all =
+            all.filter_map(|column| Some((column, columns.get(&column)?)));
+        let census = self.census(all);
+        self.roll.begin(self.world.chunks(), census);
+        turns
+    }
+
+    /// Give a herd its turn: it falls asleep, wakes up, or lives on beside the players. Tell
+    /// whether the disk has to hear of it even if it sleeps before and after.
+    fn visit(
+        &mut self,
+        column: IVec2,
+        pack: &mut Pack,
+        away: u32,
+        budget: usize,
+    ) -> bool {
+        let now = self.clock.time().total_hours;
+        let def = pack.herd.def(&self.registry.0);
+        let season = Wildlife::season(&self.clock, pack.herd.home);
+        let chores = &mut self.wildlife.chores;
+        let news = pack.let_out(def, now, season, chores);
+        if pack.awake && away > Self::SLEEP {
+            pack.stow(self.animals.as_readonly(), &mut self.commands);
+        } else if pack.awake {
+            if pack.herd.is_wild() && now - pack.kept >= Spell::SHORTEST {
+                pack.kept = now;
+                let fenced = self.fenced_in(pack);
+                self.roll.fenced.extend(fenced);
+            }
+            self.keep(column, pack);
+            self.tend(column, pack, budget);
+        } else if away <= Self::WAKE
+            && self.world.resident(pack.herd.home.0.as_dvec3())
+            // Only the land around tells what traps it has met meanwhile.
+            && !self.loader.is_loading_around(column)
+        {
+            let heads = pack.heads(now);
+            // A herd wakes up as a whole, or one that is too large in parts.
+            if heads <= budget || heads > Self::CROWD && budget > 0 {
+                self.wake(column, pack, budget);
+            }
+        }
+        self.howl(pack);
+        news
+    }
+
+    /// Give the animals of this roll call that have changed hands to their new herds: those
+    /// behind a fence, and those in a trap.
+    fn hand_over(&mut self) {
+        let now = self.clock.time().total_hours;
+        for member in std::mem::take(&mut self.roll.fenced) {
             if let Ok(mut animal) = self.animals.get_mut(member) {
                 self.wildlife.rehome(member, &mut animal, now);
             }
         }
-        for stray in std::mem::take(&mut self.wildlife.caught) {
+        for stray in std::mem::take(&mut self.roll.caught) {
             let at = stray.own.pos;
             let land = Land {
                 content: &self.registry.0,
-                chunks: self.world.chunks(),
                 clock: &self.clock,
             };
             if !self.wildlife.adopt(stray, land) {
@@ -341,6 +343,78 @@ impl Herds<'_, '_> {
         }
     }
 
+    /// Name the ground below some feet. Seasonal snow only covers it.
+    pub(super) fn earth(&self, feet: BlockPos) -> Option<&BlockDef> {
+        let season = &self.environment.simulation.model.blocks;
+        let mut below = (1..).map(|down| BlockPos(feet.0 - IVec3::Y * down));
+        let ground = below.find_map(|at| {
+            let block = self.world.chunks().block(at);
+            let covered = block.is_some_and(|id| season.is_snow_layer(id));
+            (!covered).then_some(block)
+        })?;
+        self.registry.0.blocks.def(ground?)
+    }
+
+    /// Tell whether most of the land around a home feeds nobody, like a desert. Some places
+    /// all over it stand for the rest, whatever grows or stands on them.
+    fn is_barren(&self, home: BlockPos) -> bool {
+        const STEP: usize = 6;
+        let content = &self.registry.0;
+        let chunks = self.world.chunks();
+        let season = &self.environment.simulation.model.blocks;
+        let (mut lean, mut rich) = (0, 0);
+        let steps = || (-Self::SPREAD..=Self::SPREAD).step_by(STEP);
+        for (dx, dz) in steps().flat_map(|dx| steps().map(move |dz| (dx, dz))) {
+            let column = (-8..=8).rev().map(|dy| {
+                let at = BlockPos(home.0 + IVec3::new(dx, dy, dz));
+                chunks
+                    .block(at)
+                    .and_then(|id| content.blocks.def(id))
+                    .map(|def| (at, def))
+            });
+            let mut fed = false;
+            let mut land = true;
+            for cell in column {
+                let Some((at, def)) = cell else {
+                    land = false;
+                    break;
+                };
+                // Nobody eats in the water, and nobody expects to.
+                if def.fluid || chunks.block(at) == Some(season.ice) {
+                    land = false;
+                    break;
+                }
+                if def.is_wild_ground() {
+                    fed = def.is_pasture();
+                    break;
+                }
+            }
+            rich += u32::from(land && fed);
+            lean += u32::from(land && !fed);
+        }
+        lean > rich
+    }
+
+    /// Tell how fat the animals of a herd are at this time of the year. Those that eat what
+    /// grows never get fat where hardly anything does.
+    fn season(&self, pack: &mut Pack, def: &AnimalDef) -> f32 {
+        let home = pack.herd.home;
+        let season = Wildlife::season(&self.clock, home);
+        if !pack.herd.is_wild() || def.carnivore {
+            return season;
+        }
+        let hour = self.clock.time().total_hours.floor();
+        let known = pack.barren.filter(|&(seen, _)| seen >= hour);
+        let (_, barren) = *pack
+            .barren
+            .insert(known.unwrap_or_else(|| (hour, self.is_barren(home))));
+        if barren {
+            Individual::HUNGRY_WEIGHT
+        } else {
+            season
+        }
+    }
+
     /// Find a place for an animal near its home that nobody has in sight.
     fn place(&mut self, home: BlockPos) -> Option<DVec3> {
         const TRIES: usize = 6;
@@ -353,10 +427,7 @@ impl Herds<'_, '_> {
             let at = feet.0.as_dvec3() + DVec3::new(0.5, 0., 0.5);
             // Nobody grazes on a roof or on a field. Those are the work of players.
             let blocks = &self.registry.0.blocks;
-            let below = BlockPos(feet.0 - IVec3::Y);
-            let below = blocks.def(self.world.cell(below)?.block)?;
-            let natural = below.mining.tool == Some(ToolKind::Shovel)
-                && below.fertility().is_none();
+            let natural = self.earth(feet)?.is_wild_ground();
             let layer = |chunk| Some(&self.world.chunks().0.get(&chunk)?.cells);
             let roofed = blocks.is_sheltered(feet, layer);
             let seen = self
@@ -372,35 +443,107 @@ impl Herds<'_, '_> {
         })
     }
 
+    /// Let the baited traps around a herd fall shut in the hours that nobody has seen, and
+    /// tell how many animals they took.
+    ///
+    /// The herd has a single chance for every hour, however many traps there are, and each trap
+    /// catches one animal at most. Whoever is fenced in only gets into those that it can walk
+    /// to.
+    fn try_luck(&mut self, pack: &mut Pack, def: &AnimalDef) -> usize {
+        if !def.eats_bait {
+            return 0;
+        }
+        let content = Arc::clone(&self.registry.0);
+        let traps = &content.traps;
+        let now = self.clock.time().total_hours;
+        let chunks = self.world.chunks();
+        let mut baits = chunks.find(pack.herd.home, Self::PROWL, |id| {
+            traps.of(id).is_some_and(|trap| trap.baited == id)
+        });
+        baits.retain(|&(at, _)| {
+            !self.wildlife.chores.contains(&Chore::Shut(at))
+                && !self.wildlife.sealed.contains(&at.column())
+        });
+        if baits.is_empty() {
+            return 0;
+        }
+        let all = pack.herd.animals.iter().enumerate();
+        let mut free: Vec<_> = all
+            .filter(|(_, own)| {
+                own.plight == Plight::Free && now - own.hour > Self::HOMESICK
+            })
+            .map(|(place, own)| (place, own.hour, own.pos))
+            .collect();
+        // Whoever has been at large for longest has met the most traps.
+        free.sort_by(|(_, a, _), (_, b, _)| a.total_cmp(b));
+        let mut last = f64::NEG_INFINITY;
+        let mut caught = Vec::new();
+        for (place, since, feet) in free {
+            if baits.is_empty() {
+                break;
+            }
+            let yard = self.yard(feet, def);
+            let open = |&(at, _): &_| yard.is_open_to(at);
+            let Some(bait) = baits.iter().position(open) else {
+                continue;
+            };
+            let hours = self.wildlife.rng.first_hour(Self::LUCK);
+            last = since.max(last) + hours;
+            if last > now {
+                break;
+            }
+            let (at, block) = baits.swap_remove(bait);
+            if let Some(trap) = traps.of(block) {
+                caught.push((place, at, trap.hours));
+            }
+        }
+        let count = caught.len();
+        // From the end, so that the other places stay the same.
+        caught.sort_unstable_by_key(|&(place, ..)| std::cmp::Reverse(place));
+        for (place, at, hours) in caught {
+            let mut own = pack.herd.animals.swap_remove(place);
+            // Nobody knows when it happened, but it is still in there.
+            let left = hours * (1. - 0.5 * self.wildlife.rng.f64());
+            own.get_caught(at, now + left);
+            tracing::debug!("a {} was caught at {at:?}", def.code);
+            self.wildlife.chores.push(Chore::Shut(at));
+            self.roll.caught.push(Stray {
+                species: pack.herd.species,
+                own,
+                from: None,
+            });
+        }
+        count
+    }
+
     /// Catch up with everything since anybody was here, and turn the animals into entities.
     fn wake(&mut self, column: IVec2, pack: &mut Pack, budget: usize) {
         let content = Arc::clone(&self.registry.0);
         let def = pack.herd.def(&content);
-        let season = Wildlife::season(&self.clock, pack.herd.home);
+        let season = self.season(pack, def);
         let now = self.clock.time().total_hours;
         let alone = (now - pack.herd.hour).max(0.);
         // A herd that nobody has ever met is complete at any hour.
         let untouched = pack.herd.animals.is_empty()
             && pack.herd.stock >= f64::from(pack.herd.room);
-        let land = Land {
-            content: &content,
-            chunks: self.world.chunks(),
-            clock: &self.clock,
-        };
         // Everybody has been alone for another time, which is over after this.
-        let caught = self.wildlife.try_luck(pack, land);
+        let caught = self.try_luck(pack, def);
         pack.woke = now.floor();
         self.keep(column, pack);
         pack.herd.pass(def, now, season);
-        if let Some(stray) = caught {
+        for _ in 0..caught {
             pack.herd.lose_one();
-            self.wildlife.caught.push(stray);
         }
         if untouched
             || alone >= Self::HALF_A_DAY
             || !Night::contains(self.clock.time().hour())
         {
-            self.settle(pack, def, season);
+            // As many settle as the land has room for, all of them asleep.
+            let living = pack.herd.animals.iter().filter(|it| it.is_alive());
+            for _ in 0..pack.herd.newcomers(living.count()) {
+                let new = self.newcomer(pack.herd.home, def, season);
+                pack.herd.animals.extend(new);
+            }
         }
         // Whoever was put down somewhere stays there.
         if alone > Self::HOMESICK && pack.herd.is_wild() {
@@ -422,18 +565,42 @@ impl Herds<'_, '_> {
             .animals
             .iter()
             .any(|own| Animal::is_hurt(own, def));
-        let id = pack.id(column);
-        while pack.members.len() < budget
-            && let Some(own) = pack.herd.animals.pop()
-        {
-            pack.members.push(self.spawn(id, own, def));
-        }
+        self.fill(column, pack, def, budget);
         tracing::debug!(
             "{} {} woke up around {:?} after {alone:.1} hours",
             pack.members.len(),
             def.code,
             pack.herd.home
         );
+    }
+
+    /// Turn as many of the waiting animals of a herd into entities as there is budget for.
+    fn fill(
+        &mut self,
+        column: IVec2,
+        pack: &mut Pack,
+        def: &AnimalDef,
+        budget: usize,
+    ) {
+        let id = pack.id(column);
+        while pack.members.len() < budget
+            && let Some(own) = pack.herd.animals.pop()
+        {
+            pack.members.push(self.spawn(id, own, def));
+        }
+    }
+
+    /// Draw a wild animal that has found its way to this land, if it finds a place there.
+    fn newcomer(
+        &mut self,
+        home: BlockPos,
+        def: &AnimalDef,
+        season: f32,
+    ) -> Option<Individual> {
+        let at = self.place(home)?;
+        let now = self.clock.time().total_hours;
+        let rng = &mut self.wildlife.rng;
+        Some(Individual::wild(def, at, now, season, rng))
     }
 
     /// Turn one animal into an entity.
@@ -452,14 +619,12 @@ impl Herds<'_, '_> {
             .grown(grown)
             .act(own.plight.into())
             // It can have bitten somebody right before it fell asleep or left the memory.
-            .bites(
+            .bite_ready(
                 self.clock.elapsed
-                    + def.bite.map_or(Duration::ZERO, |it| {
-                        Duration::from_secs_f32(it.seconds)
-                    }),
+                    + def.predator.map_or(Duration::ZERO, |it| it.pause()),
             )
             // Not all of them think in the same tick.
-            .rest(self.wildlife.rng.u32(0..20))
+            .idle_ticks(self.wildlife.rng.u32(0..20))
             .build();
         let bundle = (
             Replicated,
@@ -470,7 +635,7 @@ impl Herds<'_, '_> {
                 yaw: own.yaw,
             },
             animal.act,
-            Locale(BlockPos(own.pos.floor().as_ivec3()).chunk().0.xz()),
+            Locale(BlockPos::from(own.pos).column()),
         );
         let care = animal.care(def, hour);
         let mut entity = self.commands.spawn((bundle, animal));
@@ -480,24 +645,11 @@ impl Herds<'_, '_> {
         entity.id()
     }
 
-    /// Let as many newcomers settle as the land has room for, all of them asleep.
-    fn settle(&mut self, pack: &mut Pack, def: &AnimalDef, season: f32) {
-        let now = self.clock.time().total_hours;
-        let living = pack.herd.animals.iter().filter(|it| it.is_alive());
-        for _ in 0..pack.herd.newcomers(living.count()) {
-            if let Some(at) = self.place(pack.herd.home) {
-                let rng = &mut self.wildlife.rng;
-                let own = Individual::wild(def, at, now, season, rng);
-                pack.herd.animals.push(own);
-            }
-        }
-    }
-
     /// Tell whether animals of this kind sleep at this time of the year.
     fn is_dormant(&self, home: BlockPos, def: &AnimalDef) -> bool {
         let north = Latitude::at(home.0.z).northern;
         let season = self.clock.time().season(&self.clock.calendar(), north);
-        def.territory.is_some_and(|it| it.sleeps) && season == Season::Winter
+        def.territory().is_some_and(|it| it.sleeps) && season == Season::Winter
     }
 
     /// Let time pass for a herd that is awake. Its animals in numbers become entities while
@@ -505,12 +657,13 @@ impl Herds<'_, '_> {
     fn tend(&mut self, column: IVec2, pack: &mut Pack, budget: usize) {
         let content = Arc::clone(&self.registry.0);
         let def = pack.herd.def(&content);
-        let season = Wildlife::season(&self.clock, pack.herd.home);
+        let season = self.season(pack, def);
         let time = self.clock.time();
         pack.dormant = self.is_dormant(pack.herd.home, def);
         pack.cubs = false;
         pack.herd.pass(def, time.total_hours, season);
-        let mut living = 0;
+        let waiting = pack.herd.animals.iter().filter(|it| it.is_alive());
+        let mut living = waiting.count();
         pack.weak = pack
             .herd
             .animals
@@ -553,23 +706,14 @@ impl Herds<'_, '_> {
             }
             !gone
         });
-        let id = pack.id(column);
-        while pack.members.len() < budget
-            && let Some(own) = pack.herd.animals.pop()
-        {
-            living += usize::from(own.is_alive());
-            pack.members.push(self.spawn(id, own, def));
-        }
+        self.fill(column, pack, def, budget);
         if pack.members.len() < budget
             && pack.herd.newcomers(living) > 0
             && !Night::contains(time.hour())
-            && let Some(at) = self.place(pack.herd.home)
+            && let Some(own) = self.newcomer(pack.herd.home, def, season)
         {
-            let rng = &mut self.wildlife.rng;
-            let hour = time.total_hours;
-            let own = Individual::wild(def, at, hour, season, rng);
-            tracing::debug!("a {} joined its herd at {at}", def.code);
-            pack.members.push(self.spawn(id, own, def));
+            tracing::debug!("a {} joined its herd at {}", def.code, own.pos);
+            pack.members.push(self.spawn(pack.id(column), own, def));
         }
     }
 
@@ -618,6 +762,24 @@ impl Pack {
         }
     }
 
+    /// List all animals of this herd that are not dead and gone or somewhere else: first the
+    /// entities, and then those that only wait to become some.
+    ///
+    /// Nobody else puts these two together. An entity owns its animal, because everything
+    /// that happens to one animal changes only its own component, and a second copy in the
+    /// herd would have to follow each of its steps.
+    pub(super) fn everyone<'a>(
+        &'a self,
+        animals: Query<'a, 'a, &'static Animal>,
+    ) -> impl Iterator<Item = &'a Individual> {
+        let members = self.members.iter();
+        let awake = members.filter_map(move |&it| {
+            let animal = animals.get_inner(it).ok()?;
+            Some(&animal.own)
+        });
+        awake.chain(&self.herd.animals)
+    }
+
     /// Tell whether a full hour has passed for animals in the care of people that nobody has
     /// worked out yet, as far as anybody can.
     pub(super) fn is_due(&self, now: f64, elapsed: Duration) -> bool {
@@ -642,7 +804,7 @@ impl Pack {
         def: &AnimalDef,
         now: f64,
         season: f32,
-        chores: &mut Vec<Chore>,
+        chores: &mut Chores,
     ) -> bool {
         let mut any = false;
         for own in &mut self.herd.animals {
@@ -680,42 +842,5 @@ impl Pack {
         self.awake = false;
         self.mood = Mood::Calm;
         tracing::debug!("the herd at {:?} fell asleep", self.herd.home);
-    }
-}
-
-impl Packs {
-    /// Find the wild herd of a species, or the one that players have put together.
-    pub(super) fn find(
-        &mut self,
-        species: AnimalId,
-        wild: bool,
-    ) -> Option<&mut Pack> {
-        self.list.iter_mut().find(|pack| {
-            pack.herd.species == species && pack.herd.is_wild() == wild
-        })
-    }
-
-    /// Find the herd that takes over an animal that was put down or caught here, or start
-    /// it. That never is a wild herd, whose land has no part in the animal.
-    pub(super) fn host(
-        &mut self,
-        species: AnimalId,
-        home: BlockPos,
-        hour: f64,
-    ) -> &mut Pack {
-        self.dirty = true;
-        let found =
-            |pack: &Pack| pack.herd.species == species && !pack.herd.is_wild();
-        let place = self.list.iter().position(found).unwrap_or_else(|| {
-            let herd = Herd::builder()
-                .species(species)
-                .home(home)
-                .room(0)
-                .stock(0.)
-                .hour(hour);
-            self.list.push(herd.build().into());
-            self.list.len() - 1
-        });
-        self.list.get_mut(place).expect("found or pushed")
     }
 }

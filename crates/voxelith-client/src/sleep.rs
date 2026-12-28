@@ -5,8 +5,11 @@ use voxelith_core::smoothstep;
 use voxelith_protocol::{BedNotice, Rise};
 
 use crate::{
-    ClientSet, ClientState, InventoryScreen, i18n::LocalizedText,
-    session::SessionResources, ui::UiFont,
+    ClientSet, ClientState, InventoryScreen,
+    hud::Notice,
+    i18n::LocalizedText,
+    session::SessionResources,
+    ui::{Shown, UiFont},
 };
 
 /// Follow what the server says about the own bed.
@@ -20,14 +23,15 @@ impl Plugin for SleepPlugin {
             .add_systems(
                 Update,
                 (
-                    Bed::update.in_set(ClientSet::Mirror),
+                    // A new remark stays for its whole time.
+                    Bed::update.after(Notice::fade).in_set(ClientSet::Mirror),
                     Darkness::update.in_set(ClientSet::Present),
                 ),
             );
     }
 }
 
-/// Whether the player lies in bed, how dark it is there, and the last remark.
+/// Whether the player lies in bed, and how dark it is there.
 #[derive(Resource, TypedBuilder)]
 #[builder(field_defaults(default))]
 pub(crate) struct Bed {
@@ -38,9 +42,6 @@ pub(crate) struct Bed {
     from: f32,
     /// The night is over, so the eyes open slowly.
     rested: bool,
-    /// A text key and the seconds for which it stays on the screen. Other parts of the game
-    /// use the same line through [`Bed::remark`].
-    notice: Option<(&'static str, f32)>,
 }
 
 impl Default for Bed {
@@ -52,20 +53,9 @@ impl Default for Bed {
 
 impl Bed {
     /// The server lets the night pass after the same time.
-    const FALL_ASLEEP: f32 = 2.;
+    const FALL_ASLEEP: f32 = BedNotice::FALL_ASLEEP.as_secs_f32();
     const WAKE_UP: f32 = 1.2;
     const GET_UP: f32 = 0.25;
-    const NOTICE_SECONDS: f32 = 4.;
-
-    /// Show another remark in the same place, such as why a pot stays empty.
-    pub(crate) fn remark(&mut self, key: &'static str) {
-        self.notice = Some((key, Self::NOTICE_SECONDS));
-    }
-
-    /// Name the text about the bed that is due right now.
-    pub(crate) fn notice(&self) -> Option<&'static str> {
-        self.notice.map(|(key, _)| key)
-    }
 
     /// Tell how dark it is, from 0, wide awake, to 1, asleep.
     fn shade(&self) -> f32 {
@@ -82,7 +72,7 @@ impl Bed {
 
     /// Take in the news, and close or open the eyes a little further.
     fn update(
-        mut bed: ResMut<'_, Self>,
+        (mut bed, mut notice): (ResMut<'_, Self>, ResMut<'_, Notice>),
         time: Res<'_, Time>,
         screen: Res<'_, InventoryScreen>,
         mut news: MessageReader<'_, '_, BedNotice>,
@@ -91,10 +81,6 @@ impl Bed {
         let dt = time.delta_secs();
         // Most frames have nothing to do with a bed and must not report a change.
         let bed = bed.bypass_change_detection();
-        bed.notice = bed
-            .notice
-            .map(|(key, left)| (key, left - dt))
-            .filter(|&(_, left)| left > 0.);
         bed.since += dt;
         for news in news.read() {
             tracing::debug!("news from the bed: {news:?}");
@@ -111,7 +97,11 @@ impl Bed {
                 BedNotice::Blocked => Some("bed.blocked"),
                 BedNotice::Unreadable => Some("bed.unreadable"),
             };
-            bed.notice = key.map(|key| (key, Self::NOTICE_SECONDS));
+            if let Some(key) = key {
+                notice.say(key);
+            } else {
+                notice.clear();
+            }
         }
         // Nobody can look into a bag in the dark, so opening one means to get up.
         if bed.lying
@@ -176,11 +166,7 @@ impl Darkness {
     ) {
         let (mut node, mut background, children) = sheet.into_inner();
         let shade = bed.shade();
-        let display = if shade > 0. {
-            Display::Flex
-        } else {
-            Display::None
-        };
+        let display = Display::shown(shade > 0.);
         // Keep layout clean for as long as nobody goes to bed.
         if node.display != display {
             node.display = display;
@@ -284,12 +270,12 @@ mod tests {
             assert_eq!(read(&mut session), expected);
             assert_eq!(session.darkness(), None);
             session.bed_news(BedNotice::Risen, 0);
-            assert!(session.0.world().resource::<Bed>().notice().is_none());
+            assert!(session.0.world().resource::<Notice>().key().is_none());
         }
         let mut session = Harness::new();
         session.bed_news(BedNotice::TooEarly, 3900);
-        assert!(session.0.world().resource::<Bed>().notice().is_some());
+        assert!(session.0.world().resource::<Notice>().key().is_some());
         session.bed_news(BedNotice::TooEarly, 4100);
-        assert!(session.0.world().resource::<Bed>().notice().is_none());
+        assert!(session.0.world().resource::<Notice>().key().is_none());
     }
 }

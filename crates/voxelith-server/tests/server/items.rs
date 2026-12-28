@@ -88,7 +88,7 @@ fn item_falls_and_rests_on_ground() {
     // Start a second drop in water with enough depth to measure terminal speed.
     let water = h.id("base:water-fresh");
     let surface = feet + DVec3::Y * 5.5;
-    h.stamp(BlockPos(surface.floor().as_ivec3()), water);
+    h.stamp(BlockPos::from(surface), water);
     h.drop_stones(surface, 1);
     // The first tick reaches only 0.8 m/s, then the 1 m/s fluid cap holds: 0.04 + 7 * 0.05.
     h.pump(8);
@@ -541,4 +541,19 @@ fn drop_age_survives_repeated_unloads() {
         assert!(next >= age + 1.9, "{next} after {age}");
         age = next;
     }
+}
+
+/// Chance comes from the world and not from the machine, so the same block jumps the same way
+/// again in a world that is the same.
+#[test]
+fn the_same_world_scatters_the_same() {
+    let [first, again] = [(); 2].map(|()| {
+        let mut h = Harness::playing(1);
+        let pos = Harness::target(h.spawn);
+        h.stamp(pos, h.id("base:loose-stones"));
+        h.break_down(pos);
+        h.drops().first().expect("a stone").velocity
+    });
+    assert_ne!(first.x, 0.);
+    assert_eq!(first, again);
 }

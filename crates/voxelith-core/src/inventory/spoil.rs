@@ -2,7 +2,9 @@
 use std::ops::Range;
 
 use super::{ItemStack, Meal};
-use crate::{Content, FoodDef, ItemId, Nourishment};
+use crate::{
+    Content, FoodCategory, FoodDef, FoodKind, ItemId, Nourishment, PlainFood,
+};
 
 impl FoodDef {
     // Each knot pairs a temperature in Celsius with its aging multiplier.
@@ -111,39 +113,45 @@ impl ItemStack {
         sources: impl Iterator<Item = &'a Self>,
         content: &Content,
     ) -> Option<Self> {
-        let food = |item| content.items.def(item)?.food;
         let mut made = Self::fresh(item, count, content)?;
-        if let Some(own) = food(item) {
-            let ages = sources.filter_map(|it| {
-                Some(own.as_stale_as(&food(it.item)?, it.spoil?))
-            });
+        if let Some(food) = content.items.def(item)?.food {
+            let ages = sources.filter_map(|it| it.age_as(&food, content));
             made.spoil = Some(ages.max().unwrap_or_default());
         }
         Some(made)
+    }
+
+    /// Tell how old another food is that has come as far as this one. Whatever is no food
+    /// has no age.
+    pub(super) fn age_as(
+        &self,
+        food: &FoodDef,
+        content: &Content,
+    ) -> Option<u32> {
+        let own = content.items.def(self.item)?.food?;
+        Some(food.as_stale_as(&own, self.spoil.unwrap_or_default()))
     }
 
     /// Work out what one piece gives at its age, or nothing if nobody can eat it.
     pub fn nourishment(&self, content: &Content) -> Option<Nourishment> {
         let food = content.items.def(self.item)?.edible()?;
         let freshness = food.freshness(self.spoil.unwrap_or_default());
-        let mut satiety = [0.; 5];
+        let mut satiety = [0.; FoodCategory::ALL.len()];
         let mut plain = 0.;
         let mut add = |category, amount: f32| {
             *satiety
                 .get_mut(category as usize)
                 .expect("one level per group") += amount * freshness;
         };
-        if let Some(category) = food.category {
-            add(category, food.satiety);
+        if let Some(food) = food.plain() {
+            add(food.category, food.satiety.unwrap_or_default());
         }
         for item in self.meal.iter().flat_map(|meal| meal.items).flatten() {
             let def = content.items.def(item)?;
             plain += def.seasoning.unwrap_or_default() * freshness;
             // A changed pack can take the use for a pot away.
-            if let Some(food) = def.food
-                && let Some((category, stew)) = food.category.zip(food.stew)
-            {
-                add(category, stew);
+            if let Some(food) = def.food.and_then(|food| food.plain()) {
+                add(food.category, food.stew.unwrap_or_default());
             }
         }
         Some(Nourishment {
@@ -157,22 +165,25 @@ impl ItemStack {
     /// sealed, or its empty vessel. Any other food leaves nothing.
     pub fn leftover(&self, content: &Content) -> Option<Self> {
         let food = content.items.def(self.item)?.food?;
-        let meal = self.meal.filter(|_| food.is_meal());
-        let Some(meal) = meal.filter(|meal| meal.portions > 1) else {
-            let vessel = food
-                .leaves
-                .or_else(|| food.is_meal().then_some(food.rots_into));
-            return Self::fresh(vessel?, 1, content);
+        let opens_into = match food.kind {
+            FoodKind::Plain(PlainFood { leaves, .. }) => {
+                return Self::fresh(leaves?, 1, content);
+            },
+            FoodKind::Meal { opens_into } => opens_into,
         };
-        let item = food.opens_into.unwrap_or(self.item);
+        let Some(meal) = self.meal.filter(|meal| meal.portions > 1) else {
+            return Self::fresh(food.rots_into, 1, content);
+        };
+        let item = opens_into.unwrap_or(self.item);
         let open = content.items.def(item)?.food?;
-        let portions = meal.portions - 1;
-        let spoil = self.spoil.unwrap_or_default();
         let mut rest = *self;
         rest.item = item;
         rest.count = 1;
-        rest.spoil = Some(open.as_stale_as(&food, spoil));
-        rest.meal = Some(Meal { portions, ..meal });
+        rest.spoil = self.age_as(&open, content);
+        rest.meal = Some(Meal {
+            portions: meal.portions - 1,
+            ..meal
+        });
         Some(rest)
     }
 

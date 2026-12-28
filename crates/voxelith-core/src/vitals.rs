@@ -1,10 +1,12 @@
 //! Survival rules driven by validated movement and elapsed online time.
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{FoodCategory, GameMode};
+use crate::{FoodCategory, GameMode, content::Quotable};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DamageCause {
     Fall,
     Drowning,
@@ -15,23 +17,14 @@ pub enum DamageCause {
     Spear,
     /// Too long in the cold.
     Cold,
-    /// Bitten by a pack at night. Content writes every bite in lower case.
-    #[serde(alias = "wolf")]
-    Wolf,
+    /// Bitten by an animal of the species with this code.
+    Bite(Arc<str>),
     /// Ate raw meat.
     Poison,
     /// Kicked by an animal that did not want to be milked.
     Kick,
-    /// Came too near to a bear.
-    #[serde(alias = "bear")]
-    Bear,
     /// Took honey from bees that were awake.
     Bees,
-}
-
-impl DamageCause {
-    // Contiguous discriminants index one independent cooldown per cause.
-    const COUNT: usize = Self::Bees as usize + 1;
 }
 
 /// What the surroundings and the clothes do to the warmth of a body.
@@ -48,6 +41,20 @@ pub struct Exposure {
     /// How much wetter the body gets in an hour. Without any it dries.
     #[builder(default)]
     pub soaking: f32,
+}
+
+impl Quotable for Exposure {
+    /// Tell how the cold gets to a player, and what helps.
+    fn rule(field: &str) -> Option<f64> {
+        Some(match field {
+            "grace" => Vitals::CHILL_GRACE_HOURS,
+            "room" => Self::ROOM_MIN.into(),
+            "fire" => Self::FIRE_WARMTH.into(),
+            "reach" => Self::FIRE_REACH,
+            "wet" => Self::WET_CHILL.into(),
+            _ => return None,
+        })
+    }
 }
 
 impl Exposure {
@@ -136,7 +143,7 @@ impl Depletion {
 /// What one piece of food gives, in satiety by the groups of [`FoodCategory`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Nourishment {
-    pub satiety: [f32; 5],
+    pub satiety: [f32; FoodCategory::ALL.len()],
     /// Fills the stomach like the rest, but belongs to no group.
     pub plain: f32,
     /// A meal fills the player for a while.
@@ -159,12 +166,31 @@ impl Nourishment {
 
 /// How well a player has eaten lately, from 0 to 100 in each group of [`FoodCategory`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-pub struct Nutrition(pub [f64; 5]);
+pub struct Nutrition(pub [f64; FoodCategory::ALL.len()]);
+
+impl Quotable for Nutrition {
+    /// Tell what eating well does.
+    fn rule(field: &str) -> Option<f64> {
+        Some(match field {
+            "gain" => Self::PER_SATIETY * 100.,
+            "full" => Self::MAX,
+            "groups" => FoodCategory::ALL.len() as f64,
+            "balanced" => Self::BALANCED as f64,
+            "lost" => Self::LOST_PER_DAY,
+            "goal" => Self::GOAL,
+            "health" => Vitals::NUTRITION_HEALTH.into(),
+            "most" => Vitals::MOST_HEALTH.into(),
+            _ => return None,
+        })
+    }
+}
 
 impl Nutrition {
     pub const MAX: f64 = 100.;
     /// From here on a group makes the player healthier.
     pub const GOAL: f64 = 80.;
+    /// So many groups at their goal make a balanced diet.
+    pub const BALANCED: usize = 3;
     pub const PER_SATIETY: f64 = 0.4;
     pub const LOST_PER_DAY: f64 = 5.;
 
@@ -185,9 +211,7 @@ impl Nutrition {
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TypedBuilder,
-)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TypedBuilder)]
 pub struct Vitals {
     pub health: f32,
     pub satiety: f32,
@@ -226,7 +250,21 @@ pub struct Vitals {
     // Absolute hit times belong to one server clock and cannot survive a restart.
     #[serde(skip)]
     #[builder(default, setter(skip))]
-    last_hit: [Option<f64>; DamageCause::COUNT],
+    last_hit: Vec<(DamageCause, f64)>,
+}
+
+impl Quotable for Vitals {
+    /// Tell what a player begins with, and how long a meal lasts.
+    fn rule(field: &str) -> Option<f64> {
+        Some(match field {
+            "health" => Self::BASE_HEALTH.into(),
+            "satiety" => Self::MAX_SATIETY.into(),
+            "sated" => Self::minutes(Self::SATED_HOURS),
+            "sick.damage" => Self::SICK_DAMAGE.into(),
+            "sick.minutes" => Self::minutes(Self::SICK_INTERVAL),
+            _ => return None,
+        })
+    }
 }
 
 impl Vitals {
@@ -296,7 +334,7 @@ impl Vitals {
 
     /// Reset death, cooldowns and hazard timers, starting with half satiety. Only the
     /// nutrition stays, and with it the limit of the health.
-    pub fn respawned(self) -> Self {
+    pub fn respawned(&self) -> Self {
         Self {
             health: self.max_health(),
             satiety: Self::MAX_SATIETY / 2.,
@@ -415,7 +453,7 @@ impl Vitals {
         let before = steps(self.sick_hours);
         self.sick_hours = (self.sick_hours - input.hours).max(0.);
         if steps(self.sick_hours) < before
-            && self.damage(Self::SICK_DAMAGE, DamageCause::Poison, input.now)
+            && self.damage(Self::SICK_DAMAGE, &DamageCause::Poison, input.now)
         {
             hits.push(DamageCause::Poison);
         }
@@ -439,7 +477,7 @@ impl Vitals {
                 } else {
                     break;
                 };
-            if self.damage(amount, cause, input.now - overdue) {
+            if self.damage(amount, &cause, input.now - overdue) {
                 hits.push(cause);
             }
         }
@@ -447,38 +485,36 @@ impl Vitals {
     }
 
     /// Tell whether a hit of this kind would count. Shields and armour only wear down then.
-    pub fn is_exposed(&self, cause: DamageCause, now: f64) -> bool {
-        let last = self.last_hit.get(cause as usize).copied().flatten();
+    pub fn is_exposed(&self, cause: &DamageCause, now: f64) -> bool {
+        let last = self.last_hit.iter().find(|(it, _)| it == cause);
         self.dead.is_none()
-            && last.is_none_or(|time| now - time >= Self::HIT_COOLDOWN)
+            && last.is_none_or(|(_, time)| now - time >= Self::HIT_COOLDOWN)
     }
 
     /// Apply a positive hit unless dead or protected from this cause.
     pub fn damage(
         &mut self,
         amount: f32,
-        cause: DamageCause,
+        cause: &DamageCause,
         now: f64,
     ) -> bool {
         if amount <= 0. || !self.is_exposed(cause, now) {
             return false;
         }
-        *self
-            .last_hit
-            .get_mut(cause as usize)
-            .expect("one cooldown per cause") = Some(now);
+        self.deflect(cause, now);
         self.health = (self.health - amount).max(0.);
         if self.health <= 0. {
-            self.dead = Some(cause);
+            self.dead = Some(cause.clone());
         }
         true
     }
 
     /// Take a hit of which nothing got through. The next one of its kind has to wait all the
     /// same, or two at once would wear a shield down twice.
-    pub fn deflect(&mut self, cause: DamageCause, now: f64) {
-        if let Some(last) = self.last_hit.get_mut(cause as usize) {
-            *last = Some(now);
+    pub fn deflect(&mut self, cause: &DamageCause, now: f64) {
+        match self.last_hit.iter_mut().find(|(it, _)| it == cause) {
+            Some((_, last)) => *last = now,
+            None => self.last_hit.push((cause.clone(), now)),
         }
     }
 
@@ -557,7 +593,7 @@ mod tests {
         ] {
             assert_eq!(vitals.can_eat(GameMode::Survival), survival);
             assert!(vitals.can_eat(GameMode::Creative));
-            vitals.damage(Vitals::BASE_HEALTH, DamageCause::Fall, 0.);
+            vitals.damage(Vitals::BASE_HEALTH, &DamageCause::Fall, 0.);
             assert!(!vitals.can_eat(GameMode::Survival));
             assert!(!vitals.can_eat(GameMode::Creative));
         }
