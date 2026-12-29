@@ -4,8 +4,9 @@ use super::{
     SupportFile, SupportSide,
 };
 use crate::{
-    BlockShape, Container, ContentError, Facing, Furniture, RenderLayer,
-    ToolKind, WaterUse, Work, content::pack::PackFile,
+    Bar, BlockShape, Container, ContentError, Facing, Furniture, RenderLayer,
+    ShapeBox, ToolKind, VoxelLayer, WaterUse, Work, content::pack::PackFile,
+    shape::ShapeFile,
 };
 
 impl Block {
@@ -128,6 +129,30 @@ impl Block {
         self.craft.as_ref()?.soil
     }
 
+    /// Tell whether metal has room on the block, right in the middle of its top.
+    fn has_working_face(&self) -> bool {
+        self.declared().is_some_and(|shape| {
+            let BlockShape::Boxes(_) = shape else {
+                return false;
+            };
+            let boxes = shape.boxes();
+            let top = boxes.iter().map(|part| part.max[1]).max();
+            // The highest layer of metal still belongs to the cell.
+            let room = VoxelLayer::SIZE - Bar::HEIGHT as u8;
+            top.is_some_and(|top| {
+                top <= room
+                    && Bar::columns().all(|at| {
+                        let [x, y, z] = Bar::voxel(top, at, 1).min;
+                        boxes.iter().any(|&ShapeBox { min, max }| {
+                            max[1] == y
+                                && (min[0]..max[0]).contains(&x)
+                                && (min[2]..max[2]).contains(&z)
+                        })
+                    })
+            })
+        })
+    }
+
     /// Tell what the file says about the shape. An omitted one is a cube, but for a blank
     /// of stone.
     fn declared(&self) -> Option<&BlockShape> {
@@ -168,6 +193,20 @@ impl Block {
                 "render",
                 "a blank is always opaque",
             ),
+            // The client draws the metal on top, which lies the same way on every anvil.
+            (
+                craft.and_then(|craft| craft.anvil).is_none()
+                    || self.solid
+                        && !self.fluid
+                        && !blank
+                        && self.container.is_none()
+                        && self.has_working_face()
+                        && state.is_none_or(|it| {
+                            !it.facing && it.furniture.is_none()
+                        }),
+                "craft.anvil",
+                "expected solid boxes with a flat top of 16 by 8 pixels in the middle, no higher than 13",
+            ),
             // Crops stand on this block and take from it.
             (
                 craft.and_then(|craft| craft.fertility).is_none()
@@ -193,6 +232,8 @@ impl Block {
         let tips = self.plant.as_ref().map_or(0, |plant| plant.tips.len());
         let state = self.state.as_ref();
         let arms = state.and_then(|state| state.arms.as_ref());
+        let ends = state.and_then(|state| state.ends.as_ref());
+        let sides = arms.or(ends);
         let shape = self.declared();
         file.check([
             (
@@ -210,7 +251,7 @@ impl Block {
                 !state.is_some_and(|state| state.facing)
                     || shape.is_none_or(|shape| {
                         matches!(shape, BlockShape::Cube | BlockShape::Boxes(_))
-                    }) && arms.is_none()
+                    }) && sides.is_none()
                         && !self.random_rotation
                         && self.overlay.is_none()
                         && self.particles.is_empty()
@@ -221,22 +262,26 @@ impl Block {
                 "only plain boxes and models can turn",
             ),
             (
-                arms.is_none_or(|arms| {
+                sides.is_none() || {
                     let boxes = |shape: &BlockShape| match shape {
                         BlockShape::Boxes(_) => Some(shape.boxes().len()),
                         _ => None,
                     };
+                    let count = |side: Option<&ShapeFile>| {
+                        side.map_or(Some(0), |side| boxes(&side.shape))
+                    };
+                    // A side has either an arm or an end.
+                    let most = count(arms).zip(count(ends));
                     state.is_some_and(|state| state.connects.is_some())
-                        && shape
-                            .and_then(boxes)
-                            .zip(boxes(&arms.shape))
-                            .is_some_and(|(post, arm)| {
-                                post + Facing::ALL.len() * arm
+                        && shape.and_then(boxes).zip(most).is_some_and(
+                            |(post, (arm, end))| {
+                                post + Facing::ALL.len() * arm.max(end)
                                     <= BlockShape::MAX_BOXES
-                            })
-                }),
-                "state.arms",
-                "expected boxes for a block with connects, at most 16 with all four arms",
+                            },
+                        )
+                },
+                if arms.is_some() { "state.arms" } else { "state.ends" },
+                "expected boxes for a block with connects, at most 16 with all four sides",
             ),
         ])
     }

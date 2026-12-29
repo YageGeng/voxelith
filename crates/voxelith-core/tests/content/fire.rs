@@ -63,6 +63,8 @@ fn fire_content_loads() {
                 "base:oil-lamp" => 15,
                 "base:oven-lit" => 13,
                 "base:fire-pit-lit" | "base:kiln-lit" => 15,
+                "base:forge-lit" => 14,
+                "base:firewood-pile-lit" => 6,
                 _ => 0,
             }
         );
@@ -204,7 +206,8 @@ fn chained_cooking_splits_heat_between_stages() {
         Fixtures::write_block(&dir, code, block);
     }
     let fires = json!({
-        "pit": {"cold": "pit", "lit": "pit-lit", "batch": 1, "cook_hours": 0.25},
+        "pit": {"cold": "pit", "lit": "pit-lit", "batch": 1, "cook_hours": 0.25,
+                "degrees": 900},
         "fuel_hours": 12,
         "ash": {"hours": 4, "most": 8},
         "torch": {"lit": "torch", "spent": "torch-out", "stick": "axe", "hours": 48}
@@ -256,10 +259,14 @@ fn shipped_fires_keep_their_numbers() {
             .lit(block(&format!("{code}-lit")))
     };
     let pit = hearth("base:fire-pit").batch(4).cook_hours(0.25);
-    let pit = pit.preheat_hours(0.).fuel_rate(1.).build();
+    let pit = pit.preheat_hours(0.).fuel_rate(1.).degrees(900).build();
     let oven = hearth("base:oven").batch(12).cook_hours(0.5);
-    let oven = oven.preheat_hours(0.5).fuel_rate(0.5).build();
+    let oven = oven.preheat_hours(0.5).fuel_rate(0.5);
+    let oven = oven.degrees(900).build();
     assert_eq!((fires.pit, fires.oven), (pit, Some(oven)));
+    let forge = hearth("base:forge").batch(4).cook_hours(0.);
+    let forge = forge.preheat_hours(0.).fuel_rate(1.).degrees(1300);
+    assert_eq!((fires.forge, fires.forge_fuel), (Some(forge.build()), 8.));
     assert_eq!((fires.fuel_hours, fires.torch.hours), (12., 48.));
     let lamp = fires.lamp.expect("a lamp");
     assert_eq!((lamp.lit, lamp.item), {
@@ -345,7 +352,8 @@ fn fire_files_are_checked() {
         );
     }
     let second = json!({
-        "pit": {"cold": "oven", "lit": "oven-lit", "batch": 1, "cook_hours": 1},
+        "pit": {"cold": "oven", "lit": "oven-lit", "batch": 1, "cook_hours": 1,
+                "degrees": 900},
         "fuel_hours": 1,
         "ash": {"hours": 1, "most": 1},
         "torch": {"lit": "torch", "spent": "torch-out", "stick": "stick", "hours": 1}

@@ -1,4 +1,5 @@
 //! Render replicated pickups using the terrain atlas, lightmap and floating origin.
+mod glow;
 mod motion;
 mod renderer;
 mod shape;
@@ -8,8 +9,13 @@ use std::{collections::HashMap, mem};
 use crate::session::SessionResources;
 use bevy::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{Content, Gear, ItemId, RenderLayer};
-use voxelith_mesh::{ChunkMeshes, ColumnTints};
+use voxelith_core::{
+    Content, Face, Gear, ItemDef, ItemId, ItemStack, RenderLayer, ShapeBox,
+    VoxelFace,
+};
+use voxelith_mesh::{
+    ChunkMeshData, ChunkMeshes, ColumnTints, PackedTint, UvRect,
+};
 
 use crate::{
     ClientSet, ClientState,
@@ -17,6 +23,7 @@ use crate::{
     avatar::{Hand, Side},
 };
 
+pub(crate) use glow::Glow;
 pub(crate) use renderer::{HeldItems, ItemRenderer};
 pub(crate) use shape::Grip;
 use shape::{Frame, ItemShape};
@@ -49,7 +56,7 @@ pub(crate) struct ItemVisuals {
 pub(crate) struct ItemLook {
     pub(crate) item: ItemId,
     /// Zero for the item at rest, and then one for each of its models from slack to full, or
-    /// the float of a rod, or a pan in both hands.
+    /// the float of a rod, or a pan in both hands, or metal by its kind and its heat.
     stage: usize,
 }
 
@@ -61,6 +68,36 @@ impl From<ItemId> for ItemLook {
 }
 
 impl ItemLook {
+    /// Show what is in a crucible, and how much metal of so many degrees glows.
+    pub(crate) fn of(
+        stack: &ItemStack,
+        degrees: f64,
+        content: &Content,
+    ) -> Self {
+        let item = stack.item;
+        let metals = &content.metals;
+        let stage = if let Some(melt) = stack.melt() {
+            let mut all = metals.all().iter();
+            let kind = all.position(|metal| metal.ingot == melt.metal);
+            kind.map_or(0, |kind| Self::melted(kind, Glow::stage(degrees)))
+        } else if metals
+            .get(item)
+            .or_else(|| metals.of_billet(item))
+            .is_some()
+        {
+            Glow::stage(degrees)
+        } else {
+            0
+        };
+        Self { item, stage }
+    }
+
+    /// Number the looks of a crucible, first by the metal in it and then by its heat. The
+    /// empty one comes before all of them.
+    fn melted(kind: usize, heat: usize) -> usize {
+        1 + kind * Glow::STAGES + heat
+    }
+
     /// Pick the float of a rod instead of the rod itself.
     pub(crate) fn float(rod: ItemId) -> Self {
         Self {
@@ -109,7 +146,7 @@ struct ItemMesh {
 /// An item that lies still in the world, such as the food on a rack, for nobody to pick up.
 #[derive(Component, PartialEq)]
 pub(crate) struct RestingItem {
-    pub item: ItemId,
+    pub look: ItemLook,
     pub place: RestingPlace,
 }
 
@@ -191,6 +228,13 @@ impl ItemVisuals {
                 }
                 shapes.insert(ItemLook { item, stage }, shape);
             }
+            for (stage, model) in Self::metal(item, def, content, atlas) {
+                let shape = def.model.as_deref().map(|it| &it.shape);
+                let mut shape = ItemShape::new(def, model, shape, frame);
+                shape.glows =
+                    (stage - 1) % Glow::STAGES > 0 || def.crucible.is_none();
+                shapes.insert(ItemLook { item, stage }, shape);
+            }
             // The float is a thing of its own, however long the rod is.
             if let Some(float) = def.gear().and_then(Gear::float) {
                 let mut mesh =
@@ -207,15 +251,79 @@ impl ItemVisuals {
             meshes: HashMap::new(),
         }
     }
+
+    /// Build the other looks of an item that consists of metal or holds some, by their stage.
+    fn metal(
+        item: ItemId,
+        def: &ItemDef,
+        content: &Content,
+        atlas: &AtlasLayout,
+    ) -> Vec<(usize, ChunkMeshes)> {
+        let Some(model) = def.model.as_deref() else {
+            return Vec::new();
+        };
+        let metals = &content.metals;
+        if metals
+            .get(item)
+            .or_else(|| metals.of_billet(item))
+            .is_some()
+        {
+            let own = ChunkMeshes::of_item(model, |path| atlas.uv(path));
+            let glows = Glow::stages().enumerate();
+            let glows = glows.filter_map(|(stage, glow)| Some((stage, glow?)));
+            return glows
+                .map(|(stage, glow)| (stage, glow.paint(&own, atlas.white())))
+                .collect();
+        }
+        let Some(room) = def.metal else {
+            return Vec::new();
+        };
+        let mut looks = Vec::new();
+        for (kind, metal) in metals.all().iter().enumerate() {
+            let ingot = content.items.def(metal.ingot);
+            let picture = ingot.and_then(|def| def.model.as_ref());
+            let picture = picture.map_or([atlas.white(); 6], |model| {
+                model.textures.each_ref().map(|it| atlas.uv(it.path()))
+            });
+            for (heat, glow) in Glow::stages().enumerate() {
+                let mut mesh =
+                    ChunkMeshes::of_item(model, |path| atlas.uv(path));
+                mesh[RenderLayer::Cutout] =
+                    Self::surface(&room, glow, &picture, atlas);
+                looks.push((ItemLook::melted(kind, heat), mesh));
+            }
+        }
+        looks
+    }
+
+    /// Show the top of the metal in a crucible, in its own picture or in the color of its heat.
+    fn surface(
+        room: &ShapeBox,
+        glow: Option<Glow>,
+        picture: &[UvRect; 6],
+        atlas: &AtlasLayout,
+    ) -> ChunkMeshData {
+        let color = glow.and_then(Glow::color);
+        let white = [atlas.white(); 6];
+        let uvs = if color.is_some() { &white } else { picture };
+        let tint = PackedTint::from(color.unwrap_or(Vec3::ONE).to_array());
+        let top = VoxelFace {
+            face: Face::Up,
+            bounds: *room,
+        };
+        ChunkMeshData::of_faces([(top, tint)], uvs, 0)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ClientContent, render::Terrain, tests::Harness};
+    use crate::{
+        ClientClock, ClientContent, ClientInventory, render::Terrain,
+        tests::Harness, view::Perspective,
+    };
     use bevy::mesh::MeshTag;
-    use voxelith_core::ItemStack;
-    use voxelith_mesh::PackedTint;
+    use voxelith_core::{Hot, Load, Melt};
     use voxelith_protocol::{DroppedItem, ItemPosition};
 
     impl Harness {
@@ -242,6 +350,37 @@ mod tests {
                 entity,
                 layers[..].try_into().expect("one child per nonempty layer"),
             )
+        }
+
+        /// Remember a heat of this very moment.
+        fn hot(&self, degrees: u16) -> Hot {
+            let clock = self.0.world().resource::<ClientClock>();
+            Hot::new(degrees, clock.now().total_hours)
+        }
+
+        /// Drop one thing of so many degrees, a crucible with some metal in it.
+        pub(super) fn hot_drop(
+            &mut self,
+            code: &str,
+            units: u16,
+            degrees: u16,
+        ) -> Entity {
+            let hot = Some(self.hot(degrees));
+            let world = self.0.world_mut();
+            let content = &world.resource::<ClientContent>().0;
+            let find = |code| content.items.id(code).unwrap();
+            let metal = find("base:copper-ingot");
+            let load = Load::Melt(Melt { metal, units });
+            let stack = ItemStack {
+                hot,
+                load: (units > 0).then_some(load),
+                ..ItemStack::fresh(find(code), 1, content).unwrap()
+            };
+            let place = bevy::math::DVec3::new(3.5, 5.125, 5.5);
+            let drop = (DroppedItem { stack }, ItemPosition(place));
+            let drop = world.spawn(drop).id();
+            self.0.update();
+            drop
         }
 
         /// Move a point in the cell of a model into the units of its uploaded mesh.
@@ -460,6 +599,105 @@ mod tests {
         assert_eq!(planks_mesh.indices.len(), 6 * 6);
         assert_eq!(planks_mesh.uvs, [[u, t], [s, t], [s, v], [u, v]].repeat(6));
         assert_eq!(planks_mesh.colors, [PackedTint::WHITE; 24]);
+    }
+
+    /// Metal lies in its crucible, below the rim, and shines by itself while it is hot.
+    #[test]
+    fn crucibles_show_their_metal() {
+        let mut session = Harness::bundled(None);
+        let empty = session.hot_drop("base:crucible", 0, 1200);
+        let bounds = session.drop_bounds(empty);
+        let layers = |session: &Harness, drop| {
+            session.0.world().get::<Children>(drop).unwrap()[..].to_vec()
+        };
+        // An empty one never glows, however hot it is.
+        assert_eq!(layers(&session, empty).len(), 1);
+        for (degrees, color, tag) in [
+            (20, Vec3::ONE, 0x0f),
+            (800, Glow::new(800.).color().unwrap(), 0xff),
+            (1200, Glow::new(1200.).color().unwrap(), 0xff),
+        ] {
+            let drop = session.hot_drop("base:crucible", 100, degrees);
+            // The metal changes neither the size nor the place.
+            assert_eq!(session.drop_bounds(drop), bounds);
+            let [pot, metal] = layers(&session, drop)[..] else {
+                panic!("a crucible and its metal");
+            };
+            let light = |layer| session.0.world().get::<MeshTag>(layer);
+            assert_eq!(light(pot), Some(&MeshTag::new(0x0f)));
+            assert_eq!(light(metal), Some(&MeshTag::new(tag)), "{degrees}");
+            let mesh = Terrain::unpack(session.layer_mesh(metal));
+            let tint = PackedTint::from(color.to_array());
+            assert_eq!(mesh.colors, [tint; 4], "{degrees}");
+            let crucible = session.0.world().get::<DroppedItem>(drop);
+            let item = crucible.unwrap().stack.item;
+            let rim = session.mesh_point(item, Vec3::splat(6. / 16.)).y;
+            let floor = session.mesh_point(item, Vec3::splat(1. / 16.)).y;
+            for [_, y, _] in mesh.positions {
+                assert!(floor < y && y < rim, "{floor} {y} {rim}");
+            }
+        }
+    }
+
+    /// An ingot glows in the dark and shows its own picture again when it has cooled down.
+    #[test]
+    fn hot_ingots_cool_down() {
+        let mut session = Harness::bundled(None);
+        for code in ["base:copper-ingot", "base:copper-billet"] {
+            let drop = session.hot_drop(code, 0, 1000);
+            let mut show = |degrees| {
+                let hot = Some(session.hot(degrees));
+                let world = session.0.world_mut();
+                world.get_mut::<DroppedItem>(drop).unwrap().stack.hot = hot;
+                session.0.update();
+                let world = session.0.world();
+                let [layer] = world.get::<Children>(drop).unwrap()[..] else {
+                    panic!("one layer");
+                };
+                let tag = world.get::<MeshTag>(layer).cloned().unwrap();
+                let mesh = Terrain::unpack(session.layer_mesh(layer));
+                (tag, mesh.colors[0], session.drop_bounds(drop))
+            };
+            let (tag, color, bounds) = show(1000);
+            let glow = Glow::new(1000.).color().unwrap();
+            assert_eq!(tag, MeshTag::new(0xff));
+            assert_eq!(color, PackedTint::from(glow.to_array()));
+            let cold = (MeshTag::new(0x0f), PackedTint::WHITE, bounds);
+            assert_eq!(show(20), cold, "{code}");
+            // Warm metal does not glow yet.
+            assert_eq!(show(300), cold, "{code}");
+        }
+    }
+
+    /// The hand shows the metal as well, before the eye and on the body.
+    #[test]
+    fn hands_show_hot_metal() {
+        let mut session = Harness::bundled(None);
+        session.equip("base:crucible");
+        session.0.insert_resource(Harness::skin()).update();
+        let looks = |session: &mut Harness| {
+            [Perspective::First, Perspective::Back].map(|view| {
+                session.0.insert_resource(view).update();
+                session.0.update();
+                let first = view == Perspective::First;
+                let world = session.0.world_mut();
+                let mut shown = world.query::<&ItemMesh>();
+                let mut shown = shown.iter(world).filter(|it| {
+                    it.hand.is_some_and(|hand| hand.first_person == first)
+                });
+                shown.next().unwrap().look.stage
+            })
+        };
+        assert_eq!(looks(&mut session), [0, 0]);
+        let hot = session.hot(1200);
+        let world = session.0.world_mut();
+        let content = &world.resource::<ClientContent>().0;
+        let metal = content.items.id("base:copper-ingot").unwrap();
+        let bag = &mut world.resource_mut::<ClientInventory>().inventory;
+        let crucible = bag.hotbar[0].as_mut().unwrap();
+        crucible.load = Some(Load::Melt(Melt { metal, units: 100 }));
+        crucible.hot = Some(hot);
+        assert_eq!(looks(&mut session), [ItemLook::melted(0, 4); 2]);
     }
 
     /// A bow bends step by step, and only a full draw shows its last model.

@@ -55,10 +55,14 @@ impl<'a> BlockFile<'a, '_> {
             None if full && render == RenderLayer::Opaque => BlockDef::OPAQUE,
             None => 0,
         };
-        let arms = block.state.as_mut().and_then(|state| state.arms.take());
-        let arms = arms
-            .map(|arms| self.faces(arms, ModelKind::Arms, &block))
-            .transpose()?;
+        let state = block.state.as_mut();
+        let sides = state.map(|state| (state.arms.take(), state.ends.take()));
+        let (arms, ends) = sides.unwrap_or_default();
+        let side = |side: Option<ShapeFile>, kind| {
+            side.map(|it| self.faces(it, kind, &block)).transpose()
+        };
+        let arms = side(arms, ModelKind::Arms)?;
+        let ends = side(ends, ModelKind::Ends)?;
         let plant = self.plant(&block)?;
         let (shape, art) = self.art(&mut block, shape, render)?;
         let mining = BlockMining::builder()
@@ -100,7 +104,12 @@ impl<'a> BlockFile<'a, '_> {
             .file(self.file)
             .block(Arc::new(block))
             .build();
-        Ok(Looks { def, links, arms })
+        Ok(Looks::builder()
+            .def(def)
+            .links(links)
+            .arms(arms)
+            .ends(ends)
+            .build())
     }
 
     /// Resolve all pictures and models, together with the shape that they cover.

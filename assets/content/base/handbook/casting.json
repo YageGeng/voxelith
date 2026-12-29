@@ -1,0 +1,21 @@
+{
+  "code": "casting",
+  "order": 37,
+  "icon": "forge",
+  "about": [
+    "forge", "crucible", "crucible-raw", "wooden-tongs", "copper-nugget", "copper-bits",
+    "copper-ingot", "coal", "mould-ingot", "mould-ingot-raw", "mould-pickaxe",
+    "mould-pickaxe-raw", "mould-hammer", "mould-hammer-raw", "mould-prospecting-pick",
+    "mould-prospecting-pick-raw", "mould-axe", "mould-axe-raw", "mould-shovel",
+    "mould-shovel-raw", "mould-knife", "mould-knife-raw", "mould-sword", "mould-sword-raw",
+    "mould-hoe", "mould-hoe-raw", "mould-bell", "mould-bell-raw", "mould-anvil", "mould-anvil-raw",
+    "copper-pickaxe-head", "copper-hammer-head", "copper-prospecting-pick-head",
+    "copper-axe-head", "copper-shovel-head", "copper-knife-blade", "copper-sword-blade",
+    "copper-hoe-head", "copper-bell", "copper-anvil"
+  ],
+  "goals": [
+    {"code": "forge", "obtain": ["forge"]},
+    {"code": "crucible", "obtain": ["crucible"]},
+    {"code": "cast", "feat": "cast"}
+  ]
+}

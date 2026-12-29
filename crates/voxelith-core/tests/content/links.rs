@@ -255,7 +255,10 @@ fn troughs_give_back_their_feed() {
     for (holds, process) in [
         (StoreKind::Hay, "base:trough-hay-1"),
         (StoreKind::Mash, "base:trough-mash-1"),
+        (StoreKind::Hay, "base:copper-trough-hay-1"),
+        (StoreKind::Mash, "base:copper-trough-mash-1"),
     ] {
+        let metal = process.starts_with("base:copper-");
         let first = content.blocks.id(process).expect(process);
         let mut fillings = content.processing.all().iter();
         let input = fillings
@@ -276,13 +279,20 @@ fn troughs_give_back_their_feed() {
             else {
                 continue;
             };
+            if def.code.starts_with("base:copper-") != metal {
+                continue;
+            }
             let level = u16::from(level);
             let back = def.mining.drops.iter().filter(|it| is_feed(it.item));
-            let back: Vec<_> =
-                back.map(|it| (it.count.clone(), it.chance)).collect();
-            let whole = level * input.count;
-            let expected = (level > 0).then_some((whole..=whole, 1.));
-            assert_eq!(back, Vec::from_iter(expected), "{}", def.code);
+            // More than one stack falls out as two of them.
+            let mut sum = 0;
+            for entry in back {
+                assert_eq!(entry.chance, 1., "{}", def.code);
+                assert_eq!(entry.count.start(), entry.count.end());
+                assert!(*entry.count.end() <= 64, "{}", def.code);
+                sum += entry.count.end();
+            }
+            assert_eq!(sum, level * input.count, "{}", def.code);
             levels += 1;
         }
         assert_eq!(levels, 9);

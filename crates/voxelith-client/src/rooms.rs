@@ -102,6 +102,13 @@ impl Larder<'_> {
         Some(FoodDef::decay(weather.temperature, cellar, factor))
     }
 
+    /// Describe the space around a cell by the rules of the server.
+    pub(crate) fn survey(&mut self, pos: BlockPos) -> Arc<Survey> {
+        let layer = |chunk| self.chunks.snapshot(chunk);
+        let rooms = &mut self.rooms.bypass_change_detection().0;
+        rooms.survey(pos, &self.content.0.blocks, layer)
+    }
+
     /// Judge the place of a container by the rules of the server. `None` without a climate.
     pub(crate) fn keeping(
         &mut self,

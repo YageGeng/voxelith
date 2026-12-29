@@ -458,9 +458,9 @@ fn duplicate_work_is_corrupt() {
         "test:blank",
         [0u8; 4],
         0f64,
-        [0u8; 4],
+        [0u8; 5],
         vec![work; 2],
-        [0u8; 2],
+        [0u8; 3],
     ))
     .unwrap();
     assert!(matches!(

@@ -410,6 +410,30 @@ def tree_fall() -> np.ndarray:
     return y
 
 
+def pouring() -> np.ndarray:
+    """Synthesize heavy metal that runs into a dry mold, hisses and settles."""
+    rng = np.random.default_rng(606)
+    dur = 1.35
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    # The stream starts at once, lasts as long as the hold and ends in a hiss.
+    stream = np.clip(t / 0.09, 0.0, 1.0) * np.clip((1.08 - t) / 0.16, 0.0, 1.0)
+    low = biquad_bandpass(rng.standard_normal(n).astype(np.float32), 260.0, q=0.9)
+    body = biquad_bandpass(rng.standard_normal(n).astype(np.float32), 640.0, q=1.1)
+    hiss = biquad_bandpass(rng.standard_normal(n).astype(np.float32), 5200.0, q=0.6)
+    wobble = 0.8 + 0.2 * np.sin(2.0 * np.pi * (5.5 * t + 1.4 * t * t))
+    y = stream * wobble * (0.9 * low + 0.5 * body)
+    y += hiss * (0.12 * stream + 0.2 * np.exp(-((t - 1.0) ** 2) / 0.012))
+    # The hollow fills up, so its notes rise while the metal gurgles in.
+    for t0 in np.sort(rng.uniform(0.06, 0.95, 22)):
+        i0 = int(t0 * SR)
+        s = t[: int(0.05 * SR)]
+        freq = (210.0 + 260.0 * t0) * rng.uniform(0.9, 1.15) * (1.0 + 2.5 * s)
+        note = np.sin(2.0 * np.pi * np.cumsum(freq) / SR) * np.exp(-s * 62.0)
+        y[i0 : i0 + len(s)] += rng.uniform(0.1, 0.26) * note
+    return y
+
+
 def panning() -> np.ndarray:
     """Synthesize gravel and water that go round in a wooden pan three times."""
     rng = np.random.default_rng(505)
@@ -444,6 +468,61 @@ def panning() -> np.ndarray:
     return y
 
 
+def hammer() -> np.ndarray:
+    """Synthesize a hammer on hot copper: a dull blow, and the anvil that rings after it."""
+    rng = np.random.default_rng(506)
+    dur = 0.62
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    # Soft metal swallows most of the blow.
+    thump = np.sin(2.0 * np.pi * (150.0 * t + 1.6 * (1.0 - np.exp(-t * 45.0))))
+    y = 0.8 * thump * np.exp(-t * 38.0)
+    strike = biquad_bandpass(rng.standard_normal(n).astype(np.float32), 3100.0, q=1.2)
+    y += 1.1 * strike * np.exp(-t * 130.0)
+    # The partials of a heavy block have no common base, and the high ones die down first.
+    for freq, amp, decay in (
+        (742.0, 0.34, 9.0),
+        (1187.0, 0.42, 11.0),
+        (1963.0, 0.3, 15.0),
+        (2871.0, 0.22, 21.0),
+        (4210.0, 0.12, 32.0),
+    ):
+        # Two close tones beat against each other.
+        for detune in (0.9985, 1.0015):
+            tone = np.sin(2.0 * np.pi * freq * detune * t)
+            y += 0.5 * amp * tone * np.exp(-t * decay)
+    return y
+
+
+def bell() -> np.ndarray:
+    """Synthesize a hammered copper bell on the neck of an animal: two dull clanks."""
+    rng = np.random.default_rng(606)
+    n = int(0.9 * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+    # The partials of a folded sheet are no harmonics, and the high ones die first.
+    partials = (
+        (1.0, 1.0, 9.0),
+        (1.47, 0.62, 12.0),
+        (2.09, 0.5, 17.0),
+        (3.31, 0.28, 30.0),
+    )
+    for start, amp, pitch in ((0.0, 1.0, 742.0), (0.21, 0.6, 716.0)):
+        i0 = int(start * SR)
+        s = t[: n - i0]
+        clank = np.zeros(len(s), dtype=np.float32)
+        for ratio, share, decay in partials:
+            clank += (
+                share * np.sin(2.0 * np.pi * pitch * ratio * s) * np.exp(-s * decay)
+            )
+        # The clapper is a pebble or a bit of wood.
+        tap = biquad_bandpass(
+            rng.standard_normal(len(s)).astype(np.float32), 2600.0, q=1.2
+        )
+        y[i0:] += amp * (clank + 0.6 * tap * np.exp(-s * 140.0))
+    return y
+
+
 # Every sound, with the length of its fade-out in milliseconds
 SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "rabbit-alarm": (rabbit_alarm, 40.0),
@@ -463,6 +542,9 @@ SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "trap-shut": (trap_shut, 40.0),
     "tree-fall": (tree_fall, 240.0),
     "panning": (panning, 240.0),
+    "hammer": (hammer, 120.0),
+    "bell": (bell, 240.0),
+    "pouring": (pouring, 160.0),
 }
 
 

@@ -1,35 +1,53 @@
-//! Turn blanks on the ground into pieces of stone or clay, stroke by stroke.
+//! Turn blanks on the ground into pieces of stone or clay, stroke by stroke. Metal on an
+//! anvil goes its own way in [`crate::smithing`], but its steps arrive with all others.
 use bevy::prelude::*;
 use voxelith_core::{BlockPos, ItemId};
-use voxelith_protocol::{Craft, CraftAction};
+use voxelith_protocol::{Craft, CraftAction, Noise};
 
 use crate::{
     DropSpawn, Edits, PlayerInventory,
     budget::{Request, Requests},
+    smithing::HammerArm,
+    wildlife::Voices,
 };
 
 impl Edits<'_, '_> {
-    /// Take every step in the order of its arrival, so that players can share a blank.
+    /// Take every step in the order of its arrival, so that players can share a piece.
     pub(crate) fn craft(
         mut edits: Edits<'_, '_>,
-        mut players: Query<'_, '_, &mut PlayerInventory>,
+        mut players: Query<'_, '_, (&mut PlayerInventory, &mut HammerArm)>,
         mut requests: Requests<'_, '_, Craft>,
+        mut voices: Voices<'_, '_>,
     ) {
         for Request {
             player, message, ..
         } in requests.read()
         {
-            let Ok(mut inventory) = players.get_mut(player) else {
+            let Ok((mut inventory, mut arm)) = players.get_mut(player) else {
                 continue;
             };
-            if let Err(reason) = edits.shape(player, *message, &mut inventory) {
+            let Craft { pos, action } = *message;
+            let done = match action {
+                CraftAction::Strike(blow) => edits
+                    .hammer(player, pos, blow, &mut inventory, &mut arm)
+                    .map(|hit| voices.noise(Noise::Hammer, hit)),
+                CraftAction::Choose(output)
+                    if edits.terrain.chunks.anvil(pos).is_some() =>
+                {
+                    edits.begin_forging(player, pos, output)
+                },
+                CraftAction::Choose(_) | CraftAction::Shape(..) => {
+                    edits.shape(player, *message, &mut inventory)
+                },
+            };
+            if let Err(reason) = done {
                 // Nobody predicts a step, so a refusal needs no correction.
-                let action = match message.action {
+                let action = match action {
                     CraftAction::Choose(_) => "choice of a shape",
                     CraftAction::Shape(..) => "stroke",
+                    CraftAction::Strike(_) => "blow of a hammer",
                 };
-                let pos = Some(message.pos);
-                edits.reports.refuse(player, action, pos, reason);
+                edits.reports.refuse(player, action, Some(pos), reason);
             }
         }
     }
@@ -90,6 +108,7 @@ impl Edits<'_, '_> {
                 }
                 next
             },
+            CraftAction::Strike(_) => return Err("not on an anvil"),
         };
         self.terrain.set_blank(pos, blank);
         Ok(())

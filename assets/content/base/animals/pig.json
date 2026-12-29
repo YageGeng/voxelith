@@ -18,6 +18,7 @@
   ],
   "husbandry": {
     "led": true,
+    "bell": "copper-bell",
     "feeds": ["mash"],
     "appetite": 3,
     "breeds_after": 24,

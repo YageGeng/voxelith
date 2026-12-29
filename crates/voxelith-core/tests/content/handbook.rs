@@ -4,9 +4,9 @@ use std::{path::Path, sync::LazyLock};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use voxelith_core::{
-    BlockId, BlockRegistry, Content, ContentError, Deeds, Feat, FireContent,
-    Gear, GuideText, GuideWriter, Hearth, Ingredient, ItemId, Page, Step,
-    ToolKind, Translations, Way, Ways, Yield,
+    BlockDef, BlockId, BlockRegistry, Charring, Content, ContentError, Deeds,
+    Feat, FireContent, Gear, GuideText, GuideWriter, Hearth, Ingredient,
+    ItemId, Page, Smoulder, Step, ToolKind, Translations, Way, Ways, Yield,
 };
 
 use crate::Fixtures;
@@ -251,7 +251,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 53);
+        assert_eq!(texts.len(), 58);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -279,7 +279,22 @@ fn shipped_guides_are_filled_in() {
     assert_eq!([first, camp].map(|text| text.goals.len()), [5, 5]);
     assert!(find(&zh, "淘洗").contains("每段 3.75 秒，用掉 1 点饱食度"));
     assert!(find(&en, "Panning").contains("Gold Nugget 0.1%"));
-    assert!(find(&zh, &camp.title).contains("铜矿石还挖不动"));
+    assert!(find(&zh, "锻打").contains("耐久多 50%，干活快 10%"));
+    assert!(find(&zh, "锻打").contains("铜在 542 °C 以上才打得动"));
+    assert!(find(&en, "Forging").contains("one piece, or 4 horseshoes"));
+    assert!(find(&zh, &camp.title).contains("铜矿石要用铜镐才挖得动"));
+    assert!(find(&zh, "水渠").contains("沿着渠最远流 48 格"));
+    assert!(find(&zh, "养殖").contains("平时也只在 16 格以内走动"));
+    assert!(find(&zh, "养殖").contains("受惊时会跑出去"));
+    // A head gives back less than an ingot, and a copper trough holds more than a wooden one.
+    let tools = find(&zh, "铜工具");
+    assert!(tools.contains("敲成 20 份铜碎块"));
+    assert!(tools.contains("一个铜头只敲得出 14 份"));
+    let feeding = find(&zh, "草料和冬天");
+    assert!(feeding.contains("木食槽的一层，干草或秸秆是 8 份"));
+    assert!(feeding.contains("铜食槽的一层分别是 16 份和 16 份"));
+    assert!(find(&en, "Copper Tools").contains("a row of 3 blocks"));
+    assert!(find(&zh, "建材").contains("得 4 块"));
     assert!(find(&zh, "草料和冬天").contains("一只羊要 54 份"));
     assert!(find(&zh, "繁殖和驯化").contains("牛 14 天"));
     assert!(find(&en, "Wooden Armor and Shield").contains("20% of the rest"));
@@ -589,7 +604,7 @@ fn ways_follow_the_rules() {
     let vessel = grass.pop().unwrap();
     assert!(matches!(vessel.step, Step::Loot { .. }));
     assert_eq!(vessel.output, Some((base.item("dry-grass"), 4..=8)));
-    let knife = Ingredient::Tool(ToolKind::Knife);
+    let knife = Ingredient::Tool(ToolKind::Knife, 0);
     let dead = base.content.blocks.id("base:crop-dead").unwrap();
     for way in grass
         .iter()
@@ -681,6 +696,22 @@ fn ways_follow_the_rules() {
     let steps: Vec<_> = uses("log-oak").iter().map(|way| &way.step).collect();
     assert!(steps.contains(&&Step::Craft));
     assert!(steps.contains(&&Step::Fire { hours: 8. }));
+    // Whatever takes part in forging tells so, and a piece in work goes back on the anvil.
+    let shapes = base.content.smithing.all().len();
+    for (code, step, count) in [
+        ("copper-ingot", Step::Forge, shapes + 1),
+        ("copper-anvil", Step::Forge, shapes + 1),
+        ("copper-hammer", Step::Forge, shapes + 1),
+        ("stone-hammer", Step::Forge, 0),
+        ("copper-billet", Step::Forge, 0),
+        ("copper-anvil", Step::Reforge, 1),
+        ("copper-hammer", Step::Reforge, 1),
+        ("copper-billet", Step::Reforge, 1),
+        ("stone-hammer", Step::Reforge, 0),
+    ] {
+        let found = uses(code).iter().filter(|way| way.step == step).count();
+        assert_eq!(found, count, "{code} {step:?}");
+    }
     // Both tools tell what they make of the ground.
     for (tool, made) in [
         (
@@ -732,7 +763,7 @@ fn sources_keep_their_word() {
             let kept = match &way.step {
                 Step::Mine { chance, faster, .. } => {
                     let needed = inputs.iter().map(|input| match input.item {
-                        Ingredient::Tool(tool) => tool,
+                        Ingredient::Tool(tool, _) => tool,
                         other => panic!("{code}: {other:?} is no tool"),
                     });
                     let needed: Vec<_> = needed.collect();
@@ -786,6 +817,22 @@ fn sources_keep_their_word() {
                     let pattern = content.patterns.get(blank, id).expect(code);
                     pattern.work == *work && pattern.cost() == inputs[0].count
                 },
+                Step::Forge => content.metals.all().iter().any(|metal| {
+                    let shapes = content.smithing.of(metal.ingot);
+                    let made = shapes.map(|it| (it.output, it.count));
+                    let mut made = made.chain([(metal.billet, 1)]);
+                    let anvil = way.blocks.iter().map(block);
+                    let anvil = anvil.map(BlockDef::anvil);
+                    made.any(|it| it == (*output, *count.start()))
+                        && inputs[0].item == Ingredient::Item(metal.ingot)
+                        && inputs[1].item
+                            == Ingredient::Tool(ToolKind::Hammer, metal.anvil)
+                        && !way.blocks.is_empty()
+                        && anvil.min() >= Some(Some(metal.anvil))
+                        && way.also.iter().all(|(it, _)| *it == metal.bits)
+                }),
+                // Nothing comes of it before the last blow.
+                Step::Reforge => false,
                 Step::Fire { hours } => {
                     let raw = input().block.expect(code);
                     let fired =
@@ -800,6 +847,38 @@ fn sources_keep_their_word() {
                     (item.block == Some(fired) || apart)
                         && kiln.hours.to_bits() == hours.to_bits()
                         && kiln.stages.len() + 1 == inputs.len()
+                },
+                Step::Char { hours } => {
+                    let fire = content.fire.expect(code);
+                    let charring = fire.charring.expect(code);
+                    let yields = Smoulder::builder().logs(Charring::FULL);
+                    let tenths = (hours * 36_000.).to_string();
+                    let pile = yields.charred(tenths.parse().unwrap());
+                    let [most, _] = pile.piles(4).build().yields();
+                    charring.charcoal == id && *count.end() == most
+                },
+                Step::Melt { .. } => false,
+                Step::Cast { units } => {
+                    let mould = inputs[1].item;
+                    content.castings.all().iter().any(|casting| {
+                        let mould_item = &block(&casting.mould).code;
+                        items.id(mould_item).map(Ingredient::Item)
+                            == Some(mould)
+                            && casting.units == *units
+                            && casting.outputs.iter().any(|it| it.1 == id)
+                    })
+                },
+                Step::Spill => {
+                    // Each mould gives back as much as it takes.
+                    let mould = inputs[1].item;
+                    let casting = content.castings.all().iter().find(|it| {
+                        let def = &block(&it.mould).code;
+                        items.id(def).map(Ingredient::Item) == Some(mould)
+                    });
+                    let units = casting.expect(code).units;
+                    content.metals.all().iter().any(|metal| {
+                        metal.bits == id && *count == (1..=metal.bits_in(units))
+                    })
                 },
                 Step::Cook { hearth, hours } => {
                     let fire = content.fire.expect(code);
@@ -1143,18 +1222,18 @@ fn ore_waits_for_a_better_pickaxe() {
             .map(|id| content.blocks.def(id).unwrap().code.clone())
             .collect()
     };
-    let shipped = Fixtures::bundled();
+    let worse = [("items/copper-pickaxe", "tool.tier", json!(1))];
+    let worse = Fixtures::shipped_with(&worse).unwrap();
     assert_eq!(
-        mined(&shipped, "copper-nugget"),
+        mined(&worse, "copper-nugget"),
         ["base:ore-stones-malachite", "base:ore-stones-native-copper"]
     );
-    assert!(mined(&shipped, "silver-nugget").is_empty());
-    assert!(mined(&shipped, "coal").len() > 16);
-    let better = [("items/stone-pickaxe", "tool.tier", json!(2))];
-    let better = Fixtures::shipped_with(&better).unwrap();
-    assert!(mined(&better, "copper-nugget").len() > 40);
+    assert!(mined(&worse, "silver-nugget").is_empty());
+    assert!(mined(&worse, "coal").len() > 16);
+    let shipped = Fixtures::bundled();
+    assert!(mined(&shipped, "copper-nugget").len() > 40);
     // Iron is harder than copper and silver.
-    let iron = mined(&better, "iron-nugget");
+    let iron = mined(&shipped, "iron-nugget");
     assert!(
         iron.iter().all(|code| code.contains("-stones-")),
         "{iron:?}"

@@ -268,6 +268,7 @@ impl Wildlife {
         let season = Self::season(land.clock, at);
         stray.own.pass(pack.herd.def(land.content), hour, season);
         stray.own.care.joined = hour;
+        stray.own.settle();
         pack.herd.animals.push(stray.own);
         if let Some(threat) = stray.from
             && matches!(stray.own.plight, Plight::Free)
@@ -394,6 +395,9 @@ pub(crate) struct Animal {
     /// Whoever has just led it here has until this moment to get out of the pen.
     #[builder(default)]
     eased: Duration,
+    /// Its bell is quiet until then, however far it goes.
+    #[builder(default)]
+    rings: Duration,
 }
 
 impl Animal {
@@ -419,6 +423,16 @@ impl Animal {
     /// Tell the same of an animal that is no entity. The dead weaken nobody.
     fn is_hurt(own: &Individual, def: &AnimalDef) -> bool {
         own.is_alive() && own.health < def.health * Self::WEAK
+    }
+
+    /// Describe it as whoever leads it leaves it behind. A rope is not saved, so an animal
+    /// with a bell stays around this place from then on.
+    fn left(&self) -> Individual {
+        let mut own = self.own;
+        if self.leash.is_some() {
+            own.settle();
+        }
+        own
     }
 
     /// Tell whether it can go where it wants.

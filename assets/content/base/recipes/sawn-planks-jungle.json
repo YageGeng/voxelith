@@ -1,0 +1,4 @@
+{
+  "ingredients": ["log-jungle", {"tool": "saw"}],
+  "output": {"item": "planks-jungle", "count": 6}
+}

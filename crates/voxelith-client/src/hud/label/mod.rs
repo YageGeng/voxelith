@@ -2,13 +2,17 @@
 mod animal;
 mod fire;
 mod insight;
+mod metal;
 mod place;
+mod smithing;
 mod work;
 
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockId, Content};
 
-use crate::{ClientInventory, i18n::Locale, interaction::Aim};
+use crate::{
+    ClientInventory, i18n::Locale, interaction::Aim, smithing::Hammering,
+};
 pub(super) use insight::Insight;
 
 /// Everything that decides how a target is described. Each part of a description stands on
@@ -19,6 +23,8 @@ pub(super) struct Label<'a> {
     locale: &'a Locale<'a>,
     player: &'a ClientInventory,
     insight: Insight,
+    /// How the player uses a hammer.
+    hammering: Hammering,
     /// Whether this world lets a label tell where something is.
     places: bool,
 }
@@ -42,7 +48,10 @@ impl Label<'_> {
             Aim::Station { block, .. } => self.station(block),
             Aim::Hive { block, .. } => self.hive(block),
             Aim::Kiln { block, step, .. } => self.kiln(block, step),
+            Aim::Pile { .. } => self.pile(),
+            Aim::Mould { .. } => self.mould(),
             Aim::Blank { live, .. } => self.blank(live),
+            Aim::Anvil { block, stack, .. } => self.anvil(block, stack),
             Aim::Cutting { block, .. } => self.cutting(block),
             Aim::Container { block, .. } => self.container(block),
             Aim::Animal { sighted, near } => self.animal(sighted, near),

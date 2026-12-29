@@ -220,20 +220,15 @@ impl ClientInventory {
     /// A basket leaves the back with its contents in every mode.
     pub fn predict_place(&mut self, slot: HeldSlot, content: &Content) -> bool {
         // Selection can change independently of the placement channel.
-        if !self.inventory.held(slot).is_some_and(|stack| {
-            stack.count > 0
-                && content
-                    .items
-                    .def(stack.item)
-                    .is_some_and(|def| def.placed().is_some())
-        }) {
+        let lays = self.inventory.held(slot).map(|stack| content.lays(stack));
+        let Some((_, cost)) = lays.flatten() else {
             return false;
-        }
+        };
         if slot == HeldSlot::Basket {
             return self.inventory.unload().is_some();
         }
         self.mode == GameMode::Creative
-            || self.inventory.take_held(slot).is_some()
+            || self.inventory.take_held_count(slot, cost).is_some()
     }
 
     /// Apply every ordered snapshot, including corrections that share an acknowledgement.

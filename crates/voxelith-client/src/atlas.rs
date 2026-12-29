@@ -66,6 +66,7 @@ impl From<&Content> for Atlas {
     /// Include cutout sprites without duplicating any of the block face tiles.
     fn from(content: &Content) -> Self {
         let mut atlas = Self::from(&content.blocks);
+        atlas.terrain.0.insert(Self::WHITE.into(), 0);
         for (_, item) in content.items.iter() {
             // A standalone item needs both its original UI crop and its model surfaces.
             if item.icon_block(&content.blocks).is_none() {
@@ -225,6 +226,10 @@ impl TileFilter for RgbaImage {
 }
 
 impl Atlas {
+    /// The name of a tile without any picture, for things that shine in a color of their own.
+    /// No texture has it, because all of them have full paths.
+    const WHITE: &str = "white";
+
     /// Pack both sheets with the same animation and filtering rules.
     pub fn pack(self) -> Result<PackedAtlas, String> {
         let (terrain, base) = self.terrain.pack()?;
@@ -259,9 +264,13 @@ impl Sources {
         let mut tile_size = 2;
         let mut total = 0;
         for (path, frames) in self.0 {
-            let pixels = image::open(&path)
-                .map_err(|err| format!("{}: {err}", path.display()))?
-                .into_rgba8();
+            let pixels = if path == Path::new(Atlas::WHITE) {
+                RgbaImage::from_pixel(1, 1, Rgba([u8::MAX; 4]))
+            } else {
+                image::open(&path)
+                    .map_err(|err| format!("{}: {err}", path.display()))?
+                    .into_rgba8()
+            };
             let (width, height) = pixels.dimensions();
             // Static images are decoded here for the first time. Reject stale strip
             // dimensions before cropping if artwork changed since pack loading.
@@ -403,6 +412,11 @@ impl AtlasLayout {
     /// Find a sprite or an item texture, which share the sheet of the opaque blocks.
     pub(crate) fn uv(&self, path: &Path) -> UvRect {
         self.tile(RenderLayer::Opaque, path)
+    }
+
+    /// Find the tile that shows nothing but its tint.
+    pub(crate) fn white(&self) -> UvRect {
+        self.uv(Path::new(Atlas::WHITE))
     }
 
     /// The same for a texture that a pack may have given to glass or to nothing at all.

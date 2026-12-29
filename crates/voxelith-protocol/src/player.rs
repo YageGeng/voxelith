@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, ChestSlots, Climb,
-    Container, DamageCause, Deeds, Face, GameMode, HeldSlot, Hull, Inventory,
-    InventoryAction, ItemId, Nutrition, Ray, SignText, Vitals, Wear,
+    Container, DamageCause, Deeds, Face, GameMode, HammerBlow, HeldSlot, Hull,
+    Inventory, InventoryAction, ItemId, Nutrition, Ray, SignText, Vitals, Wear,
 };
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -425,9 +425,10 @@ pub struct PlaceBlock {
     pub expected_item: Option<ItemId>,
 }
 
-/// Work on the blank in one cell: choose its shape first, then strike stone off or add clay.
+/// Work on the blank in one cell or on the metal on an anvil: choose its shape first, then
+/// strike stone off, add clay or swing the hammer.
 ///
-/// One message type for both steps keeps them in order.
+/// One message type for all steps keeps them in order.
 #[derive(
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
@@ -442,6 +443,8 @@ pub enum CraftAction {
     Choose(ItemId),
     /// Do one stroke at the voxel with this X and Z within the block.
     Shape(u8, u8),
+    /// Hit the metal on an anvil with the hammer in the main hand.
+    Strike(HammerBlow),
 }
 
 /// Replace the text on a sign. Text beyond the limits does not even arrive.

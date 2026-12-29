@@ -169,6 +169,7 @@ impl From<Press<'_>> for Book {
         let scribe = |code| Scribe {
             content,
             words: Words { lang, code },
+            page: None,
         };
         // All texts were checked at startup, but with everything that the own packs have.
         let guides = content.handbook.guides.iter();

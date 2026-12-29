@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, BlockShape, Content, ContentError, FireContent, PitTop, Pot,
-    ShapeBox,
+    BlockPos, BlockShape, Content, ContentError, FireContent, ItemId, PitTop,
+    Pot, ShapeBox,
 };
 use voxelith_protocol::{FirePit, ItemPosition};
 
@@ -18,8 +18,8 @@ pub(crate) use flames::FlamePlugin;
 pub(crate) use pot::PotNews;
 
 use crate::{
-    ClientSet, ClientState,
-    items::{ItemRenderer, RestingItem, RestingPlace},
+    ClientContent, ClientSet, ClientState,
+    items::{ItemLook, ItemRenderer, RestingItem, RestingPlace},
     session::SessionResources,
 };
 
@@ -55,6 +55,9 @@ pub(crate) struct ClientFire {
     /// The food in an oven and the room for it between the walls, if there are ovens.
     #[builder(default)]
     chamber: Option<(DVec3, f32)>,
+    /// The metal in a forge and the room for it, if there are forges.
+    #[builder(default)]
+    coals: Option<(DVec3, f32)>,
 }
 
 impl ClientFire {
@@ -112,11 +115,25 @@ impl ClientFire {
     }
 
     /// Lay out what stands on a pit, which is the food alone or a pot with a meal in it.
-    fn shown(&self, pit: &FirePit) -> [Option<(RestingItem, ItemPosition)>; 2] {
+    fn shown(
+        &self,
+        pit: &FirePit,
+        content: &Content,
+    ) -> [Option<(RestingItem, ItemPosition)>; 2] {
         let corner = pit.pos.0.as_dvec3();
-        let place = |item, place, at| {
-            (RestingItem { item, place }, ItemPosition(corner + at))
+        let place = |item: ItemId, place, at| {
+            let look = item.into();
+            (RestingItem { look, place }, ItemPosition(corner + at))
         };
+        if let Some(forge) = pit.forge
+            && let Some(work) = forge.work
+            && let Some((spot, width)) = self.coals
+        {
+            let room = RestingPlace::Between(width);
+            let look = ItemLook::of(&work, forge.degrees.into(), content);
+            let item = RestingItem { look, place: room };
+            return [Some((item, ItemPosition(corner + spot))), None];
+        }
         match pit.top {
             Some(PitTop::Rack(rack)) => {
                 // Only an oven has a heat of its own.
@@ -167,8 +184,10 @@ impl TryFrom<&Content> for ClientFire {
                 log.min + (log.max - log.min) * DVec3::new(0.25, 1., 0.5)
             });
         let oven = fire.oven.and_then(|oven| content.blocks.def(oven.lit));
+        let forge = fire.forge.and_then(|it| content.blocks.def(it.lit));
         Ok(Self::builder()
             .chamber(oven.map(|oven| Self::chamber(&oven.shape)))
+            .coals(forge.map(|forge| Self::chamber(&forge.shape)))
             .content(fire)
             .rack(surface + DVec3::Y * ItemPosition::HALF)
             .pot(DVec3::new(0.5, surface.y + 0.5, 0.5))
@@ -240,11 +259,13 @@ impl RackDisplay {
             Changed<FirePit>,
         >,
         mut items: Query<'_, '_, (&mut RestingItem, &mut ItemPosition)>,
-        fire: Res<'_, ClientFire>,
+        (fire, content): (Res<'_, ClientFire>, Res<'_, ClientContent>),
     ) {
         for (owner, pit, display) in &pits {
             let mut old = display.into_iter().flat_map(|old| &old.0).copied();
-            for (item, position) in fire.shown(pit).into_iter().flatten() {
+            for (item, position) in
+                fire.shown(pit, &content.0).into_iter().flatten()
+            {
                 if let Some(old) = old.next() {
                     let (mut old, mut anchor) =
                         items.get_mut(old).expect("linked rack display");
@@ -271,6 +292,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;
     use voxelith_core::{ChunkPos, ItemStack, Rack};
+    use voxelith_protocol::ForgeWork;
 
     /// A late removal must not hide the replacement replica at the same block.
     #[test]
@@ -323,7 +345,7 @@ mod tests {
                 // A mushroom keeps its three dimensions before and after cooking.
                 let layers = world.get::<Children>(entity).unwrap();
                 session.assert_model_faces(layers[0]);
-                (entity, item.item, *place)
+                (entity, item.look.item, *place)
             })
         };
         assert_eq!(show(&mut session, None), None);
@@ -400,15 +422,47 @@ mod tests {
             let found: Vec<_> = items
                 .iter(world)
                 .map(|(item, place)| {
-                    let [middle, corner] = cell(&session, item.item, place);
+                    let [middle, corner] =
+                        cell(&session, item.look.item, place);
                     let half = corner - middle;
                     assert!(half.abs_diff_eq(Vec3::splat(0.5), 1e-5));
-                    (item.item, (middle * 64.).round() / 64.)
+                    (item.look.item, (middle * 64.).round() / 64.)
                 })
                 .collect();
             assert_eq!(found, expected, "{shown:?}");
         }
         session.0.world_mut().despawn(pit);
         assert_eq!(items.iter(session.0.world()).count(), 0);
+    }
+
+    /// Metal in the coals is as hot as the forge, which a client learns from the pit alone.
+    #[test]
+    fn metal_glows_in_a_forge() {
+        let mut session = Harness::bundled(None);
+        let world = session.0.world_mut();
+        let content = Arc::clone(&world.resource::<ClientContent>().0);
+        let lit = content.blocks.id("base:forge-lit").unwrap();
+        let ingot = content.items.id("base:copper-ingot").unwrap();
+        let stack = ItemStack::builder().item(ingot).count(1).build();
+        let pit = FirePit::builder()
+            .pos(BlockPos(IVec3::new(3, 4, 5)))
+            .fuel_minutes(120)
+            .build();
+        let pit = world.spawn(pit).id();
+        session.block(ChunkPos(IVec3::ZERO), lit);
+        for degrees in [20, 1000] {
+            let world = session.0.world_mut();
+            world.get_mut::<FirePit>(pit).unwrap().forge = Some(ForgeWork {
+                work: Some(stack),
+                degrees,
+            });
+            session.0.update();
+            let world = session.0.world_mut();
+            let mut items = world.query::<&RestingItem>();
+            let look = items.single(world).unwrap().look;
+            let hot = ItemLook::of(&stack, degrees.into(), &content);
+            assert_eq!(look, hot);
+            assert_eq!(look == ingot.into(), degrees == 20);
+        }
     }
 }

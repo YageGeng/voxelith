@@ -1,0 +1,9 @@
+{
+  "code": "mould-ingot-raw",
+  "craft": {"fires_into": "mould-ingot"},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-ingot"},
+  "textures": {"all": "block/clay_raw"}
+}

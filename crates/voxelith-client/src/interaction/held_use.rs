@@ -306,7 +306,8 @@ impl Interaction<'_, '_> {
             // A carcass goes away once it is cut up, and that ends the work.
             action @ (UseAction::Butcher(_)
             | UseAction::Tether(_)
-            | UseAction::Milk(_)) => {
+            | UseAction::Milk(_)
+            | UseAction::Hang(_)) => {
                 let animal = self.target.aim.subject(action);
                 // Another one takes the whole time again, as for the server.
                 if *self.pressed.animal != animal
@@ -320,6 +321,10 @@ impl Interaction<'_, '_> {
             },
             UseAction::Ignite { pos, drill } => {
                 self.target.can_ignite(pos, &drill)
+            },
+            UseAction::Pour { pos, .. } => {
+                let bags = &self.player.inventory;
+                self.target.pouring(press.slot, bags) == Some(Ok(pos))
             },
             UseAction::Process { pos, process, .. } => {
                 let held = self.player.inventory.held(press.slot);
@@ -358,11 +363,13 @@ impl Interaction<'_, '_> {
                 | UseAction::Process { .. }
                 | UseAction::Pan { .. } => next % duration,
                 UseAction::Ignite { .. }
+                | UseAction::Pour { .. }
                 | UseAction::Throw(_)
                 | UseAction::Draw(_)
                 | UseAction::Butcher(_)
                 | UseAction::Tether(_)
-                | UseAction::Milk(_) => next.min(duration),
+                | UseAction::Milk(_)
+                | UseAction::Hang(_) => next.min(duration),
             };
             *self.pressed.active.progress =
                 UseProgress::Running(press, elapsed);

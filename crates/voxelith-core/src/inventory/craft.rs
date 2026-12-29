@@ -26,6 +26,7 @@ impl ItemStack {
             .food
             .map(|food| source.age_as(&food, content).unwrap_or_default());
         self.meal = source.meal;
+        self.quality = source.quality;
         Some(self)
     }
 }
@@ -41,8 +42,21 @@ impl Craft {
             let used = used.filter_map(|(cell, cost)| {
                 cost.is_some().then_some(cell.as_ref()).flatten()
             });
+            // The best head decides about a tool. Whatever tool helped to make it does not.
+            let heads = cells.iter().zip(&costs).filter_map(|(cell, cost)| {
+                let spent = !matches!((*cost)?.item, Ingredient::Tool(..));
+                Some(cell.filter(|_| spent)?.quality)
+            });
+            let best = heads.max().unwrap_or_default();
             let made = |item, count| {
-                ItemStack::made_of(item, count, used.clone(), content)
+                let made =
+                    ItemStack::made_of(item, count, used.clone(), content)?;
+                let def = content.items.def(item)?;
+                Some(if def.tool.is_some() {
+                    made.of_quality(best, content)
+                } else {
+                    made
+                })
             };
             let mut output = made(item, count)?;
             let byproduct = match recipe.byproduct {
@@ -106,7 +120,7 @@ impl Inventory {
             let mut exhausted = false;
             for (slot, cost) in self.craft.iter_mut().zip(craft.costs) {
                 let Some(cost) = cost else { continue };
-                if matches!(cost.item, Ingredient::Tool(_)) {
+                if matches!(cost.item, Ingredient::Tool(..)) {
                     slot.take_if(ItemStack::damage);
                 } else {
                     ItemStack::take(slot, cost.count);

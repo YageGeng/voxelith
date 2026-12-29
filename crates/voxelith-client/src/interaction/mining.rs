@@ -249,8 +249,8 @@ impl Interaction<'_, '_> {
         self.progress.grown = false;
         self.progress.required = input.as_ref().and_then(|input| {
             let block = block.filter(|_| !spared)?;
-            let held = input.tool.def(&content.items);
-            block.mining_seconds(held, self.player.mode)
+            let items = &content.items;
+            input.tool.seconds(block, self.player.mode, items)
         });
         self.progress.sides =
             target.map_or_else(Vec::new, |pos| terrain.sides(pos));

@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     Aabb, BlockId, BlockPos, CHUNK_SIZE, CellState, ChunkCells, ChunkPos, Face,
-    Facing, LocalIndex, Work,
+    Facing, LocalIndex, ShapeBox, Work,
 };
 
 /// Share only ID-based attachment data with generators, independent of textures and drops.
@@ -300,6 +300,17 @@ impl BlockRegistry {
         id != BlockId::AIR && self.def(id).is_none_or(BlockDef::stops_rain)
     }
 
+    /// Check whether two blocks keep the rain and the air out alike, and are as good for a
+    /// kiln. Nothing below or behind them notices when one takes the place of the other.
+    pub fn shelters_alike(&self, one: BlockId, other: BlockId) -> bool {
+        let shelter = |id| {
+            let def = self.shut(id)?;
+            let sealed = Face::ALL.map(|face| def.seals(face));
+            Some((self.stops_rain(id), sealed, def.cellar_wall))
+        };
+        shelter(one) == shelter(other)
+    }
+
     /// Choose the look of a block that a player puts down while facing this way.
     pub fn faced(&self, block: BlockId, facing: Facing) -> Option<BlockId> {
         let def = self.def(block)?;
@@ -332,8 +343,13 @@ impl BlockRegistry {
             let side = Face::from(facing);
             let joins = match neighbor(side).and_then(|id| self.def(id)) {
                 Some(next) => {
+                    // A fence leans on a wall, and a channel opens into the water.
                     state(next).is_some_and(|it| it.connects == own.connects)
-                        || next.solid_face(side.opposite())
+                        || if own.flow.is_some() {
+                            next.fluid
+                        } else {
+                            next.solid_face(side.opposite())
+                        }
                 },
                 None => now & bit != 0,
             };
@@ -474,6 +490,11 @@ impl BlockRegistry {
     ) {
         let defs = cell.into().blocks().filter_map(|id| self.def(id));
         for def in defs.filter(|def| def.solid) {
+            // No foot gets caught in the groove of a channel, whatever that looks like.
+            if def.flow().is_some() {
+                out.push(ShapeBox::FULL.to_aabb(pos));
+                continue;
+            }
             // Decorative flames must never support a player.
             out.extend(
                 def.shape.collision_boxes().map(|part| part.to_aabb(pos)),

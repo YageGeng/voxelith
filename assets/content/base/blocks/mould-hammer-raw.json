@@ -1,0 +1,9 @@
+{
+  "code": "mould-hammer-raw",
+  "craft": {"fires_into": "mould-hammer"},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-hammer"},
+  "textures": {"all": "block/clay_raw"}
+}

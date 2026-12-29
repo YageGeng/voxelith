@@ -10,12 +10,13 @@ use voxelith_core::{
     Facing, Farm, ItemStack, LocalIndex, SignText, ToolKind,
 };
 use voxelith_protocol::{
-    BlankChanged, BlockBatch, BlockChanged, PlantTended, SignChanged,
-    TerrainEvent,
+    AnvilChanged, BlankChanged, BlockBatch, BlockChanged, PlantTended,
+    SignChanged, TerrainEvent,
 };
 
 use crate::{
-    ChunkMap, DropSpawn, Interest,
+    ChunkMap, DropSpawn, Interest, WorldClock,
+    channels::Channels,
     environment::Environment,
     fire::Fires,
     luck::Luck,
@@ -39,7 +40,11 @@ pub(crate) struct TerrainWriter<'w, 's> {
     pub(crate) lost: ResMut<'w, LostContainers>,
     pub(crate) filled: MessageWriter<'w, CellFilled>,
     pub(crate) opened: ResMut<'w, OpenedTraps>,
+    /// Channels fill or run dry at the end of the tick.
+    pub(crate) channels: ResMut<'w, Channels>,
     hives: MessageWriter<'w, HiveChanged>,
+    // Metal in a mould is hard only after a while.
+    clock: Res<'w, WorldClock>,
     // Half a door can fall while only the saves know about the other half.
     queue: ResMut<'w, SaveQueue>,
 }
@@ -272,6 +277,9 @@ impl TerrainWriter<'_, '_> {
                 );
                 self.lost.0.push(pos);
             }
+            if let Some(metal) = chunk.anvils.remove(&pos.local()) {
+                self.drops.writer.write(DropSpawn::at_block(pos, metal));
+            }
             // A changed pack can also leave contents in what is no container any more.
             if let Some(slots) = chunk.chests.remove(&pos.local()) {
                 for stack in slots.0.into_iter().flatten() {
@@ -289,7 +297,19 @@ impl TerrainWriter<'_, '_> {
         if old != cell {
             self.rooms.edit(pos.chunk(), [pos.local()]);
         }
-        self.chunks.keep_fields(pos);
+        // Thousands of channels can fill at once above as many fields and kilns, which do not
+        // notice. Whoever gets other water is marked by that.
+        let blocks = &self.registry.0.blocks;
+        let looks = [old, cell].map(|it| it.block);
+        let flows = looks
+            .iter()
+            .all(|&it| blocks.def(it).is_some_and(|def| def.flow().is_some()));
+        if !flows || !blocks.shelters_alike(old.block, cell.block) {
+            self.chunks.keep_fields(pos);
+            if old != cell {
+                self.fires.disturb(pos);
+            }
+        }
         if !left.is_empty() {
             tracing::debug!("the fire pit at {pos:?} left {left:?} behind");
             // Somebody may have looked into the pot.
@@ -312,6 +332,27 @@ impl TerrainWriter<'_, '_> {
             &mut self.events,
             pos.chunk(),
             TerrainEvent::Blank(BlankChanged { pos, blank }),
+        );
+    }
+
+    /// Publish what lies on an anvil, whose block stays the same.
+    pub(crate) fn set_anvil(
+        &mut self,
+        pos: BlockPos,
+        stack: Option<ItemStack>,
+    ) {
+        let chunk =
+            self.chunks.0.get_mut(&pos.chunk()).expect("resident anvil");
+        match stack {
+            Some(stack) => chunk.anvils.insert(pos.local(), stack),
+            None => chunk.anvils.remove(&pos.local()),
+        };
+        chunk.dirty = true;
+        Interest::broadcast(
+            &self.clients,
+            &mut self.events,
+            pos.chunk(),
+            TerrainEvent::Anvil(AnvilChanged { pos, stack }),
         );
     }
 
@@ -360,6 +401,7 @@ impl TerrainWriter<'_, '_> {
     ) {
         self.fires
             .index(pos, old.block, cell.block, &mut self.commands);
+        self.channels.note(pos, old.block, cell.block);
         if let Some(bees) = &self.registry.0.bees
             && [old.block, cell.block]
                 .iter()
@@ -481,15 +523,53 @@ impl TerrainWriter<'_, '_> {
                 self.detach(at, cell);
                 continue;
             }
-            let joined = self.registry.0.blocks.joined(fence, |side| {
+            self.rejoin(at, cell);
+        }
+    }
+
+    /// Let a fence or a channel reach out to the neighbours that it has now.
+    fn rejoin(&mut self, at: BlockPos, cell: CellState) {
+        let fence = cell.occupant();
+        let joined =
+            self.registry.0.blocks.joined(fence, |side| {
                 self.block(BlockPos(at.0 + side.normal()))
             });
-            if joined != fence {
-                // Every form holds the same blocks, so nothing else has to settle.
-                let joined = cell.with_occupant(joined);
-                self.put(at, joined);
-                self.publish(&[(at, joined)]);
-                self.filled.write(CellFilled(at));
+        if joined != fence {
+            // Every form holds the same blocks, so nothing else has to settle.
+            let joined = cell.with_occupant(joined);
+            self.put(at, joined);
+            self.publish(&[(at, joined)]);
+            self.filled.write(CellFilled(at));
+        }
+    }
+
+    /// Let the fences and channels on both sides of the rim of a new layer look at each other
+    /// again. Either of them can have changed while the other one was out of memory.
+    pub(crate) fn rejoin_rim(&mut self, pos: ChunkPos) {
+        let mut found = Vec::new();
+        for side in Facing::ALL.map(Face::from) {
+            let next = ChunkPos(pos.0 + side.normal());
+            for (layer, side) in [(pos, side), (next, side.opposite())] {
+                let Some(chunk) = self.chunks.0.get(&layer) else {
+                    continue;
+                };
+                let blocks = &self.registry.0.blocks;
+                let joins = |id: &BlockId| {
+                    let def = blocks.def(*id);
+                    def.is_some_and(|it| it.is_fence() || it.flow().is_some())
+                };
+                // Hardly any layer has one, and the palette tells.
+                if chunk.cells.storage.palette().iter().any(joins) {
+                    let rim = LocalIndex::rim(side);
+                    let rim = rim.map(|it| (layer.block(it), chunk.cell(it)));
+                    found.extend(rim.filter(|(_, it)| joins(&it.occupant())));
+                }
+            }
+        }
+        for (at, cell) in found {
+            // A corner belongs to two sides, and the first of them has settled it.
+            if self.cell(at) == Some(cell) {
+                self.rejoin(at, cell);
             }
         }
     }
@@ -560,6 +640,15 @@ impl TerrainWriter<'_, '_> {
         let blank = self.chunks.blank(pos);
         for block in cell.blocks() {
             if left.blocks().any(|kept| kept == block) {
+                continue;
+            }
+            if let Some(casting) = content.castings.get(block) {
+                // It takes its metal along, and knows how often it was used.
+                let cast = self.chunks.cast(pos, casting);
+                let hours = self.clock.time().total_hours;
+                for stack in casting.remains(&cast, hours, content) {
+                    self.drops.toss(at, stack, scatter);
+                }
                 continue;
             }
             // A blank returns all the material that went into it.

@@ -2,6 +2,7 @@
 mod bees;
 mod fire;
 mod herd;
+mod metalwork;
 mod pen;
 mod pot;
 mod room;

@@ -110,6 +110,8 @@ pub(crate) enum ModelKind {
     Block,
     /// The part of a block that reaches out to a neighbour.
     Arms,
+    /// The part of a block that closes a side without a neighbour.
+    Ends,
     Item,
 }
 
@@ -119,6 +121,7 @@ impl ModelKind {
         match self {
             Self::Block => "shape",
             Self::Arms => "state.arms",
+            Self::Ends => "state.ends",
             Self::Item => "model",
         }
     }

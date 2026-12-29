@@ -20,7 +20,8 @@ pub enum Ingredient {
     Item(ItemId),
     /// Accept any stack of the declared group. `RecipeInput` tells how much it costs.
     Tag(TagId),
-    Tool(ToolKind),
+    /// Use a tool of this kind and of this tier or a better one.
+    Tool(ToolKind, u8),
 }
 
 /// What one cell of a recipe takes from its stack in every batch.
@@ -79,6 +80,8 @@ pub(super) struct InputFile {
     pub(super) item: Option<String>,
     pub(super) tag: Option<String>,
     pub(super) tool: Option<ToolKind>,
+    // Any tool of the kind will do without one.
+    pub(super) tier: Option<u8>,
     pub(super) count: Option<u16>,
 }
 
@@ -336,7 +339,7 @@ impl RecipeLoader<'_> {
         }
     }
 
-    /// Resolve item and tag names while retaining tier-independent tool predicates.
+    /// Resolve item and tag names, while tools stay a kind and a tier.
     pub(super) fn input(
         &self,
         input: InputFile,
@@ -351,13 +354,19 @@ impl RecipeLoader<'_> {
                 &name,
                 self.items,
             )?),
-            (None, None, Some(tool)) => Ingredient::Tool(tool),
+            (None, None, Some(tool)) => {
+                Ingredient::Tool(tool, input.tier.unwrap_or(0))
+            },
             _ => {
                 return Err(self
                     .file
                     .invalid(path, "expected exactly one item, tag or tool"));
             },
         };
+        if input.tier.is_some() && !matches!(item, Ingredient::Tool(..)) {
+            let reason = "only tools have a tier";
+            return Err(self.file.invalid(format!("{path}.tier"), reason));
+        }
         let count = input.count.unwrap_or(1);
         if !item.stacks(count, self.items) {
             return Err(self.file.invalid(
@@ -438,7 +447,7 @@ impl Ingredient {
         match self {
             Self::Item(id) => (ids.item)(id).map(Self::Item),
             // Tag IDs and tool kinds are local predicates, independent of wire order.
-            Self::Tag(_) | Self::Tool(_) => Some(self),
+            Self::Tag(_) | Self::Tool(..) => Some(self),
         }
     }
 
@@ -447,7 +456,10 @@ impl Ingredient {
         match self {
             Self::Item(item) => id == item,
             Self::Tag(tag) => def.tags.contains(&tag),
-            Self::Tool(kind) => def.gear().is_some_and(|it| it.kind() == kind),
+            Self::Tool(kind, tier) => def
+                .tool
+                .as_ref()
+                .is_some_and(|it| it.kind() == kind && it.tier >= tier),
         }
     }
 
@@ -464,7 +476,8 @@ impl Ingredient {
     pub fn accepts(self, stack: ItemStack, items: &ItemRegistry) -> bool {
         stack.count > 0
             && match self {
-                Self::Tool(kind) => stack.usable_tool(items) == Some(kind),
+                // Nobody works with a broken tool.
+                Self::Tool(..) if stack.usable_tool(items).is_none() => false,
                 _ => items
                     .def(stack.item)
                     .is_some_and(|def| self.matches(stack.item, def)),
@@ -477,7 +490,8 @@ impl Ingredient {
             (Self::Item(id), input) | (input, Self::Item(id)) => {
                 items.def(id).is_some_and(|def| input.matches(id, def))
             },
-            (Self::Tool(a), Self::Tool(b)) => a == b,
+            // The better tool serves for both tiers.
+            (Self::Tool(a, _), Self::Tool(b, _)) => a == b,
             _ => items.iter().any(|(id, def)| {
                 self.matches(id, def) && other.matches(id, def)
             }),
@@ -614,7 +628,7 @@ impl RecipeShape {
                 // Later matches can displace earlier ones. Assign tools first
                 // so materials retain first choice when both can use a slot.
                 let tool = |input: &&RecipeInput| {
-                    matches!(input.item, Ingredient::Tool(_))
+                    matches!(input.item, Ingredient::Tool(..))
                 };
                 let tools = inputs.iter().filter(tool);
                 let materials = inputs.iter().filter(|input| !tool(input));

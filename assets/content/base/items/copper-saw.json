@@ -1,0 +1,16 @@
+{
+  "code": "copper-saw",
+  "texture": "item/copper_saw",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 6, 8, 4, 10], "texture": "item3d/tool_handle"},
+    {"box": [7, 4, 6, 8, 5, 9], "texture": "item3d/tool_handle"},
+    [7, 4, 7, 8, 14, 9],
+    {"box": [7, 5, 6, 8, 7, 7], "texture": "item3d/tool_copper_edge"},
+    {"box": [7, 8, 6, 8, 10, 7], "texture": "item3d/tool_copper_edge"},
+    {"box": [7, 11, 6, 8, 13, 7], "texture": "item3d/tool_copper_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_copper"},
+  "max_stack": 1,
+  "tool": {"kind": "saw", "tier": 2, "speed": 1.0, "durability": 300}
+}

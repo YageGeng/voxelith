@@ -1,0 +1,12 @@
+{
+  "code": "smithing",
+  "order": 39,
+  "icon": "copper-hammer-head",
+  "about": [
+    "copper-anvil", "copper-billet", "copper-saw-blade", "copper-chisel-head",
+    "copper-spear-head", "copper-sickle-blade", "copper-horseshoe"
+  ],
+  "goals": [
+    {"code": "forge", "feat": "forge"}
+  ]
+}

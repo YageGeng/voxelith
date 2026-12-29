@@ -1,0 +1,5 @@
+{
+  "shape": ["C C", "CBC"],
+  "keys": {"C": "cobblestone", "B": "copper-bits"},
+  "output": {"item": "water-channel", "count": 4}
+}

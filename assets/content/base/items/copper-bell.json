@@ -1,0 +1,12 @@
+{
+  "code": "copper-bell",
+  "texture": "item/copper_bell",
+  "model": {"boxes": [
+    [6, 0, 6, 10, 1, 10],
+    [5, 1, 5, 11, 2, 11],
+    [6, 2, 6, 10, 6, 10],
+    {"box": [7, 6, 7, 9, 8, 9], "texture": "item3d/tool_copper_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_copper"},
+  "display_size": 0.28
+}

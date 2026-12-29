@@ -2,8 +2,8 @@
 use bevy::math::IVec3;
 use voxelith_core::{
     Angling, BlockDef, BlockId, BlockPos, BlockRegistry, BlockRole, Content,
-    Face, HeldSlot, Individual, InventoryAction, KilnAction, Lighter,
-    PitAction, PitTop, Pot, RayHit, UseAction,
+    Face, ForgeAction, HeldSlot, Individual, InventoryAction, KilnAction,
+    Lighter, PileAction, PitAction, PitTop, Pot, RayHit, UseAction,
 };
 use voxelith_protocol::{FirePit, Interact, LineRequest, Pat, PlayerPose};
 
@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// The one effect of a new right click, decided before anything is sent.
-enum RightClick {
+pub(super) enum RightClick {
     Interact(Interact),
     // Ignition, eating, butchering, aiming and washing continue until the button or the stack
     // changes.
@@ -26,17 +26,23 @@ enum RightClick {
         slot: HeldSlot,
     },
     OpenChest(BlockPos),
-    /// Stroke the animal right ahead, or lift it.
-    Pat,
+    /// Stroke the animal right ahead, or lift it. Or else take its bell.
+    Pat {
+        bell: bool,
+    },
     /// Throw the line of the rod in the main hand, or pull it in.
     Cast,
     Reel,
     /// Ask for the shapes of a blank or the text of a sign.
     Open(BlockPos),
+    /// Lay metal on an anvil, and ask for its shapes as soon as it is there.
+    Forge(Interact),
+    /// Point the pushes of the hammer another way.
+    Turn,
 }
 
 /// What one candidate makes of a right click.
-enum Verdict {
+pub(super) enum Verdict {
     /// Do this, and ask nobody else.
     Act(RightClick),
     /// End the click without any effect, also for the other hand. Some reasons are worth a
@@ -128,7 +134,7 @@ impl Interaction<'_, '_> {
         let land = glance;
         let glance = (!hidden).then_some(glance);
         self.reel()
-            .or_else(|| self.tend())
+            .or_else(|| self.tend(plain))
             .or_else(|| self.use_target(plain))
             .or_else(|| {
                 Verdict::of_hands(self.player.inventory.hands(), |slot| {
@@ -151,8 +157,9 @@ impl Interaction<'_, '_> {
         out.then_some(RightClick::Reel).into()
     }
 
-    /// Work on the animal right ahead with either hand, or stroke it with both.
-    fn tend(&self) -> Verdict {
+    /// Work on the animal right ahead with either hand, or stroke it with both. Shift-use
+    /// takes the bell off its neck instead.
+    fn tend(&self, plain: bool) -> Verdict {
         let Some(animal) = self.target.aim.sighted() else {
             return Verdict::Pass;
         };
@@ -160,9 +167,13 @@ impl Interaction<'_, '_> {
         let tame = animal
             .care
             .is_some_and(|care| care.generation >= Individual::STROKED);
-        let pat = !animal.dead && inventory.is_empty_handed() && tame;
+        let bell = !plain && animal.care.is_some_and(|care| care.bell);
+        let free = !animal.dead && inventory.is_empty_handed();
         Verdict::of_hands(inventory.hands(), |slot| self.handle(slot).into())
-            .or_else(|| pat.then_some(RightClick::Pat).into())
+            .or_else(|| {
+                let pat = RightClick::Pat { bell };
+                (free && (bell || tame)).then_some(pat).into()
+            })
     }
 
     /// Do what the aimed block is there for, whatever the hands hold.
@@ -241,7 +252,11 @@ impl Interaction<'_, '_> {
                     Verdict::Stop(None)
                 }
             },
+            Aim::Anvil { pos, block, stack } if plain => {
+                self.use_anvil(pos, block, stack)
+            },
             Aim::Other
+            | Aim::Anvil { .. }
             | Aim::Wild { .. }
             | Aim::Field { .. }
             | Aim::Fixture(_)
@@ -251,6 +266,8 @@ impl Interaction<'_, '_> {
             | Aim::Pit { .. }
             | Aim::Blank { .. }
             | Aim::Kiln { .. }
+            | Aim::Pile { .. }
+            | Aim::Mould { .. }
             | Aim::Station { .. }
             | Aim::Pot { .. }
             | Aim::Workable { .. }
@@ -289,6 +306,20 @@ impl Interaction<'_, '_> {
     /// Tend the aimed pit with this hand, if its stack is good for anything there.
     fn use_pit(&self, slot: HeldSlot) -> Verdict {
         let stack = self.player.inventory.held(slot);
+        let tongs = self
+            .player
+            .inventory
+            .has_tongs(&self.target.content.0.items);
+        if let Some((pos, action)) = self.target.forge_action(stack, tongs) {
+            return match action {
+                Ok(ForgeAction::Light(Lighter::Drill(drill))) => {
+                    let ignite = UseAction::Ignite { pos, drill };
+                    Verdict::Act(RightClick::Hold(slot, ignite))
+                },
+                Ok(_) => Verdict::Act(self.interact(pos, slot)),
+                Err(stop) => Verdict::Stop(Some(stop.key())),
+            };
+        }
         let Some((pos, action)) = self.target.pit_action(stack) else {
             return Verdict::Pass;
         };
@@ -330,6 +361,38 @@ impl Interaction<'_, '_> {
                 )) => Verdict::Act(self.interact(pos, slot)),
                 // Three logs must not land on the kiln as a block.
                 Some((_, KilnAction::TooFew)) => Verdict::Stop(None),
+            },
+            Aim::Pile { .. } => match self.target.pile_action(stack) {
+                None => Verdict::Pass,
+                Some((pos, PileAction::Light(Lighter::Drill(drill)))) => {
+                    let ignite = UseAction::Ignite { pos, drill };
+                    Verdict::Act(RightClick::Hold(slot, ignite))
+                },
+                Some((pos, PileAction::Add(_) | PileAction::Light(_))) => {
+                    Verdict::Act(self.interact(pos, slot))
+                },
+                Some((_, PileAction::TooFew)) => {
+                    Verdict::Stop(Some("pile.too_few"))
+                },
+            },
+            Aim::Mould { .. } => {
+                let inventory = &self.player.inventory;
+                match self.target.pouring(slot, inventory) {
+                    Some(Ok(pos)) => {
+                        let Some(&crucible) = stack else {
+                            return Verdict::Pass;
+                        };
+                        let pour = UseAction::Pour { pos, crucible };
+                        Verdict::Act(RightClick::Hold(slot, pour))
+                    },
+                    Some(Err(stop)) => Verdict::Stop(Some(stop.key())),
+                    // Only an empty hand takes the piece out.
+                    None if stack.is_none() => {
+                        let ready = self.target.finished();
+                        ready.map(|pos| self.interact(pos, slot)).into()
+                    },
+                    None => Verdict::Pass,
+                }
             },
             Aim::Station { .. } => {
                 let Some((pos, process)) = self.target.process(stack) else {
@@ -394,6 +457,7 @@ impl Interaction<'_, '_> {
             | Aim::Container { .. }
             | Aim::Sign { .. }
             | Aim::Blank { .. }
+            | Aim::Anvil { .. }
             | Aim::Cutting { .. }
             | Aim::Hive { .. }
             | Aim::Column(_)
@@ -424,9 +488,18 @@ impl Interaction<'_, '_> {
         slot: HeldSlot,
         glance: Option<&Glance<'_, '_>>,
     ) -> Verdict {
-        let Content { items, blocks, .. } = &*self.target.content.0;
+        let blocks = &self.target.content.0.blocks;
         let held = self.player.inventory.held(slot);
-        let block = held.and_then(|stack| items.def(stack.item)?.placed());
+        let content = &self.target.content.0;
+        let block = held.and_then(|stack| content.lays(stack));
+        let logs = self.target.firewood();
+        if block.is_none()
+            && glance.is_some_and(|glance| glance.hit.is_some())
+            && held.is_some_and(|stack| Some(stack.item) == logs)
+        {
+            return Verdict::Stop(Some("pile.too_few"));
+        }
+        let block = block.map(|(block, _)| block);
         let hit = glance.zip(block).and_then(|(glance, block)| {
             glance.own_rope(block, blocks).or(glance.hit)
         });
@@ -555,13 +628,18 @@ impl Interaction<'_, '_> {
             RightClick::Reel => {
                 self.requests.lines.write(LineRequest::Reel);
             },
-            RightClick::Pat => {
+            RightClick::Pat { bell } => {
                 let PlayerPose { yaw, pitch, .. } = *pose;
-                self.requests.pats.write(Pat { yaw, pitch });
+                self.requests.pats.write(Pat { yaw, pitch, bell });
             },
             RightClick::Open(pos) => {
                 self.requests.screens.write(OpenScreen(pos));
             },
+            RightClick::Forge(request) => {
+                self.requests.interactions.write(request);
+                self.requests.screens.write(OpenScreen(request.pos));
+            },
+            RightClick::Turn => self.hammering.turn(),
             RightClick::Hold(slot, action) => {
                 // A tap released within this frame cannot become a click with the other hand.
                 if let Some(key) = held {
@@ -713,6 +791,133 @@ mod tests {
                 }
             }
             effects
+        }
+    }
+
+    /// Wood, coal and metal each go where they belong, and whatever is too hot or too cold
+    /// stays where it is.
+    #[test]
+    fn metalwork_answers_the_hands() {
+        use ClickEffect::*;
+        use voxelith_core::{Cast, Hot, Load, Melt, Smoulder};
+        use voxelith_protocol::{CastChanged, ForgeWork, TerrainEvent};
+        let main = Hotbar(2);
+        let both = HeldSlot::Offhand;
+        let mut session = Harness::click_scene();
+        let content =
+            Arc::clone(&session.0.world().resource::<ClientContent>().0);
+        let at = |x| BlockPos(IVec3::new(x, 4, 5));
+        let world = session.0.world_mut();
+        for (x, code) in [
+            (3, "firewood-pile-1"),
+            (4, "firewood-pile-4"),
+            (5, "firewood-pile-lit"),
+            (6, "forge"),
+            (7, "forge-lit"),
+            (8, "mould-axe"),
+            (9, "mould-axe"),
+        ] {
+            let block = content.blocks.id(&format!("base:{code}")).unwrap();
+            world.write_message(Harness::edit(at(x), block));
+        }
+        let metal = content.items.id("base:copper-ingot").unwrap();
+        let ingot = ItemStack::fresh(metal, 1, &content);
+        // The rows of the scene have pits of their own, which make room.
+        let old: Vec<_> = world
+            .query::<(Entity, &FirePit)>()
+            .iter(world)
+            .filter(|(_, pit)| (3..=9).contains(&pit.pos.0.x))
+            .map(|(entity, _)| entity)
+            .collect();
+        for pit in old {
+            world.despawn(pit);
+        }
+        for (x, work, degrees) in [(6, None, 20), (7, ingot, 900)] {
+            let forge = Some(ForgeWork { work, degrees });
+            let pit = FirePit::builder().pos(at(x)).fuel_minutes(60);
+            world.spawn(pit.forge(forge).build());
+        }
+        let pile = Some(Smoulder::builder().logs(32).build());
+        let pit = FirePit::builder().pos(at(5)).fuel_minutes(0);
+        world.spawn(pit.pile(pile).build());
+        // The last mould is full, and has been cold for long.
+        let cast = Cast {
+            uses: 5,
+            melt: Some(Melt { metal, units: 100 }),
+            hot: Some(Hot::new(100, 0.)),
+        };
+        let news = TerrainEvent::Cast(CastChanged { pos: at(9), cast });
+        world.write_message(news);
+        session.0.update();
+        for (x, hands, expected) in [
+            (3, ["8 firewood", ""], Some(Instant(main))),
+            (3, ["7 firewood", ""], None),
+            (3, ["torch", ""], Some(Instant(main))),
+            (3, ["", "bow-drill"], Some(Ignite(both))),
+            (3, ["granite", ""], Some(Place(main))),
+            // A full or a burning pile gets another one on top.
+            (4, ["8 firewood", ""], Some(Place(main))),
+            (5, ["8 firewood", ""], Some(Place(main))),
+            (5, ["7 firewood", ""], None),
+            (5, ["torch", ""], Some(Place(main))),
+            (6, ["charcoal", ""], Some(Instant(main))),
+            (6, ["firewood", ""], None),
+            (6, ["crucible", "wooden-tongs"], Some(Instant(main))),
+            (6, ["bow-drill", ""], Some(Ignite(main))),
+            (6, ["", "torch"], Some(Instant(both))),
+            (7, ["", ""], None),
+            (7, ["", "wooden-tongs"], Some(Instant(main))),
+            (7, ["crucible", ""], None),
+            // Without metal nothing flows, and no crucible ends up on the mould.
+            (8, ["crucible", "wooden-tongs"], None),
+            (8, ["", ""], None),
+            (9, ["", ""], Some(Instant(main))),
+        ] {
+            let effects = session.click_effects(x, hands, Action::Use, true);
+            let expected = Vec::from_iter(expected);
+            assert_eq!(effects, expected, "{hands:?} at {x}");
+        }
+        // Liquid copper runs out of the main hand, and only with tongs in the other one.
+        let full = |degrees| ItemStack {
+            hot: Some(Hot::new(degrees, 1e6)),
+            load: Some(Load::Melt(Melt { metal, units: 50 })),
+            ..ItemStack::fresh(
+                content.items.id("base:crucible").unwrap(),
+                1,
+                &content,
+            )
+            .unwrap()
+        };
+        let tongs = content.items.id("base:wooden-tongs").unwrap();
+        let tongs = ItemStack::fresh(tongs, 1, &content);
+        let hit = Some(RayHit {
+            pos: at(8),
+            face: Face::Up,
+        });
+        let mut pose = Harness::pose();
+        pose.position = at(8).0.as_dvec3() + DVec3::Z * 3.;
+        let world = session.0.world_mut();
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
+        for (stack, offhand, pours) in [
+            (full(1200), tongs, true),
+            (full(1200), None, false),
+            (full(900), tongs, false),
+        ] {
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            input.player.inventory.hotbar[2] = Some(stack);
+            input.player.inventory.offhand = offhand;
+            *input.pressed.active.progress = UseProgress::Idle;
+            input.target.update(hit, &terrain);
+            let button = Some(MouseButton::Right.into());
+            input.right_click(hit, &pose, &terrain, Action::Use, button);
+            let press = input.pressed.active.progress.press();
+            let pour = UseAction::Pour {
+                pos: at(8),
+                crucible: stack,
+            };
+            let expected = pours.then_some(pour);
+            assert_eq!(press.map(|it| it.action), expected);
         }
     }
 
@@ -1107,6 +1312,65 @@ mod tests {
                 assert_eq!(effects.first(), expected.as_ref(), "{case}");
                 assert!(effects.len() <= 1, "{case}");
             }
+        }
+    }
+
+    /// Two empty hands stroke a tame animal, and take its bell with the other click. A bell in
+    /// the hand only goes to one that belongs to somebody and has none yet.
+    #[test]
+    fn bells_come_and_go_by_hand() {
+        use Action::{Use, UseItem};
+        use voxelith_core::Sex;
+        use voxelith_protocol::{
+            AnimalAct, AnimalCare, AnimalLook, AnimalPose,
+        };
+        let bell = "copper-bell";
+        for (generation, led, has, held, action, pat, hangs) in [
+            (3, false, false, "", Use, Some(false), false),
+            (3, false, false, "", UseItem, Some(false), false),
+            (3, false, true, "", Use, Some(false), false),
+            (3, false, true, "", UseItem, Some(true), false),
+            // Nobody strokes this one, but the bell on it still comes off.
+            (0, true, true, "", Use, None, false),
+            (0, true, true, "", UseItem, Some(true), false),
+            (3, false, true, "stick", UseItem, None, false),
+            (3, false, false, bell, Use, None, true),
+            (0, true, false, bell, Use, None, true),
+            (0, false, false, bell, Use, None, false),
+            (3, false, true, bell, Use, None, false),
+        ] {
+            let mut session = Harness::click_scene();
+            let care = AnimalCare::builder()
+                .generation(generation)
+                .weight(100)
+                .kept(true)
+                .fed(true)
+                .watered(true)
+                .expecting(false)
+                .milk(false)
+                .led(led)
+                .bell(has);
+            let look = AnimalLook {
+                species: "base:sheep".into(),
+                sex: Sex::Male,
+                grown: true,
+            };
+            let mut eyes = Harness::pose();
+            eyes.position = DVec3::new(10., 4., 8.);
+            let position = eyes.eye() + eyes.look() * 1.5 - DVec3::Y * 0.4;
+            let pose = AnimalPose { position, yaw: 0. };
+            let world = session.0.world_mut();
+            world.spawn((look, pose, AnimalAct::Idle, care.build()));
+            session.0.update();
+            session.click_effects(10, [held, ""], action, false);
+            let world = session.0.world_mut();
+            let mut pats = world.resource_mut::<Messages<Pat>>();
+            let pats: Vec<_> = pats.drain().map(|it| it.bell).collect();
+            let case = format!("{generation} {led} {has} {held} {action:?}");
+            assert_eq!(pats, Vec::from_iter(pat), "{case}");
+            let progress = world.resource::<UseProgress>().press();
+            let bells = |it: UsePress| matches!(it.action, UseAction::Hang(_));
+            assert_eq!(progress.is_some_and(bells), hangs, "{case}");
         }
     }
 

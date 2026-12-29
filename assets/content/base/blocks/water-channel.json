@@ -1,0 +1,26 @@
+{
+  "code": "water-channel",
+  "state": {
+    "connects": "channel",
+    "fills": "water-channel-wet",
+    "ends": {"boxes": [
+      [4, 12, 0, 12, 16, 4]
+    ]}
+  },
+  "hardness": 1.5,
+  "tool": "pickaxe",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [0, 0, 0, 16, 11, 16],
+      [0, 11, 0, 4, 16, 4],
+      [12, 11, 0, 16, 16, 4],
+      [0, 11, 12, 4, 16, 16],
+      [12, 11, 12, 16, 16, 16],
+      [4, 11, 0, 12, 12, 16],
+      [0, 11, 4, 4, 12, 12],
+      [12, 11, 4, 16, 12, 12]
+    ]
+  },
+  "textures": {"all": "block/channel"}
+}

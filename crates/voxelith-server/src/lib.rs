@@ -3,6 +3,12 @@
 mod blanks;
 // One client must not hold up the tick of all others.
 mod budget;
+// Edits decide which channels have water, and the fields beside them drink of it.
+mod channels;
+// Metal goes from the crucible into the mould in one step, or not at all.
+mod casting;
+// Burning firewood is judged once per game minute, for a whole kiln at a time.
+mod charcoal;
 mod clock;
 // Stabs share the damage of thrown weapons.
 mod combat;
@@ -17,6 +23,8 @@ mod felling;
 mod fields;
 // Fire simulation shares block transitions with edits and seasonal replay.
 mod fire;
+// The coals take metal instead of food, and give it back hot.
+mod forge;
 // Harvesting shares the seasonal IDs and terrain edit path.
 mod harvest;
 // Pits and ovens take fuel, food and pots, one click at a time.
@@ -49,7 +57,9 @@ mod rules;
 mod save;
 mod session;
 mod signs;
+// Hammers and anvils share the terrain writes and the hand checks of other edits.
 mod sleep;
+mod smithing;
 // Food ages alike in every place that can hold it.
 mod spoilage;
 // Waking hours and skipped nights pass in the same steps.
@@ -77,6 +87,7 @@ use bevy::{
 use bevy_replicon::server::visibility::AppVisibilityExt;
 
 use budget::Budget;
+use channels::Channels;
 pub use clock::WorldClock;
 pub use config::{ServerConfig, ServerError};
 use edits::Edits;
@@ -146,6 +157,7 @@ impl Plugin for ServerPlugin {
             .init_resource::<rooms::ServerRooms>()
             .init_resource::<terrain::LostContainers>()
             .init_resource::<terrain::OpenedTraps>()
+            .init_resource::<Channels>()
             // Worker state is independent of immutable world identity.
             .init_resource::<ColumnLoader>()
             .init_resource::<save::SaveQueue>()
@@ -215,6 +227,7 @@ impl ServerPlugin {
         (
             // Streaming remains live while paused. Publication uses the frozen clock.
             ColumnLoader::poll,
+            charcoal::Kilns::settle,
             Interest::plan.pipe(ChunkMap::unload),
             (Cartographer::survey, Cartographer::look_up, Marks::edit)
                 .chain()
@@ -241,6 +254,8 @@ impl ServerPlugin {
                 Mining::receive,
                 Mining::tick,
                 Traps::settle,
+                // Every edit of the tick is in, and so is what the loader has published.
+                Channels::settle,
                 Swarm::attack,
                 Wildlife::notice_hives,
                 // Overflow has to become saved drops in this tick, before any shutdown.
@@ -304,13 +319,19 @@ impl ServerPlugin {
     fn persist() -> ScheduleConfigs<ScheduleSystem> {
         (
             // Tick the timer only during gameplay and coalesce coincident saves.
-            (save::SaveQueue::autosave, Playlog::save).chain().run_if(
-                WorldClock::running.and_then(
-                    on_timer(Self::AUTOSAVE)
-                        .or_else(WorldClock::suspending)
-                        .or_else(save::SaveQueue::requested),
+            (
+                charcoal::Kilns::settle,
+                save::SaveQueue::autosave,
+                Playlog::save,
+            )
+                .chain()
+                .run_if(
+                    WorldClock::running.and_then(
+                        on_timer(Self::AUTOSAVE)
+                            .or_else(WorldClock::suspending)
+                            .or_else(save::SaveQueue::requested),
+                    ),
                 ),
-            ),
             // Finish outstanding writes even while paused.
             save::SaveQueue::update,
             (HeldUse::rest, WorldClock::suspend)

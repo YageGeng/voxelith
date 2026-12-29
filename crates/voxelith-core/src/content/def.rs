@@ -2,7 +2,7 @@
 //!
 //! What every block has stays on [`BlockDef`] itself. The rest forms groups, and those that
 //! only few blocks need are absent from all others.
-use std::{path::PathBuf, sync::Arc};
+use std::{num::NonZeroU8, path::PathBuf, sync::Arc};
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
@@ -12,7 +12,9 @@ use super::{
     ContentError, Crop, DropEntry, ItemDef, ItemGrip, ItemId, Loot, LootEntry,
     Particles, Quotable, TagId, TextureRef, ToolKind, pack::PackFile,
 };
-use crate::{BlockId, BlockPos, BlockShape, Face, Facing, Fertility, Work};
+use crate::{
+    BlockId, BlockPos, BlockShape, Face, Facing, Fertility, VoxelLayer, Work,
+};
 
 /// Separate face visibility from collision and fluid behavior.
 #[derive(Deserialize, Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -431,6 +433,38 @@ pub enum Ground {
     Barren,
 }
 
+/// What a channel or a gate does with fresh water from a neighbour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flow {
+    /// A shut gate, which nothing gets through.
+    Shut,
+    /// Empty. This is the same block full of water.
+    Dry(BlockId),
+    /// Full of water, as good for a field as a lake. This is the same block without any.
+    Wet(BlockId),
+}
+
+impl Quotable for Flow {
+    /// Tell how far the water of a lake goes.
+    fn rule(field: &str) -> Option<f64> {
+        (field == "length").then_some(Self::LENGTH as f64)
+    }
+}
+
+impl Flow {
+    /// So many cells of a channel get water from the same lake, one behind the other.
+    pub const LENGTH: usize = 48;
+
+    /// Translate the other look, without which nothing flows here.
+    fn remapped(self, ids: &Remap<'_>) -> Option<Self> {
+        Some(match self {
+            Self::Shut => Self::Shut,
+            Self::Dry(wet) => Self::Dry((ids.block)(wet)?),
+            Self::Wet(dry) => Self::Wet((ids.block)(dry)?),
+        })
+    }
+}
+
 /// Which of several looks a block has, and the blocks that change along with it.
 #[derive(Clone, Debug, TypedBuilder)]
 #[builder(builder_method(vis = "pub(super)"), builder_type(vis = "pub(super)"))]
@@ -456,6 +490,9 @@ pub struct BlockState {
     pub(crate) partner: Option<Partner>,
     #[builder(default)]
     pub(crate) furniture: Option<Furniture>,
+    /// How water runs through it, which makes it a channel instead of a fence.
+    #[builder(default)]
+    pub(crate) flow: Option<Flow>,
 }
 
 /// What players make out of a block, or inside it.
@@ -474,6 +511,9 @@ pub struct BlockCraft {
     /// What a click with each kind of tool makes of this block.
     #[builder(default)]
     pub(crate) worked: Box<[(ToolKind, BlockId)]>,
+    /// The tier of the metals that players can forge on it.
+    #[builder(default)]
+    pub(crate) anvil: Option<NonZeroU8>,
     /// The height in pixels of the soil in which a plant may stand.
     #[builder(default)]
     pub(crate) soil: Option<u8>,
@@ -713,6 +753,7 @@ impl BlockState {
             looks,
             toggles,
             partner,
+            flow,
             facing: _,
             look_of: _,
             connects: _,
@@ -722,6 +763,7 @@ impl BlockState {
         let all: Option<_> = looks.iter().map(|&id| (ids.block)(id)).collect();
         *looks = all.unwrap_or_default();
         *toggles = toggles.and_then(ids.block);
+        *flow = flow.and_then(|flow| flow.remapped(ids));
         *partner = partner.and_then(|Partner { block, side }| {
             let block = (ids.block)(block)?;
             Some(Partner { block, side })
@@ -739,6 +781,7 @@ impl BlockCraft {
             kiln: _,
             soil: _,
             fertility: _,
+            anvil: _,
         } = self;
         *fires_into = fires_into.and_then(ids.block);
         let known = worked
@@ -818,6 +861,11 @@ impl BlockDef {
         self.state.as_ref()?.furniture
     }
 
+    /// Tell what a channel or a gate does with water.
+    pub fn flow(&self) -> Option<Flow> {
+        self.state.as_ref()?.flow
+    }
+
     /// Find the fruit of a bush in either of its forms.
     pub fn berry(&self) -> Option<&Berry> {
         self.plant.as_ref()?.berry.as_ref()
@@ -864,6 +912,17 @@ impl BlockDef {
         self.craft.as_ref()?.work
     }
 
+    /// Tell the tier of this block as an anvil, if it is one.
+    pub fn anvil(&self) -> Option<u8> {
+        self.craft.as_ref()?.anvil.map(NonZeroU8::get)
+    }
+
+    /// Tell how high the working face of an anvil is, in pixels.
+    pub fn working_face(&self) -> u8 {
+        let tops = self.shape.boxes().iter().map(|part| part.max[1]);
+        tops.max().unwrap_or(VoxelLayer::SIZE)
+    }
+
     /// List what tools make of the block.
     pub fn worked(&self) -> &[(ToolKind, BlockId)] {
         self.craft.as_ref().map_or(&[], |craft| &craft.worked)
@@ -891,6 +950,7 @@ impl BlockDef {
             && self.container.is_none()
             && self.soil().is_none()
             && self.work().is_none()
+            && self.anvil().is_none()
     }
 
     /// Check whether rain stops at this block instead of reaching the cell below.
@@ -981,9 +1041,12 @@ impl BlockDef {
         matches!(self.support, Some(BlockSupport::Stack))
     }
 
-    /// Recognize a block that joins its neighbors into a barrier.
+    /// Recognize a block that joins its neighbors into a barrier. Channels join as well, but
+    /// everybody walks over them.
     pub fn is_fence(&self) -> bool {
-        self.state.as_ref().is_some_and(|it| it.connects.is_some())
+        self.state
+            .as_ref()
+            .is_some_and(|it| it.connects.is_some() && it.flow.is_none())
     }
 
     /// Ordinary ground attachments also exclude fluids.

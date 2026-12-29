@@ -1,0 +1,9 @@
+{
+  "code": "mould-pickaxe-raw",
+  "craft": {"fires_into": "mould-pickaxe"},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-pickaxe"},
+  "textures": {"all": "block/clay_raw"}
+}

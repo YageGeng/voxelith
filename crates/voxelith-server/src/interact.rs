@@ -2,7 +2,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, BlockRole, Feat, HeldSlot, ItemStack, Trap,
+    BlockId, BlockPos, BlockRole, Feat, Hearth, HeldSlot, ItemStack, Trap,
 };
 use voxelith_protocol::{Interact, PlayerPose};
 
@@ -120,9 +120,22 @@ impl Interactions<'_, '_> {
         {
             return;
         }
+        // Nobody reaches into the coals, a pile or a mould through a wall.
+        let hot = matches!(
+            role,
+            BlockRole::Hearth(Hearth::Forge, _)
+                | BlockRole::Pile
+                | BlockRole::Mould
+        );
+        if hot && let Err(reason) = self.edits.reach().exposed(id, pos) {
+            self.edits.reports.refuse(id, "click", Some(pos), reason);
+            return;
+        }
         match role {
             BlockRole::Berries if main => self.pick(pos, block),
-            BlockRole::Harvest if main => self.edits.reap(id, pos, block),
+            BlockRole::Harvest if main => {
+                self.edits.harvest(id, pos, block, slot, player);
+            },
             BlockRole::Trap(trap) => {
                 self.open_trap(id, pos, slot, player, &trap);
             },
@@ -139,6 +152,16 @@ impl Interactions<'_, '_> {
                     self.edits.reports.refuse(id, "toggle", Some(pos), reason);
                 }
             },
+            BlockRole::Hearth(Hearth::Forge, _) => {
+                self.edits.forge(id, pos, player, pose, slot);
+            },
+            BlockRole::Pile => self.edits.tend_pile(id, pos, slot, player),
+            BlockRole::Mould => {
+                // Pouring takes a timed HoldUse. A click only takes the piece out.
+                if main && player.inventory.held(slot).is_none() {
+                    self.edits.take_cast(id, pose, pos, player);
+                }
+            },
             BlockRole::Hearth(..) => {
                 self.edits.hearth(id, pos, player, pose, slot);
             },
@@ -153,11 +176,13 @@ impl Interactions<'_, '_> {
                 if self.worked.contains(&pos) {
                     let reason = "another tool has just worked on it";
                     self.edits.reports.refuse(id, "work", Some(pos), reason);
-                } else if self.edits.work(id, pos, slot, player) {
-                    self.worked.push(pos);
+                } else {
+                    let done = &mut self.worked;
+                    self.edits.work(id, pos, slot, player, done);
                 }
             },
             BlockRole::Kiln => self.edits.tend_kiln(id, pos, slot, player),
+            BlockRole::Anvil => self.edits.tend_anvil(id, pos, slot, player),
             // Slots, texts and shapes have requests of their own. The rest is only there
             // for the mouse to point at.
             BlockRole::Berries

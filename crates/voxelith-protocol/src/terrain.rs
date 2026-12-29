@@ -9,8 +9,9 @@ use voxelith_climate::{
     ClimateClock, ClimateGrid, WeatherInstant, WeatherSample,
 };
 use voxelith_core::{
-    Blank, BlockId, BlockPos, COLUMN_CELLS, CellState, ChunkCells, ChunkPos,
-    Farm, FarmStall, ItemStack, LocalIndex, PitTop, SignText,
+    Blank, BlockId, BlockPos, COLUMN_CELLS, Cast, CellState, ChunkCells,
+    ChunkPos, Farm, FarmStall, ItemStack, LocalIndex, PitTop, SignText,
+    Smoulder,
 };
 
 /// One X-fastest climate grid shared by all vertical layers.
@@ -150,6 +151,12 @@ pub struct ChunkData {
     /// Blanks with a chosen shape. The others are whole.
     #[builder(default)]
     pub blanks: BTreeMap<LocalIndex, Blank>,
+    /// Anvils with metal on them. The others are empty.
+    #[builder(default)]
+    pub anvils: BTreeMap<LocalIndex, ItemStack>,
+    /// Moulds with metal in them or some of their life behind them. The others are new.
+    #[builder(default)]
+    pub casts: BTreeMap<LocalIndex, Cast>,
     /// Signs with something on them. The others are empty.
     #[builder(default)]
     pub signs: BTreeMap<LocalIndex, SignText>,
@@ -177,6 +184,20 @@ pub struct BlockChanged {
 pub struct BlankChanged {
     pub pos: BlockPos,
     pub blank: Blank,
+}
+
+/// Somebody put metal on an anvil, worked on it or took it away.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnvilChanged {
+    pub pos: BlockPos,
+    pub stack: Option<ItemStack>,
+}
+
+/// Somebody poured metal into a mould or took a piece out of it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CastChanged {
+    pub pos: BlockPos,
+    pub cast: Cast,
 }
 
 /// Somebody wrote on a sign. Empty text clears it.
@@ -270,6 +291,8 @@ pub enum TerrainEvent {
     Batch(BlockBatch),
     Edit(BlockChanged),
     Blank(BlankChanged),
+    Anvil(AnvilChanged),
+    Cast(CastChanged),
     Sign(SignChanged),
     Tended(PlantTended),
     /// Follows the edit that makes new farmland. Any other block there ends it.
@@ -286,6 +309,8 @@ impl TerrainEvent {
             Self::Data(data) => {
                 data.cells.inner.len()
                     + data.blanks.len()
+                    + data.anvils.len() * Self::METAL
+                    + data.casts.len() * Self::CAST
                     + data.signs.len()
                     + data.tended.len()
                     + data.farms.len()
@@ -300,12 +325,18 @@ impl TerrainEvent {
             | Self::Blank(_)
             | Self::Sign(_)
             | Self::Tended(_) => 0,
+            Self::Anvil(change) => change.stack.map_or(0, |_| Self::METAL),
+            Self::Cast(_) => Self::CAST,
         };
         (entries + 1) * Self::ENTRY
     }
 
     /// The bytes of a place together with something small in it.
     const ENTRY: usize = 8;
+    /// So many entries take as many bytes as a piece in work, with all of its voxels.
+    const METAL: usize = 7;
+    /// The same for a mould with metal in it.
+    const CAST: usize = 2;
 }
 
 /// Replicate whole fuel minutes and rounded cooking times, leaving precise timers on the
@@ -333,6 +364,20 @@ pub struct FirePit {
     /// How hot an oven is, in percent. Nothing bakes below 100.
     #[builder(default)]
     pub heat: Option<u8>,
+    /// What lies in a forge.
+    #[builder(default)]
+    pub forge: Option<ForgeWork>,
+    /// How far a burning pile of firewood has come, by which clients judge it on their own.
+    #[builder(default)]
+    pub pile: Option<Smoulder>,
+}
+
+/// A forge as its players see it, whether it burns or cools down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeWork {
+    pub work: Option<ItemStack>,
+    /// Rounded, so that it changes only now and then.
+    pub degrees: u16,
 }
 
 /// Only the stack and centre are public; motion and timers stay authoritative.

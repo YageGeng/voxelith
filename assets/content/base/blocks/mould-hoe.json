@@ -1,0 +1,8 @@
+{
+  "code": "mould-hoe",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-hoe"},
+  "textures": {"all": "block/mould_fired"}
+}

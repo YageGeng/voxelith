@@ -2,7 +2,8 @@
 use bevy::{math::DVec3, prelude::*, state::app::StatesPlugin};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, DamageCause, GameMode,
+    BlockId, BlockPos, CHUNK_SIZE, DamageCause, Facing, GameMode, HammerBlow,
+    HammerMode,
     HeldSlot::{self, Hotbar, Offhand},
     InventoryAction, SignText,
 };
@@ -32,6 +33,11 @@ impl Harness {
         for action in [
             CraftAction::Shape(u8::MAX, u8::MAX),
             CraftAction::Choose(voxelith_core::ItemId(u16::MAX)),
+            CraftAction::Strike(HammerBlow {
+                at: (u8::MAX, u8::MAX),
+                mode: HammerMode::Push,
+                way: Facing::West,
+            }),
         ] {
             self.send(0, Craft { pos, action });
         }

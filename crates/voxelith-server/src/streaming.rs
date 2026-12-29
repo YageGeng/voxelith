@@ -246,6 +246,8 @@ impl Interest {
                             // Share one immutable snapshot across subscribers until the next edit.
                             .cells(chunk.cells.clone())
                             .blanks(chunk.blanks.clone())
+                            .anvils(chunk.anvils.clone())
+                            .casts(chunk.casts.clone())
                             .signs(chunk.signs.clone())
                             .tended(tended.collect())
                             .farms(

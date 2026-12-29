@@ -1,0 +1,9 @@
+{
+  "code": "crucible-raw",
+  "craft": {"fires_into": "crucible-fired"},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "crucible"},
+  "textures": {"all": "block/clay_raw"}
+}

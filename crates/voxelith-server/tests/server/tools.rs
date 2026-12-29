@@ -23,7 +23,7 @@ impl Harness {
     }
 
     /// Read how many uses the tool in the first slot of a player has left.
-    fn uses(&mut self, player: usize) -> Option<u16> {
+    pub(super) fn uses(&mut self, player: usize) -> Option<u16> {
         self.player(player).inventory.hotbar[0]?.durability
     }
 }

@@ -370,9 +370,9 @@ fn loading_drops_what_water_cannot_hold() {
         [LocalIndex(3)]
     );
     // An index beyond the code table cannot name any block. Only the empty tables
-    // of blanks, signs and farms follow it.
+    // of blanks, anvils, signs and farms follow it.
     let broken = Fixtures::forged(&bytes, |body| {
-        let last = body.len() - 4;
+        let last = body.len() - 5;
         body[last] = 9;
     });
     assert!(matches!(

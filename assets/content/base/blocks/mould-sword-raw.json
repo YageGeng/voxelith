@@ -1,0 +1,9 @@
+{
+  "code": "mould-sword-raw",
+  "craft": {"fires_into": "mould-sword"},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-sword"},
+  "textures": {"all": "block/clay_raw"}
+}

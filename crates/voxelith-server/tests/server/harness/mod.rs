@@ -76,6 +76,8 @@ struct TerrainInboxes<'w> {
     batches: ResMut<'w, Inbox<BlockBatch>>,
     edits: ResMut<'w, Inbox<BlockChanged>>,
     blanks: ResMut<'w, Inbox<BlankChanged>>,
+    anvils: ResMut<'w, Inbox<AnvilChanged>>,
+    casts: ResMut<'w, Inbox<CastChanged>>,
     signs: ResMut<'w, Inbox<SignChanged>>,
     tended: ResMut<'w, Inbox<PlantTended>>,
     farms: ResMut<'w, Inbox<FarmBatch>>,
@@ -93,6 +95,8 @@ impl TerrainInboxes<'_> {
             .insert_resource(Inbox::<BlockBatch>(Vec::new()))
             .insert_resource(Inbox::<BlockChanged>(Vec::new()))
             .insert_resource(Inbox::<BlankChanged>(Vec::new()))
+            .insert_resource(Inbox::<AnvilChanged>(Vec::new()))
+            .insert_resource(Inbox::<CastChanged>(Vec::new()))
             .insert_resource(Inbox::<SignChanged>(Vec::new()))
             .insert_resource(Inbox::<PlantTended>(Vec::new()))
             .insert_resource(Inbox::<FarmBatch>(Vec::new()))
@@ -114,6 +118,8 @@ impl TerrainInboxes<'_> {
                 TerrainEvent::Batch(m) => inboxes.batches.0.push(m),
                 TerrainEvent::Edit(m) => inboxes.edits.0.push(m),
                 TerrainEvent::Blank(m) => inboxes.blanks.0.push(m),
+                TerrainEvent::Anvil(m) => inboxes.anvils.0.push(m),
+                TerrainEvent::Cast(m) => inboxes.casts.0.push(m),
                 TerrainEvent::Sign(m) => inboxes.signs.0.push(m),
                 TerrainEvent::Tended(m) => inboxes.tended.0.push(m),
                 TerrainEvent::Farms(m) => inboxes.farms.0.push(m),

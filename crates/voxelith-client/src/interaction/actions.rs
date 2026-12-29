@@ -11,7 +11,7 @@ use voxelith_protocol::{
 
 use super::{MiningProgress, UseProgress, held_use::UsePress};
 use crate::{
-    ClientContent, ClientInventory, Motion,
+    ClientClock, ClientContent, ClientInventory, Motion,
     animals::Arms,
     avatar::{Grasp, HandInput, Side, Tackling},
     fishing::OwnLine,
@@ -40,6 +40,7 @@ pub(crate) struct HandActions<'w, 's> {
     arms: Res<'w, Arms>,
     line: Res<'w, OwnLine>,
     motion: Res<'w, Motion>,
+    clock: Res<'w, ClientClock>,
 }
 
 /// Each hand keeps its own one-shot clock on the session's avatar.
@@ -175,9 +176,11 @@ impl HandActions<'_, '_> {
         // follow each other faster than that, so the arm ends its stroke before the next.
         let dabs = self.player.inventory.can_work(&self.content.0, Work::Clay);
         for step in self.crafts.read() {
-            if matches!(step.action, CraftAction::Shape(..))
-                && !(dabs && Side::Right.select(swing.remaining) > 0.)
-            {
+            let hits = matches!(
+                step.action,
+                CraftAction::Shape(..) | CraftAction::Strike(_)
+            );
+            if hits && !(dabs && Side::Right.select(swing.remaining) > 0.) {
                 swing.start(Side::Right);
             }
         }
@@ -228,10 +231,15 @@ impl HandActions<'_, '_> {
                 },
                 _ => None,
             };
+            // Hot metal changes its look while it cools down in the hand.
+            let item = side.stack(&self.player.inventory).map(|stack| {
+                let hours = self.clock.now().total_hours;
+                ItemLook::of(stack, stack.degrees(hours), &self.content.0)
+            });
             HandInput::builder()
                 .swing(stroke)
                 .grasp(self.guards(side).then_some(Grasp::Guard))
-                .item(side.item(&self.player.inventory).map(ItemLook::from))
+                .item(item)
                 .line(line)
                 .build()
         });
@@ -259,7 +267,8 @@ impl HandActions<'_, '_> {
             UseAction::Eat(_) => hand.grasp = Some(Grasp::Bite(share)),
             UseAction::Butcher(_)
             | UseAction::Tether(_)
-            | UseAction::Milk(_) => {
+            | UseAction::Milk(_)
+            | UseAction::Hang(_) => {
                 hand.swing = (elapsed / Swing::STROKE).fract();
             },
             // The hand is empty for the rest of the hold.

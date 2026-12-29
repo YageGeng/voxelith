@@ -19,7 +19,7 @@ pub(crate) struct ServerRooms(Rooms);
 
 impl ServerRooms {
     /// Describe the space around a cell of the resident terrain.
-    fn around(
+    pub(crate) fn around(
         &mut self,
         pos: BlockPos,
         chunks: &ChunkMap,

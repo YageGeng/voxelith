@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     BlockDef, BlockId, ItemId,
+    charcoal::Charring,
     fire::{Ash, Brine, CookingPot, FireContent, Hearth, HearthDef, Lamp, Pot},
 };
 
@@ -23,6 +24,8 @@ struct FireFile {
     torch: LampFile,
     lamp: Option<LampFile>,
     pot: Option<PotFile>,
+    forge: Option<ForgeFile>,
+    charcoal: Option<CharcoalFile>,
 }
 
 /// One place for fuel and food, cold and burning.
@@ -35,6 +38,29 @@ struct HearthFile {
     cook_hours: Hours,
     preheat_hours: Option<Hours>,
     fuel_rate: Option<f32>,
+    degrees: u16,
+}
+
+/// A place for coal and metal, with a limit of its own for the coal.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForgeFile {
+    cold: String,
+    lit: String,
+    /// How many ingots lie in there at once.
+    batch: u16,
+    degrees: u16,
+    fuel_hours: Hours,
+}
+
+/// The piles of firewood with one bundle up to four, and what they turn into.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CharcoalFile {
+    piles: [String; 4],
+    lit: String,
+    firewood: String,
+    item: String,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +147,11 @@ impl FireLoader<'_> {
         let ash = raw.ash.item.as_ref();
         let ash = ash.map(|it| self.item("ash.item", it)).transpose()?;
         let pot = raw.pot.as_ref().map(|it| self.pot(it)).transpose()?;
+        let forge = raw.forge.as_ref();
+        let forge_fuel = forge.map_or(0., |it| it.fuel_hours.0);
+        let forge = forge.map(|it| self.forge(it)).transpose()?;
+        let charring = raw.charcoal.as_ref();
+        let charring = charring.map(|it| self.charring(it)).transpose()?;
         Ok(FireContent::builder()
             .pit(pit)
             .oven(oven)
@@ -133,6 +164,9 @@ impl FireLoader<'_> {
             .torch(torch)
             .lamp(lamp)
             .pot(pot)
+            .forge(forge)
+            .forge_fuel(forge_fuel)
+            .charring(charring)
             .kiln(None)
             .build())
     }
@@ -176,17 +210,7 @@ impl FireLoader<'_> {
                 "expected a positive finite rate",
             ),
         ])?;
-        let lit = self.block(&format!("{key}.lit"), &raw.lit)?;
-        // It would burn without any fuel, and never go out. What has another look, another half
-        // or another form comes about without its own item as well.
-        let mut items = self.known.items.iter();
-        let state = self.known.blocks.def(lit).and_then(|it| it.state.as_ref());
-        self.file.check([(
-            !items.any(|(_, item)| item.placed() == Some(lit))
-                && state.is_none(),
-            format!("{key}.lit"),
-            "players can make this block without a fire",
-        )])?;
+        let lit = self.flame(&format!("{key}.lit"), &raw.lit)?;
         Ok(HearthDef::builder()
             .cold(self.block(&format!("{key}.cold"), &raw.cold)?)
             .lit(lit)
@@ -194,6 +218,72 @@ impl FireLoader<'_> {
             .cook_hours(raw.cook_hours.0)
             .preheat_hours(raw.preheat_hours.map_or(0., |hours| hours.0))
             .fuel_rate(raw.fuel_rate.unwrap_or(1.))
+            .degrees(raw.degrees)
+            .build())
+    }
+
+    /// Reserve a block that only a fire can make.
+    fn flame(
+        &mut self,
+        key: &str,
+        name: &str,
+    ) -> Result<BlockId, ContentError> {
+        let lit = self.block(key, name)?;
+        // It would burn without any fuel, and never go out. What has another look, another half
+        // or another form comes about without its own item as well.
+        let mut items = self.known.items.iter();
+        let state = self.known.blocks.def(lit).and_then(|it| it.state.as_ref());
+        self.file.check([(
+            !items.any(|(_, item)| item.placed() == Some(lit))
+                && state.is_none(),
+            key,
+            "players can make this block without a fire",
+        )])?;
+        Ok(lit)
+    }
+
+    /// Resolve a forge, whose pieces need no time of their own.
+    fn forge(&mut self, raw: &ForgeFile) -> Result<HearthDef, ContentError> {
+        self.file.check([(
+            raw.batch > 0,
+            "forge.batch",
+            "expected room for some ingots",
+        )])?;
+        Ok(HearthDef::builder()
+            .cold(self.block("forge.cold", &raw.cold)?)
+            .lit(self.flame("forge.lit", &raw.lit)?)
+            .batch(raw.batch)
+            .cook_hours(0.)
+            .preheat_hours(0.)
+            .fuel_rate(1.)
+            .degrees(raw.degrees)
+            .build())
+    }
+
+    /// Resolve the piles of firewood and what they turn into.
+    fn charring(
+        &mut self,
+        raw: &CharcoalFile,
+    ) -> Result<Charring, ContentError> {
+        let mut piles = [BlockId::AIR; 4];
+        for (index, (pile, name)) in
+            piles.iter_mut().zip(&raw.piles).enumerate()
+        {
+            *pile = self.block(&format!("charcoal.piles[{index}]"), name)?;
+        }
+        let firewood = self.item("charcoal.firewood", &raw.firewood)?;
+        let placed = self.known.items.def(firewood);
+        let placed = placed.and_then(crate::ItemDef::placed);
+        self.file.check([(
+            piles.first().copied() == placed,
+            "charcoal.firewood",
+            "expected the item that places the first pile",
+        )])?;
+        Ok(Charring::builder()
+            .piles(piles)
+            .lit(self.flame("charcoal.lit", &raw.lit)?)
+            .firewood(firewood)
+            .charcoal(self.item("charcoal.item", &raw.item)?)
             .build())
     }
 
@@ -317,6 +407,9 @@ impl PackBook for Option<FireContent> {
             torch,
             lamp,
             pot,
+            forge,
+            forge_fuel: _,
+            charring,
             kiln: _,
         } = &mut fires;
         *pit = pit.remapped(ids)?;
@@ -325,6 +418,8 @@ impl PackBook for Option<FireContent> {
         *torch = torch.remapped(ids)?;
         *lamp = lamp.and_then(|lamp| lamp.remapped(ids));
         *pot = pot.and_then(|pot| pot.remapped(ids));
+        *forge = forge.and_then(|forge| forge.remapped(ids));
+        *charring = charring.and_then(|charring| charring.remapped(ids));
         Some(fires)
     }
 }
@@ -361,9 +456,29 @@ impl HearthDef {
             cook_hours: _,
             preheat_hours: _,
             fuel_rate: _,
+            degrees: _,
         } = &mut self;
         for block in [cold, lit] {
             *block = (ids.block)(*block)?;
+        }
+        Some(self)
+    }
+}
+
+impl Charring {
+    /// Translate every pile and both materials, of which none can be missing.
+    fn remapped(mut self, ids: &Remap<'_>) -> Option<Self> {
+        let Self {
+            piles,
+            lit,
+            firewood,
+            charcoal,
+        } = &mut self;
+        for block in piles.iter_mut().chain([lit]) {
+            *block = (ids.block)(*block)?;
+        }
+        for item in [firewood, charcoal] {
+            *item = (ids.item)(*item)?;
         }
         Some(self)
     }

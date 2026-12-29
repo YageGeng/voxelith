@@ -47,7 +47,8 @@
 | [specs/2026-12-28-repository-fixes-design.md](specs/2026-12-28-repository-fixes-design.md) | 部分现行 | 全仓审查修复：Claude、Codex 和 icoderdev 三路审查去重合并后的做法和逐项结果。存档 27，协议 30。版本号、`Metadata` 的规则和 `maps/` 目录以[地图与地表线索设计](specs/2026-12-29-map-and-clues-design.md)第 2 节为准 |
 | [specs/2026-12-29-figure-motion-design.md](specs/2026-12-29-figure-motion-design.md) | 部分现行 | 人模动作：对齐 Vintage Story 的 16 关节骨骼、内容包 `motions/` 里的声明式动作（信号触发、分层混合、镜像）、和 Minecraft 相同的走跑潜行速度、水里站着走和放平游泳两态、`posture` 姿态。协议升到 31，存档仍是 27。取代多份旧设计的部分条款，范围见该文开头。 信号新增 `pan`，协议 32、存档 28 以[地图与地表线索设计](specs/2026-12-29-map-and-clues-design.md)为准。 |
 | [specs/2026-12-29-map-and-clues-design.md](specs/2026-12-29-map-and-clues-design.md) | 部分现行 | 时代 III 切片 1（M7a），见[实施计划](plans/2026-12-29-map-and-clues.md)。跟着玩家揭开的地图、路标、小地图和坐标规则，淘洗，破罐和地表遗迹，手册的岩石章。协议升到 32，存档格式升到 28，旧存档作废。版本号、世界规则和第 8 节“玄武岩和安山岩露不出地面”以[地质与洞穴设计](specs/2026-12-29-geology-and-caves-design.md)为准。 |
-| [specs/2026-12-29-geology-and-caves-design.md](specs/2026-12-29-geology-and-caves-design.md) | 现行 | 时代 III 切片 2（M7b），见[实施计划](plans/2026-12-29-geology-and-caves.md)。岩层露头、矿密度场、矿体和品位、含矿小石、洞穴、梯子绳索油灯。协议升到 33，存档格式升到 29，旧存档作废。 |
+| [specs/2026-12-29-geology-and-caves-design.md](specs/2026-12-29-geology-and-caves-design.md) | 部分现行 | 时代 III 切片 2（M7b），见[实施计划](plans/2026-12-29-geology-and-caves.md)。岩层露头、矿密度场、矿体和品位、含矿小石、洞穴、梯子绳索油灯。协议升到 33，存档格式升到 29，旧存档作废。版本号以[木炭、铸造与锻打设计](specs/2026-12-29-charcoal-casting-forging-design.md)为准。 |
+| [specs/2026-12-29-charcoal-casting-forging-design.md](specs/2026-12-29-charcoal-casting-forging-design.md) | 现行 | 时代 III 切片 3（M8a），见[实施计划](plans/2026-12-29-charcoal-casting-forging.md)。炭窑、锻炉、坩埚和模具、浇注、铜砧和 42 体素锻打、品质、铜工具和武器、水渠、铃铛、铜围栏和食槽。协议升到 34，存档格式升到 30，旧存档作废。 |
 
 ## Plans
 
@@ -89,3 +90,4 @@
 | [plans/2026-12-28-repository-fixes.md](plans/2026-12-28-repository-fixes.md) | 历史 | 全仓审查修复的分工、合并和验收步骤，已于 2026-12-28 全部完成 |
 | [plans/2026-12-29-map-and-clues.md](plans/2026-12-29-map-and-clues.md) | 历史 | 时代 III 切片 1 的 9 步已完成，整个切片只提交一次。执行记录见计划末尾，实测结果见[设计第 8 节](specs/2026-12-29-map-and-clues-design.md#8-验收)。 |
 | [plans/2026-12-29-geology-and-caves.md](plans/2026-12-29-geology-and-caves.md) | 历史 | 时代 III 切片 2 的 9 步已完成，整个切片只提交一次。执行记录见计划末尾，实测结果见[设计第 9 节](specs/2026-12-29-geology-and-caves-design.md#9-验收)。 |
+| [plans/2026-12-29-charcoal-casting-forging.md](plans/2026-12-29-charcoal-casting-forging.md) | 历史 | 时代 III 切片 3 的 8 步已完成，整个切片只提交一次。执行记录见计划末尾，实测结果见[设计第 12 节](specs/2026-12-29-charcoal-casting-forging-design.md#12-验收)。 |

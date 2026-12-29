@@ -1,0 +1,9 @@
+{
+  "code": "mould-prospecting-pick-raw",
+  "craft": {"fires_into": "mould-prospecting-pick"},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-prospecting-pick"},
+  "textures": {"all": "block/clay_raw"}
+}

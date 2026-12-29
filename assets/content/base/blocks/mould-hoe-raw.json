@@ -1,0 +1,9 @@
+{
+  "code": "mould-hoe-raw",
+  "craft": {"fires_into": "mould-hoe"},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-hoe"},
+  "textures": {"all": "block/clay_raw"}
+}

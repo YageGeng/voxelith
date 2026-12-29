@@ -72,6 +72,46 @@ impl Harness {
     }
 }
 
+/// Metal that goes cold in an open chest stacks again, and everybody who looks sees it.
+#[test]
+fn hot_metal_cools_in_an_open_chest() {
+    let mut h = Harness::playing(2);
+    let pos = h.chest_at(0);
+    let ingot = h.stack("base:copper-ingot", 2);
+    let hot = ItemStack {
+        hot: Some(voxelith_core::Hot::new(200, h.hours())),
+        ..ingot
+    };
+    let mut slots = ChestSlots::default();
+    slots.0[0] = Some(hot);
+    h.layer_mut(pos).chests.insert(pos.local(), slots);
+    for client in 0..2 {
+        h.request(client, 1, None, InventoryAction::OpenChest(pos));
+    }
+    h.pump(2);
+    let first = |h: &Harness, client| h.shown(client).unwrap().1.0[0];
+    assert_eq!([0, 1].map(|it| first(&h, it)), [Some(hot); 2]);
+    let later = h.hours() + 0.5;
+    h.jump_to(later);
+    h.pump(2);
+    assert_eq!([0, 1].map(|it| first(&h, it)), [Some(ingot); 2]);
+    // Whoever opens it clears the heat for those who look already.
+    h.request(1, 2, Some(pos), InventoryAction::Close);
+    h.pump(2);
+    let gone = ItemStack {
+        hot: Some(voxelith_core::Hot::new(20, h.hours())),
+        ..ingot
+    };
+    slots.0[0] = Some(gone);
+    h.layer_mut(pos).chests.insert(pos.local(), slots);
+    // The first one still sees what was there at the last reply.
+    let seen = h.received::<InventorySnapshot>(0).len();
+    h.request(1, 3, None, InventoryAction::OpenChest(pos));
+    h.pump(2);
+    assert!(h.received::<InventorySnapshot>(0).len() > seen);
+    assert_eq!([0, 1].map(|it| first(&h, it)), [Some(ingot); 2]);
+}
+
 /// Every viewer sees each change, and only viewers receive the contents.
 #[test]
 fn shared_chest_updates_every_viewer() {

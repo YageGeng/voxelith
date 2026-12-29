@@ -1,0 +1,8 @@
+{
+  "code": "channels",
+  "order": 104,
+  "icon": "water-channel",
+  "about": [
+    "water-channel", "water-channel-wet", "sluice-gate", "sluice-gate-open", "sluice-gate-open-wet"
+  ]
+}

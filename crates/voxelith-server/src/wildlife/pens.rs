@@ -144,7 +144,8 @@ impl Animal {
             .led(self.leash.is_some())
             .ill(own.is_ill())
             .crowded(own.care.crowded)
-            .foul(own.care.foul);
+            .foul(own.care.foul)
+            .bell(own.bell.is_some());
         Some(care.build())
     }
 }

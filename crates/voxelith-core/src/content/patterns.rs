@@ -249,6 +249,11 @@ impl PatternBook {
         }
     }
 
+    /// List every shape.
+    pub(super) fn all(&self) -> impl Iterator<Item = &Pattern> {
+        self.patterns.iter()
+    }
+
     /// List the shapes that a kind of blank can take.
     pub fn of(&self, blank: BlockId) -> impl Iterator<Item = &Pattern> {
         self.patterns.iter().filter(move |p| p.blank == blank)

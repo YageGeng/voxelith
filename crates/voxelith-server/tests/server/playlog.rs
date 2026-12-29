@@ -625,7 +625,14 @@ fn refused_hands_are_noted() {
     };
     h.send(0, Stab);
     refused(&mut h, "base:stick");
-    h.send(0, Pat { yaw, pitch });
+    h.send(
+        0,
+        Pat {
+            yaw,
+            pitch,
+            bell: false,
+        },
+    );
     refused(&mut h, "base:stone-knife");
     h.send(0, SetDown { yaw, pitch });
     refused(&mut h, "base:clay");

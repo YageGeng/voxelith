@@ -3,11 +3,16 @@ use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, Climate, Meadow, Regrowth};
+use voxelith_core::{
+    BlockId, BlockPos, Charring, Climate, Firmness, Hot, ItemStack, Meadow,
+    Regrowth, Smoulder,
+};
 use voxelith_protocol::{FarmView, FirePit};
 
+use super::metal::{KilnNews, MouldNews};
 use crate::{
     ClientContent,
+    casts::Casts,
     chunks::{Farms, Tended, TerrainQuery},
     climate::{ClientClimate, ClientClock},
     fires::Pits,
@@ -17,6 +22,10 @@ use crate::{
 
 /// What the place and the hour do to the aimed block, as far as the client knows yet.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there is one of them at a time, for what the crosshair is on"
+)]
 pub(in crate::hud) enum Insight {
     #[default]
     None,
@@ -30,11 +39,18 @@ pub(in crate::hud) enum Insight {
     Meadow(Meadow),
     /// How long a kiln still burns.
     Fire(FirePit),
+    /// How a pile of firewood gets on, and where its kiln leaks.
+    Kiln(KilnNews),
+    /// How the metal in a mould gets on.
+    Mould(MouldNews),
     /// The record of the soil.
     Farm(FarmView),
+    /// The rounded temperature of the metal on an anvil, and the seconds for which a hammer
+    /// still moves it.
+    Heat { degrees: u16, seconds: u16 },
 }
 
-/// The land around one hive, which takes a while to look over.
+/// The land around one hive or kiln, which takes a while to look over.
 #[derive(Clone, Copy, TypedBuilder)]
 pub(super) struct Lookout {
     pos: BlockPos,
@@ -42,7 +58,7 @@ pub(super) struct Lookout {
     /// When to look again.
     until: Duration,
     #[builder(default)]
-    meadow: Option<Meadow>,
+    seen: Option<Insight>,
 }
 
 /// Everything that decides how a block fares.
@@ -53,6 +69,7 @@ pub(in crate::hud) struct Surroundings<'w, 's> {
     climate: Res<'w, ClientClimate>,
     tended: Res<'w, Tended>,
     farms: Res<'w, Farms>,
+    casts: Res<'w, Casts>,
     larder: Larder<'w>,
     terrain: TerrainQuery<'w>,
     pits: Pits<'w, 's>,
@@ -61,7 +78,7 @@ pub(in crate::hud) struct Surroundings<'w, 's> {
 }
 
 impl Surroundings<'_, '_> {
-    /// How long the land around a hive counts as looked over. Its label may lag that much.
+    /// How long the land around a hive or a kiln counts as looked over. Its label may lag that much.
     const LOOKOUT: Duration = Duration::from_millis(500);
 
     /// Count the days until a plant or a filled bin is due.
@@ -87,27 +104,112 @@ impl Surroundings<'_, '_> {
         Some(Insight::Cutting { climate, days })
     }
 
-    /// Look around a hive, but at the same one only every now and then.
+    /// Look around a hive or a kiln, but at the same one only every now and then.
+    fn look_over(
+        &mut self,
+        pos: BlockPos,
+        block: BlockId,
+        look: impl FnOnce(&mut Self) -> Option<Insight>,
+    ) -> Option<Insight> {
+        let now = self.time.elapsed();
+        let known = self.lookout.filter(|known| {
+            (known.pos, known.block) == (pos, block) && now < known.until
+        });
+        if let Some(known) = known {
+            return known.seen;
+        }
+        let seen = look(self);
+        let lookout = Lookout::builder().pos(pos).block(block).seen(seen);
+        *self.lookout = Some(lookout.until(now + Self::LOOKOUT).build());
+        seen
+    }
+
+    /// Count what the bees find around their hive.
     fn meadow(&mut self, pos: BlockPos, block: BlockId) -> Option<Insight> {
         let bees = self.content.0.bees.as_ref()?;
         // A wild nest only warns of its stings.
         if block == bees.wild {
             return None;
         }
-        let now = self.time.elapsed();
-        let known = self.lookout.filter(|known| {
-            (known.pos, known.block) == (pos, block) && now < known.until
+        self.look_over(pos, block, |this| {
+            let bees = this.content.0.bees.as_ref()?;
+            let meadow = bees.survey(pos, |at| this.terrain.layer(at));
+            meadow.map(Insight::Meadow)
+        })
+    }
+
+    /// Tell how a pile gets on. Only around a burning one there is anything to look over.
+    fn pile(&mut self, pos: BlockPos, block: BlockId) -> Option<KilnNews> {
+        let charring = self.content.0.fire?.charring?;
+        let news = KilnNews::builder().pos(pos).block(block);
+        if block != charring.lit {
+            return Some(news.unknown(false).hollow(false).build());
+        }
+        let seen = self.look_over(pos, block, |this| this.kiln(pos, block));
+        let Some(Insight::Kiln(news)) = seen else {
+            return None;
+        };
+        // The clock of the server moves on by the second, which nobody wants to read.
+        let pile = self.pits.at(pos).and_then(|pit| pit.pile);
+        let pile = pile.map(|pile| Smoulder { at: 0, ..pile });
+        Some(KilnNews { pile, ..news })
+    }
+
+    /// Follow the burning piles of a kiln around by the rule of the server.
+    fn kiln(&mut self, pos: BlockPos, block: BlockId) -> Option<Insight> {
+        let content = &self.content.0;
+        let charring = content.fire?.charring?;
+        let piles = Charring::joined(pos, Charring::JOINED, |at| {
+            let other = self.terrain.cell(at);
+            other.is_some_and(|other| other.block == charring.lit)
         });
-        let lookout = known.unwrap_or_else(|| {
-            Lookout::builder()
+        let terrain = &self.terrain;
+        let larder = &mut self.larder;
+        let cover = charring.cover(
+            &piles,
+            &content.blocks,
+            |at| terrain.cell(at),
+            |at| larder.survey(at),
+        );
+        Some(Insight::Kiln(
+            KilnNews::builder()
                 .pos(pos)
                 .block(block)
-                .until(now + Self::LOOKOUT)
-                .meadow(bees.survey(pos, |at| self.terrain.layer(at)))
-                .build()
-        });
-        *self.lookout = Some(lookout);
-        lookout.meadow.map(Insight::Meadow)
+                .flaw(cover.flaw)
+                .unknown(cover.unknown)
+                .hollow(cover.hollow.contains(&pos))
+                .build(),
+        ))
+    }
+
+    /// Look into a mould, and foretell when its metal is hard.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "temperatures and times are never negative"
+    )]
+    fn mould(&self, pos: BlockPos, block: BlockId) -> Option<MouldNews> {
+        /// The degrees between two readings.
+        const STEP: f64 = 10.;
+        let content = &self.content.0;
+        let casting = content.castings.get(block)?;
+        let cast = self.casts.at(pos, casting);
+        let degrees = cast.degrees(self.clock.now().total_hours);
+        let metal = cast.melt.and_then(|it| content.metals.get(it.metal));
+        let hard = metal.map_or(0., |metal| f64::from(metal.forges()));
+        let minutes = (degrees - hard).max(0.) / Hot::COOLING;
+        let firmness =
+            metal.map_or(Firmness::Hard, |metal| metal.firmness(degrees));
+        Some(
+            MouldNews::builder()
+                .block(block)
+                .uses(cast.uses)
+                .most(casting.uses)
+                .melt(cast.melt)
+                .degrees(((degrees / STEP).round() * STEP) as u16)
+                .firmness(firmness)
+                .tenths((minutes / 6.).ceil() as u16)
+                .build(),
+        )
     }
 
     /// Find whatever there is to know about the target.
@@ -124,11 +226,38 @@ impl Surroundings<'_, '_> {
                 self.larder.keeping(pos, factor).map(Insight::Keeping)
             },
             Aim::Kiln { pos, .. } => self.pits.at(pos).map(Insight::Fire),
+            Aim::Pile { pos, block, .. } => {
+                self.pile(pos, block).map(Insight::Kiln)
+            },
+            Aim::Mould { pos, block } => {
+                self.mould(pos, block).map(Insight::Mould)
+            },
             Aim::Field { soil, .. } => {
                 self.farms.get(soil).copied().map(Insight::Farm)
             },
+            Aim::Anvil {
+                stack: Some(stack), ..
+            } => self.heat(&stack),
             _ => None,
         }
+    }
+
+    /// Measure hot metal, and foretell when it gets too hard.
+    #[expect(clippy::cast_sign_loss, reason = "nothing is below zero")]
+    fn heat(&self, stack: &ItemStack) -> Option<Insight> {
+        // Finer steps would only make the label flicker.
+        const STEP: f64 = 10.;
+        let content = &self.content.0;
+        let metal = content.workpiece(stack)?.metal;
+        let hours = self.clock.now().total_hours;
+        let degrees = stack.degrees(hours);
+        let left = (degrees - f64::from(metal.forges())).max(0.);
+        let left = left / Hot::COOLING / 60.;
+        let pace = self.climate.fields.calendar().game_hours_per_real_second();
+        Some(Insight::Heat {
+            degrees: ((degrees / STEP).floor() * STEP) as u16,
+            seconds: (left / pace).ceil() as u16,
+        })
     }
 }
 
@@ -243,6 +372,57 @@ mod tests {
             // A layer without any cutting takes up no room.
             assert_eq!(tended.iter().next().is_none(), !kept, "{cell:?}");
         }
+    }
+
+    /// Nobody looks for leaks around cold firewood, and around a burning kiln only twice per
+    /// second. The state of the pile itself is always the latest.
+    #[test]
+    fn kilns_are_looked_around_now_and_then() {
+        let mut session = Harness::bundled(None);
+        session.block(ChunkPos(IVec3::ZERO), BlockId::AIR);
+        let millis = Duration::from_millis(100);
+        session.0.insert_resource(
+            bevy::time::TimeUpdateStrategy::ManualDuration(millis),
+        );
+        let content =
+            Arc::clone(&session.0.world().resource::<ClientContent>().0);
+        let id = |code: &str| content.blocks.id(code).unwrap();
+        let pos = BlockPos(IVec3::new(7, 7, 9));
+        let pit = FirePit::builder().pos(pos).fuel_minutes(0);
+        let pile = Smoulder::builder().logs(32).build();
+        let fire = session.0.world_mut().spawn(pit.pile(Some(pile)).build());
+        let fire = fire.id();
+        let earth = id("base:rammed-earth");
+        let look = |session: &mut Harness, block, around, charred| {
+            let world = session.0.world_mut();
+            let mut pit = world.get_mut::<FirePit>(fire).unwrap();
+            pit.pile = Some(Smoulder { charred, ..pile });
+            world.write_message(Harness::edit(pos, block));
+            for face in voxelith_core::Face::ALL {
+                let side = BlockPos(pos.0 + face.normal());
+                world.write_message(Harness::edit(side, around));
+            }
+            let buried = false;
+            world.insert_resource(Aim::Pile { pos, block, buried });
+            session.0.update();
+            match *session.0.world().resource::<Insight>() {
+                Insight::Kiln(news) => {
+                    let charred = news.pile.map(|pile| pile.charred);
+                    (news.flaw.is_some(), charred)
+                },
+                ref other => panic!("{other:?}"),
+            }
+        };
+        let cold = id("base:firewood-pile-4");
+        let session = &mut session;
+        assert_eq!(look(session, cold, BlockId::AIR, 0), (false, None));
+        let lit = id("base:firewood-pile-lit");
+        assert_eq!(look(session, lit, BlockId::AIR, 1), (true, Some(1)));
+        for charred in 2..6 {
+            let seen = look(session, lit, earth, charred);
+            assert_eq!(seen, (true, Some(charred)));
+        }
+        assert_eq!(look(session, lit, earth, 9), (false, Some(9)));
     }
 
     /// The land around a hive is looked over at once, and then only twice per second. Nobody

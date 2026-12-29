@@ -1,0 +1,8 @@
+{
+  "code": "mould-axe",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-axe"},
+  "textures": {"all": "block/mould_fired"}
+}

@@ -8,7 +8,8 @@ use bevy::ecs::system::RunSystemOnce;
 use voxelith_protocol::LocalEndpoint;
 
 use crate::{
-    ServerConfig, ServerError, ServerPlugin, playlog::Playlog, save::SaveQueue,
+    ServerConfig, ServerError, ServerPlugin, charcoal::Kilns, playlog::Playlog,
+    save::SaveQueue,
 };
 
 /// Own the single-player worker without moving Bevy's non-Send App across threads.
@@ -49,6 +50,10 @@ impl ServerHandle {
                     app.world_mut().run_system_once(Playlog::finish)
                 {
                     tracing::warn!("cannot finish the playlogs: {err}");
+                }
+                if let Err(err) = app.world_mut().run_system_once(Kilns::settle)
+                {
+                    tracing::warn!("cannot look at the kilns: {err}");
                 }
                 // Join background writes before committing the final authoritative state.
                 let result =

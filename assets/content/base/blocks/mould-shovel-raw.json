@@ -1,0 +1,9 @@
+{
+  "code": "mould-shovel-raw",
+  "craft": {"fires_into": "mould-shovel"},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-shovel"},
+  "textures": {"all": "block/clay_raw"}
+}

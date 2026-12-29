@@ -29,6 +29,7 @@ use crate::{
     rooms::Surroundings,
     session::Session,
     sleep::{BedSearch, RespawnBed, Sleep},
+    smithing::HammerArm,
     wildlife::{Voices, Wildlife},
     world::Terrain,
 };
@@ -44,7 +45,7 @@ pub(crate) struct Assault {
 
 /// Keep validated fall history private while exposing the core meters to gameplay.
 #[derive(Component, TypedBuilder)]
-#[require(Combat, Gait)]
+#[require(Combat, Gait, HammerArm)]
 #[builder(builder_method(vis = ""), builder_type(vis = "pub(crate)"))]
 pub struct PlayerVitals {
     pub vitals: Vitals,
@@ -104,10 +105,13 @@ impl DamageEffects<'_, '_> {
         inventory: &mut PlayerInventory,
         state: &mut PlayerVitals,
     ) {
-        // Nobody keeps a pan level through a blow. What is in there stays in there.
+        // Nobody keeps a pan or a crucible level through a blow. What is in there stays there.
         if state.pending_hits.iter().any(DamageCause::is_blow)
             && let Ok(hold) = self.holds.get(player)
-            && matches!(hold.action, UseAction::Pan { .. })
+            && matches!(
+                hold.action,
+                UseAction::Pan { .. } | UseAction::Pour { .. }
+            )
         {
             self.stops.write(hold.stopped(client.into(), false));
             self.commands.entity(player).remove::<HeldUse>();

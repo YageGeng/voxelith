@@ -1,0 +1,17 @@
+{
+  "code": "crucible",
+  "places": "crucible-fired",
+  "crucible": 200,
+  "metal": [5, 1, 5, 11, 5, 11],
+  "texture": "item/crucible",
+  "model": {
+    "boxes": [
+      [4, 0, 4, 12, 1, 12],
+      [4, 1, 4, 12, 6, 5],
+      [4, 1, 11, 12, 6, 12],
+      [4, 1, 5, 5, 6, 11],
+      [11, 1, 5, 12, 6, 11]
+    ]
+  },
+  "textures": {"all": "block/crucible_fired"}
+}

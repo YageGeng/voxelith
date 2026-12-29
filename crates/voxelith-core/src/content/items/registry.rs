@@ -8,7 +8,7 @@ use super::{
 use crate::{
     BlockId, BlockRegistry, Face,
     content::{
-        ContentError, ItemDisplay,
+        CastBook, ContentError, ItemDisplay,
         blocks::BlockLinks,
         pack::{PackFile, PackLoader},
     },
@@ -85,6 +85,14 @@ impl ItemRegistry {
             def.remap(&resolve_block, product)?;
         }
         Ok(items)
+    }
+
+    /// Let every mould remember how often it can still be filled.
+    pub(in crate::content) fn link_moulds(&mut self, castings: &CastBook) {
+        for def in &mut self.defs {
+            let casting = def.block.and_then(|block| castings.get(block));
+            def.uses = casting.map(|casting| casting.uses);
+        }
     }
 
     /// List the raw satiety of every item by ID, with nothing for the unused ID zero.

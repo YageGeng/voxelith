@@ -681,6 +681,7 @@ fn generations_open_up_step_by_step() {
         h.act_on(0, [1.5, 0.3], |PlayerPose { yaw, pitch, .. }| Pat {
             yaw,
             pitch,
+            bell: false,
         });
         h.pump(2);
         let world = h.server.world_mut();

@@ -1,0 +1,8 @@
+{
+  "code": "mould-prospecting-pick",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-prospecting-pick"},
+  "textures": {"all": "block/mould_fired"}
+}

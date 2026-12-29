@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use voxelith_core::{
-    BlockId, Content, DisplayScale, Face, FoodCategory, ItemGrip, ToolKind,
+    BlockId, Content, DisplayScale, Face, FoodCategory, GameMode, ItemGrip,
+    ToolKind,
 };
 
 use super::Fixtures;
@@ -21,22 +22,61 @@ fn tool_items_require_stack_one() {
         Fixtures::rejected(&dir, "items/axe", "max_stack", &[]);
     }
     let items = Fixtures::bundled().items;
-    for (code, kind, speed, durability) in [
-        ("base:stone-pickaxe", ToolKind::Pickaxe, 3., 100),
-        ("base:stone-axe", ToolKind::Axe, 3., 100),
-        ("base:stone-shovel", ToolKind::Shovel, 3., 80),
-        ("base:stone-knife", ToolKind::Knife, 2., 80),
-        ("base:stone-hoe", ToolKind::Hoe, 1., 80),
-        ("base:stone-hammer", ToolKind::Hammer, 1., 100),
-        ("base:stone-spear", ToolKind::Spear, 1., 80),
+    for (code, kind, tier, speed, durability) in [
+        ("base:stone-pickaxe", ToolKind::Pickaxe, 1, 3., 100),
+        ("base:stone-axe", ToolKind::Axe, 1, 3., 100),
+        ("base:stone-shovel", ToolKind::Shovel, 1, 3., 80),
+        ("base:stone-knife", ToolKind::Knife, 1, 2., 80),
+        ("base:stone-hoe", ToolKind::Hoe, 1, 1., 80),
+        ("base:stone-hammer", ToolKind::Hammer, 1, 1., 100),
+        ("base:stone-spear", ToolKind::Spear, 1, 1., 80),
+        ("base:copper-pickaxe", ToolKind::Pickaxe, 2, 5., 400),
+        ("base:copper-axe", ToolKind::Axe, 2, 5., 400),
+        ("base:copper-shovel", ToolKind::Shovel, 2, 5., 400),
+        ("base:copper-knife", ToolKind::Knife, 2, 5., 400),
+        ("base:copper-hoe", ToolKind::Hoe, 2, 1., 400),
+        ("base:copper-hammer", ToolKind::Hammer, 2, 1., 400),
+        ("base:copper-sickle", ToolKind::Sickle, 2, 1., 400),
+        ("base:copper-spear", ToolKind::Spear, 2, 1., 350),
+        ("base:copper-sword", ToolKind::Sword, 2, 1., 350),
+        ("base:copper-saw", ToolKind::Saw, 2, 1., 300),
+        ("base:copper-chisel", ToolKind::Chisel, 2, 1., 300),
+        (
+            "base:copper-prospecting-pick",
+            ToolKind::Prospector,
+            2,
+            1.,
+            300,
+        ),
     ] {
         let item = Fixtures::item(&items, code);
         let tool = item.tool.as_ref().unwrap();
         assert_eq!(item.max_stack, 1);
         assert_eq!(
             (tool.kind(), tool.tier, tool.speed, tool.durability),
-            (kind, 1, speed, durability)
+            (kind, tier, speed, durability)
         );
+        // Only these two work on more than one cell at once.
+        let wide = ["base:copper-hoe", "base:copper-sickle"].contains(&code);
+        assert_eq!(tool.sweep, if wide { 3 } else { 1 }, "{code}");
+    }
+    let dir = Fixtures::crafting();
+    for (kind, sweep, valid) in [
+        ("hoe", 5, true),
+        ("sickle", 1, true),
+        ("hoe", 2, false),
+        ("hoe", 7, false),
+        ("axe", 3, false),
+    ] {
+        let tool = json!({
+            "kind": kind, "tier": 1, "speed": 1, "durability": 5, "sweep": sweep,
+        });
+        Fixtures::change(&dir, "items/axe", "tool", tool);
+        if valid {
+            Content::load(dir.path()).unwrap();
+        } else {
+            Fixtures::rejected(&dir, "items/axe", "tool.sweep", &["odd"]);
+        }
     }
 }
 
@@ -58,6 +98,58 @@ fn tool_drops_roll_with_full_durability() {
     assert_eq!(stack.durability, Some(5));
 }
 
+/// A copper pickaxe breaks the ore of every metal but iron, and stone breaks none of them.
+#[test]
+fn copper_breaks_all_ores_but_those_of_iron() {
+    let Content { items, blocks, .. } = Fixtures::bundled();
+    let held = |code| Some(Fixtures::item(&items, code));
+    let [stone, copper] =
+        ["base:stone-pickaxe", "base:copper-pickaxe"].map(held);
+    let mut broken = BTreeMap::new();
+    for (_, block) in blocks.iter() {
+        let Some(ore) = block.code.strip_prefix("base:ore-") else {
+            continue;
+        };
+        let soft = ["coal", "stones"].iter().any(|it| ore.starts_with(it));
+        if soft {
+            continue;
+        }
+        let breaks = |tool| {
+            block
+                .mining_seconds(tool, GameMode::Survival)
+                .map(|seconds| seconds <= block.mining.hardness / 5.)
+        };
+        assert_eq!(breaks(stone), None, "{}", block.code);
+        assert_eq!(breaks(None), None, "{}", block.code);
+        // The grade and the rock behind the name make no difference.
+        let mineral = ore
+            .split("-poor")
+            .flat_map(|it| it.split("-medium"))
+            .flat_map(|it| it.split("-rich"))
+            .flat_map(|it| it.split("-bountiful"))
+            .next()
+            .unwrap()
+            .to_owned();
+        let same = broken.insert(mineral, breaks(copper));
+        assert!(same.is_none_or(|it| it == breaks(copper)), "{ore}");
+    }
+    let expected = [
+        ("bismuthinite", Some(true)),
+        ("cassiterite", Some(true)),
+        ("gold", Some(true)),
+        ("hematite", None),
+        ("magnetite", None),
+        ("malachite", Some(true)),
+        ("native-copper", Some(true)),
+        ("silver", Some(true)),
+        ("sphalerite", Some(true)),
+    ];
+    assert_eq!(
+        broken,
+        expected.map(|(name, it)| (name.to_owned(), it)).into()
+    );
+}
+
 /// Everything falls out for any tool, except for the grass and reeds that take a knife.
 #[test]
 fn only_a_knife_cuts_grass_and_reeds() {
@@ -70,7 +162,7 @@ fn only_a_knife_cuts_grass_and_reeds() {
             if [dry, reed].contains(&drop.item) {
                 assert_eq!(drop.chance, 1.);
                 // A dead crop is dry already, and so is the hay in a trough.
-                if ["base:crop-dead", "base:trough-hay-"]
+                if ["base:crop-dead", "base:trough-hay-", "base:copper-trough"]
                     .iter()
                     .any(|dry| block.code.starts_with(dry))
                 {
@@ -312,7 +404,9 @@ fn bundled_item_models_and_grips() {
             | "base:stone-pickaxe" | "base:stone-hoe" | "base:stone-hammer"
             | "base:stone-spear" | "base:stick" | "base:torch"
             | "base:torch-out" | "base:simple-bow" | "base:arrow"
-            | "base:bone" | "base:antler" | "base:fishing-rod" => {
+            | "base:bone" | "base:antler" | "base:fishing-rod"
+            | "base:wooden-tongs" => ItemGrip::Handle,
+            code if code.starts_with("base:copper-") && item.tool.is_some() => {
                 ItemGrip::Handle
             },
             _ => ItemGrip::Palm,
@@ -388,6 +482,52 @@ fn item_model_errors_name_the_file_and_field() {
     let dir = Fixtures::crafting();
     Fixtures::change(&dir, "blocks/rock", "grip", "tool");
     Fixtures::rejected(&dir, "blocks/rock", "grip", &["tool"]);
+}
+
+/// The metal fills a room in the model of its crucible.
+#[test]
+fn metal_needs_a_crucible_around_it() {
+    let content = Fixtures::bundled();
+    let crucible = Fixtures::item(&content.items, "base:crucible");
+    let room = crucible.metal.unwrap();
+    assert_eq!((room.min, room.max), ([5, 1, 5], [11, 5, 11]));
+    let model = json!({"boxes": [[4, 0, 4, 12, 6, 12]]});
+    for (units, room, model, word) in [
+        (
+            json!(200),
+            json!([5, 1, 5, 11, 5, 11]),
+            Value::Null,
+            "model",
+        ),
+        (
+            Value::Null,
+            json!([5, 1, 5, 11, 5, 11]),
+            model.clone(),
+            "crucible",
+        ),
+        (
+            json!(200),
+            json!([5, 1, 5, 11, 1, 11]),
+            model.clone(),
+            "box",
+        ),
+        (
+            json!(200),
+            json!([5, 1, 5, 17, 5, 11]),
+            model.clone(),
+            "box",
+        ),
+    ] {
+        let dir = Fixtures::crafting();
+        if !model.is_null() {
+            let rock = json!({"all": "rock"});
+            Fixtures::change(&dir, "items/axe", "textures", rock);
+            Fixtures::change(&dir, "items/axe", "model", model);
+        }
+        Fixtures::change(&dir, "items/axe", "crucible", units);
+        Fixtures::change(&dir, "items/axe", "metal", room);
+        Fixtures::rejected(&dir, "items/axe", "metal", &[word]);
+    }
 }
 
 /// The root of a cattail feeds somebody raw, and nearly twice as much from the fire.

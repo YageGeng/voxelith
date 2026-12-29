@@ -6,8 +6,8 @@ use typed_builder::TypedBuilder;
 use super::{Block, PartnerFile, PartnerSide, RegrowthFile, SupportFile};
 use crate::{
     BlockDef, BlockId, BlockRegistry, BlockShape, BlockSupport, Container,
-    ContentError, DropEntry, Face, Furniture, ItemRegistry, Loot, LootEntry,
-    Partner, Regrowth, TagId, content::pack::PackFile,
+    ContentError, DropEntry, Face, Flow, Furniture, ItemRegistry, Loot,
+    LootEntry, Partner, Regrowth, TagId, content::pack::PackFile,
 };
 
 /// A block file whose references to other blocks and items wait until all of them have IDs.
@@ -188,6 +188,51 @@ impl BlockLinks<'_> {
                     return Err(invalid("expected one other look for each"));
                 }
                 state.toggles = Some(into);
+            }
+        }
+        Ok(())
+    }
+
+    /// Join a channel or an open gate with its look full of water. The shut gate of the pair
+    /// keeps the water back, and opens for both of them.
+    pub(super) fn link_flow(
+        &self,
+        id: BlockId,
+        blocks: &mut BlockRegistry,
+    ) -> Result<(), ContentError> {
+        let state = self.block.state.as_ref();
+        let Some(name) = state.and_then(|state| state.fills.as_ref()) else {
+            return Ok(());
+        };
+        let code = self.look(name);
+        let invalid = |reason: &str| {
+            let reason = format!("{code}: {reason}");
+            self.file.invalid("state.fills", reason)
+        };
+        let wet = blocks.id(&code).ok_or_else(|| invalid("unknown block"))?;
+        let known = &*blocks;
+        let group = |id| known.def(id)?.state.as_ref()?.connects.as_deref();
+        let solid = |id| known.def(id).is_some_and(|def| def.solid);
+        if id == wet || group(id).is_none() || group(id) != group(wet) {
+            return Err(invalid("expected another block that joins the same"));
+        }
+        if !solid(id) || !solid(wet) {
+            return Err(invalid("expected two solid blocks"));
+        }
+        let shut = blocks.def(id).and_then(BlockDef::toggles);
+        for (one, flow) in [(id, Flow::Dry(wet)), (wet, Flow::Wet(id))]
+            .into_iter()
+            .chain(shut.map(|shut| (shut, Flow::Shut)))
+        {
+            let state = blocks.def_mut(one).state_mut();
+            if state.flow.replace(flow).is_some() {
+                return Err(invalid("expected one other look for each"));
+            }
+        }
+        if let Some(shut) = shut {
+            let state = blocks.def_mut(wet).state_mut();
+            if state.toggles.replace(shut).is_some() {
+                return Err(invalid("only the empty look says what it opens"));
             }
         }
         Ok(())

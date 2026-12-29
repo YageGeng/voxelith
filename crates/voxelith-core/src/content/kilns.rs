@@ -77,6 +77,7 @@ impl KilnLoader<'_> {
             item,
             tag,
             tool: None,
+            tier: None,
             count: Some(count),
         };
         let RecipeInput { item, count } =
@@ -86,7 +87,7 @@ impl KilnLoader<'_> {
             Ingredient::Item(id) => items
                 .def(id)
                 .is_some_and(|def| def.tool.is_none() && def.food.is_none()),
-            Ingredient::Tag(_) | Ingredient::Tool(_) => false,
+            Ingredient::Tag(_) | Ingredient::Tool(..) => false,
         };
         if !last && !plain {
             return Err(file.invalid(

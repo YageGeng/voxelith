@@ -1,5 +1,5 @@
 //! The geometry of an item and its size in a hand, on the ground and at rest.
-use bevy::prelude::*;
+use bevy::{mesh::MeshTag, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockShape, DisplayScale, Gear, ItemDef, ItemGrip, RenderLayer, ShapeBox,
@@ -7,7 +7,7 @@ use voxelith_core::{
 use voxelith_mesh::{ChunkMeshData, ChunkMeshes};
 use voxelith_protocol::ItemPosition;
 
-use super::ItemLayers;
+use super::{Glow, ItemLayers};
 use crate::{avatar::Side, render::Terrain};
 
 /// How a hand holds an item.
@@ -42,6 +42,9 @@ pub(super) struct ItemShape {
     pub(super) size: Vec3,
     /// Corrects the size for each place.
     pub(super) scale: DisplayScale,
+    /// The cutout layer holds nothing but glowing metal, which needs no other light.
+    #[builder(default)]
+    pub(super) glows: bool,
 }
 
 /// Where a model lies in its cell.
@@ -155,6 +158,13 @@ impl ItemShape {
             .size(def.display_factors(frame.edges) * frame.unit)
             .scale(def.display.scale)
             .build()
+    }
+
+    /// Tag one layer with the light on it. Only glowing metal brings its own.
+    pub(super) fn light(&self, layer: RenderLayer, level: u8) -> MeshTag {
+        let glows = self.glows && layer == RenderLayer::Cutout;
+        let level = if glows { Glow::lit(level) } else { level };
+        MeshTag::new(level.into())
     }
 
     /// Measure the model under the factors of a transform, in blocks.
@@ -394,17 +404,21 @@ mod tests {
                     "acerola" | "blueberry" | "lingonberry" | "strawberry"
                     | "egg" | "roasted-egg" => 0.26,
                     "bolete" | "roasted-bolete" | "stone" => 0.3,
-                    "soybean" | "minnow" => 0.28,
+                    "soybean" | "minnow" | "copper-bell"
+                    | "copper-horseshoe" => 0.28,
                     "big-fish" => 0.8,
                     seeds if seeds.ends_with("-seeds") => 0.28,
                     "wooden-shield" => 0.85,
                     pan if pan.starts_with("wooden-pan") => 0.5,
                     nugget if nugget.ends_with("-nugget") => 0.24,
-                    "coal" | "borax" => 0.24,
+                    "coal" | "charcoal" | "borax" | "copper-bits" => 0.24,
+                    "copper-ingot" | "copper-billet" => 0.4,
                     "quartz-shard" | "flint" | "saltpeter" => 0.28,
                     _ if def.block.is_some() => 0.3,
                     _ => 0.45,
                 },
+                // They would cover half of the view in the off-hand.
+                _ if def.code == "base:wooden-tongs" => 0.55,
                 ItemGrip::Handle => 0.9 * edges.max_element(),
             };
             let error = (longest - expected).abs();

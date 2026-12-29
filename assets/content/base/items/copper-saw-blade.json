@@ -1,0 +1,13 @@
+{
+  "code": "copper-saw-blade",
+  "tags": ["copper-heads"],
+  "texture": "item/copper_saw_blade",
+  "model": {"boxes": [
+    [2, 2, 7, 14, 4, 8],
+    {"box": [2, 1, 7, 4, 2, 8], "texture": "item3d/tool_copper_edge"},
+    {"box": [5, 1, 7, 7, 2, 8], "texture": "item3d/tool_copper_edge"},
+    {"box": [8, 1, 7, 10, 2, 8], "texture": "item3d/tool_copper_edge"},
+    {"box": [11, 1, 7, 13, 2, 8], "texture": "item3d/tool_copper_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_copper"}
+}

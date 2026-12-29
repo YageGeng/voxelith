@@ -23,14 +23,13 @@ use self::{
     input::{Ending, ScreenInput},
     nutrition::{GroupIcons, NutritionPanel},
     pot::PotPart,
-    shapes::{ShapeRow, ShapeTitle},
+    shapes::{Offers, ShapeRow, ShapeTitle},
     sign::SignEditor,
     tooltip::Tooltip,
 };
 use super::{Embedded, Slot, UiFont, palette};
 use crate::{
     ClientContent, ClientInventory, Motion, Paused,
-    blanks::Blanks,
     chunks::TerrainQuery,
     hud::Hud,
     i18n::LocalizedText,
@@ -54,13 +53,13 @@ pub(crate) enum InventoryScreen {
     Chest,
     /// The pot of a fire pit above the backpack.
     Pot,
-    /// Only the shapes that the blank in this cell can take.
+    /// Only the shapes that the blank or the metal in this cell can take.
     Shapes(BlockPos),
     /// The editor for the text of the sign in this cell, apart from the panel.
     Sign(BlockPos),
 }
 
-/// Ask for the screen of a blank or a sign, which can still be on its way to the ground.
+/// Ask for the screen of a blank, an anvil or a sign, which can still be on its way to the ground.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OpenScreen(pub(crate) BlockPos);
 
@@ -278,14 +277,14 @@ impl InventoryScreen {
         view.show(next, &mut pointer);
     }
 
-    /// Open the screen of a blank or a sign on request, and close it once there is nothing
+    /// Open the screen of a blank, an anvil or a sign on request, and close it once there is nothing
     /// left to choose or to write on.
     fn track_block(
         mut view: InventoryView<'_, '_>,
         mut requests: MessageReader<'_, '_, OpenScreen>,
         terrain: TerrainQuery<'_>,
-        (blanks, content, motion, time): (
-            Res<'_, Blanks>,
+        (offers, content, motion, time): (
+            Offers<'_>,
             Res<'_, ClientContent>,
             Res<'_, Motion>,
             Res<'_, Time>,
@@ -301,8 +300,8 @@ impl InventoryScreen {
             if !motion.pose.can_reach(pos) {
                 return None;
             }
-            if let Some(live) = blanks.get(pos) {
-                return live.is_open(&content.0).then_some(Self::Shapes(pos));
+            if offers.has_piece(pos) {
+                return offers.is_open(pos).then_some(Self::Shapes(pos));
             }
             let def = content.0.blocks.def(terrain.target(pos)?)?;
             (def.furniture() == Some(Furniture::Sign))
@@ -319,7 +318,7 @@ impl InventoryScreen {
                     screen
                 } else {
                     // It has not arrived yet, or the server refused it.
-                    if patience > 0. && blanks.get(pos).is_none() {
+                    if patience > 0. && !offers.has_piece(pos) {
                         *wanted = Some((pos, patience - time.delta_secs()));
                     }
                     return;
@@ -490,6 +489,10 @@ impl InventoryScreen {
             ShapeRow,
             Node {
                 column_gap: px(Slot::GAP),
+                row_gap: px(Slot::GAP),
+                // Clay has more shapes than fit beside each other.
+                flex_wrap: FlexWrap::Wrap,
+                max_width: px(Slot::span(9)),
                 ..default()
             },
         ));

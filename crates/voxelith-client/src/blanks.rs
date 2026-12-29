@@ -26,7 +26,7 @@ impl Plugin for BlankPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (BlankModel::sync, BlankModel::fade)
+            (BlankModel::sync, Framed::fade)
                 .chain()
                 .after(ClientSet::Present)
                 .run_if(in_state(ClientState::Playing)),
@@ -147,6 +147,11 @@ impl Notes<LiveBlank> {
     }
 }
 
+/// Marks a model with frames around the voxels that are left to do, by the width of their
+/// lines in pixels from close by.
+#[derive(Component)]
+pub(crate) struct Framed(pub(crate) f32);
+
 /// The model of one blank together with the state that it shows.
 #[derive(Component)]
 struct BlankModel {
@@ -156,7 +161,7 @@ struct BlankModel {
 
 /// Draw a blank and what is left to do: waste in orange, missing clay as empty frames.
 #[derive(SystemParam)]
-struct BlankMesher<'w> {
+pub(crate) struct BlankMesher<'w> {
     content: Res<'w, ClientContent>,
     assets: Res<'w, ClientAssets>,
     meshes: ResMut<'w, Assets<Mesh>>,
@@ -187,7 +192,10 @@ impl BlankMesher<'_> {
         let data = if def.work() == Some(Work::Clay) {
             let sides = if let Some((blank, pattern)) = shaped {
                 let todo = pattern.todo(&blank);
-                frames = self.frames.add(Self::frames(blank.layer, &todo));
+                let mut missing = GizmoAsset::new();
+                let color = Color::BLACK;
+                Self::outline(&mut missing, blank.layer, &todo, color);
+                frames = self.frames.add(missing);
                 live.sides(content)
             } else {
                 // Until somebody chooses a shape, the clay is the lump of its block.
@@ -215,14 +223,18 @@ impl BlankMesher<'_> {
         (mesh, frames)
     }
 
-    /// Draw a thin black frame around every missing voxel of a layer, each edge only once.
+    /// Draw a thin frame around every one of these voxels of a layer, each edge only once.
     ///
     /// Between two of them only the upper edge shows, or a wide layer would be a tangle.
-    fn frames(layer: u8, todo: &VoxelLayer) -> GizmoAsset {
-        let mut frames = GizmoAsset::new();
+    pub(crate) fn outline(
+        frames: &mut GizmoAsset,
+        layer: u8,
+        todo: &VoxelLayer,
+        color: Color,
+    ) {
         let mut line = |from: U8Vec3, to: U8Vec3| {
             let [from, to] = [from, to].map(|end| end.as_vec3() / 16.);
-            frames.line(from, to, Color::BLACK);
+            frames.line(from, to, color);
         };
         let ends = 0..=VoxelLayer::SIZE;
         for (x, z) in
@@ -247,14 +259,10 @@ impl BlankMesher<'_> {
                 line(foot, top);
             }
         }
-        frames
     }
 }
 
 impl BlankModel {
-    /// Up to this many blocks away the frames show in full.
-    const NEAR: f32 = 4.;
-
     /// Keep one model on every blank and rebuild it only for a visible change.
     fn sync(
         mut commands: Commands<'_, '_>,
@@ -295,19 +303,25 @@ impl BlankModel {
                 depth_bias: -0.001,
                 ..default()
             };
-            commands.entity(model).insert((Self { pos, shown }, frames));
+            let this = Self { pos, shown };
+            commands.entity(model).insert((this, frames, Framed(1.)));
         }
     }
+}
+
+impl Framed {
+    /// Up to this many blocks away the frames show in full.
+    const NEAR: f32 = 4.;
 
     /// Let the frames grow paler with the distance, or they would run into a black clump.
     fn fade(
         camera: Single<'_, '_, &Transform, With<WorldCamera>>,
-        mut models: Query<'_, '_, (&Transform, &mut Gizmo), With<Self>>,
+        mut models: Query<'_, '_, (&Transform, &mut Gizmo, &Self)>,
     ) {
-        for (at, mut frames) in &mut models {
+        for (at, mut frames, Self(width)) in &mut models {
             let far = camera.translation.distance(at.translation + 0.5);
             // Bevy makes a line below one pixel paler instead of thinner.
-            frames.line_config.width = (Self::NEAR / far).min(1.);
+            frames.line_config.width = width * (Self::NEAR / far).min(1.);
         }
     }
 }
@@ -698,7 +712,7 @@ mod tests {
                 world.query_filtered::<&mut Transform, With<WorldCamera>>();
             camera.single_mut(world).unwrap().translation =
                 at + 0.5 + Vec3::X * far;
-            world.run_system_once(BlankModel::fade).unwrap();
+            world.run_system_once(Framed::fade).unwrap();
             assert!((width(world) - expected).abs() < 1e-4, "{far} blocks");
         }
     }

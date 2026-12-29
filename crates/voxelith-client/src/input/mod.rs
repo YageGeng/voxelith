@@ -34,6 +34,8 @@ pub(crate) enum Action {
     UseItem,
     /// Put the basket from the back down where the crosshair points.
     PlaceBasket,
+    /// Go on to the next way to use a hammer on hot metal.
+    SwitchHammer,
     /// Select this slot, or exchange it with the hovered cell. Written `hotbar_1` to `hotbar_10`.
     #[serde(skip)]
     Hotbar(u8),
@@ -397,10 +399,10 @@ mod tests {
         let mut app = Input::app();
         Input::bind(
             &mut app,
-            r#"[{"context": "world", "bindings": {"ctrl-r": "jump"}}]"#,
+            r#"[{"context": "world", "bindings": {"ctrl-p": "jump"}}]"#,
         );
         Harness::press_key(&mut app, KeyCode::KeyQ);
-        Harness::press_key(&mut app, KeyCode::KeyR);
+        Harness::press_key(&mut app, KeyCode::KeyP);
         Harness::press_key(&mut app, KeyCode::ControlLeft);
         app.update();
         let input = app.world().resource::<Input>();
@@ -410,8 +412,8 @@ mod tests {
         );
         app.update();
         assert!(!app.world().resource::<Input>().pressed(Action::Jump));
-        Harness::release_key(&mut app, KeyCode::KeyR);
-        Harness::press_key(&mut app, KeyCode::KeyR);
+        Harness::release_key(&mut app, KeyCode::KeyP);
+        Harness::press_key(&mut app, KeyCode::KeyP);
         app.update();
         assert!(app.world().resource::<Input>().pressed(Action::Jump));
     }

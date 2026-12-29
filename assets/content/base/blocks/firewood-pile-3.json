@@ -1,0 +1,15 @@
+{
+  "code": "firewood-pile-3",
+  "hardness": 1.0,
+  "tool": "axe",
+  "support": "below",
+  "no_item": true,
+  "drops": [{"item": "firewood", "count": [24, 24], "chance": 1.0}],
+  "solid": true,
+  "shape": {"boxes": [[0, 0, 0, 16, 12, 16]]},
+  "textures": {
+    "all": "block/firewood_side",
+    "north": "block/firewood_end",
+    "south": "block/firewood_end"
+  }
+}

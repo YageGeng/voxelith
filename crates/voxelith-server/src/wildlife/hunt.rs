@@ -10,7 +10,7 @@ use voxelith_protocol::Noise;
 
 use super::{Animal, Chore, Hunt, Mood, Threat, Voices, Wildlife, body::Body};
 use crate::{
-    WorldClock,
+    DropSpawn, WorldClock,
     reports::Reports,
     world::{Registry, Terrain},
 };
@@ -25,6 +25,8 @@ pub(crate) struct Beasts<'w, 's> {
     pub(super) clock: Res<'w, WorldClock>,
     /// The only way to tell about anything in a system that also reaches for animals.
     pub(crate) reports: Reports<'w>,
+    /// Likewise the only way for things to the ground.
+    pub(crate) drops: MessageWriter<'w, DropSpawn>,
     pub(super) voices: Voices<'w, 's>,
 }
 
@@ -150,6 +152,19 @@ impl Beasts<'_, '_> {
             animal.leash = None;
             if let Some(trap) = animal.own.trap() {
                 self.wildlife.chores.push(Chore::Open(trap));
+            }
+            // The bell does not wait for a knife, and it falls in the same tick, so that no
+            // save has both or neither.
+            let bell = animal.own.bell.take().and_then(|_| def.bell());
+            let bell = bell.and_then(|it| ItemStack::fresh(it, 1, &content));
+            if let Some(bell) = bell {
+                self.drops.write(
+                    DropSpawn::builder()
+                        .pos(at + DVec3::Y * 0.3)
+                        .stack(bell)
+                        .velocity(Vec3::ZERO)
+                        .build(),
+                );
             }
             let since = self.clock.time().total_hours;
             animal.own.plight = Plight::Dead { since };

@@ -1,0 +1,4 @@
+{
+  "ingredients": [{"tag": "logs"}, {"tag": "logs"}, {"tool": "axe"}],
+  "output": {"item": "firewood", "count": 4}
+}

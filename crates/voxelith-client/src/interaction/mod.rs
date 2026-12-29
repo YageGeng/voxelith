@@ -5,6 +5,7 @@ mod click;
 mod held_use;
 mod mining;
 mod placing;
+mod smithing;
 mod stab;
 mod targeting;
 
@@ -30,6 +31,7 @@ use crate::{
     player::Motion,
     session::SessionResources,
     sleep::Bed,
+    smithing::Hammering,
     ui::OpenScreen,
     view::Perspective,
 };
@@ -112,6 +114,7 @@ struct Interaction<'w, 's> {
     /// The line in the water, which the next click pulls in.
     line: Res<'w, OwnLine>,
     notice: ResMut<'w, Notice>,
+    hammering: ResMut<'w, Hammering>,
 }
 
 /// What the buttons that stay down have begun, each until its button comes up.
@@ -268,7 +271,13 @@ impl Pointer<'_, '_> {
             },
             None => interaction.target.update(hit, &terrain),
         }
-        let stroke = interaction.aimed_stroke(&pose.ray(pose.look()));
+        if captured && input.just_pressed(Action::SwitchHammer) {
+            interaction.switch_hammer();
+        }
+        let sight = pose.ray(pose.look());
+        let stroke = interaction
+            .aimed_stroke(&sight)
+            .or_else(|| interaction.aimed_blow(&sight, pose));
         if let Some(hit) = hit {
             let reach = stroke.map(|stroke| stroke.bounds);
             interaction.progress.bounds = outline.draw(hit, reach, &terrain);
@@ -360,7 +369,7 @@ impl Interaction<'_, '_> {
         }
     }
 
-    /// Spend the attack key on a blank, a fight or the aimed block, or on thin air.
+    /// Spend the attack key on a blank, hot metal, a fight or the aimed block, or on thin air.
     fn attack(
         &mut self,
         Attack { struck, held }: Attack,

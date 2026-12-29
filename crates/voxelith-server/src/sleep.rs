@@ -497,7 +497,15 @@ mod tests {
                 Self::new(h, WriteSign { pos, text }, None),
                 Self::new(h, Stab, None),
                 Self::new(h, SetDown { yaw, pitch }, None),
-                Self::new(h, Pat { yaw, pitch }, None),
+                Self::new(
+                    h,
+                    Pat {
+                        yaw,
+                        pitch,
+                        bell: false,
+                    },
+                    None,
+                ),
                 Self::new(h, cast, None),
                 Self::new(h, Rise, None),
             ]

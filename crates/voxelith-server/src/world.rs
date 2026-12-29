@@ -14,8 +14,8 @@ use voxelith_climate::GameTime;
 use voxelith_core::{
     Aabb, Blank, BlockDef, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS,
     CellState, ChestSlots, Chunk, ChunkPos, ChunkStorage, Climb, Content, Face,
-    FireContent, FireState, LocalIndex, Pot, Ray, ShapeBox, SignText, Span,
-    WORLD_HEIGHT, WorldBorder,
+    FireContent, FireState, ItemStack, LocalIndex, Pot, Ray, ShapeBox,
+    SignText, Span, WORLD_HEIGHT, WorldBorder,
 };
 use voxelith_worldgen::PastWeather;
 
@@ -355,9 +355,26 @@ impl ChunkMap {
         }
     }
 
+    /// Forget the heat of whatever has gone cold in a chest. Tells whether there was any.
+    pub(crate) fn cool_chest(&mut self, pos: BlockPos, hours: f64) -> bool {
+        let chunk = self.0.get_mut(&pos.chunk());
+        let chest = chunk.and_then(|it| it.chests.get_mut(&pos.local()));
+        let mut cooled = false;
+        for stack in chest.into_iter().flat_map(|it| it.0.iter_mut().flatten())
+        {
+            cooled |= stack.cool(hours);
+        }
+        cooled
+    }
+
     /// Read the work on a blank. Without an entry nobody has chosen a shape yet.
     pub(crate) fn blank(&self, pos: BlockPos) -> Option<Blank> {
         self.0.get(&pos.chunk())?.blanks.get(&pos.local()).copied()
+    }
+
+    /// Look at the metal on an anvil, if there is any.
+    pub(crate) fn anvil(&self, pos: BlockPos) -> Option<&ItemStack> {
+        self.0.get(&pos.chunk())?.anvils.get(&pos.local())
     }
 
     /// Read what a sign says. Without an entry it is empty.
@@ -460,6 +477,7 @@ impl ChunkMap {
     ) -> Option<BlockPos> {
         let cell = |at| self.cell(at);
         self.first(line, |pos, out| {
+            content.metal_box(pos, self.anvil(pos), cell, out);
             content.selection_boxes(pos, self.blank(pos), cell, out)
         })
     }

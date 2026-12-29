@@ -1,0 +1,14 @@
+{
+  "code": "copper-axe",
+  "texture": "item/copper_axe",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 8, 14, 9], "texture": "item3d/tool_handle"},
+    [6, 10, 7, 9, 13, 10],
+    [7, 9, 4, 8, 13, 7],
+    {"box": [7, 8, 3, 8, 14, 4], "texture": "item3d/tool_copper_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_copper"},
+  "max_stack": 1,
+  "tool": {"kind": "axe", "tier": 2, "speed": 5.0, "durability": 400}
+}

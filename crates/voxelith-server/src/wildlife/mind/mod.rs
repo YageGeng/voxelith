@@ -18,7 +18,7 @@ use voxelith_core::{
     AnimalDef, BlockPos, Call, Content, DamageCause, Habit, Night, Plight,
     Predator,
 };
-use voxelith_protocol::{AnimalAct, AnimalPose, PlayerPose};
+use voxelith_protocol::{AnimalAct, AnimalPose, Noise, PlayerPose};
 
 use super::{
     Animal, Chore, Chores, Hunter, Land, Leash, Pace, Pack, Stray, Voices,
@@ -316,7 +316,24 @@ impl Thought<'_, '_, '_> {
             self.feel(animal, pack, def);
             self.act(animal, pack, def);
         }
+        self.ring(animal);
         animal.body.stuck = false;
+    }
+
+    /// Let the bell on its neck be heard while an animal walks.
+    fn ring(&mut self, animal: &mut Animal) {
+        /// The seconds between two sounds of one bell.
+        const PAUSE: [f32; 2] = [1.2, 2.4];
+        if animal.own.bell.is_none()
+            || animal.body.wish == DVec2::ZERO
+            || self.now < animal.rings
+        {
+            return;
+        }
+        let [least, most] = PAUSE;
+        let pause = least + (most - least) * self.rng.f32();
+        animal.rings = self.now + Duration::from_secs_f32(pause);
+        self.voices.noise(Noise::Bell, animal.own.pos);
     }
 
     /// Keep an animal where it is because it is dead or in a trap. One whose time in there
@@ -419,6 +436,7 @@ impl Thought<'_, '_, '_> {
                 self.slipped.push(who);
             }
             animal.leash = None;
+            animal.own.settle();
             if free {
                 self.voices.call(def, Call::Alarm, animal.own.pos);
                 let at = animal.own.pos;

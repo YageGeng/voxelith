@@ -16,19 +16,21 @@ use voxelith_core::{
     ChunkPos, ChunkStorage, Climb, Colormap, LocalIndex, ShapeBox, VoxelFace,
 };
 use voxelith_protocol::{
-    ChunkData, FarmView, LocalClient, PlantTended, PlayerPose, SignChanged,
-    TerrainEvent, ViewDistance, ViewDistanceConfirmed,
+    AnvilChanged, ChunkData, FarmView, LocalClient, PlantTended, PlayerPose,
+    SignChanged, TerrainEvent, ViewDistance, ViewDistanceConfirmed,
 };
 
 use crate::{
     ClientClock, ClientContent, ClientSet, ClientState, Settings,
     blanks::{Blanks, LiveBlank},
+    casts::Casts,
     climate::ClientClimate,
     felling::Fallen,
     light::ClientLight,
     render::MeshQueue,
     rooms::ClientRooms,
     signs::{LiveSign, Signs},
+    smithing::Anvils,
     weather::RainHeightmap,
 };
 
@@ -44,7 +46,9 @@ impl Plugin for ChunkPlugin {
             .session_resource::<ClientChunks>()
             .session_resource::<Incoming>()
             .session_resource::<Blanks>()
+            .session_resource::<Casts>()
             .session_resource::<Signs>()
+            .session_resource::<Anvils>()
             .session_resource::<Tended>()
             .session_resource::<Farms>()
             .session_resource::<ChunkChanges>()
@@ -259,6 +263,7 @@ pub struct TerrainQuery<'w> {
     // Borrow the same negotiated registry used for item prediction.
     content: Res<'w, ClientContent>,
     blanks: Res<'w, Blanks>,
+    anvils: Res<'w, Anvils>,
 }
 
 impl TerrainQuery<'_> {
@@ -336,6 +341,8 @@ impl TerrainQuery<'_> {
         }
         let blank = self.blanks.get(pos).and_then(|live| live.progress);
         let content = &self.content.0;
+        let metal = self.anvils.get(pos);
+        content.metal_box(pos, metal, |at| self.cell(at), out);
         content.selection_boxes(pos, blank, |at| self.cell(at), out)
     }
 
@@ -403,7 +410,9 @@ impl TerrainQuery<'_> {
 struct ChunkMessages<'w, 's> {
     chunks: ResMut<'w, ClientChunks>,
     blanks: ResMut<'w, Blanks>,
+    casts: ResMut<'w, Casts>,
     signs: ResMut<'w, Signs>,
+    anvils: ResMut<'w, Anvils>,
     tended: ResMut<'w, Tended>,
     farms: ResMut<'w, Farms>,
     // Borrow the same negotiated registry used for item prediction.
@@ -537,6 +546,19 @@ impl ChunkMessages<'_, '_> {
             TerrainEvent::Blank(change) => {
                 Blanks::update(&mut self.blanks, change, &self.content.0);
             },
+            TerrainEvent::Anvil(AnvilChanged { pos, stack }) => {
+                let content = &self.content.0;
+                let layer = self.chunks.snapshot(pos.chunk());
+                let block = layer.map(|it| it.cell(pos.local()).occupant());
+                Anvils::change(&mut self.anvils, pos, block, stack, content);
+            },
+            TerrainEvent::Cast(change) => {
+                let pos = change.pos;
+                let layer = self.chunks.snapshot(pos.chunk());
+                let block = layer.map(|it| it.cell(pos.local()).occupant());
+                let content = &self.content.0;
+                Casts::update(&mut self.casts, change, block, content);
+            },
             TerrainEvent::Sign(SignChanged { pos, text }) => {
                 let blocks = &self.content.0.blocks;
                 let layer = self.chunks.snapshot(pos.chunk());
@@ -598,6 +620,8 @@ impl ChunkMessages<'_, '_> {
             pos,
             cells,
             blanks,
+            anvils,
+            casts,
             signs,
             tended,
             farms,
@@ -631,7 +655,9 @@ impl ChunkMessages<'_, '_> {
         let blanks = LiveBlank::layer(&cells, &blanks, &self.content.0);
         let signs = LiveSign::layer(&cells, signs, blocks);
         Blanks::load(&mut self.blanks, pos, blanks);
+        Casts::load(&mut self.casts, pos, casts);
         Signs::load(&mut self.signs, pos, signs);
+        Anvils::load(&mut self.anvils, pos, anvils);
         Tended::load(&mut self.tended, pos, tended);
         Farms::load(&mut self.farms, pos, farms);
         self.chunks.0.insert(pos, cells);
@@ -689,7 +715,9 @@ impl ChunkMessages<'_, '_> {
                 let pos = chunk.block(index);
                 Tended::forget(&mut self.tended, pos);
                 Farms::forget(&mut self.farms, pos);
+                Casts::forget(&mut self.casts, pos);
                 Signs::forget(&mut self.signs, pos);
+                Anvils::forget(&mut self.anvils, pos);
             }
             retint |= old.inner != cell.inner;
             if old.block != cell.block {
@@ -739,7 +767,9 @@ impl ChunkMessages<'_, '_> {
             self.chunks.0.remove(&pos);
             self.chunks.1.remove(&pos);
             Blanks::unload(&mut self.blanks, pos);
+            Casts::unload(&mut self.casts, pos);
             Signs::unload(&mut self.signs, pos);
+            Anvils::unload(&mut self.anvils, pos);
             Tended::unload(&mut self.tended, pos);
             Farms::unload(&mut self.farms, pos);
             self.tint_layers.insert(pos);
@@ -1356,7 +1386,9 @@ mod tests {
             .init_resource::<ClientChunks>()
             .init_resource::<Incoming>()
             .init_resource::<Blanks>()
+            .init_resource::<Casts>()
             .init_resource::<Signs>()
+            .init_resource::<Anvils>()
             .init_resource::<Tended>()
             .init_resource::<Farms>()
             .init_resource::<ChunkChanges>()

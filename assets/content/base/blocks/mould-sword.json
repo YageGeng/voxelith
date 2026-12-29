@@ -1,0 +1,8 @@
+{
+  "code": "mould-sword",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-sword"},
+  "textures": {"all": "block/mould_fired"}
+}

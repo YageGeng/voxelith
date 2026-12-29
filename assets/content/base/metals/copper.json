@@ -1,0 +1,8 @@
+{
+  "ingot": "copper-ingot",
+  "bits": "copper-bits",
+  "billet": "copper-billet",
+  "melts": 1084,
+  "anvil": 2,
+  "smelts": {"copper-nugget": 5, "copper-bits": 5, "copper-ingot": 100}
+}

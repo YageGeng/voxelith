@@ -1,0 +1,14 @@
+{
+  "code": "copper-hammer",
+  "texture": "item/copper_hammer",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 9, 11, 9], "texture": "item3d/tool_handle"},
+    [6, 11, 5, 10, 14, 11],
+    {"box": [6, 11, 4, 10, 14, 5], "texture": "item3d/tool_copper_edge"},
+    {"box": [6, 12, 11, 10, 13, 12], "texture": "item3d/tool_copper_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_copper"},
+  "max_stack": 1,
+  "tool": {"kind": "hammer", "tier": 2, "speed": 1.0, "durability": 400}
+}

@@ -1,0 +1,9 @@
+{
+  "code": "mould-anvil-raw",
+  "craft": {"fires_into": "mould-anvil"},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-anvil"},
+  "textures": {"all": "block/clay_raw"}
+}

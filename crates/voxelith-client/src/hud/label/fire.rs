@@ -7,7 +7,7 @@ use crate::fires::PotNews;
 
 impl Label<'_> {
     /// Round game minutes up to a tenth of an hour, so a live fire never shows zero.
-    fn hours(minutes: u16) -> [(&'static str, String); 1] {
+    pub(super) fn hours(minutes: u16) -> [(&'static str, String); 1] {
         let hours = (f32::from(minutes) / 6.).ceil() / 10.;
         [("hours", format!("{hours:.1}"))]
     }
@@ -27,6 +27,14 @@ impl Label<'_> {
         let Some(pit) = replica else {
             return Some(parts);
         };
+        if kind == Hearth::Forge {
+            parts.extend(self.forge(lit, &pit)?);
+            return Some(parts);
+        }
+        if let Some(warning) = self.too_cold(kind) {
+            parts.push(warning);
+            return Some(parts);
+        }
         if let Some(PitTop::Rack(Rack { stack, .. })) = pit.top {
             let def = self.content.items.def(stack.item)?;
             if kind.product(def).is_none() {

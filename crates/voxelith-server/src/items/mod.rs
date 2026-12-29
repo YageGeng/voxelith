@@ -21,7 +21,7 @@ use voxelith_core::{
 use voxelith_protocol::{DroppedItem, ItemHeading, ItemPosition, PlayerPose};
 
 use crate::{
-    DropSpawn, PlayerInventory, PlayerVitals,
+    DropSpawn, PlayerInventory, PlayerVitals, WorldClock,
     deeds::Record,
     playlog::{News, Note},
     session::Session,
@@ -291,7 +291,7 @@ impl ItemBody {
     /// Offer each remainder to nearby owners and acknowledge only actual transfers.
     pub(crate) fn pickup(
         mut commands: Commands<'_, '_>,
-        world: Terrain<'_>,
+        (world, clock): (Terrain<'_>, Res<'_, WorldClock>),
         mut items: Query<
             '_,
             '_,
@@ -333,7 +333,10 @@ impl ItemBody {
                 {
                     continue;
                 }
-                let left = player.inventory.insert(item.stack, world.content());
+                // Cold metal stacks with the rest at once.
+                let mut found = item.stack;
+                found.cool(clock.time().total_hours);
+                let left = player.inventory.insert(found, world.content());
                 if left.is_some() && !body.overflow {
                     body.overflow = true;
                     notes.write(Note {

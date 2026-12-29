@@ -1,0 +1,20 @@
+{
+  "code": "forge",
+  "hardness": 2.0,
+  "tool": "pickaxe",
+  "tier": 0,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [0, 0, 0, 16, 2, 16],
+      [1, 2, 1, 15, 10, 15],
+      {"box": [2, 10, 2, 14, 12, 14], "texture": "block/forge_coals"},
+      [0, 10, 0, 16, 14, 3],
+      [0, 10, 13, 16, 14, 16],
+      [0, 10, 3, 3, 14, 13],
+      [13, 10, 3, 16, 14, 13]
+    ]
+  },
+  "textures": {"all": "block/forge_wall"}
+}

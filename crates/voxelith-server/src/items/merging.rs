@@ -1,6 +1,6 @@
 //! Drops that lie side by side become one stack.
 use bevy::{math::DVec3, platform::collections::HashMap, prelude::*};
-use voxelith_core::{ItemId, ItemStack, Meal, Pot};
+use voxelith_core::{Hot, ItemId, ItemStack, Load, Meal, Pot, Quality};
 
 use super::ItemSimulation;
 
@@ -13,7 +13,10 @@ pub(crate) struct Loose {
 
 /// Everything that two stacks need to have in common. This tells apart the same as
 /// [`ItemStack::compatible`], but a map can look it up.
-type Kind = (ItemId, Option<u16>, Option<Served>);
+type Kind = (ItemId, Option<u16>, Option<Served>, Made);
+
+/// How well something is made, how hot it is and what metal is in it.
+type Made = (Quality, Option<Hot>, Option<Load<ItemId>>);
 
 /// The ingredients of a meal, its portions and its age.
 type Served = ([Option<ItemId>; Pot::SLOTS], u8, Option<u32>);
@@ -29,11 +32,14 @@ impl Loose {
             durability,
             spoil,
             meal,
+            quality,
+            hot,
+            load,
             count: _,
         } = self.stack;
         let served =
             meal.map(|Meal { items, portions }| (items, portions, spoil));
-        (item, durability, served)
+        (item, durability, served, (quality, hot, load))
     }
 
     /// Sort the centres along the axis on which they lie farthest apart, and name it.

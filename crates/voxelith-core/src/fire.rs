@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockId, BlockRegistry, CellState, Chunk, Content, ContentError, ItemDef,
-    ItemId, ItemRegistry, ItemStack, Kiln, LocalIndex, ToolKind,
-    content::Quotable,
+    BlockId, BlockRegistry, CellState, Charring, Chunk, Content, ContentError,
+    Forge, ItemDef, ItemId, ItemRegistry, ItemStack, Kiln, LocalIndex,
+    Smoulder, ToolKind, content::Quotable,
 };
 
 /// Everything that burns and cooks, as the packs describe it. The IDs are valid only for the
@@ -18,6 +18,15 @@ pub struct FireContent {
     /// Packs can do without one.
     #[builder(default)]
     pub oven: Option<HearthDef>,
+    /// Packs can do without one, and then nobody melts any metal.
+    #[builder(default)]
+    pub forge: Option<HearthDef>,
+    /// The most coal that a forge takes, in its own hours.
+    #[builder(default)]
+    pub forge_fuel: f32,
+    /// Packs can do without charcoal.
+    #[builder(default)]
+    pub charring: Option<Charring>,
     /// The most fuel that a pit or an oven takes, in hours of a fire pit.
     pub fuel_hours: f32,
     pub ash: Ash,
@@ -33,7 +42,7 @@ pub struct FireContent {
     pub kiln: Option<KilnFire>,
 }
 
-/// A fire pit or an oven: its two forms in the world, and what its fire can do.
+/// A fire pit, an oven or a forge: its two forms in the world, and what its fire can do.
 #[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
 pub struct HearthDef {
     pub cold: BlockId,
@@ -47,6 +56,8 @@ pub struct HearthDef {
     /// The fuel that one hour of fire takes, in hours of a fire pit. That makes it one for
     /// the pit itself.
     pub fuel_rate: f32,
+    /// How hot the fire gets, in degrees Celsius.
+    pub degrees: u16,
 }
 
 /// What burnt fuel leaves behind.
@@ -75,12 +86,14 @@ pub struct Lamp {
     pub rainproof: bool,
 }
 
-/// The two kinds of fire that take fuel and food.
+/// The kinds of fire that take fuel and something to heat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hearth {
     Pit,
     /// Has to get hot first. Then it takes more at once, for less fuel.
     Oven,
+    /// Burns only coal, and heats metal instead of food.
+    Forge,
 }
 
 impl Quotable for HearthDef {
@@ -91,16 +104,22 @@ impl Quotable for HearthDef {
             "cook" => self.cook_hours.to_string(),
             "preheat" => self.preheat_hours.to_string(),
             "burns" => self.fuel_rate.recip().to_string(),
+            "degrees" => self.degrees.to_string(),
             _ => return None,
         })
     }
 }
 
 impl Hearth {
+    pub const ALL: [Self; 3] = [Self::Pit, Self::Oven, Self::Forge];
+
     /// Tell what this fire makes of a piece of food.
     pub fn product(self, item: &ItemDef) -> Option<ItemId> {
-        let baked = item.heat.bakes_into.filter(|_| self == Self::Oven);
-        baked.or(item.heat.cooks_into)
+        match self {
+            Self::Pit => item.heat.cooks_into,
+            Self::Oven => item.heat.bakes_into.or(item.heat.cooks_into),
+            Self::Forge => None,
+        }
     }
 }
 
@@ -230,6 +249,10 @@ pub enum Lighter {
 }
 
 /// A click selects exactly one action. Only the server performs transfers.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one click makes a single action, which lives as long as the click"
+)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PitAction {
     Light(Lighter),
@@ -282,18 +305,24 @@ impl FireContent {
         self.burning(block).map_or(block, |lamp| lamp.spent)
     }
 
-    /// Look up a kind of fire that takes fuel and food. Only the oven can be missing.
+    /// Look up a kind of fire that takes fuel. Only the pit is always there.
     pub fn def(&self, kind: Hearth) -> Option<&HearthDef> {
         match kind {
             Hearth::Pit => Some(&self.pit),
             Hearth::Oven => self.oven.as_ref(),
+            Hearth::Forge => self.forge.as_ref(),
         }
     }
 
-    /// Distinguish fire pits and ovens from unrelated targets without looking up codes,
-    /// and tell whether they burn.
+    /// Find the kind of fire that one of these blocks belongs to.
+    fn hearth_def(&self, block: BlockId) -> Option<&HearthDef> {
+        self.def(self.hearth(block)?.0)
+    }
+
+    /// Distinguish fire pits, ovens and forges from unrelated targets without looking up
+    /// codes, and tell whether they burn.
     pub fn hearth(&self, block: BlockId) -> Option<(Hearth, bool)> {
-        [Hearth::Pit, Hearth::Oven].into_iter().find_map(|kind| {
+        Hearth::ALL.into_iter().find_map(|kind| {
             let def = self.def(kind)?;
             let known = [def.cold, def.lit].contains(&block);
             known.then_some((kind, block == def.lit))
@@ -313,6 +342,7 @@ impl FireContent {
             (Some((kind, false)), _) => fire.hearth() == Some(kind),
             (None, FireState::Torch { .. }) => self.burning(block).is_some(),
             (None, FireState::Kiln { .. }) => self.kiln_lit(block).is_some(),
+            (None, FireState::Pile(_)) => self.smoulders(block),
             (None, _) => false,
         }
     }
@@ -323,11 +353,17 @@ impl FireContent {
         (block == kiln.ready || block == kiln.lit).then_some(block == kiln.lit)
     }
 
-    /// Tell whether a pit, an oven or a kiln burns. No other block shows its time to the
-    /// players.
+    /// Recognize a burning pile of firewood.
+    pub fn smoulders(&self, block: BlockId) -> bool {
+        self.charring.is_some_and(|it| it.lit == block)
+    }
+
+    /// Tell whether a hearth, a kiln or a pile of firewood burns. No other block shows its
+    /// time to the players.
     pub fn is_lit(&self, block: BlockId) -> Option<bool> {
         let hearth = self.hearth(block).map(|(_, lit)| lit);
-        hearth.or_else(|| self.kiln_lit(block))
+        let pile = || self.smoulders(block).then_some(true);
+        hearth.or_else(|| self.kiln_lit(block)).or_else(pile)
     }
 
     /// Find out how a stack would light a fire.
@@ -344,30 +380,29 @@ impl FireContent {
         }
     }
 
-    /// Return the burning form of a pit, an oven or a kiln that waits for its fire.
+    /// Return the burning form of a hearth, a kiln or a pile that waits for its fire.
     pub fn kindled(&self, cell: CellState) -> Option<CellState> {
-        let oven = self.oven.filter(|oven| cell.block == oven.cold);
-        let block = match cell.block {
-            block if block == self.pit.cold => self.pit.lit,
-            block => oven.map(|oven| oven.lit).or_else(|| {
-                Some(self.kiln.filter(|kiln| block == kiln.ready)?.lit)
-            })?,
-        };
+        let block = cell.block;
+        let hearth = self.hearth_def(block).filter(|def| def.cold == block);
+        let kiln = || self.kiln.filter(|kiln| block == kiln.ready);
+        let pile = || self.charring.filter(|it| it.logs(block).is_some());
+        let block = hearth
+            .map(|def| def.lit)
+            .or_else(|| Some(kiln()?.lit))
+            .or_else(|| Some(pile()?.lit))?;
         Some(CellState { block, ..cell })
     }
 
     /// Return what is left of a burning cell without its fire, and nothing for any other.
+    /// Neither time nor rain puts out a pile of firewood.
     pub fn extinguished(&self, cell: CellState) -> Option<CellState> {
-        let oven = self.oven.filter(|oven| cell.block == oven.lit);
-        let block = match cell.block {
-            block if block == self.pit.lit => self.pit.cold,
-            block => oven
-                .map(|oven| oven.cold)
-                .or_else(|| Some(self.burning(block)?.spent))
-                .or_else(|| {
-                    Some(self.kiln.filter(|kiln| block == kiln.lit)?.ready)
-                })?,
-        };
+        let block = cell.block;
+        let hearth = self.hearth_def(block).filter(|def| def.lit == block);
+        let kiln = || self.kiln.filter(|kiln| block == kiln.lit);
+        let block = hearth
+            .map(|def| def.cold)
+            .or_else(|| Some(self.burning(block)?.spent))
+            .or_else(|| Some(kiln()?.ready))?;
         Some(CellState { block, ..cell })
     }
 
@@ -408,6 +443,7 @@ impl FireContent {
         // Nothing that gives light stands in water, so the outer block tells fires apart.
         let cell = cell.into();
         let block = cell.block;
+        let before = chunk.get(index);
         let old = chunk.fires.remove(&index);
         chunk.set_edited(index, cell);
         if let Some((kind, _)) = self.hearth(block) {
@@ -419,6 +455,15 @@ impl FireContent {
         if let Some(lamp) = self.burning(block) {
             let hours_left = lamp.hours;
             chunk.fires.insert(index, FireState::Torch { hours_left });
+        }
+        if self.smoulders(block) {
+            // Whoever watches the piles starts the clock of a new one.
+            let logs = self.charring.and_then(|it| it.logs(before));
+            let new = Smoulder::builder().logs(logs.unwrap_or(Charring::FULL));
+            let kept = old.filter(|old| matches!(old, FireState::Pile(_)));
+            let pile = kept.unwrap_or(FireState::Pile(new.build()));
+            chunk.fires.insert(index, pile);
+            return Vec::new();
         }
         if let Some(kiln) = self.kiln
             && let Some(lit) = self.kiln_lit(block)
@@ -443,6 +488,15 @@ impl FireContent {
             ItemStack::builder().item(item).count(count.into()).build()
         });
         let mut left: Vec<_> = ash.into_iter().collect();
+        match old {
+            FireState::Pile(pile) => {
+                left.extend(
+                    self.charring.iter().flat_map(|it| pile.remains(it)),
+                );
+            },
+            FireState::Forge(mut forge) => left.extend(forge.take()),
+            _ => {},
+        }
         match old.top() {
             Some(PitTop::Rack(rack)) => left.push(rack.stack),
             Some(PitTop::Pot(pot)) => {
@@ -583,7 +637,9 @@ pub enum FireState<S = ItemStack> {
         ash: f64,
     },
     /// Any light that burns out. The block tells which one.
-    Torch { hours_left: f32 },
+    Torch {
+        hours_left: f32,
+    },
     Kiln {
         hours_left: f32,
         /// The last material, which comes back until the first fire takes it.
@@ -597,6 +653,9 @@ pub enum FireState<S = ItemStack> {
         /// How long it has been getting hot, at most [`HearthDef::preheat_hours`].
         heat: f32,
     },
+    /// A burning pile of firewood, which needs no fuel but itself.
+    Pile(Smoulder),
+    Forge(Forge<S>),
 }
 
 /// What stands over the fire, of which there is only one thing at a time.
@@ -896,6 +955,9 @@ impl<S> FireState<S> {
             Self::Oven { fuel_hours, .. } => {
                 *fuel_hours / fires.oven.map_or(1., |oven| oven.fuel_rate)
             },
+            Self::Forge(forge) => forge.fuel_hours,
+            // It goes on until somebody opens it.
+            Self::Pile(_) => 0.,
         }
     }
 
@@ -904,7 +966,8 @@ impl<S> FireState<S> {
         match self {
             Self::Pit { .. } => Some(Hearth::Pit),
             Self::Oven { .. } => Some(Hearth::Oven),
-            Self::Torch { .. } | Self::Kiln { .. } => None,
+            Self::Forge(_) => Some(Hearth::Forge),
+            Self::Torch { .. } | Self::Kiln { .. } | Self::Pile(_) => None,
         }
     }
 
@@ -939,6 +1002,8 @@ impl<S> FireState<S> {
                 hours_left,
                 logs: logs.and_then(convert),
             },
+            Self::Pile(pile) => FireState::Pile(pile),
+            Self::Forge(forge) => FireState::Forge(forge.map_stack(convert)),
         }
     }
 }
@@ -949,8 +1014,8 @@ impl FireState {
     /// How long a hand turns the drill, like for everything else that it holds.
     pub const IGNITE_DURATION: Duration = Duration::from_secs(3);
 
-    /// Build a new fire pit or oven without anything in it.
-    pub const fn cold(kind: Hearth) -> Self {
+    /// Build a new hearth without anything in it.
+    pub fn cold(kind: Hearth) -> Self {
         let (fuel_hours, top, ash) = (0., None, 0.);
         match kind {
             Hearth::Pit => Self::Pit {
@@ -964,6 +1029,7 @@ impl FireState {
                 ash,
                 heat: 0.,
             },
+            Hearth::Forge => Self::Forge(Forge::builder().build()),
         }
     }
 
@@ -971,7 +1037,10 @@ impl FireState {
     pub fn top(&self) -> Option<&PitTop> {
         match self {
             Self::Pit { top, .. } | Self::Oven { top, .. } => top.as_ref(),
-            Self::Torch { .. } | Self::Kiln { .. } => None,
+            Self::Torch { .. }
+            | Self::Kiln { .. }
+            | Self::Pile(_)
+            | Self::Forge(_) => None,
         }
     }
 
@@ -985,7 +1054,10 @@ impl FireState {
             Self::Pit { ash, .. } | Self::Oven { ash, .. } => {
                 (ash + Self::SLACK_HOURS) as u8
             },
-            Self::Torch { .. } | Self::Kiln { .. } => 0,
+            Self::Torch { .. }
+            | Self::Kiln { .. }
+            | Self::Pile(_)
+            | Self::Forge(_) => 0,
         }
     }
 
@@ -1099,7 +1171,8 @@ impl FireState {
             }
     }
 
-    /// Advance a burning fire, limiting heat exposure to the fuel actually spent.
+    /// Advance a burning fire, limiting heat exposure to the fuel actually spent. A pile of
+    /// firewood counts its time by [`Smoulder::pass`] instead.
     pub fn burn(&mut self, hours: f32, content: &Content) -> FireEvents {
         let fires = content.fire.as_ref();
         let kind = self.hearth();
@@ -1121,6 +1194,8 @@ impl FireState {
             Self::Torch { hours_left } | Self::Kiln { hours_left, .. } => {
                 (hours_left, None, None, None)
             },
+            Self::Forge(forge) => return forge.burn(hours, content),
+            Self::Pile(_) => return FireEvents::default(),
         };
         let spent = (hours.max(0.) * rate).min(*remaining);
         if spent <= 0. {

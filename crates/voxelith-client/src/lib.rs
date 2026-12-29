@@ -8,7 +8,9 @@ mod avatar;
 mod bees;
 // Blanks change between two chunk meshes, one voxel at a time.
 mod blanks;
+// Metal rises and cools in its mould without another mesh of the chunk.
 mod boot;
+mod casts;
 mod chunks;
 mod climate;
 mod cord;
@@ -43,6 +45,7 @@ mod signs;
 mod skeleton;
 mod skin_box;
 mod sky;
+mod smithing;
 // A sleeper sees nothing but the dark until the server reports the morning.
 mod sleep;
 // Animals and weapons are heard from where they are.
@@ -169,7 +172,9 @@ impl Plugin for GameplayPlugin {
             fires::FirePlugin,
             (
                 blanks::BlankPlugin,
+                casts::CastPlugin,
                 signs::SignPlugin,
+                smithing::SmithingPlugin,
                 felling::FellingPlugin,
             ),
             // Install climate and precipitation independently of mesh publication.

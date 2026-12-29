@@ -19,7 +19,7 @@ pub enum BlockRole {
     Sign,
     /// Either half of something that opens and closes.
     Door,
-    /// A fire pit or an oven, and whether it burns.
+    /// A fire pit, an oven or a forge, and whether it burns.
     Hearth(Hearth, bool),
     /// Something to work at, or that is busy with what is in there.
     Station,
@@ -31,6 +31,12 @@ pub enum BlockRole {
     Blank,
     /// A raw piece of pottery, or a kiln around one.
     Kiln,
+    /// Holds the metal that somebody forges.
+    Anvil,
+    /// Firewood in a pile, cold or burning.
+    Pile,
+    /// A mould on the ground, with or without metal in it.
+    Mould,
     /// Farmland, which some tools change as well.
     Field,
     /// A block that some tool turns into another.
@@ -65,7 +71,10 @@ impl BlockRole {
             | Self::Container
             | Self::Pot
             | Self::Blank
-            | Self::Kiln => true,
+            | Self::Anvil
+            | Self::Kiln
+            | Self::Pile
+            | Self::Mould => true,
             Self::Field
             | Self::Ground
             | Self::Hive
@@ -110,6 +119,13 @@ impl Content {
         {
             return BlockRole::Hearth(kind, lit);
         }
+        let charring = self.fire.as_ref().and_then(|fires| fires.charring);
+        if charring.is_some_and(|it| it.is_pile(block)) {
+            return BlockRole::Pile;
+        }
+        if self.castings.get(block).is_some() {
+            return BlockRole::Mould;
+        }
         // Only these change by themselves within the sight of players.
         if let Some(growth) = def.timed()
             && self.blocks.is_timed(block)
@@ -153,6 +169,9 @@ impl Content {
         }
         if def.work().is_some() {
             return BlockRole::Blank;
+        }
+        if def.anvil().is_some() {
+            return BlockRole::Anvil;
         }
         let raw = def.craft.as_ref().and_then(|craft| craft.fires_into);
         if def.is_kiln() || raw.is_some() {

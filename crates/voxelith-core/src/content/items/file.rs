@@ -10,11 +10,11 @@ use super::{
     angling::AnglingFile,
     food::{FoodFile, VesselFile},
     garment::GarmentFile,
-    gear::{BowFile, LookFile, Shield, ToolFile},
+    gear::{BowFile, LookFile, Shield, SwordDef, ToolFile},
     panning::{PanFile, PanfulFile},
 };
 use crate::{
-    BlockRegistry, Fertilizer, Pot,
+    BlockRegistry, Fertilizer, Pot, ShapeBox,
     content::{
         BlockModel, ContentError, DisplayScale, DisplaySize, ItemDisplay,
         ItemModel,
@@ -47,14 +47,19 @@ pub(super) struct ItemFile {
     tags: Vec<String>,
     max_stack: Option<u16>,
     tool: Option<ToolFile>,
-    // Each of these four belongs to one kind of tool, which cannot do without it.
+    // Each of these five belongs to one kind of tool, which cannot do without it.
     weapon: Option<WeaponDef>,
+    sword: Option<SwordDef>,
     shield: Option<Shield>,
     bow: Option<BowFile>,
     angling: Option<AnglingFile>,
     food: Option<FoodFile>,
     garment: Option<GarmentFile>,
     fuel_hours: Option<Hours>,
+    forge_hours: Option<Hours>,
+    crucible: Option<u16>,
+    // The corners of a box in the cell of the model, like those of the model itself.
+    metal: Option<[u8; 6]>,
     cooks_into: Option<String>,
     bakes_into: Option<String>,
     boils_into: Option<String>,
@@ -119,6 +124,11 @@ impl ItemFile {
                 "expected positive durability",
             ),
             (
+                tool.is_none_or(ToolFile::sweeps),
+                "tool.sweep",
+                "expected an odd number up to 5 on a hoe or a sickle",
+            ),
+            (
                 self.seasoning.is_none_or(|it| it.is_finite() && it >= 0.),
                 "seasoning",
                 "expected a finite nonnegative value",
@@ -134,6 +144,25 @@ impl ItemFile {
                 "expected finite nonnegative values that fit on farmland",
             ),
             (self.bait.is_none_or(|it| it.is_valid()), "bait", Self::BAIT),
+            (
+                self.crucible
+                    .is_none_or(|units| units > 0 && max_stack == 1),
+                "crucible",
+                "expected some units, and no stack of crucibles",
+            ),
+            (
+                self.metal.is_none()
+                    || self.crucible.is_some() && self.model.is_some(),
+                "metal",
+                "expected a crucible with a model",
+            ),
+            (
+                self.metal.is_none_or(|[x, y, z, u, v, w]| {
+                    x < u && y < v && z < w && u.max(v).max(w) <= 16
+                }),
+                "metal",
+                "expected a box within the cell",
+            ),
         ])?;
         self.check_pan(file, max_stack)
     }
@@ -212,7 +241,8 @@ impl ItemLoader<'_> {
         let single = raw.tool.is_some()
             || raw.garment.is_some()
             || raw.pan.is_some()
-            || raw.panful.is_some();
+            || raw.panful.is_some()
+            || raw.crucible.is_some();
         let max_stack = raw.max_stack.unwrap_or(if single { 1 } else { 64 });
         raw.check(self.file, max_stack)?;
         let tool = self.tool(&mut raw)?;
@@ -254,6 +284,12 @@ impl ItemLoader<'_> {
             .food(food)
             .garment(raw.garment.map(|it| it.resolve(file)).transpose()?)
             .fuel_hours(raw.fuel_hours.map(|hours| hours.0))
+            .forge_hours(raw.forge_hours.map(|hours| hours.0))
+            .crucible(raw.crucible)
+            .metal(raw.metal.map(|[x, y, z, u, v, w]| ShapeBox {
+                min: [x, y, z],
+                max: [u, v, w],
+            }))
             .heat(heat)
             .seasoning(raw.seasoning)
             .fertilizer(raw.fertilizer)
@@ -314,6 +350,18 @@ impl ItemLoader<'_> {
             Some(ToolKind::Hoe) => Some(Gear::Hoe),
             Some(ToolKind::Hammer) => Some(Gear::Hammer),
             Some(ToolKind::Rope) => Some(Gear::Rope),
+            Some(ToolKind::Saw) => Some(Gear::Saw),
+            Some(ToolKind::Chisel) => Some(Gear::Chisel),
+            Some(ToolKind::Sickle) => Some(Gear::Sickle),
+            Some(ToolKind::Prospector) => Some(Gear::Prospector),
+            Some(ToolKind::Sword) => {
+                let sword = raw.sword.take().filter(|it| it.is_valid());
+                let sword = sword.ok_or_else(|| {
+                    let reason = "expected damage, a reach of up to 3.5 blocks and 0.1 to 10 seconds";
+                    file.invalid("sword", reason)
+                });
+                Some(Gear::Sword(sword?))
+            },
             Some(ToolKind::Spear) => {
                 let weapon = raw.weapon.take().filter(|it| it.hurts());
                 let weapon = weapon.ok_or_else(|| {
@@ -349,6 +397,7 @@ impl ItemLoader<'_> {
         };
         file.check([
             (raw.weapon.is_none(), "weapon", "expected a spear"),
+            (raw.sword.is_none(), "sword", "expected a sword"),
             (raw.shield.is_none(), "shield", "expected a shield"),
             (raw.bow.is_none(), "bow", "expected a bow"),
             (raw.angling.is_none(), "angling", "expected a rod"),
@@ -359,6 +408,7 @@ impl ItemLoader<'_> {
                 .tier(tool.tier)
                 .speed(tool.speed)
                 .durability(tool.durability)
+                .sweep(tool.sweep.unwrap_or(1))
                 .build()
         }))
     }

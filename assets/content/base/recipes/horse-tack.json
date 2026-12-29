@@ -1,0 +1,4 @@
+{
+  "ingredients": ["rope", "raw-hide", "raw-hide", "copper-ingot"],
+  "output": {"item": "horse-tack", "count": 1}
+}

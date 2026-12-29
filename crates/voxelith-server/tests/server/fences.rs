@@ -6,7 +6,7 @@ use voxelith_core::{
 use voxelith_protocol::{BlockChanged, ItemPosition, Posture};
 use voxelith_server::DropSpawn;
 
-use super::harness::Harness;
+use super::harness::{Harness, NOON};
 
 impl Harness {
     /// Work out the look of a fence with neighbours on these sides.
@@ -192,5 +192,43 @@ fn new_arms_need_room() {
             }),
             "{pos}"
         );
+    }
+}
+
+/// A fence and a channel on the rim of a chunk see what has become of their neighbours while
+/// they were away, and what has changed while the neighbours were.
+#[test]
+fn joints_on_a_seam_follow_unseen_edits() {
+    for (code, look) in [
+        ("fence-planks", "fence-planks-ns"),
+        ("water-channel", "water-channel-ns"),
+    ] {
+        let mut h = Harness::meadow(NOON, 1, &[]);
+        // The last chunk in view to the south, and the one before it.
+        let seam = (h.center().y + 2) * CHUNK_SIZE;
+        let ground = h.spawn.floor().as_ivec3() - IVec3::Y;
+        let line = [-2, -1, 0, 1]
+            .map(|z| BlockPos(IVec3::new(ground.x, ground.y, seam + z)));
+        // Nothing else around may join.
+        for at in line {
+            for x in [-1, 1] {
+                h.put_up(BlockPos(at.0 + IVec3::X * x), "core:air");
+            }
+            h.put_up(at, &format!("base:{code}"));
+        }
+        h.pump(2);
+        assert_eq!([line[1], line[2]].map(|at| h.code(at)), [look; 2]);
+        let away = |h: &mut Harness, columns: i32| {
+            let shift = DVec3::Z * f64::from(columns * CHUNK_SIZE);
+            h.move_player(h.spawn - shift);
+            h.pump_until(|h| h.is_loaded(line[2]) == (columns == 0), 400);
+            h.pump(2);
+        };
+        away(&mut h, 2);
+        assert!(h.is_loaded(line[1]));
+        h.put_up(line[1], "core:air");
+        h.pump(2);
+        away(&mut h, 0);
+        assert_eq!(h.code(line[2]), look.replace("ns", "s"), "{code}");
     }
 }

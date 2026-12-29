@@ -2,7 +2,7 @@ use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, CellState, ChestSlots, Container, Content,
-    Face, Facing, Feat, GameMode, HeldSlot, ItemDef, ItemStack, Ray, ToolKind,
+    Face, Facing, Feat, GameMode, HeldSlot, ItemStack, Ray, ToolKind,
     WorldBorder,
 };
 use voxelith_protocol::{Carrying, PlaceBlock, PlayerPose};
@@ -137,7 +137,10 @@ impl Reach<'_> {
     }
 
     /// Read a cell that players may change, wherever they stand.
-    fn cell(&self, pos: BlockPos) -> Result<CellState, &'static str> {
+    pub(crate) fn cell(
+        &self,
+        pos: BlockPos,
+    ) -> Result<CellState, &'static str> {
         if !pos.in_world() || !self.border.contains_block(pos) {
             return Err("outside world");
         }
@@ -564,14 +567,11 @@ impl Edits<'_, '_> {
         let blocks = &self.content().blocks;
         // Unlike a hold, a placement may arrive after another selection.
         // A swap can also arrive first. Match only the clicked item, not its count or age.
-        let block = inventory
+        let (block, cost) = inventory
             .inventory
             .held(slot)
-            .filter(|stack| {
-                stack.count > 0 && Some(stack.item) == expected_item
-            })
-            .and_then(|stack| self.content().items.def(stack.item))
-            .and_then(ItemDef::placed)
+            .filter(|stack| Some(stack.item) == expected_item)
+            .and_then(|stack| self.content().lays(stack))
             .ok_or("no block in placement slot")?;
         // Somebody else may have built the column higher since the click.
         let pos = blocks
@@ -625,12 +625,14 @@ impl Edits<'_, '_> {
             HeldSlot::Basket => inventory.inventory.unload(),
             HeldSlot::Hotbar(_) | HeldSlot::Offhand => None,
         };
+        let mut laid = None;
         if contents.is_some() {
             tracing::debug!("{player} put a basket down at {pos:?}");
             inventory.queue_snapshot();
         } else {
             // No inventory mutation occurs between validation and this withdrawal.
-            inventory.spend(slot, 1).ok_or("empty placement hand")?;
+            let spent = inventory.spend(slot, cost);
+            laid = Some(spent.ok_or("empty placement hand")?);
         }
         if inventory.mode == GameMode::Survival {
             // Loose stones or shells come out instead of vanishing, also from below
@@ -646,6 +648,9 @@ impl Edits<'_, '_> {
             self.tend(pos);
         }
         self.sow(player, pos, block);
+        if let Some(laid) = laid {
+            self.lay_mould(pos, &laid);
+        }
         if let Some(contents) = contents {
             self.store(player, pos, contents);
         }
@@ -677,32 +682,74 @@ impl Edits<'_, '_> {
         self.apply(pos, cell);
     }
 
-    /// Turn the block that the caller has targeted into what the tool makes of it, and
-    /// tell whether that worked.
+    /// Turn the block that the caller has targeted into what the tool makes of it, and a wide
+    /// tool also the blocks to its left and right.
+    ///
+    /// Whatever has changed is added to `done`, where a second tool of this tick comes too
+    /// late.
     pub(crate) fn work(
         &mut self,
         player: Entity,
         pos: BlockPos,
         slot: HeldSlot,
         inventory: &mut PlayerInventory,
-    ) -> bool {
+        done: &mut Vec<BlockPos>,
+    ) {
         let content = self.content();
-        let held = inventory.inventory.held(slot);
-        let tool = held.and_then(|stack| stack.usable_tool(&content.items));
-        let above = CellState::above(pos, |at| self.terrain.cell(at));
-        let worked = tool.zip(above).and_then(|(tool, above)| {
-            let block = self.terrain.block(pos)?;
-            content.blocks.worked(block, tool, above)
-        });
-        let Some(into) = worked else {
+        let tool = |inventory: &PlayerInventory| {
+            let held = inventory.inventory.held(slot)?;
+            Some((held.usable_tool(&content.items)?, held.item))
+        };
+        let begun = tool(inventory);
+        let worked = |at| {
+            let above = CellState::above(at, |at| self.terrain.cell(at))?;
+            let block = self.terrain.block(at)?;
+            let into = content.blocks.worked(block, begun?.0, above)?;
+            Some((above, CellState::from(into)))
+        };
+        let Some((_, into)) = worked(pos) else {
             let reason = "the tool or whatever stands above does not allow it";
             self.reports.refuse(player, "work", Some(pos), reason);
-            return false;
+            return;
         };
-        tracing::debug!("{player} turned {pos:?} into {into:?} with a tool");
+        let mut cells = vec![(pos, into)];
         inventory.wear(slot, content);
-        self.apply(pos, into.into());
-        true
+        let sweep = begun.and_then(|(_, item)| {
+            let tool = content.items.def(item)?.tool.as_ref()?;
+            Some(i32::from(tool.sweep))
+        });
+        let facing =
+            self.players.get(player).ok().map(|(pose, ..)| {
+                Face::from(Facing::from_yaw(pose.yaw)).normal()
+            });
+        let across = facing.map_or(IVec3::X, |it| IVec3::new(it.z, 0, it.x));
+        let steps = 1..=sweep.unwrap_or(1) / 2;
+        for step in steps.flat_map(|step| [step, -step]) {
+            // Each cell costs one use, and a broken tool ends the row.
+            if tool(inventory) != begun {
+                break;
+            }
+            let at = BlockPos(pos.0 + across * step);
+            if done.contains(&at)
+                || self.reach().cell(at).is_err()
+                || self.reach().unhidden(at).is_err()
+            {
+                continue;
+            }
+            let Some((above, into)) = worked(at) else {
+                continue;
+            };
+            // Nobody means the ground below a wall that stands beside the row.
+            let cover = content.blocks.def(content.blocks.standing(above));
+            if cover.is_some_and(|def| def.solid) {
+                continue;
+            }
+            inventory.wear(slot, content);
+            cells.push((at, into));
+        }
+        tracing::debug!("{player} worked on {cells:?} with a tool");
+        done.extend(cells.iter().map(|(at, _)| at));
+        self.apply_all(&cells);
     }
 
     /// Reconcile placement predictions privately even when validation fails.

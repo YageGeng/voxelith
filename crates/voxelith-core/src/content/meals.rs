@@ -181,7 +181,7 @@ impl PackBook for MealBook {
         for (index, input) in raw.seasonings.into_iter().enumerate() {
             let key = format!("seasonings[{index}]");
             let RecipeInput { item, count } = recipes.input(input, &key)?;
-            let one = count == 1 && !matches!(item, Ingredient::Tool(_));
+            let one = count == 1 && !matches!(item, Ingredient::Tool(..));
             file.check([(one, &*key, "expected an item or a tag alone")])?;
             flavors(&key, item)?;
             seasonings.push(item);

@@ -9,7 +9,7 @@ use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{AnimalDef, AnimalId, BlockPos, Chunk, Content};
+use crate::{AnimalDef, AnimalId, BlockPos, Chunk, Content, content::Quotable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -275,9 +275,21 @@ pub struct Individual {
     pub yaw: f32,
     #[builder(default = Plight::Free)]
     pub plight: Plight,
+    /// The place that it stays around for the bell on its neck, if it has one.
+    #[builder(default)]
+    pub bell: Option<DVec3>,
+}
+
+impl Quotable for Individual {
+    /// Tell how far one with a bell goes.
+    fn rule(field: &str) -> Option<f64> {
+        (field == "range").then_some(Self::BELL_RANGE)
+    }
 }
 
 impl Individual {
+    /// One with a bell goes no farther than this from where somebody has left it.
+    pub const BELL_RANGE: f64 = 16.;
     /// The weight of an animal that has gone hungry for long.
     pub const LEAN: f32 = 0.5;
     /// A carcass is gone after this many hours.
@@ -451,6 +463,17 @@ impl Individual {
         true
     }
 
+    /// Tell whether somebody may hang a bell on it. One from the wild has to be on a rope,
+    /// and only its young belong to people for good.
+    pub fn is_owned(generation: u16, led: bool) -> bool {
+        led || generation >= Self::STROKED
+    }
+
+    /// Stay around this place from now on, if it has a bell.
+    pub fn settle(&mut self) {
+        self.bell = self.bell.map(|_| self.pos);
+    }
+
     /// Before these generations it kicks this often when somebody milks it.
     const KICKS: [f32; Self::DOCILE as usize] = [0.5, 0.2, 0.1];
 
@@ -497,6 +520,9 @@ impl Individual {
             && (Self::LEAN..=1.).contains(&self.weight)
             && (0. ..=1.).contains(&self.tameness)
             && self.traits.is_valid()
+            && self.bell.is_none_or(|at| {
+                at.is_finite() && BlockPos::from(at).in_world()
+            })
             && self.pregnancy.is_none_or(|it| it.is_valid())
             && self.care.is_valid()
     }

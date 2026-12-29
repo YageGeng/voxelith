@@ -8,7 +8,7 @@ mod traveler;
 mod wardrobe;
 
 use bevy::{ecs::system::SystemParam, math::DVec3, mesh::MeshTag, prelude::*};
-use voxelith_core::{BlockPos, HeldSlot, Inventory, ItemId};
+use voxelith_core::{BlockPos, HeldSlot, Inventory, ItemId, ItemStack};
 use voxelith_protocol::Posture;
 
 use crate::{
@@ -71,7 +71,12 @@ impl Side {
 
     /// Count, durability and age do not affect the mesh, equip animation or emitted light.
     pub(crate) fn item(self, inventory: &Inventory) -> Option<ItemId> {
-        inventory.held(self.slot(inventory)).map(|stack| stack.item)
+        self.stack(inventory).map(|stack| stack.item)
+    }
+
+    /// Look at the stack in this hand, for whatever shows its state.
+    pub(crate) fn stack(self, inventory: &Inventory) -> Option<&ItemStack> {
+        inventory.held(self.slot(inventory))
     }
 
     /// Name the slot that this hand holds.

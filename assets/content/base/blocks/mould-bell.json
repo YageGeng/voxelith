@@ -1,0 +1,8 @@
+{
+  "code": "mould-bell",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-bell"},
+  "textures": {"all": "block/mould_fired"}
+}

@@ -1,0 +1,16 @@
+{
+  "code": "firewood",
+  "texture": "item/firewood",
+  "places": "firewood-pile-1",
+  "fuel_hours": 1,
+  "model": {"boxes": [
+    [2, 0, 4, 14, 4, 8],
+    [2, 0, 8, 14, 4, 12],
+    [3, 4, 6, 13, 8, 10]
+  ]},
+  "textures": {
+    "all": "item3d/firewood_bark",
+    "east": "item3d/firewood_heart",
+    "west": "item3d/firewood_heart"
+  }
+}

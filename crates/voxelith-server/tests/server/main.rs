@@ -1,6 +1,8 @@
 //! End-to-end checks over the same local transport as single-player.
 // Exercise upward and downward attachment chains and seasonal changes.
 mod attachment;
+// Hang bells on animals and get them back.
+mod bells;
 // Carry a basket around, put it down and take it back with everything in it.
 mod basket;
 // Cook in a pot over a fire, alone and in company, and eat what comes out.
@@ -17,9 +19,13 @@ mod halves;
 mod deeds;
 // Exercise directory confinement and live controls against real saves.
 mod catalog;
+// Lead water through channels, and cut it off again.
+mod channels;
 mod chest;
 // Hang ladders and ropes up, climb them and fall onto them.
 mod climbing;
+// Till, reap and fight with copper.
+mod copper;
 // Build pots out of clay, and get every piece of it back.
 mod clay;
 mod edits;
@@ -55,6 +61,8 @@ mod interact;
 mod keeping;
 // Burn oil through rain, water and restarts.
 mod lamps;
+// Char firewood, melt copper and cast it, with every kind of trouble in between.
+mod metal;
 mod support;
 // Mine and place out of a private inventory, which the server alone counts.
 mod inventory;
@@ -78,6 +86,8 @@ mod reeds;
 mod scaffold;
 mod session;
 mod signs;
+// Hammer ingots on an anvil, alone, in company and against the rules.
+mod smithing;
 // Sleep through the night, and return to the bed after death.
 mod sleep;
 // Throw spears, stab with them and get them back.

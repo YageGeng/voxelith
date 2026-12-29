@@ -1,0 +1,21 @@
+{
+  "code": "copper-anvil",
+  "hardness": 3.0,
+  "tool": "pickaxe",
+  "tier": 0,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [2, 0, 4, 14, 2, 12],
+      [3, 2, 4, 13, 4, 12],
+      [5, 4, 5, 11, 8, 11],
+      [3, 8, 4, 13, 9, 12],
+      [1, 8, 6, 3, 9, 10],
+      [13, 8, 5, 15, 9, 11],
+      [0, 9, 4, 16, 11, 12]
+    ]
+  },
+  "textures": {"all": "block/copper"},
+  "craft": {"anvil": 2}
+}

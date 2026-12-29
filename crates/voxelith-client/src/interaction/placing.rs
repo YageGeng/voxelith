@@ -2,8 +2,7 @@
 use bevy::math::IVec3;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockDef, BlockId, BlockPos, Face, Furniture, HeldSlot, ItemDef, ItemId,
-    RayHit,
+    BlockDef, BlockId, BlockPos, Face, Furniture, HeldSlot, ItemId, RayHit,
 };
 use voxelith_protocol::{PlaceBlock, PlayerPose};
 
@@ -123,11 +122,9 @@ impl Interaction<'_, '_> {
     ) -> Option<(BlockPos, BlockId)> {
         let content = &self.target.content.0;
         // Remember the item before prediction can spend the last unit.
-        let item = self.player.inventory.held(slot).map(|stack| stack.item);
-        let block = item
-            .and_then(|item| content.items.def(item))
-            .and_then(ItemDef::placed);
-        let (item, block) = item.zip(block)?;
+        let stack = self.player.inventory.held(slot)?;
+        let item = stack.item;
+        let (block, _) = content.lays(stack)?;
         let blocks = &content.blocks;
         let rope = blocks.def(block).is_some_and(BlockDef::is_rope);
         let is_same = |pos| {

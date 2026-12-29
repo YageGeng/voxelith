@@ -18,7 +18,9 @@ pub use food::{
     FoodCategory, FoodDef, FoodKind, MealVessel, PlainFood, Sickness,
 };
 pub use garment::{Armor, Garment, GarmentSlot};
-pub use gear::{BowDef, Gear, Shield, Shot, ToolDef, ToolKind, WeaponDef};
+pub use gear::{
+    BowDef, Gear, Shield, Shot, SwordDef, Thrust, ToolDef, ToolKind, WeaponDef,
+};
 use glam::Vec3;
 pub(super) use loot::LootFile;
 pub use loot::{Loot, LootEntry};
@@ -28,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use super::{BlockRegistry, ContentError, ItemDisplay, ItemModel, Quotable};
-use crate::{BlockId, Fertilizer};
+use crate::{BlockId, Fertilizer, Quality, ShapeBox};
 
 /// One-based runtime ID. Zero is reserved for air and never resolves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -83,6 +85,18 @@ pub struct ItemDef {
     pub garment: Option<Garment>,
     #[builder(default)]
     pub fuel_hours: Option<f32>,
+    /// How long one piece keeps a forge hot, which only coal does.
+    #[builder(default)]
+    pub forge_hours: Option<f32>,
+    /// How many units of metal melt in this crucible.
+    #[builder(default)]
+    pub crucible: Option<u16>,
+    /// The room that the metal in this crucible fills, in the cell of its model.
+    #[builder(default)]
+    pub metal: Option<ShapeBox>,
+    /// How often this mould can be filled.
+    #[builder(default)]
+    pub uses: Option<u16>,
     #[builder(default)]
     pub heat: Heat,
     /// Flavors a meal, and feeds this much with each portion without nourishing.
@@ -115,6 +129,10 @@ impl Quotable for ItemDef {
         match field {
             "seasoning" => Some(self.seasoning?.to_string()),
             "fuel" => Some(self.fuel_hours?.to_string()),
+            "coal" => Some(self.forge_hours?.to_string()),
+            "holds" => Some(self.crucible?.to_string()),
+            // Tools and garments count theirs on their own.
+            "uses" if self.uses.is_some() => Some(self.uses?.to_string()),
             "portions" => Some(self.holds?.portions.to_string()),
             _ => self
                 .food
@@ -133,17 +151,25 @@ impl ItemDef {
     /// Something with this share of its life left is about to break.
     const LOW: f32 = 0.15;
 
-    /// Tell how long a new one lasts, in uses of a tool, in the life of a garment or in the
-    /// stretches that wash a pan clean.
+    /// Tell how long a new one lasts, in uses of a tool or a mould, in the life of a garment or
+    /// in the stretches that wash a pan clean.
     pub fn durability(&self) -> Option<u16> {
-        let tool = self.tool.as_ref().map(|tool| tool.durability);
-        tool.or_else(|| self.garment.as_ref().map(|garment| garment.life))
-            .or_else(|| self.panful.as_ref().map(|load| load.stretches))
+        self.lasts(Quality::Plain)
     }
 
-    /// Tell whether the owner should soon make another one.
-    pub fn is_low(&self, left: u16) -> bool {
-        self.durability()
+    /// Tell the same for one of this quality, which only makes a difference to a tool.
+    pub fn lasts(&self, quality: Quality) -> Option<u16> {
+        let tool = self.tool.as_ref();
+        tool.map(|tool| quality.uses(tool.durability))
+            .or_else(|| self.garment.as_ref().map(|garment| garment.life))
+            .or_else(|| self.panful.as_ref().map(|load| load.stretches))
+            .or(self.uses)
+    }
+
+    /// Tell whether the owner should soon make another one, when so much of the life of one
+    /// with this quality is left.
+    pub fn is_low(&self, left: u16, quality: Quality) -> bool {
+        self.lasts(quality)
             .is_some_and(|max| f32::from(left) <= f32::from(max) * Self::LOW)
     }
 
@@ -198,6 +224,10 @@ impl ItemDef {
             max_stack: _,
             garment: _,
             fuel_hours: _,
+            forge_hours: _,
+            crucible: _,
+            metal: _,
+            uses: _,
             seasoning: _,
             fertilizer: _,
             bait: _,
@@ -212,6 +242,7 @@ impl ItemDef {
             tier: _,
             speed: _,
             durability: _,
+            sweep: _,
         }) = tool
         {
             gear.remap(&product)?;

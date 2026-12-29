@@ -194,6 +194,15 @@ impl Locale<'_> {
         self.words().item(def)
     }
 
+    /// Name an item as a part of something else, such as a berry in a meal or the metal of an
+    /// ingot in a crucible.
+    pub(crate) fn ingredient<'a>(&'a self, def: &'a ItemDef) -> &'a str {
+        let key = format!("ingredient.{}", def.code.replace(':', "."));
+        // Most names suit both uses as they are.
+        let name = self.lang.0.get(self.code(), &key);
+        name.unwrap_or_else(|| self.item(def))
+    }
+
     /// Name a stack, which for a meal tells what went into it.
     pub(crate) fn stack(
         &self,
@@ -219,10 +228,7 @@ impl Locale<'_> {
             .filter_map(|item| content.items.def(item))
         {
             let group = def.food.and_then(|food| Some(food.plain()?.category));
-            let key = format!("ingredient.{}", def.code.replace(':', "."));
-            // Most names suit a meal as they are.
-            let name = self.lang.0.get(self.code(), &key);
-            let name = name.unwrap_or_else(|| self.item(def));
+            let name = self.ingredient(def);
             let named =
                 (group.is_some_and(|group| base.contains(&group)), name);
             if !names.contains(&named) {

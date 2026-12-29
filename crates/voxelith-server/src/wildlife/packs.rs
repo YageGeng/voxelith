@@ -79,7 +79,7 @@ impl Packs {
             };
             Herd {
                 hour,
-                animals: pack.everyone(animals).copied().collect(),
+                animals: pack.frozen(animals),
                 ..pack.herd
             }
         });

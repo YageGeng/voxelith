@@ -3,7 +3,7 @@ use glam::ivec3;
 use serde_json::{Value, json};
 use voxelith_core::{
     BlockId, BlockRegistry, CHUNK_LAYERS, CellState, Chunk, ChunkPos, Content,
-    DropEntry, Face, Facing, Partner, ShapeBox,
+    DropEntry, Face, Facing, Flow, Partner, ShapeBox,
 };
 
 use super::Fixtures;
@@ -433,4 +433,133 @@ fn porous_blocks_give_no_shelter() {
         assert_eq!(sheltered(id), stops, "{code}");
     }
     assert!(!BlockRegistry::stops_rain(&blocks, BlockId::AIR));
+}
+
+/// A channel is closed on every side without a neighbour, opens into its own kind and into
+/// water, and has the same sixteen forms when it is full.
+#[test]
+fn channels_open_into_channels_and_water() {
+    let content = Fixtures::bundled();
+    let blocks = &content.blocks;
+    let id = |code: &str| blocks.id(&format!("base:{code}")).expect(code);
+    let channel = id("water-channel");
+    for (neighbor, joins) in [
+        ("water-channel", true),
+        ("water-channel-wet-ns", true),
+        ("sluice-gate-east", true),
+        ("sluice-gate-open-wet", true),
+        ("water-fresh", true),
+        ("granite", false),
+        ("farmland-medium", false),
+        ("fence-planks", false),
+        ("copper-fence", false),
+    ] {
+        let neighbor = id(neighbor);
+        let look = blocks.joined(channel, |face| {
+            Some(if face == Face::East {
+                neighbor
+            } else {
+                BlockId::AIR
+            })
+        });
+        let expected = if joins {
+            id("water-channel-e")
+        } else {
+            channel
+        };
+        assert_eq!(look, expected, "{neighbor:?}");
+    }
+    // Copper fences and wooden ones belong to the same group.
+    let fence = id("copper-fence");
+    let joined = blocks.joined(fence, |_| Some(id("fence-planks")));
+    assert_eq!(joined, id("copper-fence-nesw"));
+    let looks = |code: &str| {
+        let state = blocks.def(id(code)).unwrap().state.as_ref();
+        state.unwrap().looks.clone()
+    };
+    let [dry, wet] = ["water-channel", "water-channel-wet"].map(looks);
+    // Water in a channel makes no other roof or wall of it.
+    for (id, def) in blocks.iter() {
+        if let Some(Flow::Dry(other) | Flow::Wet(other)) = def.flow() {
+            assert!(blocks.shelters_alike(id, other), "{}", def.code);
+        }
+    }
+    assert!(!blocks.shelters_alike(id("water-channel"), BlockId::AIR));
+    assert_eq!((dry.len(), wet.len()), (16, 16));
+    for (mask, (&dry, &wet)) in dry.iter().zip(&*wet).enumerate() {
+        let [empty, full] = [dry, wet].map(|it| blocks.def(it).unwrap());
+        assert_eq!(empty.flow(), Some(Flow::Dry(wet)), "{}", empty.code);
+        assert_eq!(full.flow(), Some(Flow::Wet(dry)), "{}", full.code);
+        // One box closes each side that leads nowhere.
+        let ends = 4 - (mask as u32).count_ones() as usize;
+        let open = blocks.def(id("water-channel-nesw")).unwrap();
+        let least = open.shape.boxes().len();
+        assert_eq!(empty.shape.boxes().len(), least + ends);
+    }
+    // Both looks of an open gate shut again, and the shut one opens empty.
+    for facing in ["", "-east", "-south", "-west"] {
+        let look = |code: &str| blocks.def(id(&format!("{code}{facing}")));
+        let [shut, open, full] =
+            ["sluice-gate", "sluice-gate-open", "sluice-gate-open-wet"]
+                .map(|code| look(code).unwrap());
+        let shut_id = id(&format!("sluice-gate{facing}"));
+        let open_id = id(&format!("sluice-gate-open{facing}"));
+        assert_eq!(shut.toggles(), Some(open_id));
+        assert_eq!([open, full].map(|it| it.toggles()), [Some(shut_id); 2]);
+        assert_eq!(shut.flow(), Some(Flow::Shut));
+        assert!([shut, open, full].iter().all(|it| !it.is_fence()));
+    }
+    // A server numbers its blocks as it likes.
+    let mut codes = blocks.codes();
+    codes[1..].reverse();
+    let other = Fixtures::negotiated(&content, &codes).unwrap();
+    let there = |code: &str| other.id(&format!("base:{code}")).unwrap();
+    let flow = other.def(there("water-channel-ns")).unwrap().flow();
+    assert_eq!(flow, Some(Flow::Dry(there("water-channel-wet-ns"))));
+}
+
+/// Water needs a block of the same group to go to, and a look that nobody else fills.
+#[test]
+fn broken_channels_are_rejected() {
+    let channel = |code: &str, state: Value| {
+        json!({
+            "code": code, "solid": true, "state": state,
+            "shape": {"boxes": [[0, 0, 0, 16, 8, 16]]},
+            "textures": {"all": "rock"},
+        })
+    };
+    let wet = json!({"connects": "channel"});
+    for (dry, full, key) in [
+        (
+            json!({"connects": "channel", "fills": "none"}),
+            &wet,
+            "fills",
+        ),
+        (
+            json!({"connects": "channel", "fills": "dry"}),
+            &wet,
+            "fills",
+        ),
+        (json!({"connects": "ditch", "fills": "wet"}), &wet, "fills"),
+        (json!({"fills": "wet"}), &wet, "fills"),
+        (
+            json!({"ends": {"boxes": [[0, 8, 0, 16, 16, 1]]}}),
+            &wet,
+            "ends",
+        ),
+    ] {
+        let dir = Fixtures::camp();
+        Fixtures::write(&dir, "blocks/dry", channel("dry", dry.clone()));
+        Fixtures::write(&dir, "blocks/wet", channel("wet", full.clone()));
+        let key = format!("state.{key}");
+        Fixtures::rejected(&dir, "blocks/dry", &key, &[]);
+    }
+    let dir = Fixtures::camp();
+    let dry = json!({"connects": "channel", "fills": "wet"});
+    Fixtures::write(&dir, "blocks/dry", channel("dry", dry.clone()));
+    Fixtures::write(&dir, "blocks/wet", channel("wet", wet));
+    Fixtures::load(dir.path()).unwrap();
+    // Two empty looks of the same full one.
+    Fixtures::write(&dir, "blocks/other", channel("other", dry));
+    Fixtures::rejected(&dir, "blocks/other", "state.fills", &["one other"]);
 }

@@ -214,7 +214,6 @@ impl PlayerVitals {
 pub(crate) struct Handling<'w, 's> {
     world: Terrain<'w>,
     beasts: Beasts<'w, 's>,
-    drops: MessageWriter<'w, DropSpawn>,
 }
 
 /// A player with a hold on an animal.
@@ -240,7 +239,7 @@ impl Handling<'_, '_> {
         };
         player.wear(slot, self.world.content());
         for stack in yields {
-            self.drops.write(
+            self.beasts.drops.write(
                 DropSpawn::builder()
                     .pos(at + DVec3::Y * 0.3)
                     .stack(stack)
@@ -267,7 +266,23 @@ impl Handling<'_, '_> {
             && !last
             && let Some(rest) = player.wear_one(slot, self.world.content())
         {
-            self.drops.write(DropSpawn::at_feet(pose, rest));
+            self.beasts.drops.write(DropSpawn::at_feet(pose, rest));
+        }
+    }
+
+    /// Hang the bell in the hand on an animal.
+    fn hang(
+        &mut self,
+        (id, slot): (Entity, HeldSlot),
+        animal: Entity,
+        bell: ItemId,
+        player: &mut PlayerInventory,
+    ) {
+        match self.beasts.hang(animal, id, bell) {
+            Ok(()) => {
+                player.spend(slot, 1);
+            },
+            Err(reason) => self.beasts.reports.refuse(id, "bell", None, reason),
         }
     }
 
@@ -288,8 +303,8 @@ impl Handling<'_, '_> {
                 tracing::debug!("{id} got {milk:?} from {animal}");
                 if let Some(rest) = player.fill(hold.slot, milk, content) {
                     let drop = DropSpawn::at_feet(pose, rest);
-                    let reports = &mut self.beasts.reports;
-                    reports.overflow(&mut self.drops, id, drop);
+                    let Beasts { reports, drops, .. } = &mut self.beasts;
+                    reports.overflow(drops, id, drop);
                 }
             },
             Some(Milking::Kick(assault)) => {
@@ -312,6 +327,7 @@ impl HeldUse {
             Self::ignite,
             Self::throw,
             Self::process,
+            Self::pour,
             Self::shoot,
             Self::handle,
             Self::pan,
@@ -538,6 +554,44 @@ impl HeldUse {
         }
     }
 
+    /// Check the crucible and the mould every tick, and move the metal at the very end. Whoever
+    /// stops before that has poured nothing.
+    pub(crate) fn pour(
+        mut commands: Commands<'_, '_>,
+        time: Res<'_, Time<Fixed>>,
+        (mut edits, mut voices): (Edits<'_, '_>, Voices<'_, '_>),
+        mut players: Query<'_, '_, (Entity, &mut Self, &mut PlayerInventory)>,
+        peers: Peers<'_, '_>,
+        mut stops: MessageWriter<'_, ToClients<WorkStopped>>,
+    ) {
+        for (id, mut action, mut player) in &mut players {
+            let UseAction::Pour { pos, .. } = action.action else {
+                continue;
+            };
+            let slot = action.slot;
+            let ready = edits.can_cast(id, pos, slot, &player);
+            if let Err(reason) = ready {
+                edits.reports.refuse(id, "pour", Some(pos), reason);
+            }
+            match action.progress(&player.inventory, ready.is_ok(), &time) {
+                Progress::Waiting => {
+                    // Everybody nearby hears the stream from its beginning.
+                    if action.elapsed == time.delta() {
+                        let middle = pos.0.as_dvec3() + DVec3::splat(0.5);
+                        voices.noise(Noise::Pouring, middle);
+                    }
+                    continue;
+                },
+                Progress::Done => edits.cast_metal(id, pos, slot, &mut player),
+                Progress::Broken => {},
+            }
+            commands.entity(id).remove::<Self>();
+            if let Some(client) = peers.client(id) {
+                stops.write(action.stopped(client, false));
+            }
+        }
+    }
+
     /// Keep the string drawn, and shoot along the present sight once it is let go.
     pub(crate) fn shoot(
         mut commands: Commands<'_, '_>,
@@ -632,6 +686,9 @@ impl HeldUse {
                     },
                     UseAction::Milk(vessel) => {
                         handling.milk(animal, vessel, handler);
+                    },
+                    UseAction::Hang(bell) => {
+                        handling.hang((id, slot), animal, bell, player);
                     },
                     _ => {},
                 }

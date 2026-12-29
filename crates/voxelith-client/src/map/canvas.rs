@@ -12,7 +12,7 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockPos, CHUNK_SIZE, MapSheet, MapTile, Waypoint, WaypointIcon,
 };
-use voxelith_protocol::SheetRequest;
+use voxelith_protocol::{AnimalAct, AnimalCare, AnimalPose, SheetRequest};
 
 use super::Chart;
 use crate::{
@@ -37,6 +37,8 @@ pub(super) struct MapArt {
     /// The same icons for lists and buttons.
     icons: Vec<Handle<Image>>,
     arrow: Handle<Image>,
+    /// Stands for an animal with a bell.
+    bell: Handle<Image>,
 }
 
 impl MapArt {
@@ -116,6 +118,7 @@ impl FromWorld for MapArt {
         let mut images = world.resource_mut::<Assets<Image>>();
         let paper = include_bytes!("../../../../assets/ui/map/paper.png");
         let arrow = include_bytes!("../../../../assets/ui/map/arrow.png");
+        let bell = include_bytes!("../../../../assets/ui/map/bell.png");
         let files = WaypointIcon::ALL.map(Self::file);
         let stamps = files.map(|file| Self::pixels(file, Self::ICON));
         let icons = files.map(|file| Embedded(file).load(&mut images));
@@ -125,6 +128,7 @@ impl FromWorld for MapArt {
             .colors((0..=u16::MAX).map(Self::color).collect())
             .icons(icons.into())
             .arrow(Embedded(arrow).load(&mut images))
+            .bell(Embedded(bell).load(&mut images))
             .build()
     }
 }
@@ -404,6 +408,10 @@ pub(super) struct Canvas {
 #[derive(Component)]
 pub(super) struct Arrow;
 
+/// An animal with a bell on a map, as far as the client hears of it.
+#[derive(Component)]
+pub(super) struct Bell;
+
 /// Tells how far away a pinned waypoint beyond the edge is.
 #[derive(Component)]
 pub(super) struct Milestone;
@@ -434,6 +442,14 @@ type Arrows<'w, 's> = Query<
     (With<Arrow>, Without<Milestone>),
 >;
 
+/// The animals with a bell on their canvases.
+type Bells<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static ChildOf, &'static mut Node),
+    (With<Bell>, Without<Arrow>, Without<Milestone>),
+>;
+
 /// Shows the same map on every canvas.
 #[derive(SystemParam)]
 pub(super) struct Plotter<'w, 's> {
@@ -447,6 +463,12 @@ pub(super) struct Plotter<'w, 's> {
     canvases: Query<'w, 's, (&'static mut Canvas, &'static mut ImageNode)>,
     milestones: Milestones<'w, 's>,
     arrows: Arrows<'w, 's>,
+    bells: Bells<'w, 's>,
+    animals: Query<
+        'w,
+        's,
+        (&'static AnimalPose, &'static AnimalCare, &'static AnimalAct),
+    >,
     commands: Commands<'w, 's>,
 }
 
@@ -493,6 +515,7 @@ impl Plotter<'_, '_> {
         layers: Layers,
     ) {
         self.turn(entity, &frame);
+        self.chime(entity, &frame, layers);
         if layers.land {
             self.chart.want(frame.sheets(), &mut self.requests);
         }
@@ -562,6 +585,51 @@ impl Plotter<'_, '_> {
                 ..UiTransform::IDENTITY
             });
             visibility.set_if_neq(Visibility::shown(frame.contains(pixel)));
+        }
+    }
+
+    /// Put a bell onto the canvas for each living animal that wears one. They walk around, so
+    /// they are nodes of their own and never have the picture painted again.
+    fn chime(&mut self, canvas: Entity, frame: &Frame, layers: Layers) {
+        let living = self.animals.iter().filter(|(_, care, act)| {
+            layers.marks && care.bell && **act != AnimalAct::Dead
+        });
+        let mut places = living
+            .map(|(pose, ..)| frame.pixel(pose.position.xz()))
+            .filter(|&pixel| frame.contains(pixel))
+            .map(|pixel| {
+                let corner = pixel.round() - MapArt::ICON as f32 / 2.;
+                (px(corner.x), px(corner.y))
+            });
+        let old = self.bells.iter_mut();
+        for (entity, _, mut node) in
+            old.filter(|(_, parent, _)| parent.parent() == canvas)
+        {
+            let Some((left, top)) = places.next() else {
+                self.commands.entity(entity).despawn();
+                continue;
+            };
+            if (node.left, node.top) != (left, top) {
+                (node.left, node.top) = (left, top);
+            }
+        }
+        for (left, top) in places {
+            self.commands.spawn((
+                Bell,
+                ChildOf(canvas),
+                Pickable::IGNORE,
+                ImageNode::new(self.art.bell.clone()),
+                // The player stays on top.
+                ZIndex(-1),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left,
+                    top,
+                    width: px(MapArt::ICON as f32),
+                    height: px(MapArt::ICON as f32),
+                    ..default()
+                },
+            ));
         }
     }
 

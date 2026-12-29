@@ -55,6 +55,8 @@ impl BitOr for VoxelLayer {
 impl VoxelLayer {
     /// The voxels along each side of a cell.
     pub const SIZE: u8 = 16;
+    /// A layer without any gap.
+    pub const FULL: Self = Self([u16::MAX; 16]);
 
     /// Look up one voxel. Everything beyond the edge is empty.
     pub fn has(&self, x: u8, z: u8) -> bool {

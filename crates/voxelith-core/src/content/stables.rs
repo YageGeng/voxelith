@@ -196,12 +196,6 @@ impl StableBook {
         useful.next()
     }
 
-    /// Tell what one level of a kind is worth in the first of its stores.
-    pub fn portions(&self, kind: StoreKind) -> Option<f32> {
-        let store = self.stables.iter().find(|it| it.holds == kind)?;
-        Some(store.portions)
-    }
-
     /// Find the block with one level more or less of the same.
     pub fn shifted(
         &self,

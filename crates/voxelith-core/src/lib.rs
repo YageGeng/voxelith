@@ -6,6 +6,10 @@ mod bees;
 // Share the work on a blank between the server, saves and the prediction of a client.
 mod blank;
 mod block;
+// Fill and empty moulds by the same steps in saves, on the server and in the hints.
+mod cast;
+// Char firewood by one clock, whether or not anybody is there.
+mod charcoal;
 mod chunk;
 // Expose pack loading to both ends of a session.
 mod content;
@@ -17,6 +21,8 @@ mod farm;
 mod fauna;
 // Keep live and catch-up burning on one clock-independent rule.
 mod fire;
+// Heat metal by the same steps, live and after an absence.
+mod forge;
 // Let a herd grow and age by the same rules, whether or not anybody is near.
 mod herd;
 // Keep predicted actions and authoritative checks on the same implementation.
@@ -25,6 +31,8 @@ mod inventory;
 mod kiln;
 // Draw, send and save the same picture of the land.
 mod map;
+// Let metal cool, flow and take shape by the same rules everywhere.
+mod metal;
 // Agree on the hours for beds and roofs.
 mod night;
 mod pen;
@@ -35,6 +43,8 @@ mod school;
 mod shape;
 // Check the text of a sign by the same rule in messages, saves and the editor.
 mod sign;
+// Strike hot metal by the same rules on both ends.
+mod smithing;
 // Keep survival rules independent of the server's simulation clock.
 mod vitals;
 // Share the layers of a cell between blanks, saves and their meshes.
@@ -45,6 +55,10 @@ pub use abundance::Abundance;
 pub use bees::{Apiary, Hive, HiveStage, Meadow};
 pub use blank::{Blank, Pattern, Work};
 pub use block::{BlockId, Face, Facing};
+pub use cast::{Cast, CastStop, Casting, Firmness, PourStop};
+pub use charcoal::{
+    CharStage, Charring, Cover, CoverFlaw, PileAction, Smoulder,
+};
 // Share cell state and saved drops without coupling core storage to Bevy.
 pub use chunk::{
     CellState, Chunk, ChunkCells, ChunkStorage, CodecError, EnvOffset,
@@ -55,19 +69,20 @@ pub use content::{
     Angling, AnimalBook, AnimalDef, AnimalId, Armor, Bait, Berry, BlockArt,
     BlockAttachments, BlockCraft, BlockDef, BlockMining, BlockModel,
     BlockPlant, BlockRegistry, BlockRole, BlockState, BlockSupport, BlockTint,
-    BowDef, Call, Climate, Climb, Colormap, ColormapId, Container, Content,
-    ContentError, Crop, DisplayScale, DisplaySize, DropEntry, FishSize,
-    FoodCategory, FoodDef, FoodKind, Furniture, Gait, Garment, GarmentSlot,
-    Gear, Goal, Guide, GuideText, GuideWriter, Habit, Habitat, Handbook, Heat,
-    Husbandry, Ingredient, ItemDef, ItemDisplay, ItemGrip, ItemId, ItemModel,
-    ItemRegistry, Junk, Laying, Loot, LootEntry, MealBook, MealRecipe,
-    MealVessel, Milk, MixError, ModelCard, MotionBook, Page, Pan, Panful,
-    Paragraph, ParticleColor, Particles, Partner, PatternBook, PlainFood,
-    Predator, Process, ProcessBook, ProcessId, Prowl, Recipe, RecipeBook,
-    RecipeInput, RecipeShape, Regrowth, RenderLayer, SeasonTint, Shield, Shot,
-    Sickness, StableBook, Step, StoreKind, TagId, Territory, TextureRef,
-    TintSample, ToolDef, ToolKind, Translations, Trap, TrapBook, WaterUse, Way,
-    Ways, WeaponDef, WildCrop, WindMode, Yield,
+    BowDef, Call, CastBook, Climate, Climb, Colormap, ColormapId, Container,
+    Content, ContentError, Crop, DisplayScale, DisplaySize, DropEntry,
+    FishSize, Flow, FoodCategory, FoodDef, FoodKind, Furniture, Gait, Garment,
+    GarmentSlot, Gear, Goal, Guide, GuideText, GuideWriter, Habit, Habitat,
+    Handbook, Heat, Husbandry, Ingredient, ItemDef, ItemDisplay, ItemGrip,
+    ItemId, ItemModel, ItemRegistry, Junk, Laying, Loot, LootEntry, MealBook,
+    MealRecipe, MealVessel, Metal, MetalBook, Milk, MixError, ModelCard,
+    MotionBook, Page, Pan, Panful, Paragraph, ParticleColor, Particles,
+    Partner, PatternBook, PlainFood, Predator, Process, ProcessBook, ProcessId,
+    Prowl, Recipe, RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer,
+    SeasonTint, Shield, Shot, Sickness, SmithingBook, StableBook, Step,
+    StoreKind, SwordDef, TagId, Territory, TextureRef, Thrust, TintSample,
+    ToolDef, ToolKind, Translations, Trap, TrapBook, WaterUse, Way, Ways,
+    WeaponDef, WildCrop, WindMode, Yield,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -85,6 +100,7 @@ pub use fire::{
     HearthDef, HearthView, KilnFire, Lamp, Lighter, PitAction, PitTop, Pot,
     Rack,
 };
+pub use forge::{Forge, ForgeAction, ForgeStop, ForgeView};
 pub use herd::{
     Care, Herd, Individual, Kin, Plight, Pregnancy, Sex, Sire, Traits,
 };
@@ -99,6 +115,7 @@ pub use map::{
     MapRule, MapSheet, MapTile, Waypoint, WaypointError, WaypointIcon,
     WaypointName, Waypoints,
 };
+pub use metal::{Bar, Billet, Hot, Load, Melt, Quality};
 pub use night::Night;
 pub use pen::{Neighbour, Outcome, Pen, Spell, Store};
 // Export the bounded ray alongside its hit so callers can reuse a query.
@@ -108,6 +125,7 @@ pub use school::{Plenty, School};
 // Share the same cell geometry with physics and rendering.
 pub use shape::{BlockShape, ShapeBox, VoxelFace};
 pub use sign::{SignText, SignTextError};
+pub use smithing::{HammerBlow, HammerMode, Smithing, Workpiece};
 // Expose the same vitals types to simulation, saves and replication.
 pub use vitals::{
     DamageCause, Exposure, FallTracker, Nourishment, Nutrition, Vitals,

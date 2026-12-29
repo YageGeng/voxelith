@@ -1,6 +1,7 @@
 {
   "code": "coal",
-  "tags": ["later"],
+  "fuel_hours": 5,
+  "forge_hours": 1,
   "texture": "item/coal",
   "display_size": 0.24,
   "model": {"boxes": [

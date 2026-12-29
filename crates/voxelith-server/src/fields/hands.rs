@@ -1,11 +1,21 @@
 //! What players do to farmland and its crops by hand.
 use bevy::{math::IVec3, prelude::Entity};
 use voxelith_core::{
-    BlockId, BlockPos, Crop, Farm, Feat, GameMode, Glut, HeldSlot, ItemStack,
+    BlockId, BlockPos, BlockRole, Crop, Farm, Feat, GameMode, Glut, HeldSlot,
+    ItemStack, ToolKind,
 };
 use voxelith_protocol::PlayerPose;
 
-use crate::{ChunkMap, DropSpawn, Edits, PlayerInventory};
+use crate::{ChunkMap, DropSpawn, Edits, PlayerInventory, world::Half};
+
+/// What a sickle cuts with one stroke. It never touches a crop that still grows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Swath {
+    /// Grass and reeds, which only a blade makes anything of.
+    Grass,
+    /// Ripe crops, on farmland as well as in the wild.
+    Ripe,
+}
 
 impl Edits<'_, '_> {
     /// Start a crop over on the farmland below a seed that has just been placed.
@@ -130,6 +140,100 @@ impl Edits<'_, '_> {
             self.tend(pos);
         } else {
             self.reports.did(player, Feat::Harvest);
+        }
+    }
+
+    /// Harvest a crop that the caller knows to be ripe, and with a sickle whatever else is
+    /// ripe around it.
+    pub(crate) fn harvest(
+        &mut self,
+        player: Entity,
+        pos: BlockPos,
+        block: BlockId,
+        slot: HeldSlot,
+        inventory: &mut PlayerInventory,
+    ) {
+        if self.sickle(slot, inventory).is_none() {
+            self.reap(player, pos, block);
+            return;
+        }
+        let stroke = (pos, Swath::Ripe);
+        self.mow(slot, stroke, inventory, |edits, at, block, _| {
+            edits.reap(player, at, block);
+        });
+    }
+
+    /// Tell how many cells the sickle in this hand reaches in a row, if there is one.
+    pub(crate) fn sickle(
+        &self,
+        slot: HeldSlot,
+        inventory: &PlayerInventory,
+    ) -> Option<u8> {
+        let items = &self.content().items;
+        let held = inventory.inventory.held(slot)?;
+        held.usable_tool(items)
+            .filter(|&tool| tool == ToolKind::Sickle)?;
+        Some(items.def(held.item)?.tool.as_ref()?.sweep)
+    }
+
+    /// Tell what a sickle takes the plant in a cell for, and where its lower half stands.
+    pub(crate) fn swath(&self, pos: BlockPos) -> Option<(BlockPos, Swath)> {
+        let content = self.content();
+        let block = content.blocks.target(self.terrain.cell(pos)?);
+        if content.role(block) == BlockRole::Harvest {
+            return Some((pos, Swath::Ripe));
+        }
+        let (root, block) = match self.terrain.half(pos, block) {
+            Some(Half::Found(at, half)) if at.0.y < pos.0.y => {
+                (at, content.blocks.target(half))
+            },
+            _ => (pos, block),
+        };
+        let mining = &content.blocks.def(block)?.mining;
+        let mut drops = mining.drops.iter();
+        let grass = mining.hardness == 0.
+            && drops.any(|it| it.tool == Some(ToolKind::Knife));
+        grass.then_some((root, Swath::Grass))
+    }
+
+    /// Cut a plant with the sickle in the hand, and then all plants of the same swath around
+    /// it for as long as the sickle lasts. Each of them wears it down by one, and yields
+    /// what it would have yielded alone.
+    pub(crate) fn mow(
+        &mut self,
+        slot: HeldSlot,
+        (root, swath): (BlockPos, Swath),
+        inventory: &mut PlayerInventory,
+        cut: impl Fn(&mut Self, BlockPos, BlockId, &mut PlayerInventory),
+    ) {
+        let Some(edge) = self.sickle(slot, inventory) else {
+            return;
+        };
+        let reach = i32::from(edge) / 2;
+        let mut cells: Vec<_> = (-reach..=reach)
+            .flat_map(|x| (-reach..=reach).map(move |z| IVec3::new(x, 0, z)))
+            .collect();
+        // The plant that the player has aimed at comes first.
+        cells.sort_by_key(|it| it.length_squared());
+        for at in cells.into_iter().map(|step| BlockPos(root.0 + step)) {
+            if self.reach().cell(at).is_err()
+                || self.reach().unhidden(at).is_err()
+            {
+                continue;
+            }
+            self.catch_up(at);
+            let Some(cell) = self.terrain.cell(at) else {
+                continue;
+            };
+            if self.swath(at) != Some((at, swath)) {
+                continue;
+            }
+            let block = self.content().blocks.target(cell);
+            cut(self, at, block, inventory);
+            inventory.wear(slot, self.content());
+            if self.sickle(slot, inventory).is_none() {
+                break;
+            }
         }
     }
 

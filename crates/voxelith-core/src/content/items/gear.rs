@@ -27,6 +27,16 @@ pub enum ToolKind {
     Hoe,
     Hammer,
     Spear,
+    // Stabs faster than a spear, but nobody throws it.
+    Sword,
+    // More boards and firewood out of a log than an axe gets.
+    Saw,
+    // Breaks metal up into bits.
+    Chisel,
+    // Cuts like a knife, a square of plants at a time.
+    Sickle,
+    // Tells what is in the rock, which nobody has taught it yet.
+    Prospector,
     // Draws arrows out of the bag of its owner.
     Bow,
     // Catches an animal, which follows whoever holds the other end.
@@ -42,6 +52,12 @@ impl ToolKind {
     pub(in crate::content) fn mines(self) -> bool {
         matches!(self, Self::Pickaxe | Self::Axe | Self::Shovel | Self::Knife)
     }
+
+    /// Tell whether this kind does the work of another one on a block. A sickle cuts
+    /// whatever a knife does.
+    pub fn serves_as(self, wanted: Self) -> bool {
+        self == wanted || self == Self::Sickle && wanted == Self::Knife
+    }
 }
 
 /// Anything that wears down in the hand.
@@ -51,6 +67,9 @@ pub struct ToolDef {
     pub tier: u8,
     pub speed: f32,
     pub durability: u16,
+    /// How many cells one use reaches: a hoe in a row, and a sickle in a square of this edge.
+    #[builder(default = 1)]
+    pub sweep: u8,
 }
 
 impl Quotable for ToolDef {
@@ -60,6 +79,11 @@ impl Quotable for ToolDef {
             ("uses", _) => self.durability.to_string(),
             ("stab", Gear::Spear(weapon)) => weapon.stab.to_string(),
             ("throw", Gear::Spear(weapon)) => weapon.thrown.to_string(),
+            ("stab", Gear::Sword(sword)) => sword.stab.to_string(),
+            ("reach", Gear::Sword(sword)) => sword.reach.to_string(),
+            ("pause", Gear::Sword(sword)) => sword.seconds.to_string(),
+            ("sweep", _) => self.sweep.to_string(),
+            ("speed", _) => self.speed.to_string(),
             ("damage", Gear::Bow { bow, .. }) => bow.damage[1].to_string(),
             ("draw", Gear::Bow { bow, .. }) => {
                 bow.draw.as_secs_f32().to_string()
@@ -90,7 +114,12 @@ pub enum Gear {
     Hoe,
     Hammer,
     Rope,
+    Saw,
+    Chisel,
+    Sickle,
+    Prospector,
     Spear(WeaponDef),
+    Sword(SwordDef),
     Bow {
         bow: BowDef,
         /// What it looks like while it is drawn, from slack to full.
@@ -112,7 +141,12 @@ impl Gear {
             Self::Hoe => ToolKind::Hoe,
             Self::Hammer => ToolKind::Hammer,
             Self::Rope => ToolKind::Rope,
+            Self::Saw => ToolKind::Saw,
+            Self::Chisel => ToolKind::Chisel,
+            Self::Sickle => ToolKind::Sickle,
+            Self::Prospector => ToolKind::Prospector,
             Self::Spear(_) => ToolKind::Spear,
+            Self::Sword(_) => ToolKind::Sword,
             Self::Bow { .. } => ToolKind::Bow,
             Self::Shield(_) => ToolKind::Shield,
             Self::Rod(_) => ToolKind::Rod,
@@ -134,11 +168,34 @@ impl Gear {
             | Self::Hoe
             | Self::Hammer
             | Self::Rope
+            | Self::Saw
+            | Self::Chisel
+            | Self::Sickle
+            | Self::Prospector
             | Self::Spear(_)
+            | Self::Sword(_)
             | Self::Bow { .. }
             | Self::Shield(_) => {},
         }
         Ok(())
+    }
+
+    /// Tell how this gear stabs, if it is a weapon for the hand. Both ends of a session time
+    /// and measure their stabs by it.
+    pub fn thrust(&self) -> Option<Thrust> {
+        Some(match self {
+            Self::Spear(weapon) => Thrust {
+                damage: weapon.stab,
+                reach: WeaponDef::REACH,
+                interval: WeaponDef::STAB_INTERVAL,
+            },
+            Self::Sword(sword) => Thrust {
+                damage: sword.stab,
+                reach: sword.reach,
+                interval: Duration::from_secs_f32(sword.seconds),
+            },
+            _ => return None,
+        })
     }
 
     /// Lend the models of a bow that is drawn. No other gear changes its look.
@@ -166,6 +223,22 @@ pub(super) struct ToolFile {
     pub(super) tier: u8,
     pub(super) speed: f32,
     pub(super) durability: u16,
+    /// Only hoes and sickles can reach more than one cell.
+    pub(super) sweep: Option<u8>,
+}
+
+impl ToolFile {
+    /// The widest row that a tool can have.
+    const WIDEST: u8 = 5;
+
+    /// Check that there is a cell in the middle, and that this kind works on several at all.
+    pub(super) fn sweeps(&self) -> bool {
+        self.sweep.is_none_or(|sweep| {
+            matches!(self.kind, ToolKind::Hoe | ToolKind::Sickle)
+                && sweep % 2 == 1
+                && sweep <= Self::WIDEST
+        })
+    }
 }
 
 /// How much of a blow from the front a shield stops.
@@ -225,6 +298,38 @@ impl WeaponDef {
         [self.stab, self.thrown]
             .iter()
             .all(|damage| damage.is_finite() && *damage > 0.)
+    }
+}
+
+/// One stab with a weapon in the hand.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Thrust {
+    pub damage: f32,
+    /// How far it goes from the eye, in blocks.
+    pub reach: f64,
+    /// The shortest time until the next one.
+    pub interval: Duration,
+}
+
+/// A weapon that never leaves the hand.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwordDef {
+    pub stab: f32,
+    pub reach: f64,
+    /// The time between two stabs.
+    pub seconds: f32,
+}
+
+impl SwordDef {
+    /// Check that it hurts, reaches somebody and rests in between. No weapon reaches beyond
+    /// a spear, because the server lets no hand go farther.
+    pub(super) fn is_valid(self) -> bool {
+        self.stab.is_finite()
+            && self.stab > 0.
+            && 0. < self.reach
+            && self.reach <= WeaponDef::REACH
+            && (0.1..=10.).contains(&self.seconds)
     }
 }
 

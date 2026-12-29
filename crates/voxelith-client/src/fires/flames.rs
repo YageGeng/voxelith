@@ -10,7 +10,10 @@ use bevy_hanabi::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_climate::Wind;
-use voxelith_core::{BlockId, BlockPos, PitTop, Pot};
+use voxelith_core::{
+    BlockId, BlockPos, BlockRegistry, CharStage, Charring, Face, PitTop, Pot,
+    Smoulder,
+};
 use voxelith_light::ChunkLight;
 use voxelith_protocol::FirePit;
 
@@ -98,6 +101,60 @@ impl Flames {
         });
     }
 
+    /// Find what rises from a pile of firewood, and where.
+    ///
+    /// Flames come out where the air gets in. The smoke of a closed kiln finds its way through
+    /// the roof, and gets thin once there is charcoal inside.
+    fn kiln(
+        block: BlockId,
+        pos: BlockPos,
+        pile: Smoulder,
+        terrain: &TerrainQuery<'_>,
+        blocks: &BlockRegistry,
+    ) -> Alight {
+        let open = |face: &Face| {
+            let beside = terrain.cell(BlockPos(pos.0 + face.normal()));
+            let def = beside.and_then(|cell| blocks.shut(cell.block));
+            def.is_some_and(|def| !def.seals(face.opposite()))
+        };
+        let stage = pile.stage();
+        // Most flames rise, so a hole above counts before one at the side.
+        let mut sides = [Face::Up].into_iter().chain(Face::ALL);
+        let leak = sides.find(open).filter(|_| stage == CharStage::Open);
+        let plume = if let Some(leak) = leak {
+            // The particles begin at the top of a cell, and those at a side below it.
+            let step = match leak {
+                Face::Up => IVec3::ZERO,
+                side => side.normal() - IVec3::Y,
+            };
+            Plume {
+                block,
+                at: BlockPos(pos.0 + step),
+                density: Density::Flames,
+            }
+        } else {
+            /// So many layers let the smoke through, and nobody covers a kiln with more.
+            const COVER: usize = 4;
+            let solid = |at: &BlockPos| {
+                let cell = terrain.cell(*at);
+                cell.is_some_and(|cell| blocks.stops_rain(cell.block))
+            };
+            let roof = Charring::roof(pos, blocks, |at| terrain.cell(at));
+            let layers = std::iter::successors(roof, |at| {
+                Some(BlockPos(at.0 + IVec3::Y)).filter(solid)
+            });
+            Plume {
+                block,
+                at: layers.take(COVER).last().unwrap_or(pos),
+                density: match stage {
+                    CharStage::Open | CharStage::Raw => Density::Smoke,
+                    CharStage::Ripe | CharStage::Late => Density::Haze,
+                },
+            }
+        };
+        Alight([Some(plume), None])
+    }
+
     /// Find the blocks whose particles a pit shows: its own, or those of a pot that cooks.
     ///
     /// The flames would come out of the water in the pot above them, so only the embers in
@@ -114,16 +171,21 @@ impl Flames {
         };
         let covered = matches!(pit.top, Some(PitTop::Pot(_)));
         let shown = [(!covered).then_some(block), cooks];
-        Alight(
-            shown.map(|block| block.filter(|id| self.kinds.contains_key(id))),
-        )
+        Alight(shown.map(|block| {
+            let block = block.filter(|id| self.kinds.contains_key(id))?;
+            Some(Plume {
+                block,
+                at: pit.pos,
+                density: Density::Flames,
+            })
+        }))
     }
 
     /// Start the particles of every fire that burns nearby, once per fire.
     fn sync(
         mut commands: Commands<'_, '_>,
         (flames, rules): (Res<'_, Self>, Res<'_, ClientFire>),
-        assets: Res<'_, ClientAssets>,
+        (assets, content): (Res<'_, ClientAssets>, Res<'_, ClientContent>),
         terrain: TerrainQuery<'_>,
         camera: Single<'_, '_, &CameraView>,
         fires: Query<'_, '_, (Entity, &FirePit, Option<&Alight>)>,
@@ -134,8 +196,12 @@ impl Flames {
             let next = near
                 .then(|| terrain.cell(pit.pos))
                 .flatten()
-                .map(|cell| {
-                    flames.active(cell.block, pit, rules.content.pit.lit)
+                .map(|cell| match pit.pile {
+                    Some(pile) if rules.content.smoulders(cell.block) => {
+                        let blocks = &content.0.blocks;
+                        Self::kiln(cell.block, pit.pos, pile, &terrain, blocks)
+                    },
+                    _ => flames.active(cell.block, pit, rules.content.pit.lit),
                 })
                 .unwrap_or_default();
             let shown = shown.copied().unwrap_or_default();
@@ -153,25 +219,29 @@ impl Flames {
                 (fastrand::f32() * 100.).into(),
             );
             // The pot stands on the logs, and its steam rises in front of the flames.
-            let corner = pit.pos.0.as_dvec3();
-            let places = [corner, corner + rules.standing()];
-            let kinds = next.0.into_iter().zip(places).flat_map(|(id, at)| {
-                let kinds =
-                    id.and_then(|id| Some((id, flames.kinds.get(&id)?)));
-                kinds.into_iter().flat_map(move |(id, kinds)| {
-                    kinds.iter().map(move |kind| (id, at, kind))
+            let steps = [DVec3::ZERO, rules.standing()];
+            let kinds = next.0.into_iter().zip(steps).flat_map(|(it, step)| {
+                let kinds = it.and_then(|plume| {
+                    Some((plume, flames.kinds.get(&plume.block)?))
+                });
+                kinds.into_iter().flat_map(move |(plume, kinds)| {
+                    let at = plume.at.0.as_dvec3() + step;
+                    // Only smoke takes the light around it.
+                    let all = plume.density == Density::Flames;
+                    let kinds = kinds.iter().filter(move |it| all || it.lit);
+                    kinds.map(move |kind| (plume, at, kind))
                 })
             });
-            for (order, (block, place, kind)) in kinds.enumerate() {
-                if shown.0.contains(&Some(block)) {
+            for (order, (plume, place, kind)) in kinds.enumerate() {
+                if shown.0.contains(&Some(plume)) {
                     continue;
                 }
                 commands.spawn((
                     DespawnOnExit(AppState::Session),
                     Emitter::builder()
                         .fire(fire)
-                        .block(block)
-                        .pos(pit.pos)
+                        .plume(plume)
+                        .pos(plume.at)
                         .place(place)
                         .order(order as f32)
                         .lit(kind.lit)
@@ -189,16 +259,34 @@ impl Flames {
     }
 }
 
+/// How much comes out of a fire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Density {
+    /// Everything that the file of the block has.
+    Flames,
+    /// Only its smoke, or only little of that.
+    Smoke,
+    Haze,
+}
+
+/// The particles of one block at one place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Plume {
+    block: BlockId,
+    at: BlockPos,
+    density: Density,
+}
+
 /// Marks a fire that shows particles, together with the blocks they belong to.
 #[derive(Component, Clone, Copy, Default, PartialEq)]
-struct Alight([Option<BlockId>; 2]);
+struct Alight([Option<Plume>; 2]);
 
 /// One kind of particle over one fire.
 #[derive(Component, TypedBuilder)]
 struct Emitter {
-    /// The fire and its block. Without them no new particles appear.
+    /// The fire and what it shows. Without them no new particles appear.
     fire: Entity,
-    block: BlockId,
+    plume: Plume,
     pos: BlockPos,
     /// The corner that the effect counts from.
     place: DVec3,
@@ -320,7 +408,7 @@ impl Emitter {
             &mut emitters
         {
             let fire = fires.get(emitter.fire);
-            if !fire.is_ok_and(|fire| fire.0.contains(&Some(emitter.block))) {
+            if !fire.is_ok_and(|fire| fire.0.contains(&Some(emitter.plume))) {
                 // A fire that comes back starts over with new emitters.
                 emitter.fire = Entity::PLACEHOLDER;
                 emitter.life -= time.delta_secs();
@@ -340,7 +428,10 @@ impl Emitter {
                 .entry(emitter.pos)
                 .or_insert_with(|| view.air(emitter.pos));
             let light = if emitter.lit { air.light } else { Vec3::ONE };
-            let light = light.extend(1.) * air.fade;
+            /// The share of the smoke that a kiln with finished charcoal gives off.
+            const HAZE: f32 = 0.35;
+            let thin = emitter.plume.density == Density::Haze;
+            let light = light.extend(if thin { HAZE } else { 1. }) * air.fade;
             let properties = EffectProperties::set_if_changed(
                 properties,
                 ParticleSheet::LIGHT,

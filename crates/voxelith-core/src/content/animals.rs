@@ -303,6 +303,9 @@ pub struct Husbandry<I = ItemId> {
     pub milk: Option<Milk<I>>,
     #[builder(default)]
     pub laying: Option<Laying<I>>,
+    /// What people hang on its neck, so that they hear and find it.
+    #[builder(default)]
+    pub bell: Option<I>,
     /// How much a kick hurts whoever milks a wild one.
     #[serde(default)]
     pub kick: f32,
@@ -392,6 +395,7 @@ impl Husbandry {
         let Self {
             milk,
             laying,
+            bell,
             feeds: _,
             appetite: _,
             grazes: _,
@@ -419,6 +423,7 @@ impl Husbandry {
             let item = (ids.item)(item)?;
             Some(Laying { item, hours })
         });
+        *bell = bell.and_then(ids.item);
     }
 }
 
@@ -531,6 +536,11 @@ impl AnimalDef {
         self.husbandry.as_ref().is_some_and(|it| it.led)
     }
 
+    /// Name the bell for its neck.
+    pub fn bell(&self) -> Option<ItemId> {
+        self.husbandry.as_ref()?.bell
+    }
+
     /// Tell whether this can be done to one of its kind at all.
     pub fn takes(&self, action: UseAction) -> bool {
         let milk = || self.husbandry.as_ref()?.milk;
@@ -540,6 +550,7 @@ impl AnimalDef {
             UseAction::Milk(vessel) => {
                 milk().is_some_and(|milk| milk.vessel == vessel)
             },
+            UseAction::Hang(bell) => self.bell() == Some(bell),
             _ => false,
         }
     }
@@ -607,6 +618,11 @@ impl HusbandryFile {
                 "expected 1 to 1000 hours",
             ),
             (
+                self.bell.is_none() || self.led,
+                "husbandry.bell",
+                "expected an animal that people lead",
+            ),
+            (
                 (0. ..=100.).contains(&self.kick),
                 "husbandry.kick",
                 "expected a finite nonnegative value",
@@ -653,6 +669,7 @@ impl HusbandryFile {
             .nursing_days(self.nursing_days)
             .milk(milk.transpose()?)
             .laying(laying.transpose()?)
+            .bell(self.bell.map(|it| item("bell", &it)).transpose()?)
             .kick(self.kick)
             .cub_seconds(self.cub_seconds)
             .build())
@@ -846,6 +863,11 @@ impl AnimalBook {
         let milk = |def: &AnimalDef| def.husbandry.as_ref()?.milk;
         let mut vessels = self.0.iter().filter_map(milk);
         vessels.any(|milk| milk.vessel == item)
+    }
+
+    /// Tell whether some animal wears this item on its neck.
+    pub fn is_bell(&self, item: ItemId) -> bool {
+        self.0.iter().any(|def| def.bell() == Some(item))
     }
 
     /// Look up a species of this session.

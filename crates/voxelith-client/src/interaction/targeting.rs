@@ -1,20 +1,24 @@
 //! Ray selection, wireframe geometry and the current interaction target.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, BlockRole, CellState, Content, CookingPot, Hearth,
-    HearthView, ItemStack, KilnAction, KilnStep, Lighter, PitAction, Process,
-    ProcessId, Ray, RayHit, ShapeBox, UseAction, WeaponDef,
+    Aabb, BlockId, BlockPos, BlockRole, Cast, Casting, CellState, Content,
+    CookingPot, Face, ForgeAction, ForgeStop, ForgeView, Hearth, HearthView,
+    HeldSlot, Individual, Inventory, ItemId, ItemStack, KilnAction, KilnStep,
+    Lighter, PileAction, PitAction, PourStop, Process, ProcessId, Ray, RayHit,
+    ShapeBox, UseAction, WeaponDef,
 };
 use voxelith_protocol::{AnimalAct, FirePit, PlayerPose};
 
 use super::Pointer;
 use crate::{
-    ClientContent,
+    ClientClock, ClientContent,
     animals::{Quarry, Sighted},
     blanks::{Blanks, LiveBlank},
+    casts::Casts,
     chunks::TerrainQuery,
     fires::{ClientFire, Pits},
     render::RenderOrigin,
+    smithing::Anvils,
 };
 
 /// Keep world-to-render conversion local to the selection wireframe.
@@ -67,6 +71,10 @@ impl Outline<'_, '_> {
 
 /// Share the current ray with the HUD even while no button is down.
 #[derive(Resource, Default, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there is one of them at a time, for what the crosshair is on"
+)]
 pub(crate) enum Aim {
     #[default]
     Other,
@@ -93,6 +101,18 @@ pub(crate) enum Aim {
         pos: BlockPos,
         block: BlockId,
         step: KilnStep,
+    },
+    /// A pile of firewood, cold or burning.
+    Pile {
+        pos: BlockPos,
+        block: BlockId,
+        /// Something else is under the crosshair, which only covers the pile.
+        buried: bool,
+    },
+    /// A mould with or without metal in it.
+    Mould {
+        pos: BlockPos,
+        block: BlockId,
     },
     /// Something with slots.
     Container {
@@ -150,6 +170,12 @@ pub(crate) enum Aim {
         pos: BlockPos,
         live: LiveBlank,
     },
+    /// An anvil with whatever lies on it.
+    Anvil {
+        pos: BlockPos,
+        block: BlockId,
+        stack: Option<ItemStack>,
+    },
     /// A block that some tool turns into another, and what stands on it.
     Workable {
         pos: BlockPos,
@@ -176,6 +202,9 @@ impl Aim {
         let animal = self.sighted().filter(|it| it.dead == dead)?;
         let willing = match action {
             UseAction::Milk(_) => animal.care.is_some_and(|care| care.milk),
+            UseAction::Hang(_) => animal.care.is_some_and(|care| {
+                !care.bell && Individual::is_owned(care.generation, care.led)
+            }),
             _ => true,
         };
         willing.then_some(animal.entity)
@@ -190,6 +219,10 @@ pub(super) struct Targeting<'w, 's> {
     pub(super) aim: ResMut<'w, Aim>,
     pits: Pits<'w, 's>,
     pub(super) blanks: Res<'w, Blanks>,
+    anvils: Res<'w, Anvils>,
+    /// Tells how much heat is left in hot metal.
+    pub(super) clock: Res<'w, ClientClock>,
+    casts: Res<'w, Casts>,
     pub(super) quarry: Quarry<'w, 's>,
 }
 
@@ -272,6 +305,10 @@ impl Targeting<'_, '_> {
                     let live = *self.blanks.get(pos)?;
                     Some(Aim::Blank { pos, live })
                 },
+                BlockRole::Anvil => {
+                    let stack = self.anvils.get(pos).copied();
+                    Some(Aim::Anvil { pos, block, stack })
+                },
                 BlockRole::Hearth(kind, lit) => {
                     let replica = self.pits.at(pos);
                     Some(Aim::Pit {
@@ -281,6 +318,11 @@ impl Targeting<'_, '_> {
                         replica,
                     })
                 },
+                BlockRole::Pile => {
+                    let buried = false;
+                    Some(Aim::Pile { pos, block, buried })
+                },
+                BlockRole::Mould => Some(Aim::Mould { pos, block }),
                 BlockRole::Kiln => {
                     let Content { kiln, blocks, .. } = &*self.content.0;
                     let kiln = kiln.as_ref()?;
@@ -289,7 +331,122 @@ impl Targeting<'_, '_> {
                 },
             }
         });
-        self.aim.set_if_neq(target.unwrap_or_default());
+        // Nobody sees the kiln itself any more, so its cover tells about it.
+        let covers = matches!(target, None | Some(Aim::Workable { .. }));
+        let kiln = hit.filter(|_| covers);
+        let kiln = kiln.and_then(|hit| self.kiln_below(hit.pos, terrain));
+        self.aim.set_if_neq(kiln.or(target).unwrap_or_default());
+    }
+
+    /// Find a burning pile right behind a block that covers it.
+    fn kiln_below(
+        &self,
+        cover: BlockPos,
+        terrain: &TerrainQuery<'_>,
+    ) -> Option<Aim> {
+        let block = self.fire.content.charring?.lit;
+        // Most people look down at the roof of their kiln.
+        let sides = [Face::Down].into_iter().chain(Face::ALL);
+        let mut sides = sides.map(|side| BlockPos(cover.0 + side.normal()));
+        let pos = sides.find(|&at| terrain.target(at) == Some(block))?;
+        Some(Aim::Pile {
+            pos,
+            block,
+            buried: true,
+        })
+    }
+
+    /// Decide what a hand does at the aimed forge, or why it does nothing, as the server will.
+    pub(super) fn forge_action(
+        &self,
+        stack: Option<&ItemStack>,
+        tongs: bool,
+    ) -> Option<(BlockPos, Result<ForgeAction, ForgeStop>)> {
+        let Aim::Pit {
+            pos,
+            kind: Hearth::Forge,
+            lit,
+            replica,
+        } = *self.aim
+        else {
+            return None;
+        };
+        // Without its replica nobody knows what lies in there.
+        let pit = replica?;
+        let forge = pit.forge?;
+        let view = ForgeView::builder()
+            .lit(lit)
+            .fuel(f32::from(pit.fuel_minutes) / 60.)
+            .work(forge.work.as_ref())
+            .degrees(forge.degrees)
+            .build();
+        let content = &self.content.0;
+        let action =
+            self.fire.content.work_forge(view, stack, tongs, content)?;
+        Some((pos, action))
+    }
+
+    /// Decide what a stack does to the aimed pile, as the server will.
+    pub(super) fn pile_action(
+        &self,
+        stack: Option<&ItemStack>,
+    ) -> Option<(BlockPos, PileAction)> {
+        let Aim::Pile {
+            pos,
+            block,
+            buried: false,
+        } = *self.aim
+        else {
+            return None;
+        };
+        let fires = &self.fire.content;
+        let items = &self.content.0.items;
+        let action = fires.charring?.choose(block, stack, fires, items)?;
+        Some((pos, action))
+    }
+
+    /// Name the wood that takes a whole bundle to lay down.
+    pub(super) fn firewood(&self) -> Option<ItemId> {
+        Some(self.fire.content.charring?.firewood)
+    }
+
+    /// Look into the aimed mould.
+    pub(super) fn mould(&self) -> Option<(BlockPos, &Casting, Cast)> {
+        let Aim::Mould { pos, block } = *self.aim else {
+            return None;
+        };
+        let casting = self.content.0.castings.get(block)?;
+        Some((pos, casting, self.casts.at(pos, casting)))
+    }
+
+    /// Tell whether a finished piece can come out of the aimed mould.
+    pub(super) fn finished(&self) -> Option<BlockPos> {
+        let (pos, casting, cast) = self.mould()?;
+        let hours = self.clock.now().total_hours;
+        let piece = casting.finished(&cast, hours, &self.content.0);
+        piece.is_ok().then_some(pos)
+    }
+
+    /// Tell where the crucible in this hand would pour its metal, or why it does not.
+    pub(super) fn pouring(
+        &self,
+        slot: HeldSlot,
+        inventory: &Inventory,
+    ) -> Option<Result<BlockPos, PourStop>> {
+        let content = &self.content.0;
+        let (pos, casting, cast) = self.mould()?;
+        let crucible = inventory.held(slot)?;
+        content.items.def(crucible.item)?.crucible?;
+        let hours = self.clock.now().total_hours;
+        let flows = casting.takes(&cast, crucible, hours, content);
+        Some(if slot != inventory.main_hand() {
+            Err(PourStop::Hand)
+        } else {
+            flows.and_then(|_| {
+                let tongs = inventory.has_tongs(&content.items);
+                tongs.then_some(pos).ok_or(PourStop::Tongs)
+            })
+        })
     }
 
     /// Find an animal under the crosshair that no solid block hides, as the server will.
@@ -381,6 +538,10 @@ impl Targeting<'_, '_> {
         else {
             return None;
         };
+        // The coals of a forge follow rules of their own.
+        if kind == Hearth::Forge {
+            return None;
+        }
         let pit = replica.as_ref();
         let view = HearthView::builder()
             .kind(kind)
@@ -442,6 +603,15 @@ impl Targeting<'_, '_> {
     /// Tell whether a drill can still light the pit or the kiln it was put to.
     pub(super) fn can_ignite(&self, pos: BlockPos, drill: &ItemStack) -> bool {
         let held = Some(drill);
+        if let Some((at, PileAction::Light(Lighter::Drill(_)))) =
+            self.pile_action(held)
+        {
+            return at == pos;
+        }
+        if let Some((at, action)) = self.forge_action(held, false) {
+            let light = ForgeAction::Light(Lighter::Drill(*drill));
+            return at == pos && action == Ok(light);
+        }
         matches!(
             (self.pit_action(held), self.kiln_action(held)),
             (Some((at, PitAction::Light(Lighter::Drill(_)))), _)

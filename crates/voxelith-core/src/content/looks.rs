@@ -1,15 +1,22 @@
 //! Expand a block file that turns or joins its neighbours into one block per look.
 use std::sync::Arc;
 
+use typed_builder::TypedBuilder;
+
 use super::{BlockDef, BlockModel, ItemModel, TextureRef, blocks::BlockLinks};
 use crate::{BlockShape, Facing};
 
 /// A resolved block file and whatever its other looks are made of.
+#[derive(TypedBuilder)]
 pub(super) struct Looks<'a> {
     pub(super) def: BlockDef,
     pub(super) links: BlockLinks<'a>,
     /// What the block reaches out with to a neighbour in the north.
+    #[builder(default)]
     pub(super) arms: Option<ItemModel>,
+    /// What closes the block in the north as long as nobody is there.
+    #[builder(default)]
+    pub(super) ends: Option<ItemModel>,
 }
 
 impl<'a> Looks<'a> {
@@ -17,7 +24,8 @@ impl<'a> Looks<'a> {
     ///
     /// Joining blocks follow in the order of a mask with one bit per [`Facing`].
     pub(super) fn expand(self) -> Vec<(BlockDef, BlockLinks<'a>)> {
-        let forms: Vec<(String, Vec<Facing>)> = if self.arms.is_some() {
+        let joins = self.arms.is_some() || self.ends.is_some();
+        let forms: Vec<(String, Vec<Facing>)> = if joins {
             (0..1 << Facing::ALL.len())
                 .map(|mask| {
                     let sides = Facing::ALL
@@ -61,19 +69,21 @@ impl<'a> Looks<'a> {
             .collect()
     }
 
-    /// Build one look: turned to its only side, or with an arm to each of them.
+    /// Build one look: turned to its only side, or with an arm to each of them and an end
+    /// at all others.
     fn look(&self, suffix: &str, sides: &[Facing]) -> BlockDef {
         let mut def = self.def.clone();
         let art = &self.def.art;
         let mut pieces: Vec<(&BlockShape, &[Option<TextureRef>], Facing)> =
-            Vec::with_capacity(1 + sides.len());
-        if let Some(arms) = &self.arms {
+            Vec::with_capacity(1 + Facing::ALL.len());
+        if self.arms.is_some() || self.ends.is_some() {
             pieces.push((&self.def.shape, &art.part_textures, Facing::North));
-            pieces.extend(
-                sides
-                    .iter()
-                    .map(|&side| (&arms.shape, &arms.part_textures[..], side)),
-            );
+            pieces.extend(Facing::ALL.into_iter().filter_map(|side| {
+                let joined = sides.contains(&side);
+                let piece = if joined { &self.arms } else { &self.ends };
+                let piece = piece.as_ref()?;
+                Some((&piece.shape, &piece.part_textures[..], side))
+            }));
         } else if let &[facing] = sides {
             pieces.push((&self.def.shape, &art.part_textures, facing));
             def.state_mut().facing = Some(facing);

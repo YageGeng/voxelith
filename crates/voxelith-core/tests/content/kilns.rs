@@ -478,7 +478,7 @@ fn shipped_kiln_is_complete() {
             Some((raw, blocks.def(raw.craft.as_ref()?.fires_into?)?))
         })
         .collect();
-    assert_eq!(fired.len(), 5);
+    assert_eq!(fired.len(), 17);
     for (raw, fired) in fired {
         // Fire changes the material and leaves the shape alone.
         assert_eq!(raw.shape.faces(), fired.shape.faces());

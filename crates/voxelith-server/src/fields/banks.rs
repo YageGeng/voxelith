@@ -1,7 +1,8 @@
 //! The water around farmland, seen one slice of a chunk at a time.
 use bevy::math::{IVec2, IVec3, Vec3Swizzles};
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, ChunkPos, Farm, FarmWater, LocalIndex,
+    BlockDef, BlockId, BlockPos, CHUNK_SIZE, ChunkPos, Farm, FarmWater, Flow,
+    LocalIndex,
 };
 
 use crate::{ChunkMap, environment::Simulation};
@@ -158,10 +159,16 @@ impl ChunkMap {
 }
 
 impl Simulation {
-    /// Tell what water a block itself holds. Lakes keep theirs below the seasonal ice.
+    /// Tell what water a block itself holds. Lakes keep theirs below the seasonal ice, and
+    /// channels have it from a lake.
     pub(crate) fn water(&self, block: BlockId) -> FarmWater {
         let seasons = &self.model.blocks;
-        if block == seasons.water || block == seasons.ice {
+        let blocks = &self.content.blocks;
+        let full = || {
+            let flow = blocks.def(block).and_then(BlockDef::flow);
+            matches!(flow, Some(Flow::Wet(_)))
+        };
+        if block == seasons.water || block == seasons.ice || full() {
             FarmWater::Fresh(0)
         } else if self.content.blocks.is_fluid(block) {
             FarmWater::Salt

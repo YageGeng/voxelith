@@ -1,0 +1,14 @@
+{
+  "code": "copper-prospecting-pick-head",
+  "tags": ["copper-heads"],
+  "texture": "item/copper_prospecting_pick_head",
+  "model": {"boxes": [
+    [5, 2, 7, 8, 4, 9],
+    [3, 2, 7, 5, 4, 9],
+    {"box": [2, 2, 7, 3, 4, 9], "texture": "item3d/tool_copper_edge"},
+    [8, 2, 7, 11, 3, 8],
+    {"box": [11, 1, 7, 13, 2, 8], "texture": "item3d/tool_copper_edge"},
+    {"box": [13, 0, 7, 14, 1, 8], "texture": "item3d/tool_copper_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_copper"}
+}

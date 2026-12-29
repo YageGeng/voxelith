@@ -26,8 +26,8 @@ pub struct DropEntry {
 impl DropEntry {
     /// Check whether a block that was mined with this tool yields the item at all.
     pub fn applies(&self, tool: Option<ToolKind>) -> bool {
-        (self.tool.is_none() || self.tool == tool)
-            && (self.unless.is_none() || self.unless != tool)
+        let used = |wanted| tool.is_some_and(|tool| tool.serves_as(wanted));
+        self.tool.is_none_or(used) && !self.unless.is_some_and(used)
     }
 
     /// Drop exactly one item every time.

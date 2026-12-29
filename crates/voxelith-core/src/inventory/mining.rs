@@ -1,14 +1,15 @@
 //! Shared block timing and independent drop-table rolls.
 use super::{GameMode, HeldSlot, Inventory, ItemStack};
 use crate::{
-    BlockDef, Content, DropEntry, ItemDef, ItemId, ItemRegistry, ToolDef,
+    BlockDef, Content, DropEntry, ItemDef, ItemId, ItemRegistry, Quality,
+    ToolDef,
 };
 
 /// Bind a mining attempt to one hotbar cell even when it is empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MiningTool {
     pub slot: HeldSlot,
-    item: Option<(ItemId, Option<u16>)>,
+    item: Option<(ItemId, Option<u16>, Quality)>,
 }
 
 impl Inventory {
@@ -17,7 +18,9 @@ impl Inventory {
         let slot = self.main_hand();
         MiningTool {
             slot,
-            item: self.held(slot).map(|stack| (stack.item, stack.durability)),
+            item: self
+                .held(slot)
+                .map(|stack| (stack.item, stack.durability, stack.quality)),
         }
     }
 }
@@ -26,6 +29,20 @@ impl MiningTool {
     /// Resolve the captured item for both break timing and durability costs.
     pub fn def<'a>(&self, items: &'a ItemRegistry) -> Option<&'a ItemDef> {
         items.def(self.item?.0)
+    }
+
+    /// Return the hold time of a block as [`BlockDef::mining_seconds`] does. A better tool of
+    /// the right kind needs less of it.
+    pub fn seconds(
+        &self,
+        block: &BlockDef,
+        mode: GameMode,
+        items: &ItemRegistry,
+    ) -> Option<f32> {
+        let held = self.def(items);
+        let seconds = block.mining_seconds(held, mode)?;
+        let quality = self.item.filter(|_| block.wears(held));
+        Some(seconds / quality.map_or(1., |(.., quality)| quality.speed()))
     }
 }
 
@@ -37,7 +54,10 @@ impl BlockDef {
     ) -> Option<&'a ToolDef> {
         held.and_then(|item| item.tool.as_ref())
             // The loader excludes ignition tools from block requirements.
-            .filter(|tool| Some(tool.kind()) == self.mining.tool)
+            .filter(|tool| {
+                let wanted = self.mining.tool;
+                wanted.is_some_and(|wanted| tool.kind().serves_as(wanted))
+            })
     }
 
     /// Only a matching tool spends durability on a completed, non-instant survival break.

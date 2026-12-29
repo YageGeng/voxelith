@@ -1,0 +1,10 @@
+{
+  "code": "crucible-fired",
+  "hardness": 0.5,
+  "support": "below",
+  "no_item": true,
+  "drops": [{"item": "crucible", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "shape": {"pattern": "crucible"},
+  "textures": {"all": "block/crucible_fired"}
+}

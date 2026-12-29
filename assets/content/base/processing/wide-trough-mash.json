@@ -1,0 +1,16 @@
+{
+  "chain": [
+    "copper-trough",
+    "copper-trough-mash-1",
+    "copper-trough-mash-2",
+    "copper-trough-mash-3",
+    "copper-trough-mash-4",
+    "copper-trough-mash-5",
+    "copper-trough-mash-6",
+    "copper-trough-mash-7",
+    "copper-trough-mash-8"
+  ],
+  "input": {"tag": "mash", "count": 4},
+  "seconds": 0.6,
+  "exposed": true
+}

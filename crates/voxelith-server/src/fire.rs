@@ -5,24 +5,35 @@ use bevy::{
     prelude::*,
 };
 use bevy_replicon::prelude::*;
+use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, ContentError, Feat,
-    FireContent, ItemStack, KilnAction, Lighter, PitAction, Span,
+    FireContent, FireState, ForgeAction, Hearth, ItemStack, KilnAction,
+    Lighter, PileAction, PitAction, Smoulder, Span,
 };
-use voxelith_protocol::FirePit;
+use voxelith_protocol::{FirePit, ForgeWork};
 
 use crate::{
     ChunkMap, ColumnLoader, Edits, PlayerInventory, WorldClock,
     environment::Environment, terrain::TerrainWriter, views::Locale,
+    world::Registry,
 };
 
 /// Carry the rounding remainder per active cell so a 48-hour torch lasts its full duration.
-#[derive(Resource)]
+#[derive(Resource, TypedBuilder)]
 pub(crate) struct Fires {
     pub(crate) blocks: FireContent,
+    #[builder(default, setter(skip))]
     active: HashMap<ChunkPos, HashMap<BlockPos, f64>>,
     // Fire pits and finished kilns show their time to the players.
+    #[builder(default, setter(skip))]
     pits: HashMap<BlockPos, Entity>,
+    /// Burning piles of firewood, which have a clock of their own.
+    #[builder(default, setter(skip))]
+    pub(crate) piles: HashSet<BlockPos>,
+    /// Those of them that are new, or around which something has changed since the last look.
+    #[builder(default, setter(skip))]
+    pub(crate) disturbed: HashSet<BlockPos>,
 }
 
 impl TryFrom<&Content> for Fires {
@@ -31,11 +42,9 @@ impl TryFrom<&Content> for Fires {
     /// Fail at startup if a required transition would have no target.
     fn try_from(content: &Content) -> Result<Self, Self::Error> {
         // Use the same validated block and item IDs as client routing.
-        Ok(Self {
-            blocks: FireContent::try_from(content)?,
-            active: default(),
-            pits: default(),
-        })
+        Ok(Self::builder()
+            .blocks(FireContent::try_from(content)?)
+            .build())
     }
 }
 
@@ -94,6 +103,14 @@ impl Fires {
                 self.active.remove(&pos.chunk());
             }
         }
+        if blocks.smoulders(block) {
+            if self.piles.insert(pos) {
+                self.disturbed.insert(pos);
+            }
+        } else if blocks.smoulders(old) {
+            self.piles.remove(&pos);
+            self.disturbed.remove(&pos);
+        }
         if shown(block) {
             self.pits
                 .entry(pos)
@@ -115,6 +132,8 @@ impl Fires {
         self.active.remove(&pos);
         for &index in chunk.fires.keys() {
             let cell = pos.block(index);
+            self.piles.remove(&cell);
+            self.disturbed.remove(&cell);
             if let Some(entity) = self.pits.remove(&cell) {
                 commands.entity(entity).despawn();
             }
@@ -134,6 +153,7 @@ impl Fires {
         }
         let hours = fixed.delta_secs_f64()
             * clock.calendar().game_hours_per_real_second();
+        let now = clock.time().total_hours;
         let mut swaps = Vec::new();
         let mut cooked = HashSet::new();
         let blocks = terrain.fires.blocks;
@@ -151,6 +171,12 @@ impl Fires {
             let due = hours + *error;
             let events = fire.burn(due as f32, &terrain.registry.0);
             *error = due - f64::from(before - fire.hours_left(&blocks));
+            if let FireState::Forge(forge) = fire
+                && !events.went_out
+            {
+                // The steps can fall short of the clock by their rounding.
+                forge.at = now;
+            }
             if events.cooked && fire.pot().is_some() {
                 tracing::debug!("the pot at {pos:?} is ready");
                 cooked.insert(pos);
@@ -216,10 +242,15 @@ impl Fires {
     )]
     pub(crate) fn publish(
         fires: Res<'_, Self>,
-        chunks: Res<'_, ChunkMap>,
+        (chunks, clock, registry): (
+            Res<'_, ChunkMap>,
+            Res<'_, WorldClock>,
+            Res<'_, Registry>,
+        ),
         mut replicas: Query<'_, '_, &mut FirePit>,
         mut commands: Commands<'_, '_>,
     ) {
+        let now = clock.time().total_hours;
         for (&pos, &entity) in &fires.pits {
             let Some(fire) = chunks.fire(pos) else {
                 continue;
@@ -234,6 +265,23 @@ impl Fires {
                 .top(top.map(|(top, hearth)| top.rounded(hearth)))
                 .ash(fire.ash())
                 .heat(fire.heat_percent(rules))
+                .forge(match fire {
+                    FireState::Forge(forge) => {
+                        let block = chunks.block(pos);
+                        let lit = block.and_then(|id| rules.is_lit(id));
+                        let lit = lit == Some(true);
+                        Some(ForgeWork {
+                            work: forge.work,
+                            degrees: forge.shown(lit, now, &registry.0),
+                        })
+                    },
+                    _ => None,
+                })
+                .pile(match fire {
+                    // The clock moves on when nothing else does, and nobody needs it.
+                    FireState::Pile(pile) => Some(Smoulder { at: 0, ..*pile }),
+                    _ => None,
+                })
                 .build();
             if let Ok(mut replica) = replicas.get_mut(entity) {
                 replica.set_if_neq(pit);
@@ -263,8 +311,25 @@ impl Edits<'_, '_> {
             return false;
         }
         let blocks = self.terrain.fires.blocks;
+        // Nobody sets coal or firewood on fire through a wall.
+        let forge = matches!(blocks.hearth(block), Some((Hearth::Forge, _)));
+        let pile = blocks.charring.is_some_and(|it| it.is_pile(block));
+        if (forge || pile) && self.reach().exposed(player, pos).is_err() {
+            return false;
+        }
         if let Some((_, lit)) = blocks.hearth(block) {
             let fire = self.terrain.chunks.fire(pos);
+            if let Some(FireState::Forge(forge)) = fire {
+                let hours = self.clock.time().total_hours;
+                let content = self.content();
+                let view = forge.view(lit, hours, content);
+                let action =
+                    blocks.work_forge(view, Some(drill), false, content);
+                return matches!(
+                    action,
+                    Some(Ok(ForgeAction::Light(Lighter::Drill(_))))
+                );
+            }
             let Some(view) = fire.and_then(|fire| fire.view(lit, &blocks))
             else {
                 return false;
@@ -274,6 +339,16 @@ impl Edits<'_, '_> {
             let action = blocks.choose(view, Some(drill), items);
             return matches!(action, Some(PitAction::Light(Lighter::Drill(_))));
         }
+        let items = &self.content().items;
+        if let Some(charring) = blocks.charring
+            && charring.is_pile(block)
+        {
+            let action = charring.choose(block, Some(drill), &blocks, items);
+            return matches!(
+                action,
+                Some(PileAction::Light(Lighter::Drill(_)))
+            );
+        }
         let action = self.kiln_action(pos, Some(drill));
         matches!(action, Some(KilnAction::Light(Lighter::Drill(_))))
     }
@@ -282,6 +357,18 @@ impl Edits<'_, '_> {
     pub(crate) fn light(&mut self, player: Entity, pos: BlockPos) {
         let blocks = self.terrain.fires.blocks;
         let cell = self.terrain.cell(pos);
+        if let Some(charring) = blocks.charring
+            && cell.is_some_and(|cell| charring.is_pile(cell.block))
+        {
+            return self.light_piles(player, pos, charring);
+        }
+        // Whatever lies in the coals has cooled down since the last fire.
+        let hours = self.clock.time().total_hours;
+        if let Some((FireState::Forge(forge), _)) =
+            self.terrain.chunks.fire_mut(pos)
+        {
+            forge.settle(false, hours);
+        }
         if let Some(lit) = cell.and_then(|cell| blocks.kindled(cell)) {
             tracing::debug!("{player} lit the fire at {pos:?}");
             // A kiln needs a flame that somebody has made before.
@@ -323,7 +410,7 @@ impl TerrainWriter<'_, '_> {
 mod tests {
     use super::*;
 
-    use voxelith_core::{FireState, LocalIndex, PitTop, Rack};
+    use voxelith_core::{LocalIndex, PitTop, Rack};
 
     /// A flame counts by its distance, on whichever side of a chunk border it burns.
     #[test]
@@ -356,6 +443,31 @@ mod tests {
                 near.iter().map(|it| it.floor().as_ivec3()).collect();
             assert_eq!(near, expected, "{at}");
             assert_eq!(fires.is_near(at, reach), !expected.is_empty());
+        }
+    }
+
+    /// Only a change near a kiln or above it makes anybody look, and only at that kiln.
+    #[test]
+    fn far_changes_disturb_no_kiln() {
+        let content = crate::tests::Harness::pack();
+        let mut fires = Fires::try_from(&*content).unwrap();
+        let cell = |x, y, z| BlockPos(IVec3::new(x, y, z));
+        let [here, there] = [cell(0, 60, 0), cell(500, 60, 0)];
+        fires.piles.extend([here, there]);
+        for (at, expected) in [
+            (cell(250, 60, 0), None),
+            (cell(1, 200, 0), None),
+            (cell(0, 20, 0), None),
+            (cell(0, 200, 0), Some(here)),
+            (cell(1, 60, 0), Some(here)),
+            (cell(-20, 70, 20), Some(here)),
+            (cell(501, 59, 0), Some(there)),
+        ] {
+            fires.disturb(at);
+            let looked = std::mem::take(&mut fires.disturbed);
+            assert_eq!(looked.into_iter().collect::<Vec<_>>(), {
+                Vec::from_iter(expected)
+            });
         }
     }
 

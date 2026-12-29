@@ -1,0 +1,450 @@
+//! Anvils, the shapes for them, and the metal on them in saved chunks.
+use serde_json::{Value, json};
+use voxelith_core::{
+    Bar, Billet, BlockId, Chunk, CodecError, Content, Facing, FireState, Forge,
+    HammerBlow, HammerMode, Hot, Inventory, ItemStack, Load, LocalIndex,
+    Quality,
+};
+
+use super::Fixtures;
+
+impl Fixtures {
+    /// Where the only anvil of a saved chunk stands.
+    const ANVIL: LocalIndex = LocalIndex(4242);
+
+    /// Add an anvil, a metal and one shape for it to the pack of stone.
+    fn smithy() -> tempfile::TempDir {
+        let dir = Self::crafting();
+        Self::write_block(&dir, "anvil", Self::anvil());
+        for code in ["ingot", "bits", "nugget", "blade"] {
+            let item = json!({"code": code, "texture": "rock"});
+            Self::write(&dir, &format!("items/{code}"), item);
+        }
+        let billet =
+            json!({"code": "billet", "texture": "rock", "max_stack": 1});
+        Self::write(&dir, "items/billet", billet);
+        Self::write(
+            &dir,
+            "metals/metal",
+            json!({"ingot": "ingot", "bits": "bits", "billet": "billet",
+                   "melts": 1000, "anvil": 2,
+                   "smelts": {"nugget": 5, "bits": 5, "ingot": 100}}),
+        );
+        Self::write(&dir, "smithing/blade", Self::blade());
+        dir
+    }
+
+    /// The fields of a valid anvil.
+    fn anvil() -> Value {
+        json!({"solid": true, "craft": {"anvil": 2},
+               "shape": {"boxes": [[4, 0, 6, 12, 8, 10], [0, 8, 4, 16, 12, 12]]},
+               "textures": {"all": "rock"}})
+    }
+
+    /// A shape with two layers, the upper one on a part of the lower one.
+    fn blade() -> Value {
+        let layer = |row: &str| {
+            let mut rows = vec!["................".to_owned(); Bar::ROWS];
+            *rows.get_mut(3).expect("a row") = row.into();
+            rows
+        };
+        json!({"metal": "ingot", "output": "blade", "count": 2,
+               "layers": [layer(".########......."), layer("...####.........")]})
+    }
+
+    /// Save a chunk with nothing but this on its anvil, and load it again.
+    fn reload(
+        content: &Content,
+        block: BlockId,
+        stack: ItemStack,
+    ) -> Result<Option<ItemStack>, CodecError> {
+        let mut chunk = Chunk::uniform(BlockId::AIR);
+        chunk.set_edited(Self::ANVIL, block);
+        chunk.anvils.insert(Self::ANVIL, stack);
+        let bytes = chunk.to_saved_bytes(content);
+        let chunk = Chunk::from_saved_bytes(&bytes, content)?;
+        Ok(chunk.anvils.get(&Self::ANVIL).copied())
+    }
+}
+
+/// Shapes and anvils follow the server's order and its smaller tables.
+#[test]
+fn shapes_follow_negotiated_ids() {
+    let dir = Fixtures::smithy();
+    let local = Content::load(dir.path()).unwrap();
+    let mut items = local.items.codes();
+    // The items of blocks always come first.
+    items[2..].reverse();
+    let turned = local.reordered(&local.blocks.codes(), &items).unwrap();
+    for content in [&local, &turned] {
+        let id = |code: &str| content.items.id(code).unwrap();
+        let [ingot, blade, bits] =
+            ["test:ingot", "test:blade", "test:bits"].map(id);
+        let shape = content.smithing.get(ingot, blade).unwrap();
+        assert_eq!((shape.count, shape.goal.count()), (2, 12));
+        assert_eq!(shape.goal.height((4, 3)), 2);
+        assert_eq!(shape.goal.height((1, 3)), 1);
+        assert_eq!(shape.goal.height((0, 3)), 0);
+        assert_eq!(content.smithing.of(ingot).count(), 1);
+        assert_eq!(content.smithing.of(bits).count(), 0);
+        // An ingot is worth twenty bits, and only whole ones come back.
+        let metal = content.metals.get(ingot).unwrap();
+        for (voxels, bits) in [(0, 0), (2, 0), (3, 1), (8, 3), (42, 20)] {
+            assert_eq!(metal.scrap(voxels), bits, "{voxels}");
+        }
+        let anvil = content.blocks.id("test:anvil").unwrap();
+        let anvil = content.blocks.def(anvil).unwrap();
+        assert_eq!((anvil.anvil(), anvil.working_face()), (Some(2), 12));
+    }
+    items.retain(|code| code != "test:blade");
+    let less = local.reordered(&local.blocks.codes(), &items).unwrap();
+    assert!(less.smithing.all().is_empty());
+}
+
+/// Each mistake in a shape names its field.
+#[test]
+fn shape_files_are_checked() {
+    let dir = Fixtures::smithy();
+    let empty = "................";
+    let rows = |filled: &[(usize, &str)]| {
+        let mut rows = vec![empty.to_owned(); Bar::ROWS];
+        for &(at, row) in filled {
+            rows[at] = row.to_owned();
+        }
+        rows
+    };
+    let full = vec!["################"; Bar::ROWS];
+    let low = rows(&[(3, ".########.......")]);
+    let whole = rows(&[3, 4, 5].map(|at| (at, ".....#######....")));
+    for (field, value, expected) in [
+        ("metal", json!("nothing"), "metal"),
+        // The item exists, but it is no ingot.
+        ("metal", json!("bits"), "metal"),
+        ("output", json!("nothing"), "output"),
+        ("count", json!(0), "count"),
+        ("count", json!(65), "count"),
+        ("layers", json!([]), "layers"),
+        ("layers", json!([low, low, low, low]), "layers"),
+        ("layers", json!([rows(&[])]), "layers"),
+        ("layers", json!([full]), "layers"),
+        ("layers", json!([low[..7]]), "layers[0]"),
+        ("layers", json!([rows(&[(2, "#")])]), "layers[0]"),
+        (
+            "layers",
+            json!([low, rows(&[(2, "....x...........")])]),
+            "layers[1]",
+        ),
+        // Two parts that touch each other at a corner only.
+        (
+            "layers",
+            json!([rows(&[(2, "#..............."), (3, ".#..............")])]),
+            "layers",
+        ),
+        // The upper layer sticks out into the air.
+        (
+            "layers",
+            json!([low, rows(&[(3, "#...............")])]),
+            "layers",
+        ),
+        // Nobody could begin with the shape of a new ingot, so nobody could end with it.
+        ("layers", json!([whole, whole]), "layers"),
+        ("height", json!(2), "height"),
+    ] {
+        Fixtures::write(&dir, "smithing/blade", Fixtures::blade());
+        Fixtures::change(&dir, "smithing/blade", field, value);
+        Fixtures::rejected(&dir, "smithing/blade", expected, &[]);
+    }
+    // The finished piece names the shape, so an ingot becomes it in one way only.
+    Fixtures::write(&dir, "smithing/blade", Fixtures::blade());
+    Fixtures::write(&dir, "smithing/other", Fixtures::blade());
+    Fixtures::rejected(&dir, "smithing/other", "output", &[]);
+}
+
+/// No way through the crucible makes metal out of nothing or loses a part of it.
+#[test]
+fn metals_add_up() {
+    let dir = Fixtures::smithy();
+    let smelts = |nugget: u16, bits: u16, ingot: u16| json!({"nugget": nugget, "bits": bits, "ingot": ingot});
+    for (field, value, expected) in [
+        ("billet", json!("bits"), "ingot"),
+        ("bits", json!("ingot"), "ingot"),
+        ("smelts", json!({"nugget": 5, "ingot": 100}), "smelts"),
+        ("smelts", json!({"nugget": 5, "bits": 5}), "smelts"),
+        ("smelts", smelts(5, 5, 90), "smelts"),
+        ("smelts", smelts(7, 5, 100), "smelts"),
+        ("smelts", smelts(5, 30, 100), "smelts"),
+    ] {
+        let dir = Fixtures::smithy();
+        let single = json!({"code": "bits", "texture": "rock", "max_stack": 1});
+        Fixtures::write(&dir, "items/bits", single);
+        Fixtures::change(&dir, "metals/metal", field, value);
+        Fixtures::rejected(&dir, "metals/metal", expected, &[]);
+    }
+    Content::load(dir.path()).unwrap();
+}
+
+/// A mould takes whole bits, and nobody gets more metal out of it than went in.
+#[test]
+fn moulds_make_no_metal() {
+    let content = Fixtures::bundled();
+    let copper = content.metals.all().first().unwrap();
+    assert_eq!((copper.bits_in(99), copper.bits_in(1000)), (19, 200));
+    let billet = json!({"copper-ingot": "copper-billet"});
+    for (field, value, word) in [
+        ("units", json!(50), "100 units"),
+        ("units", json!(105), "100 units"),
+        ("units", json!(102), "whole bits"),
+        ("outputs", billet, "only a hammer"),
+        ("outputs", json!({"copper-ingot": "copper-nugget"}), ""),
+    ] {
+        let change = [("casting/ingot", field, value.clone())];
+        let loaded = Fixtures::shipped_with(&change);
+        if word.is_empty() {
+            loaded.unwrap();
+        } else {
+            let error = loaded.unwrap_err().to_string();
+            assert!(error.contains(word), "{value}: {error}");
+        }
+    }
+    // One bit cannot turn into something that gives back twenty of them.
+    let change = [
+        ("casting/ingot", "units", json!(5)),
+        (
+            "casting/ingot",
+            "outputs",
+            json!({"copper-ingot": "copper-nugget"}),
+        ),
+        ("metals/copper", "smelts.copper-nugget", json!(10)),
+    ];
+    let error = Fixtures::shipped_with(&change).unwrap_err().to_string();
+    assert!(error.contains("more metal"), "{error}");
+    // Nor does copper come out of a mould as something else.
+    let tin = json!({
+        "ingot": "tin-nugget", "bits": "zinc-nugget", "billet": "wooden-shield",
+        "melts": 232, "anvil": 1,
+        "smelts": {"tin-nugget": 100, "zinc-nugget": 5}
+    });
+    let change = [
+        ("metals/tin", "", tin),
+        (
+            "casting/ingot",
+            "outputs",
+            json!({"copper-ingot": "tin-nugget"}),
+        ),
+    ];
+    let error = Fixtures::shipped_with(&change).unwrap_err().to_string();
+    assert!(error.contains("one metal into another"), "{error}");
+}
+
+/// The coals hold as many ingots as the forge says, also when fewer of them make a stack.
+#[test]
+fn ingots_stay_in_the_coals() {
+    let change = [("items/copper-ingot", "max_stack", json!(2))];
+    let content = Fixtures::shipped_with(&change).unwrap();
+    let ingot = content.items.id("base:copper-ingot").unwrap();
+    let four = ItemStack::fresh(ingot, 4, &content);
+    let index = LocalIndex(3);
+    let mut chunk = Chunk::uniform(BlockId::AIR);
+    let fires = content.fire.unwrap();
+    fires.replace(&mut chunk, index, fires.forge.unwrap().cold);
+    let forge = Forge::builder().work(four).build();
+    chunk.fires.insert(index, FireState::Forge(forge));
+    let bytes = chunk.to_saved_bytes(&content);
+    let chunk = Chunk::from_saved_bytes(&bytes, &content).unwrap();
+    let FireState::Forge(forge) = &chunk.fires[&index] else {
+        unreachable!("a forge")
+    };
+    assert_eq!(forge.work, four);
+}
+
+/// Metal needs a flat place in the middle of the block, with room for all of its layers.
+#[test]
+fn anvils_need_a_working_face() {
+    let dir = Fixtures::smithy();
+    for (field, value) in [
+        ("craft.anvil", json!(0)),
+        ("shape", json!("cube")),
+        ("shape", json!({"boxes": [[0, 0, 4, 16, 14, 12]]})),
+        ("shape", json!({"boxes": [[1, 0, 4, 16, 12, 12]]})),
+        ("shape", json!({"boxes": [[0, 0, 4, 16, 12, 11]]})),
+        // A handle stands higher than the face.
+        (
+            "shape",
+            json!({"boxes": [[0, 0, 4, 16, 11, 12], [7, 11, 7, 9, 12, 9]]}),
+        ),
+        ("solid", json!(false)),
+        ("container", json!({"slots": 3})),
+        ("state.facing", json!(true)),
+    ] {
+        Fixtures::write_block(&dir, "anvil", Fixtures::anvil());
+        Fixtures::change(&dir, "blocks/anvil", field, value);
+        Fixtures::rejected(&dir, "blocks/anvil", "craft.anvil", &[]);
+    }
+    // Two boxes side by side make one face.
+    Fixtures::write_block(&dir, "anvil", Fixtures::anvil());
+    let halves =
+        json!({"boxes": [[0, 0, 4, 8, 13, 12], [8, 0, 4, 16, 13, 12]]});
+    Fixtures::change(&dir, "blocks/anvil", "shape", halves);
+    Content::load(dir.path()).unwrap();
+}
+
+/// Metal keeps its shape and its heat on the disk, and nothing that nobody can have made
+/// comes back.
+#[test]
+fn metal_on_anvils_is_saved() {
+    let content = Fixtures::bundled();
+    let id = |code: &str| content.items.id(&format!("base:{code}")).unwrap();
+    let anvil = content.blocks.id("base:copper-anvil").unwrap();
+    let saw = id("copper-saw-blade");
+    let shape = content.smithing.get(id("copper-ingot"), saw).unwrap();
+    let blow = HammerBlow {
+        at: (8, 4),
+        mode: HammerMode::Flatten,
+        way: Facing::North,
+    };
+    let bar = shape.strike(Bar::WHOLE, blow).unwrap();
+    let ingot = ItemStack {
+        hot: Some(Hot::new(987, 1518.25)),
+        ..ItemStack::fresh(id("copper-ingot"), 1, &content).unwrap()
+    };
+    let billet = |billet| ItemStack {
+        item: id("copper-billet"),
+        load: Some(Load::Billet(billet)),
+        ..ingot
+    };
+    let begun = billet(Billet {
+        bar,
+        struck: true,
+        ..shape.start()
+    });
+    // Two pushes can bring every voxel back, which is still a beginning.
+    let back = billet(Billet {
+        struck: true,
+        ..shape.start()
+    });
+    for stack in [ingot, billet(shape.start()), begun, back] {
+        let kept = Fixtures::reload(&content, anvil, stack).unwrap();
+        assert_eq!(kept, Some(stack));
+        // Nothing gets lost when the block is no anvil any more.
+        let stone = content.blocks.id("base:granite").unwrap();
+        let kept = Fixtures::reload(&content, stone, stack).unwrap();
+        assert_eq!(kept, Some(stack));
+    }
+    let floating = Bar([[0; Bar::ROWS], Bar::WHOLE.0[0], Bar::WHOLE.0[0]]);
+    let two = ItemStack { count: 2, ..ingot };
+    let error = Fixtures::reload(&content, anvil, two).unwrap_err();
+    assert!(matches!(error, CodecError::Corrupt(_)), "{error}");
+    // A piece that nobody can have made starts anew, and so does one of no metal.
+    for wrong in [
+        ItemStack {
+            load: begun.load,
+            ..ingot
+        },
+        billet(Billet {
+            output: id("stick"),
+            ..shape.start()
+        }),
+        billet(Billet {
+            split: 1,
+            struck: true,
+            ..shape.start()
+        }),
+        billet(Billet {
+            bar: floating,
+            struck: true,
+            ..shape.start()
+        }),
+        // A hammer has been there, but nobody has struck.
+        billet(Billet {
+            bar,
+            ..shape.start()
+        }),
+    ] {
+        let kept = Fixtures::reload(&content, anvil, wrong).unwrap();
+        let anew = ItemStack {
+            load: None,
+            ..wrong
+        };
+        assert_eq!(kept, Some(anew));
+    }
+}
+
+/// A piece whose shape has changed in the pack starts anew instead of never ending.
+#[test]
+fn impossible_pieces_are_open_again() {
+    let content = Fixtures::bundled();
+    let id = |code: &str| content.items.id(&format!("base:{code}")).unwrap();
+    let start = |output| Billet {
+        output,
+        ..content.smithing.all()[0].start()
+    };
+    let struck = Billet {
+        struck: true,
+        ..start(id("copper-saw-blade"))
+    };
+    let mut small = Bar::WHOLE;
+    small.0[1] = [0; Bar::ROWS];
+    let small = Billet {
+        bar: small,
+        split: 21,
+        ..struck
+    };
+    let saw = id("copper-saw-blade");
+    let shape = content.smithing.get(id("copper-ingot"), saw).unwrap();
+    let done = Billet {
+        bar: shape.goal,
+        split: (Bar::INGOT - shape.goal.count()) as u8,
+        ..struck
+    };
+    for (load, open) in [
+        (None, true),
+        // Another pack can turn a piece in work into a finished one, which nobody could take.
+        (Some(done), true),
+        (Some(start(id("copper-saw-blade"))), true),
+        (Some(start(id("stick"))), true),
+        (Some(small), true),
+        (Some(struck), false),
+    ] {
+        let stack = ItemStack {
+            load: load.map(Load::Billet),
+            ..ItemStack::fresh(id("copper-billet"), 1, &content).unwrap()
+        };
+        let piece = content.workpiece(&stack).unwrap();
+        assert_eq!(piece.is_open(), open, "{load:?}");
+        assert_eq!(piece.bar(), Bar::WHOLE);
+        let known = [start(id("copper-saw-blade")), struck];
+        let known = load.is_some_and(|load| known.contains(&load));
+        assert_eq!(piece.shape.is_some(), known);
+    }
+    let nugget = ItemStack::fresh(id("copper-nugget"), 1, &content).unwrap();
+    assert!(content.workpiece(&nugget).is_none());
+}
+
+/// Whatever tool helps to make another one does not pass its quality on. Its parts do.
+#[test]
+fn helping_tools_pass_no_quality_on() {
+    let dir = Fixtures::smithy();
+    let pick = json!({"code": "pick", "texture": "rock", "max_stack": 1,
+                      "tool": {"kind": "pickaxe", "tier": 1, "speed": 2,
+                               "durability": 10}});
+    Fixtures::write(&dir, "items/pick", pick);
+    let recipe = json!({"ingredients": ["blade", {"tool": "axe"}],
+                        "output": {"item": "pick", "count": 1}});
+    Fixtures::write(&dir, "recipes/pick", recipe);
+    let content = Content::load(dir.path()).unwrap();
+    let stack = |code: &str, quality| {
+        let item = content.items.id(code).unwrap();
+        let stack = ItemStack::fresh(item, 1, &content).unwrap();
+        Some(stack.of_quality(quality, &content))
+    };
+    let (plain, forged) = (Quality::Plain, Quality::Forged);
+    for (blade, axe, quality, uses) in
+        [(plain, forged, plain, 10), (forged, plain, forged, 15)]
+    {
+        let mut inventory = Inventory::default();
+        inventory.craft[0] = stack("test:blade", blade);
+        inventory.craft[4] = stack("test:axe", axe);
+        let made = inventory.craft_output(&content).unwrap();
+        assert_eq!((made.quality, made.durability), (quality, Some(uses)));
+    }
+}

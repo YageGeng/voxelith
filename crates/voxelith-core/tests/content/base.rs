@@ -376,6 +376,8 @@ fn only_rooted_blocks_need_support() {
                 "base:salt-pan",
                 "base:trough",
                 "base:water-trough",
+                "base:copper-trough",
+                "base:copper-water-trough",
                 "base:nest-box",
                 "base:dung",
                 "base:skep",
@@ -384,6 +386,11 @@ fn only_rooted_blocks_need_support() {
                 "base:skeleton",
                 "base:broken-chest",
                 "base:saltpeter-crust",
+                "base:copper-anvil",
+                "base:firewood-pile-",
+                "base:forge",
+                "base:crucible-",
+                "base:mould-",
             ]
             .iter()
             .any(|prefix| code.starts_with(prefix));

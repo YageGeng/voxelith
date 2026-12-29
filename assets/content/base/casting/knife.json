@@ -1,0 +1,6 @@
+{
+  "mould": "mould-knife",
+  "outputs": {"copper-ingot": "copper-knife-blade"},
+  "units": 100,
+  "uses": 5
+}

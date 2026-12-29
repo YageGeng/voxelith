@@ -1017,6 +1017,34 @@ MAP_ICONS: dict[str, Icon] = {
             "I": (246, 236, 208),
         },
     ),
+    # A small copper bell for an animal that wears one, on a loop and with a dark clapper.
+    "bell": (
+        [
+            "................",
+            "................",
+            "................",
+            "......oooo......",
+            "......o..o......",
+            ".....oooooo.....",
+            "....oCCCccco....",
+            "....oCHCccco....",
+            "....oCHCccco....",
+            "...oCCHCcccco...",
+            "...oCCCCcccco...",
+            "...oooooooooo...",
+            "......oDDo......",
+            ".......oo.......",
+            "................",
+            "................",
+        ],
+        {
+            "o": MAP_OUTLINE,
+            "C": (214, 132, 74),
+            "H": (246, 196, 140),
+            "c": (168, 92, 50),
+            "D": (110, 74, 52),
+        },
+    ),
     # Player heading arrow pointing straight up (-Y), cleanly symmetric notch.
     "arrow": (
         [

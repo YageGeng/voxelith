@@ -3,8 +3,9 @@ use std::{collections::BTreeSet, fmt::Display, ops::RangeInclusive};
 
 use voxelith_core::{
     AnimalId, BlockDef, BlockId, BlockRegistry, BlockSupport, Content,
-    FireContent, FishSize, FoodCategory, FoodDef, Furniture, Gear, GuideWriter,
-    Hearth, Ingredient, ItemDef, ItemId, Nutrient, Step, ToolKind, Way, Work,
+    FireContent, FishSize, Flow, FoodCategory, FoodDef, Furniture, Gear,
+    GuideWriter, Hearth, Ingredient, ItemDef, ItemId, Nutrient, Step, ToolKind,
+    Way, Work,
 };
 
 use crate::i18n::Words;
@@ -19,6 +20,8 @@ pub(super) struct Caption {
 pub(super) struct Scribe<'a> {
     pub(super) content: &'a Content,
     pub(super) words: Words<'a>,
+    /// The item that the page is about, which stands for every group that it belongs to.
+    pub(super) page: Option<ItemId>,
 }
 
 impl<'a> Scribe<'a> {
@@ -55,6 +58,28 @@ impl<'a> Scribe<'a> {
             ToolKind::Rope => "handbook.rope",
             ToolKind::Shield => "handbook.shield",
             ToolKind::Rod => "handbook.rod",
+            ToolKind::Sword => "handbook.sword",
+            ToolKind::Saw => "handbook.saw",
+            ToolKind::Chisel => "handbook.chisel",
+            ToolKind::Sickle => "handbook.sickle",
+            ToolKind::Prospector => "handbook.prospector",
+        })
+    }
+
+    /// Pick the item that stands for a group, in the picture as well as in the text: the one
+    /// of this page if it belongs to it, or else the plainest that is good enough.
+    pub(super) fn example(&self, wanted: Ingredient) -> Option<ItemId> {
+        let items = &self.content.items;
+        let good = |id: &ItemId| {
+            let def = items.def(*id);
+            def.is_some_and(|def| wanted.matches(*id, def))
+        };
+        self.page.filter(good).or_else(|| {
+            let all = items.iter().filter(|(id, def)| {
+                wanted.matches(*id, def) && !items.is_creative(def)
+            });
+            all.min_by_key(|(_, def)| def.tool.as_ref().map(|tool| tool.tier))
+                .map(|(id, _)| id)
         })
     }
 
@@ -62,7 +87,11 @@ impl<'a> Scribe<'a> {
     fn ingredient(&self, wanted: Ingredient) -> String {
         match wanted {
             Ingredient::Item(item) => self.item(item).to_owned(),
-            Ingredient::Tool(kind) => self.tool(kind).to_owned(),
+            Ingredient::Tool(kind, _) => {
+                let tool = self.example(wanted);
+                tool.map_or_else(|| self.tool(kind), |id| self.item(id))
+                    .to_owned()
+            },
             Ingredient::Tag(tag) => {
                 let name = self.content.items.tag_name(tag).unwrap_or_default();
                 self.words.text(&format!("tag.{name}")).to_owned()
@@ -175,7 +204,19 @@ impl<'a> Scribe<'a> {
             Step::Craft => plain("handbook.craft"),
             Step::Work(Work::Knapping) => plain("handbook.knap"),
             Step::Work(Work::Clay) => plain("handbook.mold"),
+            Step::Forge => plain("handbook.forge"),
+            Step::Reforge => plain("handbook.forges"),
             Step::Fire { hours } => timed("handbook.fire", *hours),
+            Step::Char { hours } => timed("handbook.char", *hours as f32),
+            Step::Melt { degrees } => {
+                let degrees = ("degrees", degrees.to_string());
+                self.words.format("handbook.melt", &[blocks(), degrees])
+            },
+            Step::Cast { units } => {
+                let units = [("units", units.to_string())];
+                self.words.format("handbook.cast", &units)
+            },
+            Step::Spill => plain("handbook.spill"),
             Step::Process { seconds, .. } => {
                 let seconds = ("seconds", seconds.to_string());
                 self.words.format("handbook.process", &[blocks(), seconds])
@@ -184,6 +225,8 @@ impl<'a> Scribe<'a> {
                 let key = match hearth {
                     Hearth::Pit => "handbook.cook",
                     Hearth::Oven => "handbook.bake",
+                    // Nothing cooks between the coals.
+                    Hearth::Forge => "handbook.useless",
                 };
                 timed(key, *hours)
             },
@@ -288,7 +331,11 @@ impl<'a> Scribe<'a> {
                     self.nutrients("handbook.nutrients", changes)
                 }));
             },
-            Step::Craft | Step::Work(_) | Step::Fire { .. } => {
+            Step::Craft
+            | Step::Work(_)
+            | Step::Forge
+            | Step::Reforge
+            | Step::Fire { .. } => {
                 details.push(self.inputs(way));
             },
             Step::Process { days, .. } => {
@@ -399,7 +446,7 @@ impl<'a> Scribe<'a> {
         let names = sums.into_iter().map(|(item, count)| {
             let name = self.ingredient(item);
             // A tool only wears down.
-            if matches!(item, Ingredient::Tool(_)) {
+            if matches!(item, Ingredient::Tool(..)) {
                 name
             } else {
                 format!("{name} ×{count}")
@@ -421,6 +468,10 @@ impl<'a> Scribe<'a> {
             // Recipes take it as well, so its own use needs another place.
             if matches!(tool.gear, Gear::Rope) {
                 facts.push(self.words.text("handbook.leads").to_owned());
+            }
+            if matches!(tool.gear, Gear::Hoe) && tool.sweep > 1 {
+                let args = [("sweep", tool.sweep.to_string())];
+                facts.push(self.words.format("handbook.rows", &args));
             }
         }
         if let Some(food) = def.food {
@@ -450,6 +501,22 @@ impl<'a> Scribe<'a> {
         if let Some(hours) = def.fuel_hours {
             let args = [("hours", hours.to_string())];
             facts.push(self.words.format("handbook.fuel", &args));
+        }
+        for (key, name, value) in [
+            (
+                "handbook.coal",
+                "hours",
+                def.forge_hours.map(|it| it.to_string()),
+            ),
+            (
+                "handbook.crucible",
+                "units",
+                def.crucible.map(|it| it.to_string()),
+            ),
+            ("handbook.mould", "uses", def.uses.map(|it| it.to_string())),
+        ] {
+            let value = value.map(|value| [(name, value)]);
+            facts.extend(value.map(|args| self.words.format(key, &args)));
         }
         let block = def.placed().and_then(|id| blocks.def(id));
         facts.extend(block.into_iter().flat_map(|block| self.block(block)));
@@ -514,6 +581,10 @@ impl<'a> Scribe<'a> {
                 facts.push(self.words.text(key).to_owned());
             }
         }
+        if let Some(Flow::Dry(_)) = block.flow() {
+            let args = [("length", Flow::LENGTH.to_string())];
+            facts.push(self.words.format("handbook.flows", &args));
+        }
         if block.is_rope() {
             let args = [("most", BlockRegistry::LONGEST_ROPE.to_string())];
             facts.push(self.words.format("handbook.hangs", &args));
@@ -532,6 +603,19 @@ impl<'a> Scribe<'a> {
             ];
             return self.words.format("handbook.weapon", &args);
         }
+        if let Some(Gear::Sword(sword)) = gear {
+            let args = [
+                ("stab", sword.stab.to_string()),
+                ("pause", sword.seconds.to_string()),
+                ("reach", sword.reach.to_string()),
+            ];
+            return self.words.format("handbook.stabs", &args);
+        }
+        let tool = def.and_then(|def| def.tool.as_ref());
+        if let Some(tool) = tool.filter(|it| matches!(it.gear, Gear::Sickle)) {
+            let args = [("sweep", tool.sweep.to_string())];
+            return self.words.format("handbook.reaps", &args);
+        }
         let key = def.map_or("handbook.useless", |def| {
             if def.edible().is_some() {
                 "handbook.eats"
@@ -545,6 +629,8 @@ impl<'a> Scribe<'a> {
                 "handbook.shoots"
             } else if self.flies(def) {
                 "handbook.flies"
+            } else if self.content.animals.is_bell(id) {
+                "handbook.rings"
             } else if def.fertilizer.is_some() {
                 "handbook.fertilizes"
             } else if let Some(Gear::Firestarter) = gear {
@@ -553,6 +639,10 @@ impl<'a> Scribe<'a> {
                 "handbook.fishes"
             } else if let Some(Gear::Shield(_)) = gear {
                 "handbook.protects"
+            } else if def.forge_hours.is_some() {
+                "handbook.burns"
+            } else if self.content.items.is_tongs(def) {
+                "handbook.tongs"
             } else if let Some(block) = def.placed() {
                 let block = self.content.blocks.def(block);
                 let support = block.and_then(|it| it.support.as_ref());
@@ -635,6 +725,7 @@ mod tests {
                     lang: &lang.0,
                     code: locale,
                 },
+                page: None,
             };
             let extra = vec![Protein, Grain, Grain];
             let step = Step::Stew {
@@ -648,6 +739,59 @@ mod tests {
         }
     }
 
+    /// The picture and the text of a way show the same tool, the plainest one that will do,
+    /// although better ones come first in the registry. A page about a tool shows its own.
+    #[test]
+    fn pictures_and_texts_agree_on_the_tool() {
+        let content = crate::tests::Harness::pack();
+        let lang = Lang::bundled();
+        let words = Words {
+            lang: &lang.0,
+            code: "zh_cn",
+        };
+        let item = |code: &str| content.items.id(&format!("base:{code}"));
+        let scribe = |page| Scribe {
+            content: &content,
+            words,
+            page,
+        };
+        for (kind, tier, page, code, name) in [
+            (ToolKind::Axe, 0, None, "stone-axe", "石斧"),
+            (ToolKind::Knife, 1, None, "stone-knife", "石刀"),
+            (ToolKind::Pickaxe, 1, None, "stone-pickaxe", "石镐"),
+            (
+                ToolKind::Pickaxe,
+                1,
+                Some("log-birch"),
+                "stone-pickaxe",
+                "石镐",
+            ),
+            (ToolKind::Axe, 1, Some("copper-axe"), "copper-axe", "铜斧"),
+            (ToolKind::Pickaxe, 2, None, "copper-pickaxe", "铜镐"),
+            (
+                ToolKind::Pickaxe,
+                2,
+                Some("stone-pickaxe"),
+                "copper-pickaxe",
+                "铜镐",
+            ),
+        ] {
+            let scribe = scribe(page.map(|code| item(code).unwrap()));
+            let wanted = Ingredient::Tool(kind, tier);
+            assert_eq!(scribe.example(wanted), item(code), "{kind:?} {tier}");
+            assert_eq!(scribe.ingredient(wanted), name);
+        }
+        // Every recipe that takes a tool of stone says so, with copper tools around.
+        let ways = voxelith_core::Ways::from(&*content);
+        let planks = item("planks-birch").unwrap();
+        let mut texts = ways.sources(planks).map(|way| scribe(None).way(way));
+        assert!(texts.any(|text| {
+            text.details.iter().any(|line| line.contains("石斧"))
+        }));
+        // A text about any tool of a kind does not name a material.
+        assert_eq!(scribe(None).tool(ToolKind::Axe), "斧");
+    }
+
     /// The page of a food tells how long it really keeps, as the table of the guide does.
     #[test]
     fn sealed_food_keeps_ten_times_as_long() {
@@ -659,6 +803,7 @@ mod tests {
                 lang: &lang.0,
                 code: "zh_cn",
             },
+            page: None,
         };
         for (code, hours) in [
             ("base:crock-meal", "新鲜 72 小时，再过 48 小时"),
@@ -681,6 +826,7 @@ mod tests {
                 lang: &lang.0,
                 code: "zh_cn",
             },
+            page: None,
         };
         let ways = voxelith_core::Ways::from(&*content);
         for (code, expected) in [
@@ -715,11 +861,14 @@ mod tests {
                 lang: &lang.0,
                 code: "zh_cn",
             },
+            page: None,
         };
         for (code, use_) in [
             ("base:bread", "可以直接吃。"),
             ("base:compost", "可以施在耕地上。"),
             ("base:bow-drill", "可以点火。"),
+            ("base:charcoal", "拿来烧锻炉和火塘。"),
+            ("base:wooden-tongs", "拿在副手，才能拿起烫的东西。"),
             ("base:fern", "可以放在地上。"),
             ("base:ladder", "对准一面完整的墙放，走到跟前就能爬上爬下。"),
             ("base:arrow", "弓射出去的箭，没断的还能捡回来。"),

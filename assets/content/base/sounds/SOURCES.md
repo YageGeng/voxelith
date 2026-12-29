@@ -36,7 +36,10 @@ Only **Public Domain**, **CC0**, and **procedurally synthesized** sounds are inc
 | `arrow-hit.ogg` | Procedurally synthesized impact thud + shaft vibration | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `trap-shut.ogg` | Procedurally synthesized prop-stick slip + wooden lid slam + clatter | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `tree-fall.ogg` | Procedurally synthesized trunk thud with one bounce + leafy rush + snapping twigs | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `pouring.ogg` | Procedurally synthesized stream of metal into a mold with rising gurgles and a hiss | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `panning.ogg` | Procedurally synthesized slosh of water in three rounds + rasping pebbles + drops | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `hammer.ogg` | Procedurally synthesized dull blow on soft metal + ringing inharmonic partials of an anvil | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `bell.ogg` | Procedurally synthesized two clanks of a hammered copper bell + taps of the clapper | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `sheep-idle-1.ogg` | Sliced from `File:Sheep bleating.ogg` (PDSounds, 0.55–1.65 s, high-pass 160 Hz) | https://commons.wikimedia.org/wiki/File:Sheep_bleating.ogg | Public Domain |
 | `sheep-idle-2.ogg` | Sliced from `File:Sheep bleat.ogg` (0.00–0.48 s, high-pass 180 Hz) | https://commons.wikimedia.org/wiki/File:Sheep_bleat.ogg | CC0 1.0 |
 | `sheep-alarm.ogg` | Sliced from `File:Sheep bleating.ogg` (PDSounds, 5.55–6.75 s, pitch ×1.14, high-pass 180 Hz) | https://commons.wikimedia.org/wiki/File:Sheep_bleating.ogg | Public Domain |

@@ -54,6 +54,9 @@ pub struct AnimalCare {
     pub crowded: bool,
     #[builder(default)]
     pub foul: bool,
+    /// It wears a bell, so that players hear it and find it on the map.
+    #[builder(default)]
+    pub bell: bool,
 }
 
 /// What an animal is good for by birth, rated from one star to five. It never changes.
@@ -278,6 +281,8 @@ pub struct SetDown {
 pub struct Pat {
     pub yaw: f32,
     pub pitch: f32,
+    /// Take its bell instead.
+    pub bell: bool,
 }
 
 /// An animal made a sound here. Only those who can hear it get this.
@@ -312,6 +317,12 @@ pub enum Noise {
     FishLanded,
     /// Gravel and water go round in a pan.
     Panning,
+    /// A hammer meets hot metal.
+    Hammer,
+    /// An animal with a bell on its neck takes a few steps.
+    Bell,
+    /// Metal runs out of a crucible.
+    Pouring,
 }
 
 impl Noise {

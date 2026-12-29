@@ -56,6 +56,7 @@ impl Label<'_> {
             (care.expecting, "care.expecting"),
             (care.milk, "care.milk"),
             (care.led && near, "care.led"),
+            (care.bell, "care.bell"),
         ] {
             if tells {
                 parts.push(locale.text(key).to_owned());
@@ -108,7 +109,7 @@ mod tests {
         for (grown, dead, near, expected) in [
             (true, false, true, "兔 · 雌"),
             (false, false, true, "兔 · 幼崽"),
-            (true, true, true, "兔 · 尸体 · 拿石刀按住右键屠宰"),
+            (true, true, true, "兔 · 尸体 · 拿刀按住右键屠宰"),
             (true, true, false, "兔 · 尸体"),
         ] {
             let sighted = Sighted::builder()
@@ -142,6 +143,7 @@ mod tests {
             .expecting(true)
             .milk(false)
             .led(true)
+            .bell(true)
             .build();
         let ill = care.clone().kept(true).ill(true);
         let ill = ill.crowded(true).foul(true).build();
@@ -154,7 +156,7 @@ mod tests {
             (fine, "牛 · 雌 · 第 2 代 · 肥瘦 85% · 可以挤奶"),
             (
                 poor,
-                "牛 · 雌 · 第 2 代 · 肥瘦 85% · 饿了 · 没水喝 · 快有小的了 · 牵着",
+                "牛 · 雌 · 第 2 代 · 肥瘦 85% · 饿了 · 没水喝 · 快有小的了 · 牵着 · 挂着铃铛",
             ),
         ] {
             let sighted = Sighted::builder()

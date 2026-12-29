@@ -1,0 +1,15 @@
+{
+  "holds": "hay",
+  "portions": 16,
+  "levels": [
+    "copper-trough",
+    "copper-trough-hay-1",
+    "copper-trough-hay-2",
+    "copper-trough-hay-3",
+    "copper-trough-hay-4",
+    "copper-trough-hay-5",
+    "copper-trough-hay-6",
+    "copper-trough-hay-7",
+    "copper-trough-hay-8"
+  ]
+}

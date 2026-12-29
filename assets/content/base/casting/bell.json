@@ -1,0 +1,6 @@
+{
+  "mould": "mould-bell",
+  "outputs": {"copper-ingot": "copper-bell"},
+  "units": 50,
+  "uses": 5
+}

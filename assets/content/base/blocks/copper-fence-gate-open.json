@@ -1,0 +1,23 @@
+{
+  "code": "copper-fence-gate-open",
+  "state": {"facing": true, "connects": "fence"},
+  "porous": true,
+  "hardness": 5.0,
+  "tool": "pickaxe",
+  "no_item": true,
+  "drops": [{"item": "copper-fence-gate", "count": [1, 1], "chance": 1.0}],
+  "solid": false,
+  "shape": {"boxes": [
+    [0, 0, 7, 2, 16, 9],
+    [14, 0, 7, 16, 16, 9],
+    [2, 12, 1, 4, 13, 7],
+    [2, 7, 1, 4, 8, 7],
+    [2, 2, 1, 4, 3, 7],
+    [2, 3, 2, 4, 12, 3],
+    [12, 12, 1, 14, 13, 7],
+    [12, 7, 1, 14, 8, 7],
+    [12, 2, 1, 14, 3, 7],
+    [12, 3, 2, 14, 12, 3]
+  ]},
+  "textures": {"all": "block/copper"}
+}

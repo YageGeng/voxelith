@@ -13,6 +13,7 @@ use crate::{
     i18n::ItemNames,
     interaction::Aim,
     map::Chart,
+    smithing::Hammering,
     ui::{Slot, UiFont, palette},
 };
 
@@ -24,6 +25,7 @@ type News<'w> = (
     Res<'w, Notice>,
     Res<'w, OwnLine>,
     Res<'w, Chart>,
+    Res<'w, Hammering>,
 );
 
 /// Marker and visibility timer for the bottom block-name label.
@@ -117,7 +119,7 @@ impl SelectionPanel {
     pub(super) fn update(
         time: Res<'_, Time>,
         player: Res<'_, ClientInventory>,
-        (aim, insight, arms, notice, line, chart): News<'_>,
+        (aim, insight, arms, notice, line, chart, hammering): News<'_>,
         names: ItemNames<'_>,
         mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
         panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
@@ -142,6 +144,7 @@ impl SelectionPanel {
             && !insight.is_changed()
             && !arms.is_changed()
             && !line.is_changed()
+            && !hammering.is_changed()
             && !player.is_changed()
             && !names.locale.is_changed()
         {
@@ -156,6 +159,7 @@ impl SelectionPanel {
             .locale(locale)
             .player(&player)
             .insight(*insight)
+            .hammering(*hammering)
             .places(chart.tells_places())
             .build();
         let label = notice
@@ -251,6 +255,7 @@ mod tests {
             .init_resource::<Aim>()
             .init_resource::<Arms>()
             .init_resource::<OwnLine>()
+            .init_resource::<Hammering>()
             .init_resource::<Insight>()
             .init_resource::<Notice>()
             .insert_resource(Chart::from(MapRule::Full))

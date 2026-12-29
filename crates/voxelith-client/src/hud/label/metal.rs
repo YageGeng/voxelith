@@ -1,0 +1,515 @@
+//! Tell how a kiln of firewood, a forge or a mould gets on, and what to do there next.
+use bevy::prelude::*;
+use typed_builder::TypedBuilder;
+use voxelith_core::{
+    BlockId, BlockPos, CharStage, Charring, CoverFlaw, Face, Firmness, Forge,
+    Hearth, Hot, Load, Melt, Smoulder,
+};
+use voxelith_protocol::FirePit;
+
+use super::{Insight, Label};
+
+/// What there is to know about the pile under the crosshair and the kiln around it.
+#[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
+pub(in crate::hud) struct KilnNews {
+    pub(super) pos: BlockPos,
+    pub(super) block: BlockId,
+    /// Nothing before the pile burns.
+    #[builder(default)]
+    pub(super) pile: Option<Smoulder>,
+    /// The nearest pile with a leak, the side of it and the reason.
+    #[builder(default)]
+    pub(super) flaw: Option<((BlockPos, Face), CoverFlaw)>,
+    pub(super) unknown: bool,
+    pub(super) hollow: bool,
+}
+
+/// What there is to know about the mould under the crosshair, in the steps that people see.
+#[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
+pub(in crate::hud) struct MouldNews {
+    pub(super) block: BlockId,
+    pub(super) uses: u16,
+    pub(super) most: u16,
+    #[builder(default)]
+    pub(super) melt: Option<Melt<voxelith_core::ItemId>>,
+    pub(super) degrees: u16,
+    pub(super) firmness: Firmness,
+    /// The tenths of an hour until a full one is hard.
+    pub(super) tenths: u16,
+}
+
+impl Label<'_> {
+    /// Describe a pile of firewood, from the first bundle to the last ash.
+    pub(super) fn pile(&self) -> Option<Vec<String>> {
+        let Insight::Kiln(news) = self.insight else {
+            return None;
+        };
+        let locale = self.locale;
+        let charring = self.content.fire?.charring?;
+        let mut parts = vec![self.block(news.block)?];
+        let logs = match (charring.logs(news.block), news.pile) {
+            (Some(logs), _) => Some(logs),
+            (None, pile) => pile.map(|pile| pile.logs),
+        };
+        if let Some(logs) = logs {
+            let count = [("count", logs.to_string())];
+            parts.push(locale.format("pile.logs", &count));
+        }
+        let Some(pile) = news.pile else {
+            if charring.grown(news.block).is_some() {
+                let left = logs.map(|logs| Charring::FULL - logs)?;
+                let count = [("count", left.to_string())];
+                parts.push(locale.format("pile.more", &count));
+            }
+            // A burning one has nothing to tell before its replica arrives.
+            if charring.logs(news.block).is_some() {
+                parts.push(locale.text("kiln.light").to_owned());
+            }
+            return Some(parts);
+        };
+        if let Some(((at, side), flaw)) = news.flaw {
+            let side = match side {
+                Face::Up => "pile.above",
+                Face::Down => "pile.below",
+                Face::North => "side.north",
+                Face::South => "side.south",
+                Face::East => "side.east",
+                Face::West => "side.west",
+            };
+            let side = [("side", locale.text(side).to_owned())];
+            let mut flaw = locale.format(
+                match flaw {
+                    CoverFlaw::Air => "pile.air",
+                    CoverFlaw::Unfit => "pile.unfit",
+                    CoverFlaw::Unlit => "pile.unlit",
+                },
+                &side,
+            );
+            let away = (at.0 - news.pos.0).abs().element_sum();
+            if away > 0 {
+                let args = [("count", away.to_string()), ("flaw", flaw)];
+                flaw = locale.format("pile.far", &args);
+            }
+            parts.push(flaw);
+        } else if news.unknown {
+            parts.push(locale.text("pile.hidden").to_owned());
+        }
+        let hours = [("hours", format!("{:.1}", pile.hours()))];
+        parts.push(locale.format("pile.hours", &hours));
+        let best = [("hours", Smoulder::BEST.to_string())];
+        match pile.stage() {
+            _ if pile.hours() < Smoulder::RIPE => {
+                parts.push(locale.format("pile.best", &best));
+            },
+            CharStage::Late => {
+                parts.push(locale.text("pile.late").to_owned());
+            },
+            _ => {},
+        }
+        let [charcoal, _] = pile.yields();
+        parts.push(if charcoal > 0 {
+            let count = [("count", charcoal.to_string())];
+            locale.format("pile.now", &count)
+        } else {
+            locale.text("pile.raw").to_owned()
+        });
+        if news.hollow {
+            parts.push(locale.text("pile.hollow").to_owned());
+        }
+        Some(parts)
+    }
+
+    /// Name some metal in a crucible or a mould with its amount.
+    fn metal(
+        &self,
+        melt: &Melt<voxelith_core::ItemId>,
+        most: u16,
+    ) -> Option<String> {
+        let metal = self.content.items.def(melt.metal)?;
+        let args = [
+            ("metal", self.locale.ingredient(metal).to_owned()),
+            ("units", melt.units.to_string()),
+            ("most", most.to_string()),
+        ];
+        Some(self.locale.format("metal.units", &args))
+    }
+
+    /// Describe what lies in the coals, and how far it is from flowing.
+    pub(super) fn forge(
+        &self,
+        lit: bool,
+        pit: &FirePit,
+    ) -> Option<Vec<String>> {
+        let (content, locale) = (self.content, self.locale);
+        let forge = pit.forge?;
+        let mut parts = Vec::new();
+        if pit.fuel_minutes > 0 {
+            let hours = Self::hours(pit.fuel_minutes);
+            parts.push(locale.format("forge.fuel", &hours));
+        }
+        if !lit {
+            let key = if pit.fuel_minutes > 0 {
+                "kiln.light"
+            } else {
+                "forge.start"
+            };
+            parts.push(locale.text(key).to_owned());
+        }
+        let Some(work) = forge.work else {
+            parts.push(locale.text("forge.empty").to_owned());
+            return Some(parts);
+        };
+        let def = content.items.def(work.item)?;
+        let metals = &content.metals;
+        let degrees = [("degrees", forge.degrees.to_string())];
+        let (metal, wanted) = match (work.load, def.crucible) {
+            (Some(Load::Melt(melt)), Some(most)) => {
+                parts.push(self.metal(&melt, most)?);
+                let metal = metals.get(melt.metal)?;
+                (metal, metal.melts)
+            },
+            (_, Some(_)) => {
+                parts.push(locale.item(def).to_owned());
+                parts.push(locale.format("forge.degrees", &degrees));
+                parts.push(locale.text("forge.fill").to_owned());
+                parts.extend(self.too_hot(forge.degrees));
+                return Some(parts);
+            },
+            _ => {
+                let name = locale.item(def);
+                parts.push(format!("{name} ×{}", work.count));
+                let metal = metals.get(work.item);
+                let metal = metal.or_else(|| metals.of_billet(work.item))?;
+                (metal, metal.forges())
+            },
+        };
+        parts.push(locale.format("forge.degrees", &degrees));
+        let melts = wanted == metal.melts;
+        let pours = wanted.saturating_add(Forge::TO_POUR);
+        if !melts && forge.degrees >= wanted {
+            parts.push(locale.text("forge.glows").to_owned());
+        } else if melts && forge.degrees >= pours {
+            parts.push(locale.text("forge.liquid").to_owned());
+        } else if melts && forge.degrees >= wanted {
+            let left = pours - forge.degrees;
+            let left = [("degrees", left.to_string())];
+            parts.push(locale.format("forge.melted", &left));
+        } else if melts {
+            let left = wanted - forge.degrees;
+            let left = [("degrees", left.to_string())];
+            parts.push(locale.format("forge.needs", &left));
+        }
+        parts.extend(self.too_hot(forge.degrees));
+        Some(parts)
+    }
+
+    /// Warn bare hands of something hot.
+    fn too_hot(&self, degrees: u16) -> Option<String> {
+        let tongs = self.player.inventory.has_tongs(&self.content.items);
+        let warm = f64::from(degrees) > Hot::TOUCH;
+        (warm && !tongs).then(|| self.locale.text("forge.tongs").to_owned())
+    }
+
+    /// Tell whoever wants to melt metal over burning wood that it never gets hot enough in a
+    /// hearth of this kind.
+    pub(super) fn too_cold(&self, kind: Hearth) -> Option<String> {
+        let content = self.content;
+        let bags = &self.player.inventory;
+        let held = bags.held(bags.main_hand())?;
+        content.items.def(held.item)?.crucible?;
+        let fire = content.fire.as_ref()?.def(kind)?.degrees;
+        let known = held.melt().and_then(|it| content.metals.get(it.metal));
+        // An empty crucible is there for the metal that melts first.
+        let first =
+            || content.metals.all().iter().min_by_key(|metal| metal.melts);
+        let metal = known.or_else(first)?;
+        let name = content.items.def(metal.ingot)?;
+        let name = self.locale.ingredient(name);
+        (metal.melts > fire).then(|| {
+            let args = [
+                ("fire", fire.to_string()),
+                ("metal", name.to_owned()),
+                ("melts", metal.melts.to_string()),
+            ];
+            self.locale.format("pit.too_cold", &args)
+        })
+    }
+
+    /// Describe a mould and the metal in it.
+    pub(super) fn mould(&self) -> Option<Vec<String>> {
+        let Insight::Mould(news) = self.insight else {
+            return None;
+        };
+        let locale = self.locale;
+        let casting = self.content.castings.get(news.block)?;
+        let mut parts = vec![self.block(news.block)?];
+        if let Some(melt) = news.melt {
+            parts.push(self.metal(&melt, casting.units)?);
+            let left = casting.units.saturating_sub(melt.units);
+            if left > 0 {
+                let units = [("units", left.to_string())];
+                parts.push(locale.format("mould.short", &units));
+            } else if news.firmness == Firmness::Hard {
+                parts.push(locale.text("mould.ready").to_owned());
+            } else {
+                let degrees = [("degrees", news.degrees.to_string())];
+                parts.push(locale.format("metal.degrees", &degrees));
+                let state = match news.firmness {
+                    Firmness::Liquid => "metal.liquid",
+                    _ => "metal.soft",
+                };
+                parts.push(locale.text(state).to_owned());
+                let hours = f32::from(news.tenths) / 10.;
+                let hours = [("hours", format!("{hours:.1}"))];
+                parts.push(locale.format("mould.cools", &hours));
+            }
+        } else {
+            parts.push(locale.text("mould.empty").to_owned());
+        }
+        if news.uses < news.most {
+            let count = [("count", news.uses.to_string())];
+            parts.push(locale.format("mould.uses", &count));
+        }
+        Some(parts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, time::Duration};
+
+    use bevy::time::TimeUpdateStrategy;
+    use voxelith_core::{Cast, ChunkPos, HeldSlot, ItemId, ItemStack};
+    use voxelith_protocol::{CastChanged, ForgeWork, TerrainEvent};
+
+    use super::*;
+    use crate::{
+        ClientContent, ClientInventory, climate::ClientClock,
+        hud::selection::SelectionPanel, interaction::Aim, tests::Harness,
+    };
+
+    /// A session with labels in Chinese, and short names for what is in it.
+    struct Workshop(Harness);
+
+    impl Workshop {
+        const AT: BlockPos = BlockPos(IVec3::new(7, 7, 9));
+
+        /// Stand in a layer of air.
+        fn new() -> Self {
+            let mut session = Harness::bundled(None);
+            session.block(ChunkPos(IVec3::ZERO), BlockId::AIR);
+            let world = session.0.world_mut();
+            world.insert_resource(crate::i18n::Lang::bundled());
+            world.resource_mut::<crate::Settings>().language = "zh_cn".into();
+            session.0.update();
+            Self(session)
+        }
+
+        /// Look up an item of the shipped pack.
+        fn item(&self, code: &str) -> ItemId {
+            let content = &self.0.0.world().resource::<ClientContent>().0;
+            content.items.id(&format!("base:{code}")).expect(code)
+        }
+
+        /// Put a block down beside the usual place.
+        fn put(&mut self, step: IVec3, code: &str) -> BlockId {
+            let world = self.0.0.world_mut();
+            let content = Arc::clone(&world.resource::<ClientContent>().0);
+            let block = match code {
+                "air" => BlockId::AIR,
+                code => content.blocks.id(&format!("base:{code}")).unwrap(),
+            };
+            let pos = BlockPos(Self::AT.0 + step);
+            world.write_message(Harness::edit(pos, block));
+            block
+        }
+
+        /// Aim at something and read the label.
+        fn read(&mut self, aim: Aim) -> String {
+            for _ in 0..3 {
+                self.0.0.insert_resource(aim);
+                self.0.0.update();
+            }
+            let world = self.0.0.world_mut();
+            world.insert_resource(aim);
+            world
+                .run_system_cached(super::super::Insight::update)
+                .unwrap();
+            world.run_system_cached(SelectionPanel::update).unwrap();
+            SelectionPanel::shown(&mut self.0.0)
+        }
+    }
+
+    /// A kiln names its leak, its hours and what somebody would find in it.
+    #[test]
+    fn kilns_tell_what_is_missing() {
+        let mut shop = Workshop::new();
+        // A kiln is looked over only twice per second.
+        let step = Duration::from_millis(250);
+        let step = TimeUpdateStrategy::ManualDuration(step);
+        shop.0.0.insert_resource(step);
+        for step in
+            [IVec3::NEG_Y, IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z]
+        {
+            shop.put(step, "rammed-earth");
+        }
+        let block = shop.put(IVec3::ZERO, "firewood-pile-2");
+        let (pos, buried) = (Workshop::AT, false);
+        let cold = shop.read(Aim::Pile { pos, block, buried });
+        assert_eq!(cold, "柴火堆 · 16 根柴火 · 再放 16 根 · 用火把或弓钻点火");
+        let block = shop.put(IVec3::ZERO, "firewood-pile-lit");
+        let pile = Smoulder::builder().logs(32).charred(3 * 36_000);
+        let pit = FirePit::builder().pos(pos).fuel_minutes(0);
+        let pit = pit.pile(Some(pile.open(false).build())).build();
+        let fire = shop.0.0.world_mut().spawn(pit).id();
+        let aim = Aim::Pile { pos, block, buried };
+        let name = "烧着的柴火堆 · 32 根柴火";
+        let raw = "闷了 3.0 小时 · 闷满 18 小时最好 · 现在打开还是柴火";
+        for (lid, leak) in [
+            ("air", "顶上漏气，用泥土或石头封上 · "),
+            ("planks", "顶上挡不住气，换成泥土或石头 · "),
+            ("cobblestone", ""),
+        ] {
+            shop.put(IVec3::Y, lid);
+            assert_eq!(shop.read(aim), format!("{name} · {leak}{raw}"));
+        }
+        for (hours, expected) in [
+            (18, "闷了 18.0 小时 · 现在打开得 6 块木炭"),
+            (
+                30,
+                "闷了 30.0 小时 · 过了最好的时候，正在变成灰 · 现在打开得 4 块木炭",
+            ),
+        ] {
+            let world = shop.0.0.world_mut();
+            let mut pit = world.get_mut::<FirePit>(fire).unwrap();
+            let pile = pit.pile.as_mut().unwrap();
+            pile.charred = hours * 36_000;
+            // The label of the cover is the same.
+            let buried = true;
+            let text = shop.read(Aim::Pile { pos, block, buried });
+            assert_eq!(text, format!("{name} · {expected}"));
+        }
+    }
+
+    /// A forge tells how much heat is missing and what the hands need, and a fire pit why it
+    /// never will do.
+    #[test]
+    fn fires_tell_their_heat() {
+        let mut shop = Workshop::new();
+        let pos = Workshop::AT;
+        let metal = shop.item("copper-ingot");
+        let crucible = |units: u16| {
+            ItemStack::builder()
+                .item(shop.item("crucible"))
+                .count(1)
+                .load((units > 0).then_some(Load::Melt(Melt { metal, units })))
+                .build()
+        };
+        let [empty, full] = [0, 100].map(crucible);
+        let ingots = ItemStack::builder().item(metal).count(2).build();
+        let forge = |lit, fuel, work, degrees| {
+            let forge = Some(ForgeWork { work, degrees });
+            let pit = FirePit::builder().pos(pos).fuel_minutes(fuel);
+            Aim::Pit {
+                pos,
+                kind: Hearth::Forge,
+                lit,
+                replica: Some(pit.forge(forge).build()),
+            }
+        };
+        for (aim, expected) in [
+            (
+                forge(false, 0, None, 20),
+                "加木炭或煤，再点火 · 里面是空的，放坩埚或锭",
+            ),
+            (
+                forge(true, 60, Some(empty), 300),
+                "炭还能烧 1.0 小时 · 坩埚 · 300°C · 坩埚是空的，手拿铜粒加进去 · 太烫了，副手拿木钳再夹",
+            ),
+            (
+                forge(true, 60, Some(full), 900),
+                "炭还能烧 1.0 小时 · 铜 100 / 200 单位 · 900°C · 还差 184°C 化开 · 太烫了，副手拿木钳再夹",
+            ),
+            (
+                forge(true, 60, Some(full), 1085),
+                "炭还能烧 1.0 小时 · 铜 100 / 200 单位 · 1085°C · 刚化开，再热 99°C 才来得及倒 · 太烫了，副手拿木钳再夹",
+            ),
+            (
+                forge(true, 60, Some(full), 1184),
+                "炭还能烧 1.0 小时 · 铜 100 / 200 单位 · 1184°C · 化开了，用木钳夹出来 · 太烫了，副手拿木钳再夹",
+            ),
+            (
+                forge(false, 0, Some(ingots), 45),
+                "加木炭或煤，再点火 · 铜锭 ×2 · 45°C",
+            ),
+        ] {
+            assert_eq!(shop.read(aim), format!("锻炉 · {expected}"));
+        }
+        let tongs = shop.item("wooden-tongs");
+        let world = shop.0.0.world_mut();
+        let mut own = world.resource_mut::<ClientInventory>();
+        own.inventory.offhand =
+            Some(ItemStack::builder().item(tongs).count(1).build());
+        own.inventory.hotbar[0] = Some(empty);
+        assert!(own.inventory.held(HeldSlot::Hotbar(0)).is_some());
+        own.inventory.selected = 0;
+        let glowing = shop.read(forge(true, 60, Some(ingots), 1000));
+        assert!(
+            glowing.ends_with("1000°C · 烧红了，用木钳夹出来"),
+            "{glowing}"
+        );
+        for (kind, name) in [(Hearth::Pit, "火塘"), (Hearth::Oven, "烤炉")]
+        {
+            let pit = FirePit::builder().pos(pos).fuel_minutes(9).build();
+            let aim = Aim::Pit {
+                pos,
+                kind,
+                lit: true,
+                replica: Some(pit),
+            };
+            let world = shop.0.0.world();
+            let fire = world.resource::<ClientContent>().0.fire.unwrap();
+            let degrees = fire.def(kind).unwrap().degrees;
+            let expected =
+                format!("{name} · 柴火只有 {degrees}°C，铜要 1084°C 才化");
+            assert_eq!(shop.read(aim), expected);
+        }
+    }
+
+    /// A mould counts what is missing, and then the time until its piece is hard.
+    #[test]
+    fn moulds_count_units_and_hours() {
+        let mut shop = Workshop::new();
+        let pos = Workshop::AT;
+        let block = shop.put(IVec3::ZERO, "mould-axe");
+        let metal = shop.item("copper-ingot");
+        let aim = Aim::Mould { pos, block };
+        let empty = "斧头模具 · 主手拿装着铜水的坩埚，按住右键倒";
+        assert_eq!(shop.read(aim), empty);
+        let mut pour = |units, degrees, uses| {
+            let world = shop.0.0.world_mut();
+            let now = world.resource::<ClientClock>().now().total_hours;
+            let cast = Cast {
+                uses,
+                melt: Some(Melt { metal, units }),
+                hot: Some(Hot::new(degrees, now)),
+            };
+            let news = TerrainEvent::Cast(CastChanged { pos, cast });
+            world.write_message(news);
+            shop.read(aim)
+        };
+        assert_eq!(
+            pour(35, 1100, 5),
+            "斧头模具 · 铜 35 / 100 单位 · 还差 65 单位"
+        );
+        let hot = pour(100, 1100, 3);
+        let start = "斧头模具 · 铜 100 / 100 单位 · 1100°C · 液态 · 还要冷 ";
+        assert!(hot.starts_with(start), "{hot}");
+        assert!(hot.ends_with(" 小时 · 还能浇 3 次"), "{hot}");
+        assert!(pour(100, 900, 5).contains("还软"));
+        assert_eq!(
+            pour(100, 100, 5),
+            "斧头模具 · 铜 100 / 100 单位 · 硬了，空着手取出"
+        );
+    }
+}

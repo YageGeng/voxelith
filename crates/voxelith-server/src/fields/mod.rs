@@ -6,6 +6,8 @@ mod banks;
 mod hands;
 mod hours;
 
+pub(crate) use hands::Swath;
+
 use std::collections::BTreeMap;
 
 use bevy::math::IVec3;

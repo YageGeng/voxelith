@@ -1,0 +1,4 @@
+{
+  "ingredients": ["copper-ingot", {"tool": "hammer", "tier": 2}],
+  "output": {"item": "copper-fence", "count": 4}
+}

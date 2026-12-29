@@ -41,7 +41,14 @@ impl Farm {
         let content = Shipped::content();
         let stores = stores.iter().map(|&(kind, level)| {
             let most = if kind == StoreKind::Eggs { 5 } else { 8 };
-            let portions = content.stables.portions(kind).expect("store");
+            // The stores of wood hold the least.
+            let known = content.blocks.iter();
+            let portions = known
+                .filter_map(|(id, _)| content.stables.stock(id))
+                .filter(|it| it.kind == kind)
+                .map(|it| it.portions)
+                .reduce(f32::min)
+                .expect("store");
             let store = Store::builder().kind(kind).level(level).most(most);
             store.portions(portions).open(false).build()
         });

@@ -1,16 +1,16 @@
 //! Show items through the layers of their meshes, on the ground as well as in the hands.
-use bevy::{ecs::system::SystemParam, mesh::MeshTag, prelude::*};
+use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{BlockPos, ItemId, RenderLayer};
 use voxelith_protocol::{DroppedItem, ItemPosition};
 
 use super::{ItemLook, ItemMesh, ItemVisuals, RestingItem};
 use crate::{
-    ClientLight,
+    ClientClock, ClientContent, ClientLight,
     avatar::{Hand, Side},
     render::Terrain,
 };
 
-// Only the source of the item ID differs between pickups and resting items.
+// Only the source of the look differs between pickups and resting items.
 type ItemSource = AnyOf<(&'static DroppedItem, &'static RestingItem)>;
 
 /// Bind pickups, resting items and hand joints through the same per-layer mesh cache.
@@ -28,17 +28,21 @@ impl ItemRenderer<'_, '_> {
     pub(crate) fn attach(
         mut renderer: ItemRenderer<'_, '_>,
         light: Res<'_, ClientLight>,
+        (content, clock): (Res<'_, ClientContent>, Res<'_, ClientClock>),
         items: Query<'_, '_, (Entity, ItemSource, &ItemPosition)>,
     ) {
+        let hours = clock.now().total_hours;
         for (entity, (drop, resting), position) in &items {
-            let id = match (drop, resting) {
-                (Some(drop), _) => drop.stack.item,
-                (_, Some(resting)) => resting.item,
+            let look = match (drop, resting) {
+                (Some(DroppedItem { stack }), _) => {
+                    ItemLook::of(stack, stack.degrees(hours), &content.0)
+                },
+                (_, Some(resting)) => resting.look,
                 _ => continue,
             };
             let cell = BlockPos::from(position.0);
             // The transform already lives on the parent.
-            renderer.display(entity, Some(id.into()), light.sample(cell), None);
+            renderer.display(entity, Some(look), light.sample(cell), None);
         }
     }
 
@@ -61,12 +65,18 @@ impl ItemRenderer<'_, '_> {
             }
             return;
         };
-        let light = MeshTag::new(level.into());
         if let Some(old) = previous.filter(|old| old.look == look) {
-            if old.level != level {
+            let shape = self.visuals.shapes.get(&look);
+            if old.level != level
+                && let Some(shape) = shape
+            {
                 // Only the tags change, so nothing is built or placed again.
-                for child in old.layers.into_iter().flatten() {
-                    self.commands.entity(child).insert(light.clone());
+                let layers = RenderLayer::ALL.into_iter().zip(old.layers);
+                for (layer, child) in layers {
+                    if let Some(child) = child {
+                        let light = shape.light(layer, level);
+                        self.commands.entity(child).insert(light);
+                    }
                 }
                 let relit = ItemMesh::builder()
                     .look(look)
@@ -112,7 +122,7 @@ impl ItemRenderer<'_, '_> {
                 let mesh = Mesh3d(handle.clone());
                 self.commands.entity(*child).insert((
                     mesh,
-                    light.clone(),
+                    shape.light(layer, level),
                     transform,
                 ));
             } else if let Some(child) = slot.take() {
@@ -175,7 +185,8 @@ impl HeldItems<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ClientContent, TerrainMaterial, tests::Harness};
+    use crate::{TerrainMaterial, tests::Harness};
+    use bevy::mesh::MeshTag;
     use voxelith_core::{BlockId, ChunkPos};
 
     /// Only the outer frame should be masked; the inner pane filters the scene.

@@ -10,8 +10,8 @@ use super::{
     SavedItem,
 };
 use crate::{
-    Blank, BlockDef, BlockId, BlockRegistry, ChestSlots, Content, Farm,
-    FireState, Furniture, Hearth, PitTop, Pot, SavedStack, SignText,
+    Blank, BlockDef, BlockId, BlockRegistry, Cast, ChestSlots, Content, Farm,
+    FireState, Furniture, Hearth, Hot, PitTop, Pot, SavedStack, SignText,
     VoxelLayer, WORLD_HEIGHT,
 };
 
@@ -76,9 +76,12 @@ struct SavedChunk<'a> {
     saved_time: f64,
     chests: SavedCells<[Option<SavedStack>; ChestSlots::LEN]>,
     cellars: SavedCells<f32>,
+    // With the codes of the ingots in place of the metals.
+    casts: SavedCells<Cast<String>>,
     inner: SavedInner<'a>,
     // The finished piece names the pattern of a blank. Layer and voxels tell the progress.
     blanks: SavedCells<(&'a str, u8, VoxelLayer)>,
+    anvils: SavedCells<SavedStack>,
     // Reading a text checks it, so an invalid one makes the whole file corrupt.
     signs: SavedCells<Cow<'a, SignText>>,
     farms: SavedCells<Farm>,
@@ -248,8 +251,9 @@ impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
     ///
-    /// In version 29, a world has a rule for its ore, and there are lodes in its rock.
-    pub const SAVE_FORMAT: u32 = 29;
+    /// In version 30, stacks know how well they are made, how hot they are and what metal is
+    /// in them.
+    pub const SAVE_FORMAT: u32 = 30;
 
     /// Every hour that a world can reach. Beyond that they get too coarse to count them one
     /// by one, and nobody could replay the time since a much earlier one.
@@ -299,6 +303,9 @@ impl Chunk {
             .cellars(self.cellars.iter().map(|(&i, &cap)| (i, cap)).collect())
             .inner(SavedInner::new(&self.cells.inner, code))
             .blanks(blanks.collect())
+            .anvils(
+                self.anvils.iter().map(|(&i, &it)| (i, stack(it))).collect(),
+            )
             .signs(
                 self.signs
                     .iter()
@@ -306,6 +313,16 @@ impl Chunk {
                     .collect(),
             )
             .farms(self.farms.iter().map(|(&i, &farm)| (i, farm)).collect())
+            .casts(
+                self.casts
+                    .iter()
+                    .map(|(&i, cast)| {
+                        let code =
+                            |id| Some(content.items.def(id)?.code.clone());
+                        (i, cast.map(code))
+                    })
+                    .collect(),
+            )
             .build();
         Checksummed(saved).to_bytes()
     }
@@ -358,6 +375,8 @@ impl Chunk {
         // Chests come first, because one of them can lose its place in the water.
         saved.inner.restore(&mut chunk, &content.blocks, resolve)?;
         chunk.restore_blanks(saved.blanks, content)?;
+        chunk.restore_anvils(saved.anvils, content)?;
+        chunk.restore_casts(saved.casts, content)?;
         for (index, text) in SavedChunk::unique("sign", saved.signs)? {
             // The text belongs to the sign itself, also in water that has frozen since.
             let block = chunk.cell(index).occupant();
@@ -410,6 +429,47 @@ impl Chunk {
         Ok(())
     }
 
+    /// Fill the moulds again. A changed pack can leave less room or fewer uses.
+    fn restore_casts(
+        &mut self,
+        saved: SavedCells<Cast<String>>,
+        content: &Content,
+    ) -> Result<(), CodecError> {
+        for (index, cast) in SavedChunk::unique("mould", saved)? {
+            if cast.uses == 0
+                || cast.melt.as_ref().is_some_and(|it| it.units == 0)
+            {
+                return Err(CodecError::Corrupt("invalid mould".into()));
+            }
+            let Some(casting) =
+                content.castings.get(self.cell(index).occupant())
+            else {
+                tracing::warn!(
+                    "dropped the metal at {index:?}: its block is no longer a mould"
+                );
+                continue;
+            };
+            let filled = cast.melt.is_some();
+            let mut cast = cast.map(|code| {
+                let item = content.items.id(&code);
+                item.filter(|&item| content.metals.get(item).is_some())
+            });
+            cast.uses = cast.uses.min(casting.uses);
+            if let Some(melt) = &mut cast.melt {
+                melt.units = melt.units.min(casting.units);
+                // Metal without any heat is as cold as it gets.
+                let cold = Hot::new(Hot::COLD, self.saved_time);
+                cast.hot = cast.hot.or(Some(cold));
+            } else if filled {
+                tracing::warn!("the mould at {index:?} lost an unknown metal");
+            }
+            if cast != casting.fresh() {
+                self.casts.insert(index, cast);
+            }
+        }
+        Ok(())
+    }
+
     /// Take up the work on blanks again. One that nobody can finish any more starts anew.
     fn restore_blanks(
         &mut self,
@@ -437,6 +497,25 @@ impl Chunk {
                 tracing::warn!(
                     "restored an untouched blank at {index:?}: the work on layer {layer} of {code} no longer fits its pattern"
                 );
+            }
+        }
+        Ok(())
+    }
+
+    /// Lay the metal back on every anvil. What a changed pack no longer calls metal, or an
+    /// anvil, stays in its cell until somebody takes it or breaks the block.
+    fn restore_anvils(
+        &mut self,
+        saved: SavedCells<SavedStack>,
+        content: &Content,
+    ) -> Result<(), CodecError> {
+        for (index, stack) in SavedChunk::unique("anvil", saved)? {
+            if !stack.is_valid() || stack.count != 1 {
+                let what = "invalid metal on an anvil";
+                return Err(CodecError::Corrupt(what.into()));
+            }
+            if let Some(stack) = stack.resolve(content) {
+                self.anvils.insert(index, stack);
             }
         }
         Ok(())
@@ -513,6 +592,11 @@ impl FireState<SavedStack> {
                     && *hours_left > 0.
                     && logs.as_ref().is_none_or(SavedStack::is_valid)
             },
+            Self::Pile(pile) => pile.is_valid(),
+            Self::Forge(forge) => {
+                forge.is_valid()
+                    && forge.work.as_ref().is_none_or(SavedStack::is_valid)
+            },
         };
         if !valid {
             return Err(CodecError::Corrupt("invalid fire state".into()));
@@ -528,7 +612,7 @@ impl FireState<SavedStack> {
                 PitTop::Rack(rack) => {
                     time(rack.cooked_hours) && rack.stack.is_valid()
                 },
-                PitTop::Pot(_) if kind == Hearth::Oven => false,
+                PitTop::Pot(_) if kind != Hearth::Pit => false,
                 PitTop::Pot(Pot::Raw {
                     slots,
                     cooked_hours,
@@ -550,6 +634,17 @@ impl FireState<SavedStack> {
             }
         }
         let mut fire = self.map_stack(|stack| stack.resolve(content));
+        // Neither two crucibles nor two pieces in work find room in the coals. How many ingots
+        // do is up to the forge, however few of them make a stack.
+        if let FireState::Forge(forge) = &mut fire
+            && let Some(work) = &mut forge.work
+            && work.count > 1
+            && let Some(def) = content.items.def(work.item)
+            && def.max_stack == 1
+        {
+            tracing::warn!("kept 1 of {} {} in a forge", work.count, def.code);
+            work.count = 1;
+        }
         // A changed pack can turn a meal into something else, or cook what it did not. It can
         // also have no use for ash any more.
         fire.settle_pot(content);

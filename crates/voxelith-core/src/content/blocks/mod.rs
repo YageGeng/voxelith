@@ -4,7 +4,7 @@ mod check;
 mod links;
 mod resolve;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, num::NonZeroU8};
 
 use serde::{Deserialize, Deserializer, de::IntoDeserializer};
 
@@ -153,6 +153,11 @@ struct StateFile {
     connects: Option<String>,
     // The boxes that lead to a neighbour in the north, in the syntax of a shape.
     arms: Option<ShapeFile>,
+    // The boxes that close the north side as long as nothing joins there.
+    ends: Option<ShapeFile>,
+    // The same block with fresh water in it. A gate also names its other look, which then
+    // keeps the water back.
+    fills: Option<String>,
     // The foot of a bed passes it on to the other half.
     furniture: Option<Furniture>,
 }
@@ -171,6 +176,8 @@ struct CraftFile {
     fertility: Option<Fertility>,
     // Only a pot has soil. Without it, no plant can stand inside the block.
     soil: Option<u8>,
+    // How hard the metal can be that is forged on the block.
+    anvil: Option<NonZeroU8>,
 }
 
 /// The pack may specify a direction or a set of fully qualified block codes.
@@ -372,6 +379,7 @@ impl From<&CraftFile> for BlockCraft {
             .work(file.work)
             .soil(file.soil)
             .fertility(file.fertility)
+            .anvil(file.anvil)
             .build()
     }
 }
@@ -452,6 +460,7 @@ impl BlockRegistry {
         }
         for (id, links) in ids() {
             links.link_work(id, &mut registry)?;
+            links.link_flow(id, &mut registry)?;
         }
         for ((id, def), links) in registry.iter().skip(1).zip(&all) {
             links.check_stub(id, def, &registry)?;

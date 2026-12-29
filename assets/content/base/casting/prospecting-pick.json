@@ -1,0 +1,6 @@
+{
+  "mould": "mould-prospecting-pick",
+  "outputs": {"copper-ingot": "copper-prospecting-pick-head"},
+  "units": 100,
+  "uses": 5
+}

@@ -1,0 +1,6 @@
+{
+  "mould": "mould-pickaxe",
+  "outputs": {"copper-ingot": "copper-pickaxe-head"},
+  "units": 100,
+  "uses": 5
+}

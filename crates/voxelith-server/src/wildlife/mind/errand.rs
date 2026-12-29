@@ -5,7 +5,7 @@ use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
 };
-use voxelith_core::{AnimalDef, BlockPos, Call, Hull, StoreKind};
+use voxelith_core::{AnimalDef, BlockPos, Call, Hull, Individual, StoreKind};
 use voxelith_protocol::AnimalAct;
 
 use super::Thought;
@@ -78,11 +78,20 @@ impl Thought<'_, '_, '_> {
         if self.rng.f32() < seconds / Self::CHATTER {
             self.voices.call(def, Call::Idle, animal.own.pos);
         }
-        let home = pack.herd.home.0.as_dvec3();
+        // A bell keeps an animal around the place where somebody has left it.
+        let (home, range) = animal.own.bell.map_or_else(
+            || (pack.herd.home.0.as_dvec3(), Self::HOME_RANGE),
+            |post| (post, Individual::BELL_RANGE),
+        );
         let errand = match animal.errand {
             Some(errand) if self.now < errand.until => errand,
             _ => {
-                let errand = self.choose(animal, home, def);
+                let mut errand = self.choose(animal, (home, range), def);
+                // Not even something to eat leads one with a bell any farther.
+                let strays = |to: DVec3| to.xz().distance(home.xz()) > range;
+                if animal.own.bell.is_some() && errand.to.is_some_and(strays) {
+                    errand = Errand::walk(self.now, home, None);
+                }
                 animal.errand = Some(errand);
                 errand
             },
@@ -192,11 +201,11 @@ impl Thought<'_, '_, '_> {
     fn choose(
         &mut self,
         animal: &mut Animal,
-        home: DVec3,
+        (home, range): (DVec3, f64),
         def: &AnimalDef,
     ) -> Errand {
         let at = animal.own.pos;
-        if at.xz().distance(home.xz()) > Self::HOME_RANGE {
+        if at.xz().distance(home.xz()) > range {
             return Errand::walk(self.now, home, None);
         }
         if let Some(errand) = self.settle_down(animal, def) {

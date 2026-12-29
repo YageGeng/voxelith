@@ -1,6 +1,7 @@
 mod basket;
 mod keeping;
 mod menu;
+mod quality;
 
 use std::{path::Path, sync::LazyLock};
 

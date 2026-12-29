@@ -1,9 +1,11 @@
-//! Offer the shapes that a blank on the ground can still take.
-use bevy::prelude::*;
-use voxelith_core::{BlockId, Work};
+//! Offer the shapes that a blank on the ground or the metal on an anvil can still take.
+use bevy::{ecs::system::SystemParam, prelude::*};
+use voxelith_core::{BlockPos, ItemId, Work};
 
 use super::{InventoryScreen, Slot};
-use crate::{ClientContent, blanks::Blanks, i18n::LocalizedText};
+use crate::{
+    ClientContent, blanks::Blanks, i18n::LocalizedText, smithing::Anvils,
+};
 
 /// The row that lists the shapes of the open blank.
 #[derive(Component)]
@@ -13,38 +15,75 @@ pub(super) struct ShapeRow;
 #[derive(Component)]
 pub(super) struct ShapeTitle;
 
+/// Everything that players can choose from.
+#[derive(SystemParam)]
+pub(super) struct Offers<'w> {
+    content: Res<'w, ClientContent>,
+    blanks: Res<'w, Blanks>,
+    anvils: Res<'w, Anvils>,
+}
+
+impl Offers<'_> {
+    /// Tell whether something in this cell still waits for its shape, or for another one.
+    pub(super) fn is_open(&self, pos: BlockPos) -> bool {
+        let content = &self.content.0;
+        let blank = self.blanks.get(pos);
+        blank.is_some_and(|live| live.is_open(content))
+            || self
+                .anvils
+                .get(pos)
+                .and_then(|stack| content.workpiece(stack))
+                .is_some_and(|piece| piece.is_open())
+    }
+
+    /// Tell whether there is anything to shape in this cell, open or not.
+    pub(super) fn has_piece(&self, pos: BlockPos) -> bool {
+        self.blanks.get(pos).is_some() || self.anvils.get(pos).is_some()
+    }
+
+    /// List the shapes for a cell, under the heading of their craft.
+    fn shapes(&self, pos: BlockPos) -> Option<(&'static str, Vec<ItemId>)> {
+        let content = &self.content.0;
+        if let Some(blank) = self.blanks.get(pos) {
+            let title = match content.blocks.work(blank.block)? {
+                Work::Knapping => "knapping.title",
+                Work::Clay => "clay.title",
+            };
+            let patterns = content.patterns.of(blank.block);
+            return Some((title, patterns.map(|it| it.output).collect()));
+        }
+        let piece = content.workpiece(self.anvils.get(pos)?)?;
+        let shapes = content.smithing.of(piece.metal.ingot);
+        Some(("smithing.title", shapes.map(|it| it.output).collect()))
+    }
+}
+
 impl InventoryScreen {
-    /// List the shapes of the open blank, which depend on its kind.
+    /// List the shapes of the open piece, which depend on its kind.
     pub(super) fn show_shapes(
         mut commands: Commands<'_, '_>,
         screen: Res<'_, Self>,
-        (blanks, content): (Res<'_, Blanks>, Res<'_, ClientContent>),
+        offers: Offers<'_>,
         row: Single<'_, '_, (Entity, Has<Children>), With<ShapeRow>>,
         mut title: Single<'_, '_, &mut LocalizedText, With<ShapeTitle>>,
-        mut shown: Local<'_, Option<BlockId>>,
+        mut shown: Local<'_, Vec<ItemId>>,
     ) {
         let (row, filled) = *row;
-        let blank = match *screen {
-            Self::Shapes(pos) => blanks.get(pos).copied(),
+        let offer = match *screen {
+            Self::Shapes(pos) => offers.shapes(pos),
             _ => None,
         };
-        // Another kind can take the place of a blank at once. The row is empty for one frame.
-        let blank =
-            blank.filter(|blank| !filled || *shown == Some(blank.block));
-        let slots = blank.map(|blank| {
-            let patterns = content.0.patterns.of(blank.block);
-            patterns.map(|pattern| Slot::Shape(pattern.output))
-        });
-        // The title comes and goes with the shapes, so it never outlives its blank.
+        // Another kind can take the place of a piece at once. The row is empty for one frame.
+        let offer = offer.filter(|(_, items)| !filled || *shown == *items);
+        let slots = offer
+            .as_ref()
+            .map(|(_, items)| items.iter().map(|&item| Slot::Shape(item)));
+        // The title comes and goes with the shapes, so it never outlives its piece.
         if Slot::fill(commands.entity(row), filled, slots)
-            && let Some(blank) = blank
-            && let Some(work) = content.0.blocks.work(blank.block)
+            && let Some((heading, items)) = offer
         {
-            *shown = Some(blank.block);
-            **title = LocalizedText::from(match work {
-                Work::Knapping => "knapping.title",
-                Work::Clay => "clay.title",
-            });
+            *shown = items;
+            **title = LocalizedText::from(heading);
         }
     }
 }
@@ -65,7 +104,7 @@ mod tests {
         window::{CursorGrabMode, CursorOptions},
     };
     use std::time::Duration;
-    use voxelith_core::{BlockPos, ChunkStorage, GameMode, ItemId};
+    use voxelith_core::{BlockId, ChunkStorage, GameMode};
     use voxelith_protocol::{
         BlankChanged, BlockChanged, Craft, CraftAction, TerrainEvent,
     };
@@ -175,7 +214,19 @@ mod tests {
                 "base:bowl-raw",
                 "base:cooking-pot-raw",
                 "base:crock-raw",
+                "base:crucible-raw",
                 "base:flowerpot-raw",
+                "base:mould-anvil-raw",
+                "base:mould-axe-raw",
+                "base:mould-bell-raw",
+                "base:mould-hammer-raw",
+                "base:mould-hoe-raw",
+                "base:mould-ingot-raw",
+                "base:mould-knife-raw",
+                "base:mould-pickaxe-raw",
+                "base:mould-prospecting-pick-raw",
+                "base:mould-shovel-raw",
+                "base:mould-sword-raw",
                 "base:storage-vessel-raw",
             ][..],
         );
@@ -239,7 +290,19 @@ mod tests {
             "bowl",
             "cooking-pot",
             "crock",
+            "crucible",
             "flowerpot",
+            "mould-anvil",
+            "mould-axe",
+            "mould-bell",
+            "mould-hammer",
+            "mould-hoe",
+            "mould-ingot",
+            "mould-knife",
+            "mould-pickaxe",
+            "mould-prospecting-pick",
+            "mould-shovel",
+            "mould-sword",
             "storage-vessel",
         ]
         .map(|code| content.items.id(&format!("base:{code}-raw")).unwrap());

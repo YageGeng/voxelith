@@ -2,11 +2,10 @@
 use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::{Ray, ToolKind, WeaponDef};
+use voxelith_core::{Gear, Ray};
 use voxelith_protocol::{
     AnimalAct, PlayerName, PlayerPose, ReplicatedVitals, Stab,
 };
-use voxelith_server::ServerPlugin;
 
 use super::Interaction;
 use crate::chunks::TerrainQuery;
@@ -28,10 +27,6 @@ pub(super) struct Fight<'w, 's> {
 }
 
 impl Fight<'_, '_> {
-    // One server tick on top, so that a stab never arrives too early for the server.
-    const INTERVAL: Duration =
-        WeaponDef::STAB_INTERVAL.saturating_add(ServerPlugin::TICK);
-
     /// Measure the way to the nearest living player in sight, other than the local one.
     fn nearest(&self, name: &str, sight: &Ray) -> Option<f64> {
         self.players
@@ -56,15 +51,15 @@ impl Interaction<'_, '_> {
     ) -> bool {
         let inventory = &self.player.inventory;
         let content = &self.target.content.0;
-        if inventory
+        let thrust = inventory
             .held(inventory.main_hand())
-            .and_then(|stack| stack.usable_tool(&content.items))
-            != Some(ToolKind::Spear)
-        {
+            .and_then(|stack| stack.usable_gear(&content.items))
+            .and_then(Gear::thrust);
+        let Some(thrust) = thrust else {
             return false;
-        }
+        };
         let sight = Ray {
-            max_dist: WeaponDef::REACH,
+            max_dist: thrust.reach,
             ..pose.ray(pose.look())
         };
         let living = |act| act != AnimalAct::Dead;
@@ -84,8 +79,13 @@ impl Interaction<'_, '_> {
             None => !blocked,
         };
         let now = self.time.elapsed();
-        if fighting && now >= *self.fight.ready {
-            *self.fight.ready = now + Fight::INTERVAL;
+        let ready = *self.fight.ready;
+        if fighting && now >= ready {
+            // The pause ends within a frame. The next one makes up for the rest of that, or
+            // every stab would come a little later than the weapon allows.
+            let held = now.saturating_sub(ready) < self.time.delta();
+            let begin = if held { ready } else { now };
+            *self.fight.ready = begin + thrust.interval;
             self.fight.stabs.write(Stab);
         }
         fighting
@@ -104,7 +104,12 @@ mod tests {
     impl Harness {
         /// Click with a spear, with somebody at this point of the line to the granite.
         fn thrust(z: Option<f64>, dead: bool) -> Self {
-            let mut session = Self::aiming_with("base:stone-spear");
+            Self::thrust_with("base:stone-spear", z, dead)
+        }
+
+        /// Click with some weapon in the same place.
+        fn thrust_with(weapon: &str, z: Option<f64>, dead: bool) -> Self {
+            let mut session = Self::aiming_with(weapon);
             session.0.update();
             let world = session.0.world_mut();
             if let Some(z) = z {
@@ -160,6 +165,33 @@ mod tests {
         assert_eq!(session.strike(), (0, vec![Some(pos)]));
     }
 
+    /// A sword is ready sooner, but it leaves whoever only a spear reaches to the next step.
+    #[test]
+    fn a_sword_is_shorter_and_faster() {
+        let sword = "base:copper-sword";
+        let granite = Some(BlockPos(IVec3::new(9, 4, 5)));
+        // The eye is at 11.5, and a body reaches out a third of a block.
+        for (z, expected) in [(8.3, (1, vec![])), (8.1, (0, vec![granite]))] {
+            let mut session = Harness::thrust_with(sword, Some(z), false);
+            assert_eq!(session.strike(), expected, "{z}");
+        }
+        let mut session = Harness::thrust_with(sword, Some(9.), false);
+        assert_eq!(session.strike(), (1, vec![]));
+        for (millis, expected) in [(450, 0), (50, 1)] {
+            let mut time = session.0.world_mut().resource_mut::<Time>();
+            time.advance_by(Duration::from_millis(millis));
+            assert_eq!(session.strike(), (expected, vec![]), "{millis}");
+        }
+        // Frames never end with the pause, but that does not add up.
+        let mut stabs = 0;
+        for _ in 0..340 {
+            let mut time = session.0.world_mut().resource_mut::<Time>();
+            time.advance_by(Duration::from_millis(30));
+            stabs += session.strike().0;
+        }
+        assert_eq!(stabs, 20, "in 10.2 seconds");
+    }
+
     /// A spear reaches a prisoner through the bars and the living over the dead.
     #[test]
     fn stabs_choose_the_living() {
@@ -209,7 +241,7 @@ mod tests {
             let mut time = session.0.world_mut().resource_mut::<Time>();
             time.advance_by(Duration::from_millis(millis));
         };
-        wait(&mut session, 800);
+        wait(&mut session, 750);
         assert_eq!(session.strike(), (0, vec![]));
         wait(&mut session, 50);
         assert_eq!(session.strike(), (1, vec![]));

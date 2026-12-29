@@ -426,6 +426,10 @@ impl Reader {
                 lang: &library.lang.0,
                 code: &book.locale,
             },
+            page: match open {
+                Page::Item(item) => Some(item),
+                Page::Guide(_) => None,
+            },
         };
         let sheet = Sheet::builder()
             .scribe(scribe)
@@ -683,6 +687,29 @@ mod tests {
             let world = self.0.0.world_mut();
             world.resource_mut::<Settings>().language = language.into();
             self.0.0.update();
+        }
+    }
+
+    /// The page of a piece in work sends it back to the anvil, although a chisel takes it too.
+    #[test]
+    fn pieces_go_back_to_the_anvil() {
+        let mut desk = Desk::new();
+        desk.speak("zh_cn");
+        desk.tap(KeyCode::KeyH);
+        for (code, told) in [
+            ("copper-billet", "放回砧上接着打"),
+            ("copper-anvil", "锻打，把热锭放在砧上用锤子打"),
+            ("copper-hammer", "锻打，把热锭放在砧上用锤子打"),
+        ] {
+            let world = desk.0.0.world_mut();
+            let content = &world.resource::<ClientContent>().0;
+            let item = content.items.id(&format!("base:{code}")).unwrap();
+            world.resource_mut::<Reader>().visit(Page::Item(item));
+            desk.0.0.update();
+            let texts = desk.texts::<Column>();
+            let uses = texts.iter().position(|text| text == "能做什么");
+            let uses = &texts[uses.expect("a heading")..];
+            assert!(uses.iter().any(|text| text == told), "{code}: {uses:?}");
         }
     }
 

@@ -1,7 +1,7 @@
 //! Authoritative inventory actions and private reconciliation.
 use std::{mem, time::Duration};
 
-use bevy::{math::DVec3, prelude::*};
+use bevy::{math::DVec3, platform::collections::HashSet, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
@@ -120,6 +120,36 @@ impl PlayerInventory {
         };
         self.queue_snapshot();
         Ok(left)
+    }
+
+    /// Forget the heat of whatever has gone cold in the bags and in the chests that somebody
+    /// looks into, once per game minute. Nothing else has to count it down, but cold ingots
+    /// would not stack.
+    pub(crate) fn cool(
+        clock: Res<'_, WorldClock>,
+        mut chunks: ResMut<'_, ChunkMap>,
+        mut players: Query<'_, '_, &mut Self>,
+        mut last: Local<'_, i64>,
+    ) {
+        let hours = clock.time().total_hours;
+        let minute = (hours * 60.).floor() as i64;
+        if std::mem::replace(&mut *last, minute) == minute {
+            return;
+        }
+        let open: HashSet<_> =
+            players.iter().filter_map(|player| player.chest).collect();
+        let cooled: HashSet<_> = open
+            .into_iter()
+            .filter(|&chest| chunks.cool_chest(chest, hours))
+            .collect();
+        for mut player in &mut players {
+            // Most bags hold nothing hot, and nobody has to hear of those.
+            if player.bypass_change_detection().inventory.cool(hours)
+                || player.chest.is_some_and(|it| cooled.contains(&it))
+            {
+                player.queue_snapshot();
+            }
+        }
     }
 
     /// Charge a survival player for one use of the tool in this hand.
@@ -454,8 +484,11 @@ impl PlayerInventory {
         if let InventoryAction::OpenChest(pos) = *action {
             edits.reach().container(id, pos)?;
             tracing::debug!("opened the container at {pos:?} for {id}");
+            // What has gone cold in there stacks with everything else again.
+            let hours = edits.clock.time().total_hours;
+            let cooled = edits.terrain.chunks.cool_chest(pos, hours);
             self.chest = Some(pos);
-            return Ok(None);
+            return Ok(cooled.then_some(pos));
         }
         // Never store into a cell that stopped being a container earlier in this tick. Closing
         // moves nothing into or out of a chest, so it needs none of the slots.

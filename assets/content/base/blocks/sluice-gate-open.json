@@ -1,0 +1,25 @@
+{
+  "code": "sluice-gate-open",
+  "state": {
+    "facing": true,
+    "connects": "channel",
+    "toggles": "sluice-gate",
+    "fills": "sluice-gate-open-wet"
+  },
+  "hardness": 1.5,
+  "tool": "pickaxe",
+  "no_item": true,
+  "drops": [{"item": "sluice-gate", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [0, 0, 0, 16, 11, 16],
+      [0, 11, 0, 4, 16, 16],
+      [12, 11, 0, 16, 16, 16],
+      {"box": [4, 11, 7, 5, 16, 9], "texture": "block/copper"},
+      {"box": [11, 11, 7, 12, 16, 9], "texture": "block/copper"},
+      {"box": [5, 14, 7, 11, 16, 9], "texture": "block/copper"}
+    ]
+  },
+  "textures": {"all": "block/channel"}
+}

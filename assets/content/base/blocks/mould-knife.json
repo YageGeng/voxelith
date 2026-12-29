@@ -1,0 +1,8 @@
+{
+  "code": "mould-knife",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-knife"},
+  "textures": {"all": "block/mould_fired"}
+}

@@ -1,0 +1,20 @@
+{
+  "code": "copper-fence",
+  "state": {
+    "connects": "fence",
+    "arms": {"boxes": [
+      {"box": [7, 12, 0, 9, 13, 7], "texture": "block/copper"},
+      {"box": [7, 7, 0, 9, 8, 7], "texture": "block/copper"},
+      {"box": [7, 2, 0, 9, 3, 7], "texture": "block/copper"}
+    ]}
+  },
+  "porous": true,
+  "hardness": 5.0,
+  "tool": "pickaxe",
+  "solid": true,
+  "shape": {"boxes": [
+    [7, 0, 7, 9, 16, 9],
+    [6, 15, 6, 10, 16, 10]
+  ]},
+  "textures": {"all": "block/copper"}
+}

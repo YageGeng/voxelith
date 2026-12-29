@@ -203,7 +203,11 @@ fn ambiguous_recipes_rejected_at_load() {
             r#""ingredients":[{"tool":"axe","typo":true}]"#,
             "ingredients[0].typo",
         ),
-        (r#""ingredients":[{"tool":"saw"}]"#, "ingredients[0].tool"),
+        (r#""ingredients":[{"tool":"spoon"}]"#, "ingredients[0].tool"),
+        (
+            r#""ingredients":[{"item":"axe","tier":2}]"#,
+            "ingredients[0].tier",
+        ),
         // Tag objects must be as strict as the original tool objects.
         (r#""ingredients":[{"tag":23}]"#, "ingredients[0].tag"),
         (
@@ -319,7 +323,7 @@ fn every_log_has_planks_recipe() {
         );
         let shape = RecipeShape::Shapeless(vec![
             Ingredient::Item(log).into(),
-            Ingredient::Tool(ToolKind::Axe).into(),
+            Ingredient::Tool(ToolKind::Axe, 0).into(),
         ]);
         assert!(
             recipes.iter().any(|r| r.output == (output, 4)
@@ -416,4 +420,65 @@ fn batches_pair_loose_inputs_anew() {
     assert_eq!(inventory.hotbar[0], ItemStack::fresh(item, 2, &content));
     let left = [0, 1].map(|i| inventory.craft[i].map(|stack| stack.count));
     assert_eq!(left, [Some(1), None]);
+}
+
+/// A copper tool is a head on a stick, a saw beats an axe, and a chisel takes metal apart
+/// but no tool with a handle. A stone hammer is too soft for all that takes a copper one.
+#[test]
+fn copper_goods_craft() {
+    let content = Fixtures::bundled();
+    let crafted = |cells: &[&str]| {
+        let mut rows = [[""; 3]; 3];
+        for (cell, code) in rows.iter_mut().flatten().zip(cells) {
+            *cell = code;
+        }
+        Fixtures::crafted(&content, rows)
+    };
+    let made = |code: &str, count| Some((code.to_owned(), count));
+    let heads = content.items.tag("copper-heads").unwrap();
+    let mut tools = 0;
+    for (_, def) in content.items.iter() {
+        if !def.tags.contains(&heads) {
+            continue;
+        }
+        let head = def.code.strip_prefix("base:").unwrap();
+        let (tool, _) = head.rsplit_once('-').unwrap();
+        // The stick stands right below the head.
+        let rows = [[head, "", ""], ["stick", "", ""], [""; 3]];
+        assert_eq!(Fixtures::crafted(&content, rows), made(tool, 1));
+        let bits = crafted(&[head, "copper-chisel"]);
+        assert_eq!(bits, made("copper-bits", 14), "{head}");
+        let handle = crafted(&[tool, "copper-chisel"]);
+        assert_eq!(handle, None, "{tool}");
+        tools += 1;
+    }
+    assert_eq!(tools, 12);
+    let [ingot, hammer] = ["copper-ingot", "copper-hammer"];
+    let saw = "copper-saw";
+    for (cells, code, count) in [
+        (&["log-oak", saw][..], "planks", 6),
+        (&["log-oak", "copper-axe"], "planks", 4),
+        (&["log-willow", saw], "planks-willow", 6),
+        (&["log-oak", "log-birch", saw], "firewood", 6),
+        (&[ingot, "copper-chisel"], "copper-bits", 20),
+        (&["copper-billet", "copper-chisel"], "copper-bits", 20),
+        (&[ingot, hammer], "copper-fence", 4),
+        (&[ingot, ingot, hammer], "copper-fence-gate", 1),
+        (&[ingot, ingot, ingot, hammer], "copper-trough", 1),
+        (&[ingot; 4], "", 0),
+        (&["rope", "raw-hide", "raw-hide", ingot], "horse-tack", 1),
+    ] {
+        let expected = made(code, count).filter(|_| count > 0);
+        assert_eq!(crafted(cells), expected, "{cells:?}");
+        let soft: Vec<_> = cells
+            .iter()
+            .map(|it| if *it == hammer { "stone-hammer" } else { it })
+            .collect();
+        let expected = expected.filter(|_| !cells.contains(&hammer));
+        assert_eq!(crafted(&soft), expected, "{soft:?}");
+    }
+    let c = "cobblestone";
+    let rows = [[c, "", c], [c, "copper-bits", c], [""; 3]];
+    let channels = Fixtures::crafted(&content, rows);
+    assert_eq!(channels, made("water-channel", 4));
 }

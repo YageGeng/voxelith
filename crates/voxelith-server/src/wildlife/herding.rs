@@ -759,7 +759,7 @@ impl Pack {
     /// List all animals of this herd that are not dead and gone or somewhere else: first the
     /// entities, and then those that only wait to become some.
     ///
-    /// Nobody else puts these two together. An entity owns its animal, because everything
+    /// Nobody but [`Self::frozen`] puts these two together as well. An entity owns its animal, because everything
     /// that happens to one animal changes only its own component, and a second copy in the
     /// herd would have to follow each of its steps.
     pub(super) fn everyone<'a>(
@@ -821,6 +821,19 @@ impl Pack {
         place.map(|at| self.members.swap_remove(at)).is_some()
     }
 
+    /// Copy all of them for the time when nobody is here, in which no rope lasts.
+    pub(super) fn frozen(
+        &self,
+        animals: Query<'_, '_, &'static Animal>,
+    ) -> Vec<Individual> {
+        let members = self.members.iter();
+        let awake = members.filter_map(|&it| animals.get(it).ok());
+        awake
+            .map(Animal::left)
+            .chain(self.herd.animals.iter().copied())
+            .collect()
+    }
+
     /// Turn the entities of a herd back into numbers.
     pub(super) fn stow(
         &mut self,
@@ -829,7 +842,7 @@ impl Pack {
     ) {
         for member in self.members.drain(..) {
             if let Ok(animal) = animals.get(member) {
-                self.herd.animals.push(animal.own);
+                self.herd.animals.push(animal.left());
             }
             commands.entity(member).try_despawn();
         }

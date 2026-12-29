@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 use bevy::{ecs::schedule::ScheduleLabel, prelude::*, time::TimeSystems};
 
 use crate::{
-    ItemBody, PlayerInventory, PlayerVitals, WorldClock, fire::Fires,
-    items::ItemSimulation, session::Session, sleep::Asleep, spoilage::Spoilage,
+    ItemBody, PlayerInventory, PlayerVitals, WorldClock, charcoal::Kilns,
+    fire::Fires, items::ItemSimulation, session::Session, sleep::Asleep,
+    spoilage::Spoilage,
 };
 
 /// Everything that goes on by itself while the players only wait, in the order of one tick.
@@ -92,6 +93,8 @@ impl Plugin for StepPlugin {
                 WorldClock::advance,
                 Fires::tick,
                 Fires::rain,
+                Kilns::smoulder,
+                PlayerInventory::cool,
                 // The food settles the hour for both.
                 PlayerInventory::wear_hourly,
                 Spoilage::hourly,
@@ -205,6 +208,7 @@ mod tests {
         Cartographer, ChunkMap, ColumnLoader, Edits, HeldUse, Interest, Marks,
         Mining, Movement, PlayerInventory, Playlog, ServerPlugin,
         budget::Budget,
+        channels::Channels,
         combat::Combat,
         deeds::Record,
         environment::Environment,
@@ -268,6 +272,10 @@ mod tests {
                      up with the clock",
                 ),
                 Self::new(
+                    Kilns::settle,
+                    "looks only at kilns around which something has changed",
+                ),
+                Self::new(
                     Interest::plan.pipe(ChunkMap::unload),
                     "follows the players from chunk to chunk, and sleepers \
                      stay where they are",
@@ -287,6 +295,7 @@ mod tests {
                 Self::new(HeldUse::ignite, HANDS),
                 Self::new(HeldUse::throw, HANDS),
                 Self::new(HeldUse::process, HANDS),
+                Self::new(HeldUse::pour, HANDS),
                 Self::new(HeldUse::shoot, HANDS),
                 Self::new(HeldUse::handle, HANDS),
                 Self::new(HeldUse::pan, HANDS),
@@ -324,6 +333,11 @@ mod tests {
                 Self::new(
                     Traps::settle,
                     "follows the animals and the hands of this tick",
+                ),
+                Self::new(
+                    Channels::settle,
+                    "follows the edits of this tick. The steps of a night \
+                     change no channel and no lake",
                 ),
                 Self::new(Combat::receive, REQUEST),
                 Self::new(
@@ -576,6 +590,11 @@ mod tests {
                 at!(Locale::follow),
             ),
             ("all drops are saved", late, at!(SaveQueue::autosave)),
+            (
+                "a save knows what is around the kilns",
+                at!(Kilns::settle),
+                at!(SaveQueue::autosave),
+            ),
             (
                 "a pause writes what it has saved",
                 at!(SaveQueue::autosave),

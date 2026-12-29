@@ -2,11 +2,11 @@
 use std::time::Duration;
 
 use bevy::prelude::*;
-use voxelith_core::{BlockPos, Gear, Ray, WeaponDef};
+use voxelith_core::{BlockPos, Gear, Ray};
 use voxelith_protocol::{Carrying, PlayerPose, Stab};
 
 use crate::{
-    PlayerInventory, PlayerVitals, WorldClock,
+    PlayerInventory, PlayerVitals, ServerPlugin, WorldClock,
     budget::{Request, Requests},
     edits::Reach,
     movement::Gait,
@@ -35,6 +35,28 @@ pub(crate) type Fighters<'w, 's> = Query<
 >;
 
 impl Combat {
+    /// Stabs that a client sends at the pace of its weapon can still arrive a little closer
+    /// together.
+    const JITTER: Duration = ServerPlugin::TICK.saturating_mul(2);
+
+    /// Begin the pause after a stab with some weapon, unless the last one is not over. Tell
+    /// for which moment the stab counts.
+    ///
+    /// An early one counts for the end of the pause, so that it wins nothing, and whoever it
+    /// hits is not still safe from the last.
+    fn strike(
+        &mut self,
+        now: Duration,
+        interval: Duration,
+    ) -> Option<Duration> {
+        let due = self.ready.max(now);
+        if due > now + Self::JITTER {
+            return None;
+        }
+        self.ready = due + interval;
+        Some(due)
+    }
+
     /// Resolve every stab by what the server knows, in the order of the requests.
     pub(crate) fn receive(
         world: Terrain<'_>,
@@ -90,22 +112,22 @@ impl Combat {
         }
         let slot = inventory.inventory.main_hand();
         let held = inventory.inventory.held(slot);
-        let Some(Gear::Spear(weapon)) =
-            held.and_then(|stack| stack.usable_gear(&world.content().items))
-        else {
+        let gear =
+            held.and_then(|stack| stack.usable_gear(&world.content().items));
+        let Some(thrust) = gear.and_then(Gear::thrust) else {
             return Err("no weapon in the main hand");
         };
-        if now < combat.ready {
-            return Err("too soon after the last one");
-        }
         let sight = Ray {
-            max_dist: WeaponDef::REACH,
+            max_dist: thrust.reach,
             ..pose.ray(pose.look())
         };
         if world.cell(BlockPos::from(sight.origin)).is_none() {
             return Err("chunk not loaded");
         }
-        combat.ready = now + WeaponDef::STAB_INTERVAL;
+        // The pause belongs to the weapon that has just been used, whatever comes next.
+        let due = combat
+            .strike(now, thrust.interval)
+            .ok_or("too soon after the last one")?;
         let person = Self::target(player, &sight, players);
         let animal = beasts.target(&sight);
         let nearest = [person, animal]
@@ -124,11 +146,11 @@ impl Combat {
         let hurt = if let Ok((_, pose, mut inventory, mut state, _, gait)) =
             players.get_mut(target)
         {
-            let blow = (weapon.stab, sight.origin);
+            let blow = (thrust.damage, sight.origin);
             let body = (pose, gait.is_low());
-            state.strike(blow, now, body, &mut inventory, world)
+            state.strike(blow, due, body, &mut inventory, world)
         } else {
-            beasts.strike(target, player, weapon.stab);
+            beasts.strike(target, player, thrust.damage);
             true
         };
         if hurt {

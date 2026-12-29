@@ -1,0 +1,15 @@
+{
+  "holds": "water",
+  "portions": 16,
+  "levels": [
+    "copper-water-trough",
+    "copper-water-trough-1",
+    "copper-water-trough-2",
+    "copper-water-trough-3",
+    "copper-water-trough-4",
+    "copper-water-trough-5",
+    "copper-water-trough-6",
+    "copper-water-trough-7",
+    "copper-water-trough-8"
+  ]
+}

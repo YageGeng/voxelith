@@ -7,9 +7,9 @@ use voxelith_core::{
 };
 use voxelith_protocol::{AnimalAct, Carrying, Noise, Pat, PlayerPose};
 
-use super::{Arms, Beasts, Leash};
+use super::{Animal, Arms, Beasts, Leash};
 use crate::{
-    PlayerInventory, PlayerVitals,
+    DropSpawn, PlayerInventory, PlayerVitals,
     budget::{Request, Requests},
     edits::Reach,
     vitals::Assault,
@@ -31,10 +31,15 @@ impl Beasts<'_, '_> {
     pub(crate) fn receive(
         mut beasts: Beasts<'_, '_>,
         world: Terrain<'_>,
-        players: Query<
+        mut players: Query<
             '_,
             '_,
-            (&PlayerPose, &PlayerInventory, &PlayerVitals, Has<Carrying>),
+            (
+                &PlayerPose,
+                &mut PlayerInventory,
+                &PlayerVitals,
+                Has<Carrying>,
+            ),
         >,
         mut requests: Requests<'_, '_, Pat>,
     ) {
@@ -44,7 +49,8 @@ impl Beasts<'_, '_> {
             player, message, ..
         } in requests.read()
         {
-            let Ok((pose, inventory, state, carries)) = players.get(player)
+            let Ok((pose, mut inventory, state, carries)) =
+                players.get_mut(player)
             else {
                 continue;
             };
@@ -53,14 +59,23 @@ impl Beasts<'_, '_> {
                 let free = bags.is_empty_handed() && busy.insert(player);
                 free.then_some(()).ok_or("no free hands")
             });
+            let basket = bags.basket.is_some();
             let pose = pose.turned(message.yaw, message.pitch);
             let pose = pose.ok_or(Reach::BLIND);
             let done = hands.and(pose).and_then(|pose| {
                 let sight = pose.ray(pose.look());
                 match beasts.in_reach(&world, sight, false) {
-                    Some(animal) => {
-                        beasts.pat(animal, player, bags.basket.is_some())
+                    Some(animal) if message.bell => {
+                        let bell = beasts.unhang(animal, player)?;
+                        let content = world.content();
+                        if let Some(rest) = inventory.give(bell, content) {
+                            let drop = DropSpawn::at_feet(&pose, rest);
+                            let Beasts { reports, drops, .. } = &mut beasts;
+                            reports.overflow(drops, player, drop);
+                        }
+                        Ok(None)
                     },
+                    Some(animal) => beasts.pat(animal, player, basket),
                     // Somebody else can have led it away just now.
                     None => Ok(None),
                 }
@@ -128,8 +143,71 @@ impl Beasts<'_, '_> {
             return false;
         };
         animal.eased = self.clock.elapsed + Leash::EASE;
+        animal.own.settle();
         self.wildlife.slipped.extend(leash.last.then_some(who));
         true
+    }
+
+    /// Lend a living animal that is not in a trap and that nobody else leads.
+    fn own(
+        &mut self,
+        target: Entity,
+        who: Entity,
+    ) -> Result<Mut<'_, Animal>, &'static str> {
+        let (_, animal) =
+            self.animals.get_mut(target).map_err(|_gone| "no animal")?;
+        let taken = animal.leash.as_ref().is_some_and(|it| it.holder != who);
+        if taken || !animal.is_free() {
+            return Err("it belongs to somebody else or is not free");
+        }
+        Ok(animal)
+    }
+
+    /// Hang a bell on an animal that belongs to people, which stays around this place from
+    /// then on.
+    pub(crate) fn hang(
+        &mut self,
+        target: Entity,
+        who: Entity,
+        bell: ItemId,
+    ) -> Result<(), &'static str> {
+        let content = Arc::clone(&self.registry.0);
+        let mut animal = self.own(target, who)?;
+        let def = content.animals.def(animal.pack.species);
+        if def.and_then(AnimalDef::bell) != Some(bell) {
+            return Err("this is no bell for it");
+        }
+        let led = animal.leash.is_some();
+        if animal.own.bell.is_some()
+            || !Individual::is_owned(animal.own.generation, led)
+        {
+            return Err("it has one already or belongs to nobody");
+        }
+        let at = animal.own.pos;
+        animal.own.bell = Some(at);
+        tracing::debug!("{who} hung a bell on {target}");
+        self.voices.noise(Noise::Bell, at);
+        // Everybody sees it at once instead of with the next roll call.
+        self.wildlife.arrived = true;
+        Ok(())
+    }
+
+    /// Take the bell off an animal, and tell which one that was.
+    pub(crate) fn unhang(
+        &mut self,
+        target: Entity,
+        who: Entity,
+    ) -> Result<ItemId, &'static str> {
+        let content = Arc::clone(&self.registry.0);
+        let mut animal = self.own(target, who)?;
+        let def = content.animals.def(animal.pack.species);
+        let bell = def.and_then(AnimalDef::bell).ok_or("it wears none")?;
+        let at = animal.own.pos;
+        animal.own.bell.take().ok_or("it wears none")?;
+        tracing::debug!("{who} took the bell off {target}");
+        self.voices.noise(Noise::Bell, at);
+        self.wildlife.arrived = true;
+        Ok(bell)
     }
 
     /// Milk an animal into this kind of vessel. It gives nothing but a kick if it does not

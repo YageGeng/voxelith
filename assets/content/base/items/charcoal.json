@@ -1,0 +1,13 @@
+{
+  "code": "charcoal",
+  "texture": "item/charcoal",
+  "fuel_hours": 3,
+  "forge_hours": 0.5,
+  "display_size": 0.24,
+  "model": {"boxes": [
+    [3, 0, 5, 13, 3, 10],
+    [4, 3, 6, 12, 5, 10],
+    [6, 1, 10, 11, 3, 12]
+  ]},
+  "textures": {"all": "item3d/charcoal"}
+}

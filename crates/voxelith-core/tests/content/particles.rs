@@ -59,7 +59,11 @@ fn fires_give_off_smoke_flames_and_sparks() {
             })
             .collect();
         let expected: &[_] = match block.code.as_str() {
-            "base:fire-pit-lit" | "base:kiln-lit" | "base:oven-lit" => &[
+            "base:fire-pit-lit"
+            | "base:kiln-lit"
+            | "base:oven-lit"
+            | "base:forge-lit"
+            | "base:firewood-pile-lit" => &[
                 ("smoke", 0, true),
                 ("flame_tongue", 8, false),
                 ("flame_core", 0, false),

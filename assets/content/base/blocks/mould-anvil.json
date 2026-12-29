@@ -1,0 +1,8 @@
+{
+  "code": "mould-anvil",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-anvil"},
+  "textures": {"all": "block/mould_fired"}
+}

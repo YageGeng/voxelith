@@ -1,0 +1,11 @@
+{
+  "code": "copper-billet",
+  "texture": "item/copper_billet",
+  "display_size": 0.4,
+  "model": {"boxes": [
+    [3, 0, 6, 13, 2, 10],
+    [4, 2, 6, 12, 3, 10]
+  ]},
+  "textures": {"all": "item3d/tool_copper"},
+  "max_stack": 1
+}

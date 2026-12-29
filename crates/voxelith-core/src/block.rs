@@ -91,7 +91,9 @@ impl Face {
 }
 
 /// The way that a block or a player faces, in quarter turns clockwise seen from above.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 pub enum Facing {
     #[default]
     North,

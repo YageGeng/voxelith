@@ -852,7 +852,14 @@ fn a_pat_ends_the_night() {
     let last = |h: &Harness| h.received::<BedNotice>(0).last().copied();
     assert_eq!(last(&h), Some(BedNotice::Lying));
     let [yaw, pitch] = [0.; 2];
-    h.send(0, Pat { yaw, pitch });
+    h.send(
+        0,
+        Pat {
+            yaw,
+            pitch,
+            bell: false,
+        },
+    );
     h.pump(2);
     assert_eq!(last(&h), Some(BedNotice::Risen));
 }

@@ -10,7 +10,7 @@ use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Blank, BlockId, BlockPos, CELL_COUNT, ChestSlots, Farm, FireState,
+    Blank, BlockId, BlockPos, CELL_COUNT, Cast, ChestSlots, Farm, FireState,
     ItemStack, LocalIndex, SignText, WORLD_HEIGHT,
 };
 use glam::{DVec3, IVec3, Vec3};
@@ -425,6 +425,12 @@ pub struct Chunk {
     /// Blanks with a chosen shape only. Nobody has worked on one without an entry.
     #[builder(default)]
     pub blanks: BTreeMap<LocalIndex, Blank>,
+    /// Whatever lies on anvils. An anvil without an entry is empty.
+    #[builder(default)]
+    pub anvils: BTreeMap<LocalIndex, ItemStack>,
+    /// Moulds with metal in them or some of their life behind them only.
+    #[builder(default)]
+    pub casts: BTreeMap<LocalIndex, Cast>,
     /// Signs with something on them only. A sign without an entry is empty.
     #[builder(default)]
     pub signs: BTreeMap<LocalIndex, SignText>,
@@ -479,6 +485,8 @@ impl Chunk {
             self.chests.remove(&index);
             self.cellars.remove(&index);
             self.blanks.remove(&index);
+            self.anvils.remove(&index);
+            self.casts.remove(&index);
             self.signs.remove(&index);
             self.farms.remove(&index);
         }

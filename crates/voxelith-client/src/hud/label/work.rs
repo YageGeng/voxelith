@@ -86,7 +86,7 @@ impl Label<'_> {
                         let tag = content.items.tag_name(tag)?;
                         locale.text(&format!("tag.{tag}")).to_owned()
                     },
-                    Ingredient::Tool(_) => return None,
+                    Ingredient::Tool(..) => return None,
                 })
             })
             .collect();

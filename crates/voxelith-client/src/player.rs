@@ -1129,6 +1129,7 @@ mod tests {
             // Use the block table produced by normal client startup.
             .insert_resource(ClientContent(crate::tests::Harness::pack()))
             .init_resource::<crate::blanks::Blanks>()
+            .init_resource::<crate::smithing::Anvils>()
             .insert_resource(time)
             .insert_resource(Motion::from(
                 PlayerPose::builder()
@@ -1170,6 +1171,7 @@ mod tests {
             app.insert_resource(chunks)
                 .insert_resource(ClientContent(content))
                 .init_resource::<crate::blanks::Blanks>()
+                .init_resource::<crate::smithing::Anvils>()
                 .insert_resource(WorldBounds {
                     view_radius: 1,
                     border: voxelith_core::WorldBorder(10),

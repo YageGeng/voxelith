@@ -4,7 +4,7 @@ use bevy::{
     math::DVec3, prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy,
 };
 use bevy_replicon::prelude::*;
-use voxelith_core::{COLUMN_CELLS, FarmStall};
+use voxelith_core::{BlockId, BlockPos, COLUMN_CELLS, FarmStall};
 use voxelith_protocol::*;
 
 struct Harness<const N: usize> {
@@ -96,9 +96,70 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 33);
+    assert_eq!(hello.protocol_version, 34);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
+}
+
+/// Metal takes far more bytes than the other small things in a layer.
+#[test]
+fn metal_counts_with_its_real_size() {
+    use voxelith_core::{
+        Bar, Billet, Cast, ChunkPos, ChunkStorage, Hot, ItemId, ItemStack,
+        Load, LocalIndex, Melt,
+    };
+    let hot = Some(Hot::new(987, 1518.25));
+    let billet = Billet::builder()
+        .output(ItemId(300))
+        .bar(Bar::WHOLE)
+        .split(0)
+        .struck(true)
+        .build();
+    let metal = ItemStack::builder()
+        .item(ItemId(299))
+        .count(1)
+        .hot(hot)
+        .load(Some(Load::Billet(billet)))
+        .build();
+    let melt = Melt {
+        metal: ItemId(298),
+        units: 1000,
+    };
+    let cast = Cast {
+        uses: 5,
+        melt: Some(melt),
+        hot,
+    };
+    let layer = |anvils: u16, casts: u16| {
+        let cells = ChunkStorage::Uniform(BlockId::AIR).into();
+        let cell = |index: u16| LocalIndex(20_000 + index);
+        let data = ChunkData::builder()
+            .pos(ChunkPos(IVec3::ZERO))
+            .cells(cells)
+            .anvils((0..anvils).map(|it| (cell(it), metal)).collect())
+            .casts((0..casts).map(|it| (cell(it), cast)).collect())
+            .build();
+        TerrainEvent::Data(data)
+    };
+    let pos = BlockPos(IVec3::new(4000, 160, -4000));
+    let laid = AnvilChanged {
+        pos,
+        stack: Some(metal),
+    };
+    for (event, bare) in [
+        (layer(100, 0), layer(0, 0)),
+        (layer(0, 100), layer(0, 0)),
+        (
+            TerrainEvent::Anvil(laid),
+            TerrainEvent::Anvil(AnvilChanged { pos, stack: None }),
+        ),
+    ] {
+        let bytes = |event| postcard::to_allocvec(event).unwrap().len() as f64;
+        let real = bytes(&event) - bytes(&bare);
+        let guess = (event.size() - bare.size()) as f64;
+        let share = guess / real;
+        assert!((0.8..1.6).contains(&share), "{guess} for {real} bytes");
+    }
 }
 
 /// The server must be able to tell how much a client has not taken yet, or has put off.

@@ -1,0 +1,12 @@
+{
+  "code": "copper-axe-head",
+  "tags": ["copper-heads"],
+  "texture": "item/copper_axe_head",
+  "model": {"boxes": [
+    [9, 2, 7, 12, 6, 9],
+    [6, 1, 7, 9, 7, 8],
+    [5, 0, 7, 6, 8, 8],
+    {"box": [4, 0, 7, 5, 8, 8], "texture": "item3d/tool_copper_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_copper"}
+}

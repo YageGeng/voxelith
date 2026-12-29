@@ -230,7 +230,7 @@ mod tests {
     use voxelith_server::{ServerConfig, ServerHandle, WorldRules};
 
     use super::{
-        canvas::{Canvas, Easel, Frame, Zoom},
+        canvas::{Bell, Canvas, Easel, Frame, Zoom},
         editor::NameField,
         page::{Caption, Roster, Sheet, Tool},
         *,
@@ -758,6 +758,65 @@ mod tests {
         assert!(!desk.0.0.world().resource::<Settings>().minimap);
         desk.tap(KeyCode::KeyN);
         assert!(shown(&mut desk));
+    }
+
+    /// A living animal with a bell is on both maps where it stands, for as long as the client
+    /// hears of it. None of that paints the land again.
+    #[test]
+    fn animals_with_bells_show_on_the_map() {
+        use voxelith_protocol::{AnimalAct, AnimalCare, AnimalPose};
+        let mut desk = Desk::new(MapRule::Full);
+        let here = desk.0.0.world().resource::<Motion>().pose.position;
+        let care = |bell| {
+            AnimalCare::builder()
+                .generation(1)
+                .weight(100)
+                .fed(true)
+                .watered(true)
+                .expecting(false)
+                .milk(false)
+                .bell(bell)
+                .build()
+        };
+        let place = |x| AnimalPose {
+            position: here + bevy::math::DVec3::X * x,
+            yaw: 0.,
+        };
+        let world = desk.0.0.world_mut();
+        let near = (place(20.), care(true), AnimalAct::Idle);
+        let near = world.spawn(near).id();
+        world.spawn((place(30.), care(false), AnimalAct::Idle));
+        world.spawn((place(40.), care(true), AnimalAct::Dead));
+        // Beyond the corner, but not beyond the whole page.
+        world.spawn((place(150.), care(true), AnimalAct::Idle));
+        desk.0.0.update();
+        desk.0.0.update();
+        let left = |desk: &mut Desk| -> f32 {
+            let world = desk.0.0.world_mut();
+            let mut all = world.query_filtered::<&Node, With<Bell>>();
+            let Val::Px(left) = all.single(world).unwrap().left else {
+                panic!("no pixels");
+            };
+            left
+        };
+        // The player is in the middle of a picture of 160 pixels, and the icon has 16.
+        let before = left(&mut desk);
+        assert!((before - (80. + 20. - 8.)).abs() <= 1., "{before}");
+        // It walks, and its node with it.
+        let marked = desk.0.0.world().resource::<Chart>().marked;
+        *desk.0.0.world_mut().get_mut::<AnimalPose>(near).unwrap() = place(25.);
+        desk.0.0.update();
+        assert!((left(&mut desk) - before - 5.).abs() < 1e-3);
+        desk.tap(KeyCode::KeyM);
+        assert_eq!(desk.count::<Bell>(), 1 + 2);
+        // The marks are a layer that anybody can switch off.
+        desk.activate(Tool::Marks);
+        assert_eq!(desk.count::<Bell>(), 1);
+        desk.0.0.world_mut().despawn(near);
+        desk.0.0.update();
+        desk.0.0.update();
+        assert_eq!(desk.count::<Bell>(), 0);
+        assert_eq!(desk.0.0.world().resource::<Chart>().marked, marked);
     }
 
     /// Without a map the keys do nothing at all, and nothing is on the screen.

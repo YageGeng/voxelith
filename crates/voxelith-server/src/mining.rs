@@ -8,13 +8,15 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, Content, Feat, Gear, ItemDef, MiningTool, ToolKind,
+    BlockId, BlockPos, Content, Feat, FireState, Gear, ItemDef, MiningTool,
+    ToolKind,
 };
 use voxelith_protocol::{FellingTime, MiningTarget};
 
 use crate::{
     Edits, PlayerInventory, WorldSave,
     felling::{Felling, Trunk},
+    fields::Swath,
     session::Peers,
 };
 
@@ -104,8 +106,9 @@ impl Mining {
                 continue;
             }
             let tool = player.inventory.mining_tool();
-            let held = tool.def(&edits.content().items);
-            let Some(single) = def.mining_seconds(held, player.mode) else {
+            let items = &edits.content().items;
+            let held = tool.def(items);
+            let Some(single) = tool.seconds(def, player.mode, items) else {
                 let reason = "the held tool is too weak";
                 edits.reports.refuse(id, "mining", Some(pos), reason);
                 continue;
@@ -239,10 +242,30 @@ impl Mining {
         }
         let harvest = crop.is_some_and(|crop| crop.is_ripe(block));
         let tool = self.tool_kind(edits.content());
+        if edits.sickle(self.tool.slot, player).is_some()
+            && let Some(stroke) = edits.swath(pos)
+        {
+            let ripe = stroke.1 == Swath::Ripe;
+            let slot = self.tool.slot;
+            edits.mow(slot, stroke, player, |edits, at, block, player| {
+                let crop = edits.content().blocks.crop(block);
+                let sown = crop.is_some_and(|crop| crop.is_ripe(block));
+                edits.mine(at, player, tool);
+                if ripe && sown {
+                    edits.reports.did(id, Feat::Harvest);
+                }
+            });
+            return;
+        }
         // Whatever holds a colony up can fall down with it.
         let around = [IVec3::ZERO, IVec3::Y, IVec3::NEG_Y]
             .map(|step| BlockPos(pos.0 + step))
             .map(|at| (at, edits.terrain.block(at)));
+        let ripe = matches!(edits.terrain.chunks.fire(pos),
+            Some(FireState::Pile(pile)) if pile.yields()[0] > 0);
+        if ripe {
+            edits.reports.did(id, Feat::Char);
+        }
         edits.mine(pos, player, tool);
         for (at, old) in around {
             let old = old.filter(|_| edits.terrain.block(at) != old);

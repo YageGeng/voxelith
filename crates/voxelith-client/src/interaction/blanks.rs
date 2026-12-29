@@ -1,5 +1,6 @@
-//! Work on the aimed blank with the attack key, once it has a shape.
-use voxelith_core::{BlockPos, Ray, ShapeBox, Work};
+//! Work on the aimed blank or on the metal on an anvil with the attack key, once it has a
+//! shape.
+use voxelith_core::{BlockPos, HammerBlow, Ray, ShapeBox, Work};
 use voxelith_protocol::{Craft, CraftAction};
 
 use super::{Aim, Interaction, Swing};
@@ -33,8 +34,8 @@ impl Strokes {
 /// The work that a stroke at the crosshair would do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Stroke {
-    /// The voxel under the crosshair by X and Z.
-    pub(super) at: (u8, u8),
+    /// What to ask the server for.
+    pub(super) action: CraftAction,
     /// Everything that the stroke reaches.
     pub(super) bounds: ShapeBox,
 }
@@ -52,12 +53,32 @@ impl Interaction<'_, '_> {
         }
         let at = pattern.aimed(&blank, ray, pos)?;
         pattern.shape(blank, at).map(|_| Stroke {
-            at,
+            action: CraftAction::Shape(at.0, at.1),
             bounds: pattern.stroke(&blank, at),
         })
     }
 
-    /// Spend the attack key on the aimed blank and tell whether it must not mine.
+    /// Find the piece under the crosshair that players work on, whether it already has a
+    /// shape, and the seconds between two strokes if the main hand can do them.
+    fn aimed_piece(&self) -> Option<(BlockPos, bool, Option<f32>)> {
+        let content = &self.target.content.0;
+        let inventory = &self.player.inventory;
+        if let Aim::Blank { pos, live } = *self.target.aim {
+            let work = content.blocks.work(live.block);
+            let work = work.filter(|&it| inventory.can_work(content, it));
+            let pace = work.map(|work| match work {
+                Work::Knapping => Swing::STROKE,
+                Work::Clay => Strokes::DAB,
+            });
+            return Some((pos, live.progress.is_some(), pace));
+        }
+        let (pos, _, piece) = self.aimed_metal()?;
+        let hammer = inventory.can_forge(content, piece.metal);
+        let pace = hammer.then_some(HammerBlow::INTERVAL.as_secs_f32());
+        Some((pos, piece.shape.is_some(), pace))
+    }
+
+    /// Spend the attack key on the aimed piece and tell whether it must not mine.
     ///
     /// A hold that began on a blank never reaches the ground, neither when the aim slips
     /// nor when the blank is finished or gone. Without any work to do there, it waits.
@@ -67,52 +88,45 @@ impl Interaction<'_, '_> {
         held: bool,
         pressed: bool,
     ) -> bool {
-        let content = &self.target.content.0;
-        let blank = match *self.target.aim {
-            Aim::Blank { pos, live } => Some((pos, live)),
-            _ => None,
-        };
-        let work = blank
-            .and_then(|(_, live)| content.blocks.work(live.block))
-            .filter(|&work| self.player.inventory.can_work(content, work));
+        let piece = self.aimed_piece();
+        // The server counts the time between blows on metal, so clicks are no faster there.
+        let paced = matches!(*self.target.aim, Aim::Anvil { .. });
         let strokes = &mut *self.pressed.strokes;
+        strokes.rest = (strokes.rest - self.time.delta_secs()).max(0.);
         if !held {
             strokes.hold = Hold::Mine;
             return false;
         }
-        strokes.rest -= self.time.delta_secs();
         if pressed {
-            strokes.rest = 0.;
-            strokes.hold = match blank {
+            if !paced {
+                strokes.rest = 0.;
+            }
+            strokes.hold = match piece {
                 None => Hold::Mine,
-                Some(_) if work.is_some() => Hold::Work,
-                Some((pos, _)) => Hold::Dismantle(pos),
+                Some((.., Some(_))) => Hold::Work,
+                Some((pos, _, None)) => Hold::Dismantle(pos),
             };
         }
-        // A stone strikes stone and clay goes onto clay. Anything else takes the blank
-        // apart by mining.
-        let Some(((pos, live), work)) = blank.zip(work) else {
+        // A stone strikes stone, clay goes onto clay and a hammer hits metal. Anything else
+        // takes the piece apart by mining.
+        let Some((pos, shaped, Some(pace))) = piece else {
             return match strokes.hold {
                 Hold::Mine => false,
                 Hold::Work => true,
                 Hold::Dismantle(first) => {
-                    blank.is_none_or(|(pos, _)| pos != first)
+                    piece.is_none_or(|(pos, ..)| pos != first)
                 },
             };
         };
-        if live.progress.is_none() {
+        if !shaped {
             if pressed {
                 self.requests.screens.write(OpenScreen(pos));
             }
-        } else if let Some(Stroke { at: (x, z), .. }) = stroke
+        } else if let Some(Stroke { action, .. }) = stroke
             && strokes.hold == Hold::Work
             && strokes.rest <= 0.
         {
-            strokes.rest = match work {
-                Work::Knapping => Swing::STROKE,
-                Work::Clay => Strokes::DAB,
-            };
-            let action = CraftAction::Shape(x, z);
+            strokes.rest = pace;
             self.requests.crafts.write(Craft { pos, action });
         }
         true
@@ -224,7 +238,7 @@ mod tests {
             let pos = BlockPos(Self::POS.0 + IVec3::X * beside);
             let stroke = match under {
                 Under::Voxel(x, z) => Some(Stroke {
-                    at: (x, z),
+                    action: CraftAction::Shape(x, z),
                     bounds: ShapeBox::FULL,
                 }),
                 _ => None,
@@ -242,7 +256,7 @@ mod tests {
                 assert_eq!(step.pos, pos);
                 match step.action {
                     CraftAction::Shape(x, z) => (x, z),
-                    CraftAction::Choose(_) => panic!("the panel chooses"),
+                    other => panic!("{other:?} without the panel"),
                 }
             });
             let offers: Vec<_> = world
@@ -592,7 +606,8 @@ mod tests {
                 sight.assert_blank(aim);
                 // The outline covers this voxel alone.
                 let bounds = ShapeBox::from([x, 0, z]);
-                let expected = Stroke { at: (x, z), bounds };
+                let action = CraftAction::Shape(x, z);
+                let expected = Stroke { action, bounds };
                 assert_eq!(stroke, todo.has(x, z).then_some(expected));
                 // Any other hand aims at the blank as a whole.
                 for code in [None, Some("base:clay")] {
@@ -636,7 +651,7 @@ mod tests {
                     .voxels()
                     .any(|(a, b)| a.abs_diff(x) <= 1 && b.abs_diff(z) <= 1);
                 let expected = Stroke {
-                    at: (x, z),
+                    action: CraftAction::Shape(x, z),
                     bounds: pattern.stroke(&sight.blank, (x, z)),
                 };
                 assert_eq!(stroke, near.then_some(expected), "{x} {z}");

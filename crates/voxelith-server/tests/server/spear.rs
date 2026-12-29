@@ -363,23 +363,24 @@ fn stabs_reach_the_nearest_player() {
     }
 }
 
-/// Nobody stabs faster than every 0.8 s, however many requests arrive.
+/// Nobody stabs faster than every 0.8 s, however many requests arrive. Only two ticks are
+/// left to messages on their way, and the next pause makes up for them.
 #[test]
 fn stabs_need_their_time() {
     let (mut h, _) = Harness::duel(&[2.]);
-    for _ in 0..3 {
-        h.send(0, Stab);
-    }
-    h.pump(1);
-    // One tick has passed since the first one, and the sixteenth is on time.
-    for _ in 0..14 {
-        h.send(0, Stab);
+    let mut stabs = Vec::new();
+    for tick in 0..=32 {
+        let before = h.wounds(1);
+        for _ in 0..3 {
+            h.send(0, Stab);
+        }
         h.pump(1);
+        if h.wounds(1) > before {
+            stabs.push(tick);
+        }
     }
-    h.pump(1);
-    assert_eq!(h.wounds(1), 3.);
-    h.stab();
-    assert_eq!(h.wounds(1), 6.);
+    let gaps: Vec<_> = stabs.windows(2).map(|it| it[1] - it[0]).collect();
+    assert_eq!(gaps, [14, 16]);
 }
 
 /// Without combat between players a spear stops at them as usual, but hurts nobody.

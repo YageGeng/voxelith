@@ -1,0 +1,8 @@
+{
+  "code": "mould-pickaxe",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-pickaxe"},
+  "textures": {"all": "block/mould_fired"}
+}

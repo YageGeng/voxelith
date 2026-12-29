@@ -1,10 +1,13 @@
 //! What hangs from the pointer over an open container: the carried stack and a label.
 use bevy::{prelude::*, ui::RelativeCursorPosition};
-use voxelith_core::{FoodDef, ItemStack, SlotRef, Work};
+use voxelith_core::{
+    Content, Firmness, FoodDef, Hot, ItemStack, Quality, SlotRef, Work,
+};
 
 use crate::{
     ClientInventory, LocalWeather,
-    i18n::ItemNames,
+    climate::ClientClock,
+    i18n::{ItemNames, Locale},
     rooms::Larder,
     ui::{Displayed, Freshness, Shown, Slot, UiFont},
 };
@@ -23,6 +26,7 @@ impl Tooltip {
     /// `rate` tells how fast food spoils in its place, by its own share in that.
     fn label(
         stack: &ItemStack,
+        hours: f64,
         rate: impl FnOnce(&FoodDef) -> f32,
         ItemNames { content, locale }: &ItemNames<'_>,
     ) -> Option<String> {
@@ -63,12 +67,32 @@ impl Tooltip {
             lines.push(words.garment(garment, Some(left)));
         }
         lines.extend(words.shield(def));
+        if stack.quality == Quality::Forged {
+            let key = if def.tool.is_some() {
+                "quality.forged_tool"
+            } else {
+                "quality.forged"
+            };
+            lines.push(locale.text(key).to_owned());
+        }
+        // The icon of a piece in work does not tell what becomes of it.
+        if let Some((shape, billet)) =
+            content.0.workpiece(stack).and_then(|piece| piece.shape)
+        {
+            let made = content.0.items.def(shape.output)?;
+            let args = [
+                ("piece", locale.item(made).to_owned()),
+                ("count", shape.left(&billet.bar).0.to_string()),
+            ];
+            lines.push(locale.format("smithing.begun", &args));
+        }
         if def.panful.is_some()
             && let Some(left) = stack.durability
         {
             let args = [("count", left.to_string())];
             lines.push(locale.format("pan.left", &args));
         }
+        lines.extend(Self::metal(stack, hours, &content.0, locale));
         // Nothing else in the game tells that this can be laid down and shaped.
         if let Some(work) = content.0.becomes_blank(def) {
             lines.push(
@@ -83,10 +107,60 @@ impl Tooltip {
         Some(lines.join("\n"))
     }
 
+    /// Tell what is in a crucible, how hot a stack is, and how often a mould still works.
+    fn metal(
+        stack: &ItemStack,
+        hours: f64,
+        content: &Content,
+        locale: &Locale<'_>,
+    ) -> Vec<String> {
+        let mut lines = Vec::new();
+        let def = content.items.def(stack.item);
+        let most = def.and_then(|def| def.crucible);
+        let metal = stack.melt().and_then(|it| content.metals.get(it.metal));
+        let name = metal.and_then(|metal| content.items.def(metal.ingot));
+        if let (Some(melt), Some(name), Some(most)) = (stack.melt(), name, most)
+        {
+            let args = [
+                ("metal", locale.ingredient(name).to_owned()),
+                ("units", melt.units.to_string()),
+                ("most", most.to_string()),
+            ];
+            lines.push(locale.format("metal.units", &args));
+        }
+        let degrees = stack.degrees(hours);
+        if degrees > Hot::COLD.into() {
+            // Steps of ten keep the text at rest for a while.
+            let shown = (degrees / 10.).round() * 10.;
+            let args = [("degrees", shown.to_string())];
+            let mut line = locale.format("metal.degrees", &args);
+            if let Some(metal) = metal {
+                let state = match metal.firmness(degrees) {
+                    Firmness::Liquid => "metal.liquid",
+                    Firmness::Soft => "metal.soft",
+                    Firmness::Hard => "metal.hard",
+                };
+                line = format!("{line} · {}", locale.text(state));
+            }
+            lines.push(line);
+        }
+        if def.is_some_and(|def| def.uses.is_some())
+            && let Some(left) = stack.durability
+        {
+            let args = [("count", left.to_string())];
+            lines.push(locale.format("mould.uses", &args));
+        }
+        lines
+    }
+
     /// Position the carried stack and the hovered item name at the pointer.
     pub(super) fn follow(
         (window, scale): (Single<'_, '_, &Window>, Res<'_, UiScale>),
-        (weather, player): (Res<'_, LocalWeather>, Res<'_, ClientInventory>),
+        (weather, player, clock): (
+            Res<'_, LocalWeather>,
+            Res<'_, ClientInventory>,
+            Res<'_, ClientClock>,
+        ),
         (names, mut larder): (ItemNames<'_>, Larder<'_>),
         slots: Query<'_, '_, (&Slot, &Displayed, &RelativeCursorPosition)>,
         mut floating: Single<'_, '_, &mut Node, With<FloatingStack>>,
@@ -129,7 +203,8 @@ impl Tooltip {
                         FoodDef::decay(FoodDef::MILD.0, None, factor)
                     })
                 };
-                Self::label(shown.0.as_ref()?, rate, &names)
+                let hours = clock.now().total_hours;
+                Self::label(shown.0.as_ref()?, hours, rate, &names)
             });
         let (mut text, mut visibility) = tooltip.into_inner();
         visibility.set_if_neq(Visibility::shown(label.is_some()));

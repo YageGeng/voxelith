@@ -547,7 +547,11 @@ impl Vitals {
     pub fn is_exposed(&self, cause: &DamageCause, now: f64) -> bool {
         let last = self.last_hit.iter().find(|(it, _)| it == cause);
         self.dead.is_none()
-            && last.is_none_or(|(_, time)| now - time >= Self::HIT_COOLDOWN)
+            // The seconds of a tick are no exact fractions, and a blow must not be lost for
+            // that. A sword strikes exactly as often as this.
+            && last.is_none_or(|(_, time)| {
+                now - time >= Self::HIT_COOLDOWN - 1e-6
+            })
     }
 
     /// Apply a positive hit unless dead or protected from this cause.

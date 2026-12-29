@@ -25,8 +25,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 33 tells a player how much ore the world has.
-pub const PROTOCOL_VERSION: u32 = 33;
+/// Version 34 lets players cast and forge metal.
+pub const PROTOCOL_VERSION: u32 = 34;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

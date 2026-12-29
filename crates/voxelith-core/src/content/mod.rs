@@ -4,6 +4,7 @@ mod apiary;
 mod berries;
 mod blocks;
 mod card;
+mod castings;
 mod colormap;
 mod crops;
 mod def;
@@ -16,6 +17,7 @@ mod kilns;
 mod lang;
 mod looks;
 mod meals;
+mod metals;
 mod model;
 mod motions;
 mod pack;
@@ -25,6 +27,7 @@ mod processing;
 mod recipes;
 mod registry;
 mod role;
+mod smithing;
 mod stables;
 mod traps;
 mod variants;
@@ -37,14 +40,15 @@ pub use animals::{
 };
 pub use berries::{Berry, Climate, Habitat};
 pub use card::{BlockModel, ModelCard};
+pub use castings::CastBook;
 use colormap::Colormaps;
 pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
 pub use crops::{Crop, WildCrop};
 use def::Remap;
 pub use def::{
     BlockArt, BlockCraft, BlockDef, BlockMining, BlockOverlay, BlockPlant,
-    BlockState, BlockSupport, Climb, Container, Furniture, Partner, Regrowth,
-    RenderLayer, WaterUse, WindMode,
+    BlockState, BlockSupport, Climb, Container, Flow, Furniture, Partner,
+    Regrowth, RenderLayer, WaterUse, WindMode,
 };
 pub use display::{DisplayScale, DisplaySize, ItemDisplay};
 use glam::{DVec3, IVec3};
@@ -57,10 +61,12 @@ pub use items::{
     Angling, Armor, Bait, BowDef, DropEntry, FishSize, FoodCategory, FoodDef,
     FoodKind, Garment, GarmentSlot, Gear, Heat, ItemDef, ItemGrip, ItemId,
     ItemRegistry, Junk, Loot, LootEntry, MealVessel, Pan, Panful, PlainFood,
-    Shield, Shot, Sickness, TagId, ToolDef, ToolKind, WeaponDef,
+    Shield, Shot, Sickness, SwordDef, TagId, Thrust, ToolDef, ToolKind,
+    WeaponDef,
 };
 pub use lang::Translations;
 pub use meals::{MealBook, MealRecipe, MixError};
+pub use metals::{Metal, MetalBook};
 pub(crate) use model::TextureName;
 pub use model::{ItemModel, TextureRef};
 pub use motions::MotionBook;
@@ -73,13 +79,15 @@ pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeInput, RecipeShape};
 pub use registry::{BlockAttachments, BlockRegistry};
 pub use role::BlockRole;
+pub use smithing::SmithingBook;
 pub use stables::{StableBook, StoreKind};
 use thiserror::Error;
 pub use traps::{Trap, TrapBook};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    Aabb, Apiary, Blank, BlockId, BlockPos, CellState, FireContent, Kiln, Work,
+    Aabb, Apiary, Blank, BlockId, BlockPos, CellState, FireContent, ItemStack,
+    Kiln, Work,
 };
 
 #[derive(Debug, Error)]
@@ -133,6 +141,12 @@ pub struct Content {
     pub recipes: RecipeBook,
     /// What a pot on a fire pit makes. Packs can do without any.
     pub meals: MealBook,
+    /// What players melt, cast and forge. Packs can do without any.
+    pub metals: MetalBook,
+    /// What hammers make of ingots. Packs can do without any.
+    pub smithing: SmithingBook,
+    /// What comes out of moulds. Packs can do without any.
+    pub castings: CastBook,
     /// What players do at querns, presses and bins. Packs can do without any.
     pub processing: ProcessBook,
     pub patterns: PatternBook,
@@ -166,7 +180,7 @@ impl Content {
         let patterns = PatternLinks::load(&packs)?;
         let (mut blocks, links) =
             BlockRegistry::load(&packs, colormaps, &patterns)?;
-        let items = ItemRegistry::load(&packs, &blocks, &links)?;
+        let mut items = ItemRegistry::load(&packs, &blocks, &links)?;
         for (def, links) in blocks.defs.iter_mut().skip(1).zip(&links) {
             def.mining.drops = links.drops(def, &items)?;
             def.mining.loot = links.loot(&items)?;
@@ -196,6 +210,10 @@ impl Content {
         let recipes = RecipeBook::load(&packs, known)?;
         let meals = MealBook::load(&packs, known)?;
         meals.check_seasonings(&items)?;
+        let metals = MetalBook::load(&packs, known)?;
+        let smithing = SmithingBook::load(&packs, &items, &metals)?;
+        let mut castings = CastBook::load(&packs, known)?;
+        castings.link(known, &patterns, &metals)?;
         let processing = ProcessBook::load(&packs, known)?;
         let animals = AnimalBook::load(&packs, known)?;
         let traps = TrapBook::load(&packs, known)?;
@@ -203,11 +221,15 @@ impl Content {
         let bees = <Option<Apiary>>::load(&packs, known)?;
         let handbook = Handbook::load(&packs, known)?;
         let motions = MotionBook::load(&packs, known)?;
+        items.link_moulds(&castings);
         Ok(Self::builder()
             .blocks(blocks)
             .items(items)
             .recipes(recipes)
             .meals(meals)
+            .metals(metals)
+            .smithing(smithing)
+            .castings(castings)
             .processing(processing)
             .patterns(patterns)
             .fire(fire.map(|fire| fire.with_kiln(kiln.as_ref())))
@@ -275,6 +297,22 @@ impl Content {
         owner
     }
 
+    /// Append the box around the metal on an anvil, which a player aims at as well.
+    pub fn metal_box(
+        &self,
+        pos: BlockPos,
+        metal: Option<&ItemStack>,
+        cell: impl Fn(BlockPos) -> Option<CellState>,
+        out: &mut Vec<Aabb>,
+    ) {
+        let bounds = metal.and_then(|stack| {
+            let block = self.blocks.def(self.blocks.target(cell(pos)?))?;
+            let piece = self.workpiece(stack)?;
+            piece.bar().bounds(block.working_face())
+        });
+        out.extend(bounds.map(|bounds| bounds.to_aabb(pos)));
+    }
+
     /// Tell what a player can store in an item that goes on the back, and nowhere else.
     pub fn carrier(&self, item: ItemId) -> Option<Container> {
         let block = self.blocks.def(self.items.def(item)?.block?)?;
@@ -307,6 +345,9 @@ impl Content {
         let content = Self::builder()
             .recipes(self.recipes.remapped(&ids))
             .meals(self.meals.remapped(&ids))
+            .metals(self.metals.remapped(&ids))
+            .smithing(self.smithing.remapped(&ids))
+            .castings(self.castings.remapped(&ids))
             .processing(self.processing.remapped(&ids))
             .patterns(self.patterns.remapped(&ids))
             .fire(fire.map(|fire| fire.with_kiln(kiln.as_ref())))

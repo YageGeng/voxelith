@@ -36,6 +36,7 @@ mod roles;
 mod scaffold;
 mod shapes;
 mod signs;
+mod smithing;
 mod variants;
 mod water;
 mod worked;

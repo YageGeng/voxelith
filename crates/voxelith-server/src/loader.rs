@@ -347,6 +347,8 @@ impl ColumnLoader {
             }
             for pos in ChunkPos::column_layers(column) {
                 terrain.clear_lone_halves(pos);
+                terrain.rejoin_rim(pos);
+                terrain.channels.load(pos, &terrain.chunks);
             }
             // Use the final block, since an earlier settlement may have removed it.
             for pos in changed {

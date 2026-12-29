@@ -1,0 +1,17 @@
+{
+  "chain": [
+    "copper-water-trough",
+    "copper-water-trough-1",
+    "copper-water-trough-2",
+    "copper-water-trough-3",
+    "copper-water-trough-4",
+    "copper-water-trough-5",
+    "copper-water-trough-6",
+    "copper-water-trough-7",
+    "copper-water-trough-8"
+  ],
+  "input": {"item": "cooking-pot-water", "count": 1},
+  "outputs": [{"item": "cooking-pot", "count": 1}],
+  "seconds": 0.6,
+  "exposed": true
+}

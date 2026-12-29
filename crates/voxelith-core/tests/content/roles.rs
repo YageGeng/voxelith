@@ -44,9 +44,23 @@ fn every_block_has_its_role() {
         ("Sign", "sign"),
         (
             "Door",
-            "door door-open door-open-upper door-upper fence-gate fence-gate-open",
+            "door door-open door-open-upper door-upper fence-gate fence-gate-open \
+             copper-fence-gate copper-fence-gate-open sluice-gate sluice-gate-open \
+             sluice-gate-open-wet",
         ),
-        ("Hearth", "fire-pit fire-pit-lit oven oven-lit"),
+        (
+            "Hearth",
+            "fire-pit fire-pit-lit forge forge-lit oven oven-lit",
+        ),
+        (
+            "Pile",
+            "firewood-pile-1 firewood-pile-2 firewood-pile-3 firewood-pile-4 \
+             firewood-pile-lit",
+        ),
+        (
+            "Mould",
+            "mould-anvil mould-axe mould-bell mould-hammer mould-hoe mould-ingot mould-knife mould-pickaxe mould-prospecting-pick mould-shovel mould-sword",
+        ),
         (
             "Station",
             "basket-trap cage-trap compost-bin compost-bin-full \
@@ -57,7 +71,15 @@ fn every_block_has_its_role() {
              trough-hay-8 trough-mash-1 trough-mash-2 trough-mash-3 \
              trough-mash-4 trough-mash-5 trough-mash-6 trough-mash-7 \
              trough-mash-8 water-trough water-trough-1 water-trough-2 \
-             water-trough-3 water-trough-4",
+             water-trough-3 water-trough-4 copper-trough copper-trough-hay-1 \
+             copper-trough-hay-2 copper-trough-hay-3 copper-trough-hay-4 \
+             copper-trough-hay-5 copper-trough-hay-6 copper-trough-hay-7 \
+             copper-trough-hay-8 copper-trough-mash-1 copper-trough-mash-2 \
+             copper-trough-mash-3 copper-trough-mash-4 copper-trough-mash-5 \
+             copper-trough-mash-6 copper-trough-mash-7 copper-trough-mash-8 \
+             copper-water-trough copper-water-trough-1 copper-water-trough-2 \
+             copper-water-trough-3 copper-water-trough-4 copper-water-trough-5 \
+             copper-water-trough-6 copper-water-trough-7 copper-water-trough-8",
         ),
         (
             "Container",
@@ -65,9 +87,11 @@ fn every_block_has_its_role() {
         ),
         ("Pot", "flowerpot"),
         ("Blank", "clay-lump stone-blank"),
+        ("Anvil", "copper-anvil"),
         (
             "Kiln",
-            "bowl-raw cooking-pot-raw crock-raw flowerpot-raw kiln-grass \
+            "bowl-raw cooking-pot-raw crock-raw crucible-raw flowerpot-raw \
+             mould-anvil-raw mould-axe-raw mould-bell-raw mould-hammer-raw mould-hoe-raw mould-ingot-raw mould-knife-raw mould-pickaxe-raw mould-prospecting-pick-raw mould-shovel-raw mould-sword-raw kiln-grass \
              kiln-lit kiln-logs kiln-sticks storage-vessel-raw",
         ),
         (

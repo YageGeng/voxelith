@@ -10,10 +10,10 @@ use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::{
-    AnimalBook, BlockRegistry, ContentError, Crop, FoodDef, Handbook, ItemId,
-    ItemRegistry, MealBook, MotionBook, PatternLinks, ProcessBook, RecipeBook,
-    StableBook, TagId, Translations, TrapBook, blocks::BlockLinks,
-    colormap::Colormaps, def::Remap,
+    AnimalBook, BlockRegistry, CastBook, ContentError, Crop, FoodDef, Handbook,
+    ItemId, ItemRegistry, MealBook, MetalBook, MotionBook, PatternLinks,
+    ProcessBook, RecipeBook, SmithingBook, StableBook, TagId, Translations,
+    TrapBook, blocks::BlockLinks, colormap::Colormaps, def::Remap,
 };
 use crate::{Apiary, BlockId, FireContent, Kiln};
 
@@ -78,10 +78,11 @@ impl PackLoader {
     const TEXTURES: &str = "textures";
     const WORLDGEN: &str = "worldgen";
     /// The directories that give a pack a purpose.
-    const CONTENT: [&str; 20] = [
+    const CONTENT: [&str; 23] = [
         AnimalBook::DIRECTORY,
         <Option<Apiary>>::DIRECTORY,
         BlockRegistry::DIRECTORY,
+        CastBook::DIRECTORY,
         PatternLinks::CLAY,
         Colormaps::DIRECTORY,
         Crop::DIRECTORY,
@@ -92,10 +93,12 @@ impl PackLoader {
         PatternLinks::STONE,
         Translations::DIRECTORY,
         MealBook::DIRECTORY,
+        MetalBook::DIRECTORY,
         Self::MODELS,
         MotionBook::DIRECTORY,
         ProcessBook::DIRECTORY,
         RecipeBook::DIRECTORY,
+        SmithingBook::DIRECTORY,
         StableBook::DIRECTORY,
         TrapBook::DIRECTORY,
         // The generator reads these itself, from the only pack that has them.

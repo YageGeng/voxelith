@@ -10,7 +10,12 @@
     "egg",
     "milk-bowl",
     "fence-planks",
-    "fence-gate"
+    "fence-gate",
+    "copper-fence",
+    "copper-fence-gate",
+    "copper-bell",
+    "copper-horseshoe",
+    "horse-tack"
   ],
   "goals": [
     {

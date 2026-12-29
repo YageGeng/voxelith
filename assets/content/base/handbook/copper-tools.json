@@ -1,0 +1,10 @@
+{
+  "code": "copper-tools",
+  "order": 36,
+  "icon": "copper-pickaxe",
+  "about": [
+    "copper-pickaxe", "copper-hammer", "copper-prospecting-pick", "copper-axe", "copper-shovel",
+    "copper-knife", "copper-sword", "copper-hoe", "copper-saw", "copper-chisel", "copper-spear",
+    "copper-sickle", {"tag": "copper-heads"}, "copper-bits", "firewood"
+  ]
+}

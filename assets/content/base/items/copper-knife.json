@@ -1,0 +1,15 @@
+{
+  "code": "copper-knife",
+  "texture": "item/copper_knife",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 8, 5, 9], "texture": "item3d/tool_handle"},
+    {"box": [7, 5, 6, 8, 6, 9], "texture": "item3d/tool_copper"},
+    [7, 6, 8, 8, 12, 9],
+    {"box": [7, 6, 7, 8, 12, 8], "texture": "item3d/tool_copper_edge"},
+    {"box": [7, 12, 8, 8, 13, 9], "texture": "item3d/tool_copper_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_copper"},
+  "max_stack": 1,
+  "tool": {"kind": "knife", "tier": 2, "speed": 5.0, "durability": 400}
+}

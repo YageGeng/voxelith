@@ -1,0 +1,12 @@
+{
+  "code": "charcoal",
+  "order": 36,
+  "icon": "charcoal",
+  "about": [
+    "charcoal", "firewood", "firewood-pile-lit"
+  ],
+  "goals": [
+    {"code": "firewood", "obtain": ["firewood"]},
+    {"code": "char", "feat": "char"}
+  ]
+}

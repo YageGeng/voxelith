@@ -59,6 +59,12 @@ pub enum Feat {
     Pan,
     /// Put a waypoint on the map.
     Mark,
+    /// Hammered an ingot into something on an anvil.
+    Forge,
+    /// Opened a pile of firewood with charcoal in it.
+    Char,
+    /// Took the first piece out of a mould.
+    Cast,
 }
 
 /// Everything that a player has done for the first time in survival mode.

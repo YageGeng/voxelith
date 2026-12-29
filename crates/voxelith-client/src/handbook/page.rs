@@ -1,7 +1,7 @@
 //! Draw one page into the right column.
 use bevy::{prelude::*, text::LineHeight, ui_widgets::Button};
 use typed_builder::TypedBuilder;
-use voxelith_core::{Deeds, Feat, GuideText, Ingredient, ItemId, Page, Way};
+use voxelith_core::{Deeds, Feat, GuideText, ItemId, Page, Way};
 
 use super::{GoalIcons, Link, Skin, book::Book, scribe::Scribe};
 use crate::{
@@ -311,7 +311,7 @@ impl Sheet<'_> {
             self.line(parent, only, body);
         }
         for way in self.book.ways.sources(id) {
-            self.way(parent, way, id);
+            self.way(parent, way);
         }
         self.heading(parent, LocalizedText::from("handbook.uses"));
         let mut uses = self.book.ways.uses(id).peekable();
@@ -320,7 +320,7 @@ impl Sheet<'_> {
             self.line(parent, idle, body);
         }
         for way in uses {
-            self.way(parent, way, id);
+            self.way(parent, way);
         }
         let about = [def.code.clone()].into();
         let related: Vec<_> = content.handbook.related(&about).collect();
@@ -373,12 +373,7 @@ impl Sheet<'_> {
     }
 
     /// Draw one way with a cell for everything that goes in and comes out.
-    fn way(
-        &self,
-        parent: &mut ChildSpawnerCommands<'_>,
-        way: &Way,
-        page: ItemId,
-    ) {
+    fn way(&self, parent: &mut ChildSpawnerCommands<'_>, way: &Way) {
         let caption = self.scribe.way(way);
         let node = Node {
             margin: UiRect::bottom(px(Self::GAP - Slot::GAP)),
@@ -401,7 +396,7 @@ impl Sheet<'_> {
                 .with_children(|grid| {
                     for input in &way.inputs {
                         let item = input
-                            .and_then(|input| self.example(input.item, page));
+                            .and_then(|input| self.scribe.example(input.item));
                         let count = input
                             .filter(|input| input.count > 1)
                             .map(|input| input.count.to_string());
@@ -434,19 +429,6 @@ impl Sheet<'_> {
                 }
             });
         });
-    }
-
-    /// Pick the item to draw for a group, which is the one on this page if it belongs to it.
-    fn example(&self, wanted: Ingredient, page: ItemId) -> Option<ItemId> {
-        let items = &self.scribe.content.items;
-        let own = items.def(page).filter(|def| wanted.matches(page, def));
-        own.map(|_| page).or_else(|| {
-            let mut all = items.iter();
-            all.find(|(id, def)| {
-                wanted.matches(*id, def) && !items.is_creative(def)
-            })
-            .map(|(id, _)| id)
-        })
     }
 
     /// Draw one cell. A click on its item leads to the page about it.

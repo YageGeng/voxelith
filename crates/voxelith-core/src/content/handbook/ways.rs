@@ -7,9 +7,9 @@ use std::{
 use typed_builder::TypedBuilder;
 
 use crate::{
-    AnimalId, BlockDef, BlockId, Content, FireContent, FishSize, FoodCategory,
-    GameMode, Gear, Hearth, Ingredient, ItemId, RecipeInput, RecipeShape,
-    ToolKind, Work,
+    AnimalId, Bar, BlockDef, BlockId, Charring, Content, FireContent, FishSize,
+    FoodCategory, GameMode, Gear, Hearth, Ingredient, ItemId, RecipeInput,
+    RecipeShape, Smoulder, ToolKind, Work,
 };
 
 /// What a player does, or what happens by itself.
@@ -33,10 +33,28 @@ pub enum Step {
     Craft,
     /// Strike a stone or mold clay.
     Work(Work),
+    /// Hammer a hot ingot on an anvil.
+    Forge,
+    /// Go on with a piece that is not finished yet.
+    Reforge,
     /// Fire a raw piece in a kiln, which takes all materials at once.
     Fire {
         hours: f32,
     },
+    /// Let firewood smoulder where no air reaches it, a full pile at a time.
+    Char {
+        hours: f64,
+    },
+    /// Melt metal in a crucible over the coals of a forge.
+    Melt {
+        degrees: u16,
+    },
+    /// Pour metal into this mould, and wait until it is hard.
+    Cast {
+        units: u16,
+    },
+    /// Knock a mould off the ground before the piece in it is finished.
+    Spill,
     /// Work on it at a block for a while, and then come back after some days if it needs any.
     Process {
         seconds: f32,
@@ -150,8 +168,10 @@ impl From<&Content> for Ways {
     fn from(content: &Content) -> Self {
         let mut ways = Self::default();
         ways.craft(content);
+        ways.forge(content);
         ways.process(content);
         ways.burn(content);
+        ways.cast(content);
         ways.grow(content);
         ways.hunt(content);
         ways.wash(content);
@@ -222,6 +242,44 @@ impl Ways {
                         .build(),
                 );
             }
+        }
+    }
+
+    /// Take over what a hammer makes of ingots, and what becomes of a piece in work.
+    fn forge(&mut self, content: &Content) {
+        for metal in content.metals.all() {
+            let anvils = content.blocks.iter().filter(|(_, def)| {
+                def.anvil().is_some_and(|tier| tier >= metal.anvil)
+            });
+            let anvils: Vec<_> = anvils.map(|(id, _)| id).collect();
+            let hammer = Ingredient::Tool(ToolKind::Hammer, metal.anvil);
+            let hammer = RecipeInput::from(hammer);
+            let shapes = content.smithing.of(metal.ingot).map(|shape| {
+                let split = Bar::INGOT - shape.goal.count();
+                (shape.output, shape.count, metal.scrap(split as u8))
+            });
+            for (item, count, scrap) in shapes.chain([(metal.billet, 1, 0)]) {
+                let ingot = Ingredient::Item(metal.ingot).into();
+                let inputs = [ingot, hammer];
+                let scrap = (scrap > 0).then_some((metal.bits, scrap));
+                self.all.push(
+                    Way::builder()
+                        .step(Step::Forge)
+                        .blocks(anvils.clone())
+                        .inputs(inputs.map(Some).to_vec())
+                        .output((item, count..=count))
+                        .also(scrap.into_iter().collect())
+                        .build(),
+                );
+            }
+            let billet = Ingredient::Item(metal.billet).into();
+            self.all.push(
+                Way::builder()
+                    .step(Step::Reforge)
+                    .blocks(anvils)
+                    .inputs(vec![Some(billet), Some(hammer)])
+                    .build(),
+            );
         }
     }
 
@@ -347,6 +405,76 @@ impl Ways {
                     .output((lamp.spent_item, 1..=1))
                     .build(),
             );
+        }
+    }
+
+    /// Follow metal from the ore through the crucible into the moulds, and wood into the coals.
+    fn cast(&mut self, content: &Content) {
+        let Some(fire) = &content.fire else {
+            return;
+        };
+        let one = |item| Some(Ingredient::Item(item).into());
+        if let Some(charring) = fire.charring {
+            let full = Charring::FULL.into();
+            let pile = RecipeInput {
+                item: Ingredient::Item(charring.firewood),
+                count: full,
+            };
+            self.all.push(
+                Way::builder()
+                    .step(Step::Char {
+                        hours: Smoulder::BEST,
+                    })
+                    .inputs(vec![Some(pile)])
+                    .output((charring.charcoal, Smoulder::FULL_YIELD))
+                    .build(),
+            );
+        }
+        let Some(forge) = fire.forge else {
+            return;
+        };
+        let mut items = content.items.iter();
+        let Some((crucible, _)) = items.find(|(_, it)| it.crucible.is_some())
+        else {
+            return;
+        };
+        for metal in content.metals.all() {
+            // Nothing comes out of the crucible but into a mould.
+            for &(raw, _) in metal.smelts.iter() {
+                self.all.push(
+                    Way::builder()
+                        .step(Step::Melt {
+                            degrees: metal.melts,
+                        })
+                        .blocks(vec![forge.cold])
+                        .inputs(vec![one(crucible), one(raw)])
+                        .build(),
+                );
+            }
+            for casting in content.castings.all() {
+                let Some(output) = casting.output(metal.ingot) else {
+                    continue;
+                };
+                let mould = content.item_of(casting.mould);
+                self.all.push(
+                    Way::builder()
+                        .step(Step::Cast {
+                            units: casting.units,
+                        })
+                        .inputs(vec![one(crucible), mould.and_then(one)])
+                        .output((output, 1..=1))
+                        .build(),
+                );
+                // Before the piece is hard, all of its metal comes out in bits.
+                let most = metal.bits_in(casting.units);
+                self.all.push(
+                    Way::builder()
+                        .step(Step::Spill)
+                        .inputs(vec![one(crucible), mould.and_then(one)])
+                        .output((metal.bits, 1..=most))
+                        .build(),
+                );
+            }
         }
     }
 
@@ -535,7 +663,7 @@ impl Ways {
                 Way::builder()
                     .step(Step::Butcher(id))
                     .inputs(vec![Some(
-                        Ingredient::Tool(ToolKind::Knife).into(),
+                        Ingredient::Tool(ToolKind::Knife, 0).into(),
                     )])
                     .output((it.item, it.range()))
                     .build()
@@ -594,7 +722,7 @@ impl Ways {
             Way::builder()
                 .step(Step::Change)
                 .blocks(blocks)
-                .inputs(vec![Some(Ingredient::Tool(tool).into())])
+                .inputs(vec![Some(Ingredient::Tool(tool, 0).into())])
                 .build()
         }));
     }
@@ -621,7 +749,14 @@ impl Ways {
             let mut processes = content.processing.all().iter();
             let station =
                 processes.any(|it| it.station == id || it.becomes == Some(id));
-            if def.work().is_some() || def.is_kiln() || station || !breaks(def)
+            // So does a pile of firewood.
+            let charring = content.fire.as_ref().and_then(|it| it.charring);
+            let pile = charring.is_some_and(|it| it.is_pile(id));
+            if def.work().is_some()
+                || def.is_kiln()
+                || station
+                || pile
+                || !breaks(def)
             {
                 continue;
             }
@@ -644,8 +779,13 @@ impl Ways {
                     }),
                     unless: entry.unless,
                 };
+                // Hard rock names the tier as well, so that no page promises too much.
+                let tier = |tool| {
+                    let digs = def.mining.tool == Some(tool);
+                    if digs { def.mining.tier } else { 0 }
+                };
                 let inputs: Vec<_> = needed
-                    .map(|tool| Some(Ingredient::Tool(tool).into()))
+                    .map(|tool| Some(Ingredient::Tool(tool, tier(tool)).into()))
                     .into_iter()
                     .collect();
                 let output = (entry.item, entry.count.clone());
@@ -730,6 +870,9 @@ impl Ways {
                             | Step::Pick { .. }
                             | Step::Process { .. }
                             | Step::Cook { .. }
+                            | Step::Melt { .. }
+                            | Step::Forge
+                            | Step::Reforge
                             | Step::Ash { .. }
                             | Step::Reduce { .. }
                             | Step::Stew { .. }
@@ -774,7 +917,7 @@ impl Ways {
         let named = inputs.map(|input| input.item).chain(seasonings.copied());
         let tags = named.filter_map(|item| match item {
             Ingredient::Tag(tag) => content.items.tag_name(tag),
-            Ingredient::Item(_) | Ingredient::Tool(_) => None,
+            Ingredient::Item(_) | Ingredient::Tool(..) => None,
         });
         // The halves of a container are named after what goes in there.
         let containers = content.blocks.iter();

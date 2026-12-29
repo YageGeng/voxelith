@@ -5,10 +5,11 @@ use typed_builder::TypedBuilder;
 
 use super::{Guide, Larder, Quotable};
 use crate::{
-    Angling, BlockDef, BowDef, Call, CellarFlaw, Content, ContentError,
-    Exposure, Farm, FoodDef, Garment, Hive, Ingredient, ItemDef, MapTile,
-    Night, Nutrition, Pen, RecipeInput, Room, SignText, StoreKind, Territory,
-    Translations, UseAction, Vitals, Waypoints, WeaponDef,
+    Angling, BlockDef, BowDef, Call, CellarFlaw, Charring, Content,
+    ContentError, Exposure, Farm, Flow, FoodDef, Forge, Garment, Hive,
+    Individual, Ingredient, ItemDef, ItemStack, MapTile, Night, Nutrition, Pen,
+    Quality, RecipeInput, Room, SignText, Territory, Translations, UseAction,
+    Vitals, Waypoints, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -44,6 +45,9 @@ impl GuideText {
 /// - `{chest}`: the name of an item or a block
 /// - `{chest.planks}`: how much of an item or a group goes into it, or comes out of a block
 /// - `{flour.makes}`, `{flour.seconds}`: how much one batch gives, and how long it takes
+/// - `{copper-bits.from.copper-ingot}`: how much a batch gives that takes an item or a group
+/// - `{trough-hay-1.layers}`, `{trough-hay-1.portions}`: how many layers fit into a store for
+///   animals, and what one of them is worth
 /// - `{crop-grain-1.nitrogen}`: how much of a nutrient a crop or a fertilizer changes
 /// - `{chest.slots}` and other fields: a property from the files of the pack
 /// - `{kiln.hours}`, `{pot.hours}`, `{farm.reach}`, `{night.from}`, `{player.satiety}`: rules of
@@ -247,12 +251,15 @@ impl GuideWriter<'_> {
             animals,
             blocks,
             fire,
-            stables,
             ..
         } = self.content;
         let quoted = fire.and_then(|fire| match subject {
             "fire" => fire.quote(field),
             "oven" => fire.oven.quote(field),
+            "forge" => match field {
+                "fuel" => Some(fire.forge_fuel.to_string()),
+                _ => fire.forge.quote(field),
+            },
             "pot" => fire.pot.quote(field),
             "brine" => fire.pot?.brine.quote(field),
             _ => None,
@@ -297,24 +304,26 @@ impl GuideWriter<'_> {
                 .or_else(|| WeaponDef::rule(field))
                 .or_else(|| UseAction::rule(field)),
             ("clothes", field) => Garment::rule(field),
+            ("charcoal", field) if Charring::rule(field).is_some() => {
+                Charring::rule(field)
+            },
+            ("tongs", field) => Forge::<ItemStack>::rule(field),
             ("bow", field) => BowDef::rule(field),
             ("howl", field) => Call::rule(field),
             ("room", field) => Room::rule(field),
             ("cellar", field) => CellarFlaw::rule(field),
             ("cold", field) => Exposure::rule(field),
-            ("pen", "hay") => stables.portions(StoreKind::Hay).map(f64::from),
-            ("pen", "mash") => stables.portions(StoreKind::Mash).map(f64::from),
-            ("pen", "water") => {
-                stables.portions(StoreKind::Water).map(f64::from)
-            },
             ("pen", field) => Pen::rule(field),
             ("hive", field) => match self.content.bees.quote(field) {
                 None => Hive::rule(field),
                 quoted => return quoted,
             },
             ("fish", field) => Angling::rule(field),
+            ("bell", field) => Individual::rule(field),
+            ("channel", field) => Flow::rule(field),
             ("territory", field) => Territory::rule(field),
             ("sign", field) => SignText::rule(field),
+            ("quality", field) => Quality::rule(field),
             ("map", field) => {
                 MapTile::rule(field).or_else(|| Waypoints::rule(field))
             },
@@ -382,12 +391,16 @@ impl GuideWriter<'_> {
             processing,
             recipes,
             stables,
+            metals,
+            smithing,
             ..
         } = self.content;
         let (item, block) = (items.id(code), blocks.id(code));
         let quoted = item
             .and_then(|id| items.def(id)?.quote(field))
             .or_else(|| blocks.def(block?)?.quote(field))
+            .or_else(|| self.content.castings.get(block?)?.quote(field))
+            .or_else(|| metals.get(item?)?.quote(field))
             .or_else(|| traps.of(block?)?.quote(field))
             .or_else(|| animals.def(animals.id(code)?)?.quote(field));
         if quoted.is_some() {
@@ -412,12 +425,33 @@ impl GuideWriter<'_> {
                     .flat_map(|it| [Some(it.output), it.byproduct])
                     .flatten()
                     .chain(processes.flat_map(|it| it.outputs.iter().copied()))
+                    .chain(
+                        smithing.all().iter().map(|it| (it.output, it.count)),
+                    )
                     .find(|(it, _)| Some(*it) == item)
                     .map(|(_, count)| count.to_string())
             },
             _ => {
-                if field == "layers" {
-                    return Some(stables.stock(block?)?.most.to_string());
+                match field {
+                    "layers" => {
+                        return Some(stables.stock(block?)?.most.to_string());
+                    },
+                    "portions" => {
+                        let store = stables.stock(block?)?;
+                        return Some(store.portions.to_string());
+                    },
+                    _ => {},
+                }
+                // Several recipes for the same thing can give different amounts.
+                if let Some(input) = field.strip_prefix("from.") {
+                    let wanted = self.ingredient(pack, input);
+                    let takes =
+                        |it: RecipeInput| wanted.contains(&Some(it.item));
+                    let recipe = recipes.all().iter().find(|it| {
+                        Some(it.output.0) == item
+                            && it.shape.inputs().any(takes)
+                    })?;
+                    return Some(recipe.output.1.to_string());
                 }
                 // How likely a break gives at least the first of something, or how often a
                 // pan brings it up.

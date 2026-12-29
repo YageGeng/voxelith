@@ -1,0 +1,4 @@
+{
+  "ingredients": [{"tag": "copper-heads"}, {"tool": "chisel"}],
+  "output": {"item": "copper-bits", "count": 14}
+}

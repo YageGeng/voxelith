@@ -213,10 +213,31 @@ fn weapons_are_tools_that_mine_nothing() {
     assert_eq!((weapon.stab, weapon.thrown), (3., 5.));
     for (_, def) in content.items.iter() {
         let spear = matches!(def.gear(), Some(Gear::Spear(_)));
-        assert_eq!(spear, def.code == "base:stone-spear");
+        assert_eq!(spear, def.code.ends_with("-spear"), "{}", def.code);
+        let thrust = def.gear().and_then(Gear::thrust);
+        let sword = def.code == "base:copper-sword";
+        assert_eq!(thrust.is_some(), spear || sword, "{}", def.code);
     }
+    let thrust = |code: &str| {
+        let gear = Fixtures::item(&content.items, code).gear();
+        let it = gear.and_then(Gear::thrust).unwrap();
+        (it.damage, it.reach, it.interval.as_millis())
+    };
+    assert_eq!(thrust("base:stone-spear"), (3., 3.5, 800));
+    assert_eq!(thrust("base:copper-spear"), (4.5, 3.5, 800));
+    assert_eq!(thrust("base:copper-sword"), (4., 3., 500));
     let dir = Fixtures::crafting();
-    for tool in ["firestarter", "hoe", "hammer", "spear"] {
+    for tool in [
+        "firestarter",
+        "hoe",
+        "hammer",
+        "spear",
+        "sword",
+        "saw",
+        "chisel",
+        "sickle",
+        "prospector",
+    ] {
         Fixtures::change(&dir, "blocks/rock", "tool", tool);
         Fixtures::rejected(&dir, "blocks/rock", "tool", &["cannot mine"]);
     }
@@ -231,6 +252,7 @@ fn weapons_are_tools_that_mine_nothing() {
     Fixtures::load(dir.path()).unwrap();
     for (kind, key) in [
         ("spear", "weapon"),
+        ("sword", "sword"),
         ("bow", "bow"),
         ("shield", "shield"),
         ("rod", "angling"),
