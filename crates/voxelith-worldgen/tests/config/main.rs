@@ -305,8 +305,8 @@ fn invalid_ground_and_water_rules_name_the_field() {
         ),
         (
             "blocklayers.json",
-            "/outcrop",
-            "outcrop",
+            "/outcrops/1",
+            "outcrops[1]",
             vec![
                 ("/block", json!("base:x"), ".block"),
                 ("/min_temp", json!(1e39), ".min_temp"),
@@ -329,6 +329,62 @@ fn invalid_ground_and_water_rules_name_the_field() {
                 ("/blocks/0", json!("base:starfish"), ".blocks[0]"),
                 ("/ground/1", json!("base:x"), ".ground[1]"),
             ],
+        ),
+        (
+            "ores.json",
+            "/ores/0",
+            "ores[0]",
+            vec![
+                ("/code", json!(" "), ".code"),
+                ("/block", json!("base:x"), ".hosts[base:andesite]"),
+                ("/hosts", json!([]), ".grades"),
+                ("/hosts", json!({}), ".hosts must not be empty"),
+                ("/hosts", json!({"base:granite": "good"}), ".hosts"),
+                ("/hosts", json!({"base:x": "poor"}), ".hosts[base:x]"),
+                // Whatever stands on the ground is no rock.
+                (
+                    "/hosts",
+                    json!({"base:torch": "poor"}),
+                    ".hosts[base:torch]",
+                ),
+                ("/grades", json!([1, 2, 3]), ".grades"),
+                ("/grades", json!([0, 0, 0, 0]), ".grades"),
+                ("/grades", json!([1, -1, 1, 1]), ".grades"),
+                ("/patch", json!(0.5), ".patch"),
+                ("/cover", json!(1.1), ".cover"),
+                ("/stones", json!("base:x"), ".stones"),
+                ("/lodes", json!([]), " needs lodes"),
+                ("/lodes/0/place/shallow", json!([9, 4]), ".lodes[0].place"),
+                ("/lodes/0/place/shallow", json!([-1, 4]), ".lodes[0].place"),
+                ("/lodes/0/place", json!("deep"), ".lodes[0].place"),
+                ("/lodes/0/shape/disc", json!([0, 4]), ".lodes[0].shape"),
+                ("/lodes/0/shape/disc", json!([3, 17]), ".lodes[0].shape"),
+                ("/lodes/0/height", json!([0, 1]), ".lodes[0].height"),
+                ("/lodes/0/fill", json!(1.5), ".lodes[0].fill"),
+                ("/lodes/0/spacing", json!(0), ".lodes[0].spacing"),
+                ("/lodes/1/chance", json!(-0.5), ".lodes[1].chance"),
+            ],
+        ),
+        (
+            "ores.json",
+            "/ores/3",
+            "ores[3]",
+            vec![
+                ("/code", json!("quartz"), ".code must be unique"),
+                // Only ores before this one have their blocks by now.
+                ("/child/of", json!("silver"), ".child.of"),
+                // The other ore has to be one of the rocks.
+                ("/child/of", json!("malachite"), ".child.of"),
+                ("/child/depth", json!([80, 16]), ".child.depth"),
+                ("/child/chance", json!(2), ".child.chance"),
+                ("/child/fill", json!(-1), ".child.fill"),
+            ],
+        ),
+        (
+            "ores.json",
+            "/crystals",
+            "crystals",
+            vec![("", json!(1.1), "")],
         ),
         (
             "vegetation.json",
@@ -695,6 +751,106 @@ fn stray_worldgen_files_are_named() {
     fs::create_dir(dir.join("trees")).unwrap();
     let message = fixture.error().to_string();
     assert!(message.contains("worldgen/trees:"), "{message}");
+    fs::remove_dir_all(fixture.root).unwrap();
+}
+
+/// A pack may do without caves, but every mistake in their rules has its place.
+#[test]
+fn invalid_caves_name_the_field() {
+    let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
+    let registry = Fixture::bundled_blocks();
+    let fixture = Fixture { root, registry }.editable("caves").unwrap();
+    let file = fixture.root.join("base/worldgen/caves.json");
+    let load = |rules: &serde_json::Value| {
+        fs::write(&file, rules.to_string()).unwrap();
+        WorldGenConfig::load(&fixture.root, &fixture.registry)
+    };
+    let good: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    load(&good).unwrap();
+    for (path, value, expected) in [
+        ("/spacing", json!(7), "spacing must be in 8..=32"),
+        ("/spacing", json!(33), "spacing must be in 8..=32"),
+        ("/depth", json!(-1), "depth must be in 32..=128"),
+        ("/chance", json!(1.1), "chance: expected a share"),
+        ("/shafts", json!(-0.1), "shafts: expected a share"),
+        ("/water", json!(2), "water: expected a share"),
+        ("/dens", json!(2), "dens: expected a share"),
+        ("/halls", json!([0, 2]), "halls must be a range"),
+        ("/halls", json!([3, 2]), "halls must be a range"),
+        ("/halls", json!([1, 9]), "halls must be a range"),
+        ("/halls", json!([1]), "halls"),
+        ("/extra", json!(1), "extra"),
+        (
+            "/dripstone/rocks",
+            json!({"base:granite": 1.5}),
+            "dripstone.rocks[base:granite]: expected a share",
+        ),
+        (
+            "/dripstone/rocks",
+            json!({"base:skeleton": 0.5}),
+            "base:skeleton is no full solid block",
+        ),
+        (
+            "/dripstone/stalactite/1",
+            json!("base:x"),
+            "dripstone.stalactite[1]",
+        ),
+        (
+            "/dripstone/stalactite/2",
+            json!("base:stalagmite-tip"),
+            "dripstone.stalactite[2] must hang",
+        ),
+        (
+            "/dripstone/stalagmite/0",
+            json!("base:vine"),
+            "dripstone.stalagmite[0] must stand",
+        ),
+        // Long pieces repeat the thick end, so it has to carry itself.
+        (
+            "/dripstone/stalactite/0",
+            json!("base:stalactite-tip"),
+            "dripstone.stalactite[0] must hang",
+        ),
+        (
+            "/dripstone/stalagmite/0",
+            json!("base:stalagmite-tip"),
+            "dripstone.stalagmite[0] must stand",
+        ),
+        ("/crust/block", json!("base:x"), "crust.block"),
+        (
+            "/crust/block",
+            json!("base:vine"),
+            "base:vine cannot lie on a floor",
+        ),
+        (
+            "/crust/block",
+            json!("base:granite"),
+            "base:granite cannot lie on a floor",
+        ),
+        ("/crust/chance", json!(-1), "crust.chance: expected a share"),
+    ] {
+        let mut rules = good.clone();
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        match rules.pointer_mut(parent).unwrap() {
+            serde_json::Value::Array(list) => {
+                list[key.parse::<usize>().unwrap()] = value;
+            },
+            fields => fields[key] = value,
+        }
+        let message = load(&rules).unwrap_err().to_string();
+        assert!(
+            message.contains("caves.json") && message.contains(expected),
+            "{path}: expected {expected}, got {message}"
+        );
+    }
+    let mut bare = good;
+    for key in ["dripstone", "crust"] {
+        bare.as_object_mut().unwrap().remove(key);
+    }
+    load(&bare).unwrap();
+    fs::remove_file(&file).unwrap();
+    WorldGenConfig::load(&fixture.root, &fixture.registry).unwrap();
     fs::remove_dir_all(fixture.root).unwrap();
 }
 

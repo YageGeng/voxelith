@@ -1,6 +1,7 @@
 //! Reject the first field of a block file that contradicts another one.
 use super::{
     Block, CraftFile, PartnerSide, PlantFile, RegrowthFile, StateFile,
+    SupportFile, SupportSide,
 };
 use crate::{
     BlockShape, Container, ContentError, Facing, Furniture, RenderLayer,
@@ -40,9 +41,11 @@ impl Block {
         file.check([
             // Undeclared variants and escaped markers survive the text substitution.
             (
-                !self.code.contains(Self::VARIANT),
+                ![Self::VARIANT, Self::ROCK]
+                    .iter()
+                    .any(|it| self.code.contains(it)),
                 "code",
-                "unexpanded {variant}: declare variants and write the placeholder literally",
+                "unexpanded {variant} or {rock}: declare variants or rocks and write the placeholder literally",
             ),
             // The box of a plant is only for picking.
             (
@@ -54,6 +57,16 @@ impl Block {
                 !(self.climbable && self.solid),
                 "climbable",
                 "nobody can get into a solid block",
+            ),
+            (
+                !matches!(
+                    self.support,
+                    Some(SupportFile::Side(
+                        SupportSide::Wall | SupportSide::Hang
+                    ))
+                ) || self.state.as_ref().is_some_and(|state| state.facing),
+                "support",
+                "only a block with a facing has a wall behind it",
             ),
             (
                 (0.0..=1.0).contains(&self.insulation),

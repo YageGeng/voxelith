@@ -1,0 +1,26 @@
+{
+  "code": "ladder",
+  "state": {
+    "facing": true
+  },
+  "hardness": 0.3,
+  "solid": false,
+  "support": "wall",
+  "climbable": true,
+  "porous": true,
+  "water": "holds",
+  "shape": {
+    "boxes": [
+      [2, 0, 0, 4, 16, 1],
+      [12, 0, 0, 14, 16, 1],
+      [1, 1, 1, 15, 3, 2],
+      [1, 5, 1, 15, 7, 2],
+      [1, 9, 1, 15, 11, 2],
+      [1, 13, 1, 15, 15, 2]
+    ]
+  },
+  "textures": {
+    "all": "block/ladder"
+  },
+  "item_texture": "item/ladder"
+}

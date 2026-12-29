@@ -76,11 +76,12 @@ fn items_count_when_they_go_at_once() {
             ask(&mut h, 3, click(SlotRef::Hotbar(0)), Some(chest));
             ask(&mut h, 4, InventoryAction::Close, Some(chest));
             // Only the client knows by now what is in the hand.
-            let request = PlaceBlock {
-                pos: door,
-                slot: HeldSlot::Hotbar(0),
-                expected_item: Some(gift.item),
-            };
+            let request = PlaceBlock::builder()
+                .pos(door)
+                .face(voxelith_core::Face::Up)
+                .slot(HeldSlot::Hotbar(0))
+                .expected_item(Some(gift.item))
+                .build();
             h.send(0, request);
         }
         let news = h.received::<Progress>(0).len();

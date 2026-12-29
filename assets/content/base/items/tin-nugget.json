@@ -1,5 +1,6 @@
 {
   "code": "tin-nugget",
+  "tags": ["later"],
   "texture": "item/tin_nugget",
   "display_size": 0.24,
   "model": {"boxes": [

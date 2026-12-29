@@ -80,9 +80,10 @@ impl ItemFile {
         let (tool, garment) = (self.tool.as_ref(), self.garment.as_ref());
         file.check([
             (
-                tool.is_none() || max_stack == 1,
+                tool.is_none_or(|it| it.kind == ToolKind::Rope)
+                    || max_stack == 1,
                 "max_stack",
-                "tools require a stack limit of 1",
+                "only ropes stack, and no other tools",
             ),
             (
                 garment.is_none() || max_stack == 1 && tool.is_none(),

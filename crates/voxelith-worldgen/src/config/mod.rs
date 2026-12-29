@@ -1,8 +1,10 @@
 //! Strict pack schemas and resolution of block names to runtime IDs.
 mod aquatic;
 mod beds;
+mod caves;
 mod landforms;
 mod layers;
+mod ores;
 mod ruins;
 mod spawn;
 mod strata;
@@ -15,11 +17,13 @@ use std::path::{Path, PathBuf};
 // The beds of lakes and the plants of all waters share the limits of their depth.
 pub(crate) use aquatic::{Aquatic, Depth};
 pub(crate) use beds::{Bed, BedPatch, Reef, Rocks, SeaBed};
+pub(crate) use caves::{Caves, Dripstone};
 pub(crate) use landforms::{ClimateRange, Landform};
 use layers::Grounds;
 pub(crate) use layers::{
     BlockLayers, Deposit, LayerBlock, LayerGate, MineralOutcrop, Shells,
 };
+pub(crate) use ores::{Formation, Host, LodePlace, LodeShape, Ore, Ores};
 pub(crate) use ruins::{Part, Plan, Ruins};
 use serde::{
     Deserialize, Deserializer,
@@ -79,18 +83,24 @@ pub struct WorldGenConfig {
     pub(crate) seabed: SeaBed,
     pub(crate) spawn: SpawnRules,
     pub(crate) trees: Trees,
-    // Packs without old buildings do without the file.
+    // Packs without ores or old buildings do without their files.
+    #[builder(default)]
+    pub(crate) ores: Option<Ores>,
     #[builder(default)]
     pub(crate) ruins: Option<Ruins>,
+    #[builder(default)]
+    pub(crate) caves: Option<Caves>,
     // The final placement pass uses the same resolved IDs as trees and scatter.
     pub(crate) vegetation: Vegetation,
 }
 
 impl WorldGenConfig {
     /// The only files that anybody reads.
-    const FILES: [&str; 6] = [
+    const FILES: [&str; 8] = [
         "blocklayers.json",
+        "caves.json",
         "landforms.json",
+        "ores.json",
         "rockstrata.json",
         "ruins.json",
         "trees.json",
@@ -163,7 +173,9 @@ impl WorldGenConfig {
             .spawn(spawn)
             .landforms(forms)
             .trees(trees)
+            .ores(file("ores.json").ores()?)
             .ruins(file("ruins.json").ruins()?)
+            .caves(file("caves.json").caves()?)
             .vegetation(file("vegetation.json").vegetation()?)
             .build())
     }
@@ -328,7 +340,7 @@ mod tests {
         let fixture = Fixture::open("valid");
         // The fixture still uses lakeland for its two wetland layer gates.
         assert_eq!(
-            fixture.check_references(7, 9, 3),
+            fixture.check_references(5, 7, 9, 3),
             (fixture.registry.len() - 1, [0, 0, 0])
         );
     }
@@ -340,8 +352,8 @@ mod tests {
         let registry = crate::tests::Bundled::pack().blocks.clone();
         // Count the cactus and all plants on land and in water, with their uppers.
         assert_eq!(
-            Fixture { root, registry }.check_references(8, 9, 10),
-            (148, [64, 7, 3])
+            Fixture { root, registry }.check_references(7, 8, 9, 10),
+            (315, [64, 7, 3])
         );
     }
 
@@ -349,6 +361,7 @@ mod tests {
         /// Share the exhaustive ID walk between the fixture and the real pack.
         fn check_references(
             &self,
+            bed_count: usize,
             landform_count: usize,
             layer_count: usize,
             species_count: usize,
@@ -357,7 +370,7 @@ mod tests {
             let config = WorldGenConfig::load(&self.root, reg)
                 .expect("valid worldgen pack");
             assert_eq!(config.landforms.len(), landform_count);
-            assert_eq!(config.strata.beds.len(), 5);
+            assert_eq!(config.strata.beds.len(), bed_count);
             assert_eq!(config.trees.species.len(), species_count);
             assert!((config.land_cover - 0.6).abs() < f32::EPSILON);
             let layers = config.layers;
@@ -382,7 +395,7 @@ mod tests {
             }
             // A pack may use a distinct material only on shallow ocean floors.
             ids.extend(layers.shallows.map(|rule| rule.block));
-            ids.extend(layers.outcrop.map(|rule| rule.block));
+            ids.extend(layers.outcrops.iter().map(|rule| rule.block));
             if let Some(scatter) = layers.scatter {
                 ids.extend([scatter.stones, scatter.sticks]);
                 ids.extend(scatter.ground);
@@ -418,6 +431,21 @@ mod tests {
                         );
                         ids.extend(choices.into_iter().map(|(_, id)| id));
                     },
+                }
+            }
+            // Ores name the blocks of every grade in every rock.
+            for ore in config.ores.iter().flat_map(|ores| &ores.kinds) {
+                ids.extend(ore.stones);
+                for host in &ore.hosts {
+                    ids.insert(host.rock);
+                    ids.extend(host.blocks.iter().flatten());
+                }
+            }
+            if let Some(caves) = &config.caves {
+                ids.extend(caves.crust.iter().map(|crust| crust.block));
+                if let Some(it) = &caves.dripstone {
+                    ids.extend(it.rocks.iter().map(|(rock, _)| rock));
+                    ids.extend(it.stalactite.iter().chain(&it.stalagmite));
                 }
             }
             for (soil, grass) in layers.grass {

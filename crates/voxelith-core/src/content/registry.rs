@@ -4,11 +4,11 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use glam::Vec3Swizzles;
+use glam::{IVec3, Vec3Swizzles};
 use typed_builder::TypedBuilder;
 
 use super::{
-    Berry, BlockArt, BlockDef, BlockMining, BlockSupport, Colormap,
+    Berry, BlockArt, BlockDef, BlockMining, BlockSupport, Climb, Colormap,
     ContentError, ItemId, ToolKind, WaterUse, def::Remap,
 };
 use crate::{
@@ -17,9 +17,11 @@ use crate::{
 };
 
 /// Share only ID-based attachment data with generators, independent of textures and drops.
-#[derive(Debug)]
+#[derive(Debug, TypedBuilder)]
+#[builder(builder_method(vis = ""), builder_type(vis = ""))]
 pub struct BlockAttachments {
     rules: Box<[Option<BlockSupport>]>,
+    kinds: Box<[BlockId]>,
     floors: Box<[bool]>,
     ceilings: Box<[bool]>,
 }
@@ -28,19 +30,21 @@ impl From<&BlockRegistry> for BlockAttachments {
     /// Compile the final ID order once, with one shared table for all hanging plants.
     fn from(registry: &BlockRegistry) -> Self {
         let defs = &registry.defs;
-        Self {
-            rules: defs.iter().map(|def| def.support.clone()).collect(),
-            floors: defs.iter().map(BlockDef::supports).collect(),
-            ceilings: defs
-                .iter()
-                .map(|def| def.solid_face(Face::Down))
-                .collect(),
-        }
+        let kinds = registry.iter().map(|(id, _)| registry.kind(id));
+        let ceilings = defs.iter().map(|def| def.solid_face(Face::Down));
+        Self::builder()
+            .rules(defs.iter().map(|def| def.support.clone()).collect())
+            .kinds(kinds.collect())
+            .floors(defs.iter().map(BlockDef::supports).collect())
+            .ceilings(ceilings.collect())
+            .build()
     }
 }
 
 impl BlockAttachments {
     /// Check the same contract for generated, placed, inner and restored blocks.
+    ///
+    /// A wall is neither below nor above, see [`BlockRegistry::leans`].
     pub fn is_attached(
         &self,
         block: BlockId,
@@ -59,9 +63,17 @@ impl BlockAttachments {
             Some(BlockSupport::BelowAny(ids)) => {
                 below.blocks().any(|id| ids.contains(&id))
             },
-            // Each vine may hang from its own kind without a solid bottom face.
-            Some(BlockSupport::Above) => above.is_some_and(|id| {
-                id == block
+            // Each vine may hang from its own kind without a solid bottom face, and so may
+            // a rope from one that faces another way.
+            Some(BlockSupport::Above | BlockSupport::Hang) => above
+                .is_some_and(|id| {
+                    let kind = |id: BlockId| self.kinds.get(usize::from(id.0));
+                    kind(id) == kind(block)
+                        || self.ceilings.get(usize::from(id.0)) == Some(&true)
+                }),
+            Some(BlockSupport::Wall) => false,
+            Some(BlockSupport::AboveAny(ids)) => above.is_some_and(|id| {
+                ids.contains(&id)
                     || self.ceilings.get(usize::from(id.0)) == Some(&true)
             }),
             Some(BlockSupport::Stack) => below.blocks().any(|id| {
@@ -88,6 +100,9 @@ pub struct BlockRegistry {
 }
 
 impl BlockRegistry {
+    /// The most parts of one rope that hang below each other.
+    pub const LONGEST_ROPE: usize = 32;
+
     // Reserve one canonical code for the invisible block at ID zero.
     pub(super) const AIR: &str = "core:air";
 
@@ -207,9 +222,28 @@ impl BlockRegistry {
         Some(other.filter(|other| !other.porous).unwrap_or(def))
     }
 
-    /// Check for a block that bodies can climb.
-    pub fn is_climbable(&self, id: BlockId) -> bool {
-        self.def(id).is_some_and(|def| def.climbable)
+    /// Name the first look of a block, which stands for all of them.
+    pub fn kind(&self, id: BlockId) -> BlockId {
+        let state = self.def(id).and_then(|def| def.state.as_ref());
+        let first = state.and_then(|state| state.looks.first());
+        first.copied().unwrap_or(id)
+    }
+
+    /// Check whether a block can lean on this one, which stands on the side that it faces.
+    pub fn leans(&self, block: BlockId, behind: BlockId) -> bool {
+        let side = self.def(block).and_then(BlockDef::back);
+        side.zip(self.def(behind))
+            .is_some_and(|(side, wall)| wall.solid_face(side.opposite()))
+    }
+
+    /// Tell how bodies climb in a cell, on dry land as well as in water.
+    pub fn climb(&self, cell: CellState) -> Option<Climb> {
+        let def = self.def(cell.occupant()).filter(|def| def.climbable)?;
+        Some(if def.back().is_some() {
+            Climb::Line
+        } else {
+            Climb::Frame
+        })
     }
 
     /// Check whether whatever a player aims at in a cell gives way to a new block.
@@ -224,22 +258,40 @@ impl BlockRegistry {
     /// Find the cell that a block goes into when a player puts it down in this one.
     ///
     /// A block that stacks goes on top of the whole column, whichever part of it the
-    /// player names. Nothing is returned if the column has no room above it.
+    /// player names, and a rope below its last part. Nothing is returned if there is no
+    /// room, or if the rope would get too long.
     pub fn landing(
         &self,
         block: BlockId,
         pos: BlockPos,
         cell: impl Fn(BlockPos) -> Option<CellState>,
     ) -> Option<BlockPos> {
-        if !self.def(block)?.stacks() || self.target(cell(pos)?) != block {
-            return Some(pos);
+        let def = self.def(block)?;
+        // Ice hides the part inside from the player, but the column goes on through it.
+        let same =
+            |cell: CellState| self.kind(cell.occupant()) == self.kind(block);
+        let mut end = pos;
+        let named = self.kind(self.target(cell(pos)?)) == self.kind(block);
+        if named && (def.stacks() || def.is_rope()) {
+            let step = if def.stacks() { 1 } else { -1 };
+            // No cell is loaded beyond the world, so the search ends there at the latest.
+            while same(cell(end)?) {
+                end.0.y += step;
+            }
         }
-        let mut top = pos;
-        // No cell is loaded above the world, so the search ends there at the latest.
-        while self.target(cell(top)?) == block {
-            top.0.y += 1;
-        }
-        self.makes_room(cell(top)?).then_some(top)
+        // The new part can also join two ropes, which count together.
+        let long = def.is_rope() && {
+            let parts = |step: i32| {
+                (1..)
+                    .map(move |i| BlockPos(end.0 + IVec3::Y * step * i))
+                    .take_while(|&pos| cell(pos).is_some_and(same))
+                    .take(Self::LONGEST_ROPE)
+                    .count()
+            };
+            parts(1) + parts(-1) >= Self::LONGEST_ROPE
+        };
+        let fits = end == pos || self.makes_room(cell(end)?);
+        (fits && !long).then_some(end)
     }
 
     /// Check whether rain stops at a block, for fires as well as for the drops on screen.

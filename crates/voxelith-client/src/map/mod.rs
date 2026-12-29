@@ -111,6 +111,11 @@ impl Chart {
         self.rule == MapRule::Full
     }
 
+    /// Lend the waypoints of the player.
+    pub(crate) fn points(&self) -> &Waypoints {
+        &self.points
+    }
+
     /// Take over what the server knows.
     fn follow(
         mut chart: ResMut<'_, Self>,
@@ -217,7 +222,7 @@ mod tests {
     };
     use voxelith_core::{
         BlockId, BlockPos, COLUMN_CELLS, ChunkPos, ChunkStorage, LocalIndex,
-        Waypoint, WaypointIcon, WaypointName,
+        Waypoint, WaypointIcon, WaypointName, WorldBorder,
     };
     use voxelith_protocol::{
         ColumnUnload, Pause, Survey, TerrainEvent, WaypointRequest,
@@ -346,6 +351,14 @@ mod tests {
             let world = self.0.0.world_mut();
             let mut texts = world.query::<&Text>();
             texts.iter(world).map(|text| text.0.clone()).collect()
+        }
+    }
+
+    impl Chart {
+        /// Put a mark onto the map without a server.
+        pub(crate) fn mark(&mut self, icon: WaypointIcon) {
+            let mark = Waypoint::builder().icon(icon).pos(IVec2::ZERO).build();
+            self.points.add(mark, WorldBorder(100)).unwrap();
         }
     }
 

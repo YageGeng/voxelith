@@ -1,0 +1,4 @@
+{
+  "ingredients": ["oil-lamp-out", {"tag": "fat"}],
+  "output": {"item": "oil-lamp", "count": 1}
+}

@@ -18,6 +18,8 @@ mod deeds;
 // Exercise directory confinement and live controls against real saves.
 mod catalog;
 mod chest;
+// Hang ladders and ropes up, climb them and fall onto them.
+mod climbing;
 // Build pots out of clay, and get every piece of it back.
 mod clay;
 mod edits;
@@ -51,6 +53,8 @@ mod harvest;
 mod interact;
 // Keep food in cellars and crocks, and people warm in winter.
 mod keeping;
+// Burn oil through rain, water and restarts.
+mod lamps;
 mod support;
 // Mine and place out of a private inventory, which the server alone counts.
 mod inventory;

@@ -9,9 +9,7 @@ use super::{
 };
 use crate::{
     BlockDef, BlockId, ItemId,
-    fire::{
-        Ash, Brine, CookingPot, FireContent, Hearth, HearthDef, Pot, Torch,
-    },
+    fire::{Ash, Brine, CookingPot, FireContent, Hearth, HearthDef, Lamp, Pot},
 };
 
 /// Every fire of the game. All packs together have one such file, like for the kiln.
@@ -22,7 +20,8 @@ struct FireFile {
     oven: Option<HearthFile>,
     fuel_hours: Hours,
     ash: AshFile,
-    torch: TorchFile,
+    torch: LampFile,
+    lamp: Option<LampFile>,
     pot: Option<PotFile>,
 }
 
@@ -46,14 +45,17 @@ struct AshFile {
     most: u8,
 }
 
-/// The blocks and the items of a torch share their codes.
+/// The blocks and the items of a light share their codes.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TorchFile {
+struct LampFile {
     lit: String,
     spent: String,
-    stick: String,
+    // Only a torch comes out of a fire.
+    stick: Option<String>,
     hours: Hours,
+    #[serde(default)]
+    rainproof: bool,
 }
 
 #[derive(Deserialize)]
@@ -98,25 +100,24 @@ impl FireLoader<'_> {
                 "pit.fuel_rate",
                 "fuel counts in hours of a fire pit",
             ),
+            (
+                raw.torch.stick.is_some(),
+                "torch.stick",
+                "expected what becomes a torch in a fire",
+            ),
+            (
+                raw.lamp.as_ref().is_none_or(|it| it.stick.is_none()),
+                "lamp.stick",
+                "only a torch comes out of a fire",
+            ),
         ])?;
         let pit = self.hearth("pit", &raw.pit)?;
         let oven = raw.oven.as_ref();
         let oven = oven.map(|it| self.hearth("oven", it)).transpose()?;
         self.check_products()?;
-        let TorchFile {
-            lit,
-            spent,
-            stick,
-            hours,
-        } = &raw.torch;
-        let torch = Torch::builder()
-            .lit(self.block("torch.lit", lit)?)
-            .spent(self.block("torch.spent", spent)?)
-            .item(self.item("torch.lit", lit)?)
-            .spent_item(self.item("torch.spent", spent)?)
-            .stick(self.item("torch.stick", stick)?)
-            .hours(hours.0)
-            .build();
+        let torch = self.lamp("torch", &raw.torch)?;
+        let lamp = raw.lamp.as_ref();
+        let lamp = lamp.map(|it| self.lamp("lamp", it)).transpose()?;
         let ash = raw.ash.item.as_ref();
         let ash = ash.map(|it| self.item("ash.item", it)).transpose()?;
         let pot = raw.pot.as_ref().map(|it| self.pot(it)).transpose()?;
@@ -130,8 +131,29 @@ impl FireLoader<'_> {
                 most: raw.ash.most,
             })
             .torch(torch)
+            .lamp(lamp)
             .pot(pot)
             .kiln(None)
+            .build())
+    }
+
+    /// Resolve a light that burns out.
+    fn lamp(
+        &mut self,
+        key: &str,
+        raw: &LampFile,
+    ) -> Result<Lamp, ContentError> {
+        let [lit, spent, stick] =
+            ["lit", "spent", "stick"].map(|field| format!("{key}.{field}"));
+        let kindling = raw.stick.as_ref();
+        Ok(Lamp::builder()
+            .lit(self.block(&lit, &raw.lit)?)
+            .spent(self.block(&spent, &raw.spent)?)
+            .item(self.item(&lit, &raw.lit)?)
+            .spent_item(self.item(&spent, &raw.spent)?)
+            .stick(kindling.map(|it| self.item(&stick, it)).transpose()?)
+            .hours(raw.hours.0)
+            .rainproof(raw.rainproof)
             .build())
     }
 
@@ -292,29 +314,40 @@ impl PackBook for Option<FireContent> {
                     hours: _,
                     most: _,
                 },
-            torch:
-                Torch {
-                    lit,
-                    spent,
-                    item,
-                    spent_item,
-                    stick,
-                    hours: _,
-                },
+            torch,
+            lamp,
             pot,
             kiln: _,
         } = &mut fires;
         *pit = pit.remapped(ids)?;
         *oven = oven.and_then(|oven| oven.remapped(ids));
         *ash = ash.and_then(ids.item);
+        *torch = torch.remapped(ids)?;
+        *lamp = lamp.and_then(|lamp| lamp.remapped(ids));
+        *pot = pot.and_then(|pot| pot.remapped(ids));
+        Some(fires)
+    }
+}
+
+impl Lamp {
+    /// Translate both forms and what becomes the light, of which none can be missing.
+    fn remapped(mut self, ids: &Remap<'_>) -> Option<Self> {
+        let Self {
+            lit,
+            spent,
+            item,
+            spent_item,
+            stick,
+            hours: _,
+            rainproof: _,
+        } = &mut self;
         for block in [lit, spent] {
             *block = (ids.block)(*block)?;
         }
-        for item in [item, spent_item, stick] {
+        for item in [item, spent_item].into_iter().chain(stick) {
             *item = (ids.item)(*item)?;
         }
-        *pot = pot.and_then(|pot| pot.remapped(ids));
-        Some(fires)
+        Some(self)
     }
 }
 

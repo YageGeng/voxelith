@@ -22,6 +22,8 @@ pub(crate) struct PoolFields {
 
 impl PoolFields {
     const WAVELENGTH: f64 = 12.;
+    /// No pool is carved deeper than this.
+    const DEEPEST: i32 = 2;
     // Across seeds 1..=4, about 94% of the patch survives the height and
     // bank checks. Compensate to cover 35% of the whole exposed wetland.
     const PATCH_COVER: f64 = 0.35 / 0.94;
@@ -43,6 +45,7 @@ impl PoolFields {
     /// Reject the ocean floor and higher blended slopes before sampling any noise.
     fn eligible(&self, surface: &Surface) -> bool {
         surface.landform == self.wetland
+            && surface.sunk == 0
             && (SEA_LEVEL..=SEA_LEVEL + 2).contains(&surface.y)
     }
 }
@@ -61,6 +64,27 @@ impl ColumnTerrain {
         self.gaps.get(next).is_none_or(|gap| {
             usize::from(gap.index) != index || i32::from(gap.start) > top
         })
+    }
+
+    /// Find the lowest ground that holds or may hold water on a line of the bare land.
+    pub(crate) fn wet_bed(
+        &self,
+        world: &Generator,
+        index: usize,
+    ) -> Option<i32> {
+        let surface = self.surface(index);
+        let undercut = self.gaps_at(index).first();
+        let undercut = undercut.filter(|gap| i32::from(gap.start) < SEA_LEVEL);
+        let pools = &world.rules().pools;
+        if let Some(gap) = undercut {
+            Some(i32::from(gap.start) - 1)
+        } else if surface.water_depth() > 0 {
+            Some(surface.y)
+        } else if pools.as_ref().is_some_and(|it| it.eligible(surface)) {
+            Some(surface.y - PoolFields::DEEPEST)
+        } else {
+            None
+        }
     }
 
     /// Derive beds and roots once, without coupling cache initialization to block writes.
@@ -135,7 +159,8 @@ impl ColumnPass<'_> {
                 let rim: &ColumnTerrain = if other == column {
                     raw
                 } else {
-                    neighbour.get_or_init(|| self.world.column(other))
+                    // No cave comes near a pool, so the bare land will do.
+                    neighbour.get_or_init(|| self.world.relief(other))
                 };
                 rim.solid_span(index, bed + 1, site.y)
             });
@@ -240,7 +265,7 @@ mod tests {
                 return;
             }
             let pos = pass.origin / CHUNK_SIZE;
-            let raw = world.columns.get_or_build(pos, || pass.build());
+            let raw = world.reliefs.get_or_build(pos, || pass.build());
             let chunks = world.generate_column(pos);
             for (i, site) in raw.surfaces.iter().enumerate() {
                 if usize::from(site.landform) != wetland {
@@ -281,7 +306,7 @@ mod tests {
         let pinned = ColumnTerrain::new(vec![wet; COLUMN_CELLS], Vec::new());
         let mut low = wet;
         low.y -= 10;
-        world.columns.get_or_build(IVec2::ZERO, || {
+        world.reliefs.get_or_build(IVec2::ZERO, || {
             ColumnTerrain::new(vec![low; COLUMN_CELLS], Vec::new())
         });
         let sites = pinned.sites(&world, IVec2::ZERO);
@@ -305,17 +330,17 @@ mod tests {
             .forest(0.)
             .build();
         for column in [IVec2::NEG_X, IVec2::ZERO] {
-            world.columns.get_or_build(column, || {
+            world.reliefs.get_or_build(column, || {
                 let mut surfaces = vec![wet; COLUMN_CELLS];
                 let mut gaps = Vec::new();
                 if column == IVec2::ZERO {
                     let i = LocalIndex::column_index(0, 4);
                     surfaces[i].y += 1;
-                    gaps.push(Gap {
-                        index: i as u16,
-                        start: wet.y.cast_unsigned() as u16,
-                        end: (wet.y + 1).cast_unsigned() as u16,
-                    });
+                    let gap = Gap::builder()
+                        .index(i as u16)
+                        .start(wet.y.cast_unsigned() as u16)
+                        .end((wet.y + 1).cast_unsigned() as u16);
+                    gaps.push(gap.build());
                 }
                 ColumnTerrain::new(surfaces, gaps)
             });

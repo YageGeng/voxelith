@@ -244,7 +244,8 @@ impl OpenWorld {
             )
         };
         let generator = Generator::new(rules.seed, rules.border, terrain)
-            .starting_in(rules.start_season);
+            .starting_in(rules.start_season)
+            .with_ores(rules.ore);
         let save = WorldSave::builder()
             .dir(dir.to_owned())
             .generator(Arc::new(generator))

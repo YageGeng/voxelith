@@ -112,11 +112,12 @@ fn seeds_need_empty_farmland() {
         let slot = Hotbar(0);
         h.send(
             0,
-            PlaceBlock {
-                pos: above,
-                slot,
-                expected_item,
-            },
+            PlaceBlock::builder()
+                .pos(above)
+                .face(voxelith_core::Face::Up)
+                .slot(slot)
+                .expected_item(expected_item)
+                .build(),
         );
     };
     h.refused(sow, |h| {

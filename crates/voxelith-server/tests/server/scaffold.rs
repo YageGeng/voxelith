@@ -59,7 +59,7 @@ impl Harness {
     }
 
     /// Climb or fall in the steps that a client reports, and stay without correction.
-    fn glide(&mut self, from: DVec3, to: DVec3, step: f64) {
+    pub(super) fn glide(&mut self, from: DVec3, to: DVec3, step: f64) {
         let steps = (from.distance(to) / step).ceil();
         for i in 1..=steps as i32 {
             self.move_to(from.lerp(to, f64::from(i) / steps));
@@ -68,7 +68,7 @@ impl Harness {
     }
 
     /// Read how much health the only player has lost, in whole points.
-    fn bruises(&mut self) -> f32 {
+    pub(super) fn bruises(&mut self) -> f32 {
         (Vitals::BASE_HEALTH - self.survival().vitals.health).round()
     }
 }

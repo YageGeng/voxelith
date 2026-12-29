@@ -132,7 +132,7 @@ pub struct Motion {
     /// Whether any part of the body was in water at the last step.
     #[builder(default)]
     wet: bool,
-    /// Whether a ladder or a scaffold carried it then.
+    /// Whether a ladder, a rope or a scaffold carried it then.
     #[builder(default)]
     climbing: bool,
 }
@@ -309,7 +309,8 @@ impl Motion {
         BlockPos::from(self.pose.position).chunk()
     }
 
-    /// Integrate one fixed interval, sliding along blocked axes.
+    /// Integrate one fixed interval, sliding along blocked axes. A cell is climbable if a body
+    /// that starts here can hold on to it.
     fn step(
         &mut self,
         input: MoveInput,
@@ -620,7 +621,7 @@ impl Motion {
         self.wet
     }
 
-    /// Tell whether a ladder or a scaffold carries the body.
+    /// Tell whether a ladder, a rope or a scaffold carries the body.
     pub fn is_climbing(&self) -> bool {
         self.climbing
     }
@@ -716,12 +717,16 @@ impl Motion {
         body.min.y -= Self::GROUND_PROBE;
         let below = BlockPos::from(feet - DVec3::Y * f64::from(CHUNK_SIZE));
         if !terrain.awaits(below) && !body.enters(|pos| terrain.awaits(pos)) {
+            let before = motion.pose;
             motion.step(
                 *input,
                 time.delta_secs_f64(),
                 |pos, out| terrain.obstacles(pos, out),
                 |pos| terrain.fluid(pos),
-                |pos| terrain.climbable(pos),
+                |pos| {
+                    let climb = terrain.climb(pos);
+                    climb.is_some_and(|it| before.grasps(pos, it))
+                },
             );
             // Match the server's continuous AABB limit, including flight above terrain.
             let limit = (f64::from(terrain.bounds.border.0)
@@ -2205,6 +2210,63 @@ mod tests {
         climb.0.flying = true;
         let risen = climb.hold(DVec3::Y, 6);
         assert!((risen - 3.).abs() < 1e-9, "{risen}");
+    }
+
+    /// A rope or a ladder stops whoever falls right in front of it, but lets everybody pass
+    /// who only brushes against it, and it is a way out at the top.
+    #[test]
+    fn ropes_carry_who_is_in_front_of_them() {
+        let start = |x| {
+            Motion::from(
+                PlayerPose::builder()
+                    .position(DVec3::new(x, 9., 0.5))
+                    .yaw(0.)
+                    .pitch(0.)
+                    .build(),
+            )
+        };
+        // The rope hangs beside a wall that is as high as its top.
+        let boxes = |pos: BlockPos, out: &mut Vec<Aabb>| {
+            Motion::floor(pos, out);
+            if pos.0.x == -1 && (1..=6).contains(&pos.0.y) {
+                out.push(ShapeBox::FULL.to_aabb(pos));
+            }
+        };
+        let hold = |motion: &mut Motion, keys, ticks| {
+            let input = MoveInput::builder().direction(keys).build();
+            for _ in 0..ticks {
+                let before = motion.pose;
+                let climb = |pos: BlockPos| {
+                    let rope =
+                        pos.0.xz() == IVec2::ZERO && (3..=6).contains(&pos.0.y);
+                    rope && before.grasps(pos, voxelith_core::Climb::Line)
+                };
+                motion.step(input, 1. / 60., boxes, |_| false, climb);
+            }
+            motion.pose.position
+        };
+        // At 1.2 the body still reaches into the cell of the rope.
+        let mut passer = start(1.2);
+        assert_eq!(hold(&mut passer, DVec3::ZERO, 120).y, 1.);
+        // Falling into it from the side works in the middle of a rope as well.
+        let mut faller = start(1.2);
+        hold(&mut faller, DVec3::ZERO, 24);
+        let caught = hold(&mut faller, DVec3::NEG_X, 12);
+        assert!(caught.y > 3. && faller.is_climbing(), "{caught}");
+        assert_eq!(hold(&mut faller, DVec3::ZERO, 60).y, caught.y);
+        // Up over the edge, and back onto the rope and down.
+        let ticks = (1..60)
+            .find(|_| hold(&mut faller, DVec3::Y, 1).y >= 7.)
+            .expect("the top");
+        let speed = (7. - caught.y) * 60. / f64::from(ticks);
+        assert!((speed - PlayerPose::CLIMB_SPEED).abs() < 0.2, "{speed}");
+        assert_eq!(hold(&mut faller, DVec3::ZERO, 20).y, 7.);
+        let away = hold(&mut faller, DVec3::NEG_X, 20);
+        assert!(away.x < -0.3 && away.y > 6.999, "{away}");
+        let back = hold(&mut faller, DVec3::X, 20);
+        assert!((0. ..1.).contains(&back.x) && back.y > 6.999, "{back}");
+        let down = hold(&mut faller, DVec3::NEG_Y, 60).y;
+        assert!((down - 4.).abs() < 0.1, "{down}");
     }
 
     /// A real client and a real server, with land, a lake and land again to the north.

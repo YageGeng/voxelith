@@ -1,0 +1,13 @@
+{
+  "code": "iron-nugget",
+  "tags": ["later"],
+  "texture": "item/iron_nugget",
+  "display_size": 0.24,
+  "model": {"boxes": [
+    [5, 0, 5, 11, 3, 11],
+    [6, 3, 6, 10, 4, 10],
+    [4, 0, 7, 5, 2, 10],
+    [11, 1, 6, 12, 3, 9]
+  ]},
+  "textures": {"all": "item3d/iron_nugget"}
+}

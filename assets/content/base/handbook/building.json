@@ -5,6 +5,7 @@
   "about": [
     "dry-grass", "straw", "thatch", "straw-bale", {"tag": "logs"}, {"tag": "planks"}, "slab-planks",
     "stick", {"tag": "soil"}, "stone-hammer", "mud", "rammed-earth", "mud-bricks",
-    "wattle-and-daub", "cobblestone", "slab-cobblestone", "scaffold"
+    "wattle-and-daub", "cobblestone", "slab-cobblestone", "scaffold",
+    "ladder", "rope"
   ]
 }

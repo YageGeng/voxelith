@@ -129,16 +129,25 @@ impl Interaction<'_, '_> {
             .and_then(ItemDef::placed);
         let (item, block) = item.zip(block)?;
         let blocks = &content.blocks;
+        let rope = blocks.def(block).is_some_and(BlockDef::is_rope);
+        let is_same = |pos| {
+            terrain
+                .target(pos)
+                .is_some_and(|it| blocks.kind(it) == blocks.kind(block))
+        };
         // A click on a column names the column, not the cell beside it.
-        let extends = terrain.target(hit.pos) == Some(block)
-            && blocks.def(block).is_some_and(BlockDef::stacks);
+        let extends = is_same(hit.pos)
+            && (rope || blocks.def(block).is_some_and(BlockDef::stacks));
         let pos = if extends || terrain.replaceable(hit.pos) {
             Some(hit.pos)
         } else {
             hit.pos.0.checked_add(hit.face.normal()).map(BlockPos)
         };
-        let pos = pos
-            .and_then(|pos| blocks.landing(block, pos, |at| terrain.cell(at)));
+        let landing = |pos| blocks.landing(block, pos, |at| terrain.cell(at));
+        // The end of a rope can be out of reach, so the server looks for it by itself.
+        let pos = pos.and_then(|pos| {
+            landing(pos).map(|end| if rope { pos } else { end })
+        });
         let Some(pos) = pos else {
             tracing::debug!("no room for {block:?} at {:?}", hit.pos);
             return None;
@@ -146,11 +155,14 @@ impl Interaction<'_, '_> {
         if !pose.can_reach(pos) || !self.player.predict_place(slot, content) {
             return None;
         }
-        self.requests.edits.write(PlaceBlock {
-            pos,
-            slot,
-            expected_item: Some(item),
-        });
+        self.requests.edits.write(
+            PlaceBlock::builder()
+                .pos(pos)
+                .face(hit.face)
+                .slot(slot)
+                .expected_item(Some(item))
+                .build(),
+        );
         let def = content.items.def(item);
         // A click beside a blank can name its cell. That one is no news.
         if def.and_then(|def| content.becomes_blank(def)).is_some()
@@ -227,6 +239,69 @@ mod tests {
                 sent.into_inner().drain().map(|sent| sent.pos).collect();
             assert_eq!(sent, Vec::from_iter(lands), "{code} at {x} {y}");
             assert_eq!(left, 3 - sent.len() as u16, "{code} at {x} {y}");
+        }
+    }
+
+    /// A click on a rope names the part under the crosshair, because its end can be out of
+    /// reach. Whoever hangs on it extends it with any click.
+    #[test]
+    fn right_click_makes_ropes_longer() {
+        let mut session = Harness::click_scene();
+        let content =
+            Arc::clone(&session.0.world().resource::<ClientContent>().0);
+        let at = |x, y| BlockPos(IVec3::new(x, y, 9));
+        let id = |code: &str| content.blocks.id(&format!("base:{code}"));
+        // The second rope ends right above the ground, and the third one far below the hand.
+        for (x, heights) in [(3, 12..=14), (6, 5..=14), (9, 6..=20)] {
+            for y in heights {
+                let part = id("rope-hanging-east").unwrap();
+                let edit = Harness::edit(at(x, y), part);
+                session.0.world_mut().write_message(edit);
+            }
+        }
+        let floor = Harness::edit(at(6, 4), id("granite").unwrap());
+        session.0.world_mut().write_message(floor);
+        session.0.update();
+        let world = session.0.world_mut();
+        world.resource_mut::<Messages<PlaceBlock>>().clear();
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
+        let rope = content.items.id("base:rope").unwrap();
+        for (feet, aimed, lands) in [
+            (at(3, 13), Some((at(3, 14), Face::South)), Some(at(3, 14))),
+            (at(3, 18), Some((at(3, 14), Face::South)), Some(at(3, 14))),
+            (at(3, 24), Some((at(3, 14), Face::South)), None),
+            (at(6, 13), Some((at(6, 13), Face::South)), None),
+            (at(9, 18), Some((at(9, 20), Face::South)), Some(at(9, 20))),
+            // The wall that the climber looks at does not matter, and neither does the sky.
+            (at(9, 18), Some((at(8, 19), Face::East)), Some(at(9, 18))),
+            (at(9, 18), None, Some(at(9, 18))),
+            (at(3, 18), None, None),
+            // The feet are far below the end already, but the head still touches it.
+            (at(9, 4), None, Some(at(9, 6))),
+        ] {
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            input.player.mode = GameMode::Survival;
+            input.player.inventory.selected = 2;
+            input.player.inventory.hotbar[2] =
+                ItemStack::fresh(rope, 3, &content);
+            let mut pose = Harness::pose();
+            // Only the climbers are in the cell of their rope.
+            let hangs =
+                feet.0.x == 9 && aimed != Some((at(9, 20), Face::South));
+            let aside = if hangs { 0.5 } else { 2.5 };
+            let low = if feet == at(9, 4) { 0.3 } else { 0. };
+            pose.position = feet.0.as_dvec3() + DVec3::new(0.5, low, aside);
+            let hit = aimed.map(|(pos, face)| RayHit { pos, face });
+            input.target.update(hit, &terrain);
+            let key = Some(MouseButton::Right.into());
+            input.right_click(hit, &pose, &terrain, Action::Use, key);
+            let left = input.player.inventory.hotbar[2].unwrap().count;
+            let sent = world.resource_mut::<Messages<PlaceBlock>>();
+            let sent: Vec<_> =
+                sent.into_inner().drain().map(|sent| sent.pos).collect();
+            assert_eq!(sent, Vec::from_iter(lands), "{aimed:?} from {feet:?}");
+            assert_eq!(left, 3 - sent.len() as u16, "{aimed:?} from {feet:?}");
         }
     }
 
@@ -402,11 +477,12 @@ mod tests {
                 sent.read(world.resource::<Messages<PlaceBlock>>())
                     .copied()
                     .collect::<Vec<_>>(),
-                [PlaceBlock {
-                    pos,
-                    slot: hand,
-                    expected_item: inventory.held(hand).map(|s| s.item)
-                }]
+                [PlaceBlock::builder()
+                    .pos(pos)
+                    .face(Face::Up)
+                    .slot(hand)
+                    .expected_item(inventory.held(hand).map(|s| s.item))
+                    .build()]
             );
             // Select another slot after prediction, but before the server processes the edit.
             Harness::press_key(&mut app, KeyCode::Digit1);
@@ -488,11 +564,12 @@ mod tests {
             .collect();
         assert_eq!(
             requests,
-            [PlaceBlock {
-                pos: BlockPos(pos.0 + IVec3::Y),
-                slot: Hotbar(4),
-                expected_item: Some(ItemId(1)),
-            }]
+            [PlaceBlock::builder()
+                .pos(BlockPos(pos.0 + IVec3::Y))
+                .face(Face::Up)
+                .slot(Hotbar(4))
+                .expected_item(Some(ItemId(1)))
+                .build()]
         );
     }
 

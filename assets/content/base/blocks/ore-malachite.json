@@ -1,0 +1,23 @@
+{
+  "variants": {
+    "poor": {},
+    "medium": {"drops[0].count": [4, 4]},
+    "rich": {"drops[0].count": [6, 6]},
+    "bountiful": {"drops[0].count": [9, 9]},
+    "poor-crystal": {"drops[0].count": [6, 6], "overlay.texture": "block/ore_malachite_poor_crystal"},
+    "medium-crystal": {"drops[0].count": [8, 8], "overlay.texture": "block/ore_malachite_medium_crystal"},
+    "rich-crystal": {"drops[0].count": [12, 12], "overlay.texture": "block/ore_malachite_rich_crystal"},
+    "bountiful-crystal": {"drops[0].count": [18, 18], "overlay.texture": "block/ore_malachite_bountiful_crystal"}
+  },
+  "rocks": ["limestone", "sandstone"],
+  "code": "ore-malachite-{variant}-{rock}",
+  "hardness": 6.0,
+  "tool": "pickaxe",
+  "tier": 2,
+  "drops": [{"item": "copper-nugget", "count": [3, 3], "chance": 1.0}],
+  "no_item": true,
+  "solid": true,
+  "cellar_wall": true,
+  "overlay": {"faces": ["sides", "up", "down"], "texture": "block/ore_malachite_{variant}", "tint": false},
+  "textures": {"all": "block/{rock}"}
+}

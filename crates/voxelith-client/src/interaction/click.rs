@@ -1,8 +1,9 @@
 //! Choose one hand and dispatch one action for each right click.
+use bevy::math::IVec3;
 use voxelith_core::{
-    Angling, BlockDef, BlockPos, BlockRegistry, BlockRole, Content, HeldSlot,
-    Individual, InventoryAction, KilnAction, Lighter, PitAction, PitTop, Pot,
-    RayHit, UseAction,
+    Angling, BlockDef, BlockId, BlockPos, BlockRegistry, BlockRole, Content,
+    Face, HeldSlot, Individual, InventoryAction, KilnAction, Lighter,
+    PitAction, PitTop, Pot, RayHit, UseAction,
 };
 use voxelith_protocol::{FirePit, Interact, LineRequest, Pat, PlayerPose};
 
@@ -83,6 +84,28 @@ impl Glance<'_, '_> {
     /// Find the water that an empty pot reaches.
     fn water(&self) -> Option<BlockPos> {
         Pointer::water(self.pose, self.terrain)
+    }
+
+    /// Find the rope on which the player hangs, if another part of it is in the hand. That
+    /// one goes to its end, wherever the player looks.
+    fn own_rope(
+        &self,
+        block: BlockId,
+        blocks: &BlockRegistry,
+    ) -> Option<RayHit> {
+        blocks.def(block).filter(|def| def.is_rope())?;
+        // A body that hangs between two cells touches three of them.
+        let feet = BlockPos::from(self.pose.position);
+        let height = self.pose.bounds().max.y;
+        let mut body = (0..)
+            .map(|y| BlockPos(feet.0 + IVec3::Y * y))
+            .take_while(|cell| f64::from(cell.0.y) < height);
+        let part = body.find(|&pos| {
+            let part = self.terrain.target(pos);
+            part.is_some_and(|it| blocks.kind(it) == blocks.kind(block))
+        });
+        let face = Face::Down;
+        part.map(|pos| RayHit { pos, face })
     }
 
     /// Tell whether a line falls into open water, by the rule of the server.
@@ -234,6 +257,7 @@ impl Interaction<'_, '_> {
             | Aim::Cutting { .. }
             | Aim::Hive { .. }
             | Aim::Column(_)
+            | Aim::Rope(_)
             | Aim::Animal { .. } => Verdict::Pass,
         }
     }
@@ -373,6 +397,7 @@ impl Interaction<'_, '_> {
             | Aim::Cutting { .. }
             | Aim::Hive { .. }
             | Aim::Column(_)
+            | Aim::Rope(_)
             | Aim::Animal { .. } => Verdict::Pass,
         }
     }
@@ -399,11 +424,12 @@ impl Interaction<'_, '_> {
         slot: HeldSlot,
         glance: Option<&Glance<'_, '_>>,
     ) -> Verdict {
-        let items = &self.target.content.0.items;
+        let Content { items, blocks, .. } = &*self.target.content.0;
         let held = self.player.inventory.held(slot);
         let block = held.and_then(|stack| items.def(stack.item)?.placed());
-        let hit = glance.filter(|_| block.is_some());
-        let hit = hit.and_then(|glance| glance.hit);
+        let hit = glance.zip(block).and_then(|(glance, block)| {
+            glance.own_rope(block, blocks).or(glance.hit)
+        });
         hit.map(|hit| RightClick::Place { hit, slot }).into()
     }
 
@@ -1557,11 +1583,12 @@ mod tests {
                 .resource_mut::<Messages<PlaceBlock>>()
                 .drain()
                 .collect::<Vec<_>>(),
-            [PlaceBlock {
-                pos: BlockPos(other.pos.0 + IVec3::Y),
-                slot: Hotbar(0),
-                expected_item: planks,
-            }]
+            [PlaceBlock::builder()
+                .pos(BlockPos(other.pos.0 + IVec3::Y))
+                .face(Face::Up)
+                .slot(Hotbar(0))
+                .expected_item(planks)
+                .build()]
         );
         assert_eq!(
             world

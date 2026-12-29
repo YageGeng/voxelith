@@ -1,0 +1,4 @@
+{
+  "ingredients": ["bowl", "flax-fiber", {"tag": "fat"}],
+  "output": {"item": "oil-lamp", "count": 1}
+}

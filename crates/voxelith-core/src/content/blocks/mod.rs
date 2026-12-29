@@ -42,6 +42,9 @@ pub(super) struct Block {
     // Only a missing list denotes a plain block. Explicit null is malformed.
     #[serde(default, deserialize_with = "PackFile::present")]
     pub(super) variants: Option<Variants>,
+    // The rocks in each of which all variants occur.
+    #[serde(default, deserialize_with = "PackFile::present")]
+    pub(super) rocks: Option<Vec<String>>,
     solid: bool,
     // Only omission denotes a cube, or the fixed plate of a stone blank.
     #[serde(default, deserialize_with = "PackFile::present")]
@@ -68,6 +71,9 @@ pub(super) struct Block {
     // Players move up and down inside the block instead of falling.
     #[serde(default)]
     climbable: bool,
+    // Stones with ore in them say so themselves, for the hint about the map.
+    #[serde(default)]
+    ore_trace: bool,
     // Rooms report the mean over their walls.
     #[serde(default)]
     insulation: f32,
@@ -172,12 +178,14 @@ struct CraftFile {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "below, above, stack, or an object with a below list of block codes or a below_tag"
+    expecting = "below, above, stack, wall, hang, or an object with a below or above list of block codes or a below_tag"
 )]
 enum SupportFile {
     Side(SupportSide),
     BelowAny { below: Vec<String> },
     BelowTag { below_tag: String },
+    // Unlike the ground, any solid ceiling also carries the block.
+    AboveAny { above: Vec<String> },
 }
 
 /// The other half of a block, and the side of this one on which it stands.
@@ -214,6 +222,10 @@ enum SupportSide {
     Above,
     // Like below, but the block also carries its own kind.
     Stack,
+    // The side that the block faces.
+    Wall,
+    // Above or that side.
+    Hang,
 }
 
 /// A cutout layer with a pack-relative texture name and Face::ALL mask.
@@ -327,7 +339,13 @@ impl Block {
 
     /// Check whether the block needs something above it.
     fn hangs(&self) -> bool {
-        matches!(self.support, Some(SupportFile::Side(SupportSide::Above)))
+        matches!(
+            self.support,
+            Some(
+                SupportFile::Side(SupportSide::Above)
+                    | SupportFile::AboveAny { .. }
+            )
+        )
     }
 
     /// Check whether the item belongs to the plants for pots.
@@ -365,6 +383,8 @@ impl From<SupportSide> for BlockSupport {
             SupportSide::Below => Self::Below,
             SupportSide::Above => Self::Above,
             SupportSide::Stack => Self::Stack,
+            SupportSide::Wall => Self::Wall,
+            SupportSide::Hang => Self::Hang,
         }
     }
 }

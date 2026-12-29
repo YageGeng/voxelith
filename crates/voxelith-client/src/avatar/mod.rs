@@ -520,12 +520,15 @@ mod tests {
         let Harness(mut app, _peer) = Harness::new();
         app.insert_resource(Harness::skin());
         app.update();
-        app.world_mut().write_message(PlaceBlock {
-            pos: BlockPos(IVec3::ZERO),
-            // This fixture exercises the original main-hand stroke.
-            expected_item: Some(voxelith_core::ItemId(1)),
-            slot: HeldSlot::Hotbar(0),
-        });
+        app.world_mut().write_message(
+            PlaceBlock::builder()
+                .pos(BlockPos(IVec3::ZERO))
+                // This fixture exercises the original main-hand stroke.
+                .expected_item(Some(voxelith_core::ItemId(1)))
+                .face(voxelith_core::Face::Up)
+                .slot(HeldSlot::Hotbar(0))
+                .build(),
+        );
         app.update();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             Duration::from_millis(150),

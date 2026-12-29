@@ -1,7 +1,7 @@
 //! What the players hold, do and leave behind.
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockId, BlockPos, HeldSlot, Inventory, ItemId, ItemStack,
+    BlockId, BlockPos, Face, HeldSlot, Inventory, ItemId, ItemStack,
 };
 use voxelith_protocol::{
     DroppedItem, Interact, ItemPosition, MiningTarget, PlaceBlock, PlayerMove,
@@ -73,20 +73,32 @@ impl Harness {
         stack
     }
 
-    /// Capture the item at send time so a later inventory edit cannot change this placement.
+    /// Place a block with a click on the ground below it.
     pub fn place(
         &mut self,
         client: usize,
         pos: BlockPos,
         slot: HeldSlot,
     ) -> PlaceBlock {
+        self.place_on(client, pos, Face::Up, slot)
+    }
+
+    /// Capture the item at send time so a later inventory edit cannot change this placement.
+    pub fn place_on(
+        &mut self,
+        client: usize,
+        pos: BlockPos,
+        face: Face,
+        slot: HeldSlot,
+    ) -> PlaceBlock {
         let expected_item =
             self.player(client).inventory.held(slot).map(|s| s.item);
-        let request = PlaceBlock {
-            pos,
-            slot,
-            expected_item,
-        };
+        let request = PlaceBlock::builder()
+            .pos(pos)
+            .face(face)
+            .slot(slot)
+            .expected_item(expected_item)
+            .build();
         self.send(client, request);
         request
     }

@@ -1,0 +1,12 @@
+{
+  "code": "borax",
+  "tags": ["later"],
+  "texture": "item/borax",
+  "display_size": 0.24,
+  "model": {"boxes": [
+    [4, 0, 5, 12, 2, 11],
+    [5, 2, 6, 11, 4, 10],
+    [6, 0, 4, 10, 2, 5]
+  ]},
+  "textures": {"all": "item3d/borax"}
+}

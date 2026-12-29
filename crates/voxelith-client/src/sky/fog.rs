@@ -2,7 +2,9 @@ use bevy::prelude::*;
 use voxelith_core::{BlockPos, CHUNK_SIZE};
 
 use super::{Body, Lightmap, SkyColors, SkyLayer, SkyState, SkyView};
-use crate::{WorldCamera, chunks::TerrainQuery, ui::Shown, view::CameraView};
+use crate::{
+    ClientLight, WorldCamera, chunks::TerrainQuery, ui::Shown, view::CameraView,
+};
 
 /// One linear interval feeds both standard materials and the atmosphere buffer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,12 +68,11 @@ impl SkyEye {
         0.6 * quick + (1. - 0.6) * slow
     }
 
-    /// Brighten toward the full color of the haze before applying open-sky lighting.
-    fn color(tint: [f32; 3], lightmap: &Lightmap, vision: f32) -> Vec3 {
+    /// Brighten toward the full color of the haze before applying the light around the eyes.
+    fn color(tint: [f32; 3], light: Vec3, vision: f32) -> Vec3 {
         let [r, g, b] = tint;
         let tint = Color::linear_rgb(r, g, b).to_srgba().to_vec3();
-        // Underwater adaptation follows sky alone, independent of fire flicker.
-        tint * (0.45 + 0.55 * vision) * lightmap.open_sky()
+        tint * (0.45 + 0.55 * vision) * light
     }
 
     /// Resolve the fluid boundary once before any layer chooses its visibility or color.
@@ -108,6 +109,7 @@ impl SkyEye {
         terrain: TerrainQuery<'_>,
         view: SkyView<'_>,
         lightmap: Res<'_, Lightmap>,
+        levels: Option<Res<'_, ClientLight>>,
         mut camera: Single<'_, '_, &mut DistanceFog, With<WorldCamera>>,
         clear: ResMut<'_, ClearColor>,
     ) -> (Vec3, FogRange) {
@@ -120,8 +122,13 @@ impl SkyEye {
             let tint = terrain
                 .fog(pos)
                 .map_or([1.; 3], |map| map.sample_with(climate.annual(pos)));
+            // The water of a cave is as dark as its walls. Everywhere else the haze follows the
+            // sky alone, independent of fire flicker, or the deep sea would be black.
+            let light = levels
+                .filter(|_| terrain.is_roofed_over(pos))
+                .map_or(lightmap.open_sky(), |it| lightmap.at(it.sample(pos)));
             (
-                Self::color(tint, &lightmap, vision),
+                Self::color(tint, light, vision),
                 FogRange::underwater(vision),
             )
         } else {
@@ -153,7 +160,7 @@ mod tests {
     use std::{path::Path, time::Duration};
     use voxelith_climate::{CalendarConfig, SunPosition};
     use voxelith_core::{
-        BlockId, BlockRegistry, ChunkStorage, TintSample, WorldBorder,
+        BlockId, BlockRegistry, ChunkPos, ChunkStorage, TintSample, WorldBorder,
     };
     use voxelith_protocol::PlayerPose;
 
@@ -417,6 +424,51 @@ mod tests {
         // Full adaptation must not normalize away the night lighting.
         let adapted = view.frame(1.8, 30).color.to_srgba().to_vec3();
         assert!(adapted.abs_diff_eq(night / 0.45, 1e-6));
+    }
+
+    /// The water of a cave shows no daylight, but the light of a fire in it. Below the open sky
+    /// neither of them matters.
+    #[test]
+    fn the_haze_of_a_cave_is_as_dark_as_its_walls() {
+        let mut view = Harness::view();
+        view.0
+            .world_mut()
+            .resource_mut::<SkyState>()
+            .refresh(SunPosition { elevation: 1. }, 0.);
+        view.frame(1.8, 0);
+        let open = view.frame(1.8, 0).color.to_srgba().to_vec3();
+        let world = view.0.world_mut();
+        let blocks = &world.resource::<ClientContent>().0.blocks;
+        let [rock, torch] =
+            ["base:granite", "base:torch"].map(|code| blocks.id(code).unwrap());
+        let chunk = BlockPos(IVec3::NEG_X).chunk();
+        // Rock around the two cells of water and the air above them.
+        let mut storage = ChunkStorage::Uniform(rock);
+        for y in 0..4 {
+            let at = BlockPos(IVec3::new(-1, y, 0));
+            let old =
+                world.resource::<ClientChunks>().0[&chunk].get(at.local());
+            storage.set(at.local(), old);
+        }
+        let [dark, lit] = [None, Some(torch)].map(|fire| {
+            let world = view.0.world_mut();
+            if let Some(fire) = fire {
+                storage.set(BlockPos(IVec3::new(-1, 2, 0)).local(), fire);
+            }
+            let mut chunks = world.resource_mut::<ClientChunks>();
+            for pos in ChunkPos::column_layers(chunk.0.xz()) {
+                let air = ChunkStorage::Uniform(BlockId::AIR);
+                chunks.0.insert(pos, air.into());
+            }
+            chunks.0.insert(chunk, storage.clone().into());
+            let blocks = ClientChunks(chunks.0.clone(), default());
+            world.run_system_once(ClientLight::install).unwrap();
+            let mut light = world.resource_mut::<ClientLight>();
+            light.levels.light_column(chunk.0.xz(), &blocks);
+            view.frame(1.8, 0).color.to_srgba().to_vec3()
+        });
+        assert!((dark * 5.).cmplt(open).all(), "{dark} in {open}");
+        assert!((dark * 3.).cmplt(lit).all(), "{dark} beside {lit}");
     }
 
     /// The haze turns from the green of a lake to the blue of the sea without a step.

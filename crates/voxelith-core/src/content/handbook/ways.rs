@@ -8,7 +8,8 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     AnimalId, BlockDef, BlockId, Content, FireContent, FishSize, FoodCategory,
-    Gear, Hearth, Ingredient, ItemId, RecipeInput, RecipeShape, ToolKind, Work,
+    GameMode, Gear, Hearth, Ingredient, ItemId, RecipeInput, RecipeShape,
+    ToolKind, Work,
 };
 
 /// What a player does, or what happens by itself.
@@ -328,7 +329,7 @@ impl Ways {
             );
         }
         let torch = fire.torch;
-        for item in [torch.stick, torch.spent_item] {
+        for item in torch.stick.into_iter().chain([torch.spent_item]) {
             self.all.push(
                 Way::builder()
                     .step(Step::Light)
@@ -338,13 +339,15 @@ impl Ways {
                     .build(),
             );
         }
-        self.all.push(
-            Way::builder()
-                .step(Step::BurnOut { hours: torch.hours })
-                .inputs(vec![one(torch.item)])
-                .output((torch.spent_item, 1..=1))
-                .build(),
-        );
+        for lamp in fire.lamps() {
+            self.all.push(
+                Way::builder()
+                    .step(Step::BurnOut { hours: lamp.hours })
+                    .inputs(vec![one(lamp.item)])
+                    .output((lamp.spent_item, 1..=1))
+                    .build(),
+            );
+        }
     }
 
     /// Follow a pot from the water to the meal, or to what is left when it boils dry.
@@ -606,12 +609,20 @@ impl Ways {
             .map(|item| item.0)
             .collect();
         let start = self.all.len();
+        // Nobody gets anything out of a block that is too hard for every tool there is.
+        let breaks = |def: &BlockDef| {
+            let mines =
+                |held| def.mining_seconds(held, GameMode::Survival).is_some();
+            mines(None)
+                || content.items.iter().any(|(_, item)| mines(Some(item)))
+        };
         for (id, def) in content.blocks.iter() {
             // An unfinished piece only returns its material, and a station what went in.
             let mut processes = content.processing.all().iter();
             let station =
                 processes.any(|it| it.station == id || it.becomes == Some(id));
-            if def.work().is_some() || def.is_kiln() || station {
+            if def.work().is_some() || def.is_kiln() || station || !breaks(def)
+            {
                 continue;
             }
             for entry in &def.mining.drops {

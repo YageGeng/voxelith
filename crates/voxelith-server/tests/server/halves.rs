@@ -13,7 +13,12 @@ impl Harness {
     /// Move the only player away from the border until just one of the halves is in memory.
     ///
     /// Two columns keep what is loaded already, and one column loads it.
-    fn keep_only(&mut self, near: BlockPos, far: BlockPos, columns: i32) {
+    pub(super) fn keep_only(
+        &mut self,
+        near: BlockPos,
+        far: BlockPos,
+        columns: i32,
+    ) {
         let away = near.chunk().0 - far.chunk().0;
         let place = near.0 + away * CHUNK_SIZE * columns;
         self.move_player(place.as_dvec3());
@@ -28,7 +33,7 @@ impl Harness {
     }
 
     /// Load both halves again, out of reach of anything that lies there.
-    fn visit(&mut self, halves: [BlockPos; 2]) {
+    pub(super) fn visit(&mut self, halves: [BlockPos; 2]) {
         let place = halves[0].0 + IVec3::X * 8;
         self.move_player(place.as_dvec3());
         // The columns go out in order. Only what the client has got stays when the player

@@ -1,0 +1,15 @@
+{
+  "code": "silver-nugget",
+  "tags": ["creative", "later"],
+  "texture": "item/silver_nugget",
+  "display_size": 0.24,
+  "model": {"boxes": [
+    [6, 0, 6, 10, 2, 9],
+    [7, 2, 7, 9, 5, 9],
+    [4, 2, 7, 7, 4, 8],
+    [9, 1, 6, 12, 3, 8],
+    [5, 4, 7, 6, 6, 8],
+    [10, 3, 6, 11, 5, 7]
+  ]},
+  "textures": {"all": "item3d/silver_nugget"}
+}

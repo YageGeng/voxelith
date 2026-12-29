@@ -256,7 +256,7 @@ impl Handling<'_, '_> {
         &mut self,
         (id, slot): (Entity, HeldSlot),
         animal: Entity,
-        player: &mut PlayerInventory,
+        (pose, player): (&PlayerPose, &mut PlayerInventory),
     ) {
         // The last use lasts until the animal comes off.
         let rope = player.inventory.held(slot);
@@ -265,8 +265,9 @@ impl Handling<'_, '_> {
         if !self.beasts.untie(animal, id)
             && self.beasts.tether(animal, id, last)
             && !last
+            && let Some(rest) = player.wear_one(slot, self.world.content())
         {
-            player.wear(slot, self.world.content());
+            self.drops.write(DropSpawn::at_feet(pose, rest));
         }
     }
 
@@ -627,7 +628,7 @@ impl HeldUse {
                         handling.butcher((id, slot), animal, player);
                     },
                     UseAction::Tether(_) => {
-                        handling.tether((id, slot), animal, player);
+                        handling.tether((id, slot), animal, (pose, player));
                     },
                     UseAction::Milk(vessel) => {
                         handling.milk(animal, vessel, handler);

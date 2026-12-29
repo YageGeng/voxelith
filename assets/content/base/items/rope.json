@@ -12,5 +12,7 @@
     ]
   },
   "textures": {"all": "item3d/rope"},
+  "places": "rope-hanging",
+  "max_stack": 16,
   "tool": {"kind": "rope", "tier": 1, "speed": 1.0, "durability": 60}
 }

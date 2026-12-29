@@ -1,0 +1,12 @@
+{
+  "code": "coal",
+  "tags": ["later"],
+  "texture": "item/coal",
+  "display_size": 0.24,
+  "model": {"boxes": [
+    [4, 0, 5, 12, 3, 11],
+    [5, 3, 5, 11, 5, 10],
+    [6, 5, 6, 10, 6, 9]
+  ]},
+  "textures": {"all": "item3d/coal"}
+}

@@ -724,7 +724,7 @@ fn surface_height_matches_generated_column() {
         voxelith_core::WorldBorder::DEFAULT_RADIUS,
         terrain.config,
     );
-    for p in [IVec2::new(-1, -16), IVec2::splat(17), IVec2::new(1, -938)] {
+    for p in [IVec2::new(-2, -16), IVec2::splat(17), IVec2::new(1, -938)] {
         let col = Column(world.generate_column(p));
         for x in 0..32 {
             for z in 0..32 {

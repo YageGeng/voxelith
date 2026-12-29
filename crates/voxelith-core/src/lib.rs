@@ -1,4 +1,6 @@
 mod aabb;
+// Let the generator, the server and the menus agree on how much a world has to give.
+mod abundance;
 // Let a hive fill by the same steps, whether or not anybody is near.
 mod bees;
 // Share the work on a blank between the server, saves and the prediction of a client.
@@ -39,6 +41,7 @@ mod vitals;
 mod voxels;
 
 pub use aabb::{Aabb, Hull};
+pub use abundance::Abundance;
 pub use bees::{Apiary, Hive, HiveStage, Meadow};
 pub use blank::{Blank, Pattern, Work};
 pub use block::{BlockId, Face, Facing};
@@ -52,7 +55,7 @@ pub use content::{
     Angling, AnimalBook, AnimalDef, AnimalId, Armor, Bait, Berry, BlockArt,
     BlockAttachments, BlockCraft, BlockDef, BlockMining, BlockModel,
     BlockPlant, BlockRegistry, BlockRole, BlockState, BlockSupport, BlockTint,
-    BowDef, Call, Climate, Colormap, ColormapId, Container, Content,
+    BowDef, Call, Climate, Climb, Colormap, ColormapId, Container, Content,
     ContentError, Crop, DisplayScale, DisplaySize, DropEntry, FishSize,
     FoodCategory, FoodDef, FoodKind, Furniture, Gait, Garment, GarmentSlot,
     Gear, Goal, Guide, GuideText, GuideWriter, Habit, Habitat, Handbook, Heat,
@@ -79,8 +82,8 @@ pub use fauna::Fauna;
 // Share the same negotiated fire IDs and click priorities on both peers.
 pub use fire::{
     Ash, Brine, CookingPot, FireContent, FireEvents, FireState, Hearth,
-    HearthDef, HearthView, KilnFire, Lighter, PitAction, PitTop, Pot, Rack,
-    Torch,
+    HearthDef, HearthView, KilnFire, Lamp, Lighter, PitAction, PitTop, Pot,
+    Rack,
 };
 pub use herd::{
     Care, Herd, Individual, Kin, Plight, Pregnancy, Sex, Sire, Traits,

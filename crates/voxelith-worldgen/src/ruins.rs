@@ -145,6 +145,10 @@ impl Generator {
             let origin = column * CHUNK_SIZE;
             for (p, index) in area.cells_in(origin) {
                 let surface = sites.surfaces().get(index)?;
+                // Walls would stand in the mouth of a cave.
+                if surface.sunk > 0 {
+                    return None;
+                }
                 (low, high) = (low.min(surface.y), high.max(surface.y));
                 if high - low > Ruins::RISE
                     || surface.water_depth() > Ruins::DEPTH
@@ -298,13 +302,6 @@ mod tests {
             (self.min + self.max).div_euclid(IVec2::splat(2))
         }
 
-        /// List all places, across any number of columns.
-        fn cells(self) -> impl Iterator<Item = IVec2> {
-            (self.min.y..=self.max.y).flat_map(move |z| {
-                (self.min.x..=self.max.x).map(move |x| IVec2::new(x, z))
-            })
-        }
-
         /// List the columns with a share of the area.
         fn columns(self) -> Vec<IVec2> {
             let columns = self.cells().map(|p| BlockPos(p.extend(0).xzy()));
@@ -434,7 +431,7 @@ mod tests {
     fn ruins_leave_the_trees_alone() {
         let mut pack = Bundled::load();
         // Outcrops are the only decoration that needs several places at once.
-        pack.config.layers.outcrop = None;
+        pack.config.layers.outcrops = Box::default();
         let world = pack.world(5);
         pack.config.ruins = None;
         let bare = pack.world(5);

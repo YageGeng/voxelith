@@ -2,7 +2,7 @@
   "code": "finding-copper",
   "order": 35,
   "icon": "copper-nugget",
-  "about": ["copper-nugget"],
+  "about": ["copper-nugget", "ore-stones-native-copper", "ore-stones-malachite"],
   "goals": [
     {"code": "mark", "feat": "mark"},
     {"code": "wash", "feat": "pan"},

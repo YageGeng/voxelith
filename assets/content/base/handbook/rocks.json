@@ -2,5 +2,10 @@
   "code": "rocks",
   "order": 62,
   "icon": "stone",
-  "about": ["sandstone", "limestone", "slate", "granite", "andesite", "basalt", "stone"]
+  "about": [
+    "sandstone", "limestone", "slate", "granite", "andesite", "basalt", "stone", "quartz-vein",
+    "quartz-vein-crystal", "quartz-shard", "coal", "borax", "borax-crust", "tin-nugget",
+    "zinc-nugget", "bismuth-nugget", "silver-nugget", "gold-nugget", "iron-nugget",
+    {"tag": "ore-stones"}
+  ]
 }

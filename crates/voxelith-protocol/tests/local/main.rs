@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 32);
+    assert_eq!(hello.protocol_version, 33);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -152,11 +152,12 @@ fn ordered_mining_and_inventory_metadata_round_trip() {
         client.world_mut().write_message(target);
     }
     // Preserve item identity across independent placement and interaction channels.
-    let place = PlaceBlock {
-        pos,
-        slot: HeldSlot::Hotbar(7),
-        expected_item: Some(voxelith_core::ItemId(42)),
-    };
+    let place = PlaceBlock::builder()
+        .pos(pos)
+        .face(voxelith_core::Face::Up)
+        .slot(HeldSlot::Hotbar(7))
+        .expected_item(Some(voxelith_core::ItemId(42)))
+        .build();
     client.world_mut().write_message(place);
     let clicks = [None, place.expected_item].map(|expected_item| Interact {
         pos,

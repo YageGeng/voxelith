@@ -1,0 +1,23 @@
+{
+  "code": "stalagmite-{variant}",
+  "variants": {
+    "base": {},
+    "middle": {
+      "support": {"below": ["base:sandstone", "base:limestone", "base:slate", "base:basalt", "base:andesite", "base:granite", "base:stalagmite-base"]},
+      "shape.boxes": [[5, 0, 5, 11, 6, 11], [6, 6, 6, 10, 16, 10]]
+    },
+    "tip": {
+      "support": {"below": ["base:sandstone", "base:limestone", "base:slate", "base:basalt", "base:andesite", "base:granite", "base:stalagmite-base", "base:stalagmite-middle"]},
+      "shape.boxes": [[6, 0, 6, 10, 5, 10], [7, 5, 7, 9, 14, 9]]
+    }
+  },
+  "hardness": 1.0,
+  "tool": "pickaxe",
+  "drops": [],
+  "no_item": true,
+  "solid": true,
+  "support": {"below": ["base:sandstone", "base:limestone", "base:slate", "base:basalt", "base:andesite", "base:granite", "base:stalagmite-base"]},
+  "light_opacity": 0,
+  "shape": {"boxes": [[3, 0, 3, 13, 4, 13], [4, 4, 4, 12, 10, 12], [5, 10, 5, 11, 16, 11]]},
+  "textures": {"all": "block/dripstone"}
+}

@@ -8,7 +8,7 @@ use bevy::{
 };
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockPos, GameMode, WorldBorder};
+use voxelith_core::{BlockPos, Climb, GameMode, WorldBorder};
 use voxelith_protocol::{
     Carrying, Correction, PlayerMove, PlayerPose, Posture,
 };
@@ -517,10 +517,21 @@ impl Movement<'_, '_> {
             gait.legs.add(effort, since, pace);
             // Probe the same partial collision boxes used to validate the move. Grabbing
             // a scaffold ends a fall like the ground, so it saves nobody from the damage.
-            let grounded = next.is_held(|pos| world.is_climbable(pos))
+            let held = next.is_held(|pos| world.climb(pos));
+            let grounded = held
                 || next.is_grounded(|at, out| world.collision_boxes(at, out));
+            // A rope or a ladder gives way like water.
+            let caught = held
+                && next.is_held(|pos| {
+                    world.climb(pos).filter(|it| *it == Climb::Line)
+                });
             // Update death immediately so later samples cannot move a dead player.
-            state.track_fall(next.position.y, grounded, wet, now.as_secs_f64());
+            state.track_fall(
+                next.position.y,
+                grounded,
+                wet || caught,
+                now.as_secs_f64(),
+            );
         }
         for (pose, _, _, mut gait, ..) in &mut players {
             gait.follow(&pose, now);

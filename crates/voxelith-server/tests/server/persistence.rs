@@ -5,9 +5,11 @@ use std::{
 };
 
 use bevy::{math::DVec3, prelude::*};
+use serde::Deserialize;
 use voxelith_climate::{CalendarConfig, StartSeason};
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, Chunk, ChunkPos, Content, GameMode,
+    Abundance, BlockId, BlockPos, CHUNK_SIZE, Chunk, ChunkPos, Content,
+    GameMode,
     HeldSlot::{self, Hotbar},
     Inventory, ItemStack, Vitals,
 };
@@ -181,7 +183,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 28,
+            "format_version": 29,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 1518.0,
             "rules": {
@@ -194,7 +196,8 @@ fn new_world_metadata_records_current_format() {
                 "calendar": {"minutes_per_day": 48.0, "days_per_month": 9},
                 "start_season": "late-summer",
                 "map": "full",
-                "panning": "standard"
+                "panning": "standard",
+                "ore": "standard"
             }
         })
     );
@@ -231,7 +234,7 @@ fn incompatible_world_files_remain_untouched() {
     save.wait_for_writer();
     // A complete header alone cannot guarantee that all chunk tables are present.
     fs::write(save.chunk_path(ChunkPos(IVec3::ZERO)), b"old chunk").unwrap();
-    assert_eq!(Chunk::SAVE_FORMAT, 28);
+    assert_eq!(Chunk::SAVE_FORMAT, 29);
     let dir = &save.0.world_dir;
     let files = || -> BTreeMap<_, _> {
         let dirs = [dir.clone(), dir.join("chunks"), dir.join("players")];
@@ -311,7 +314,8 @@ fn saved_calendar_controls_clock_and_welcome() {
             "name": "custom", "seed": 0, "border": voxelith_core::WorldBorder::DEFAULT_RADIUS,
             "game_mode": "survival", "death_penalty": "drop", "pvp": true,
             "calendar": calendar,
-            "start_season": "spring", "map": "full", "panning": "standard"
+            "start_season": "spring", "map": "full", "panning": "standard",
+            "ore": "rich"
         }
     });
     save.write_metadata(&metadata);
@@ -321,6 +325,7 @@ fn saved_calendar_controls_clock_and_welcome() {
     let welcome = &h.received::<Welcome>(0)[0];
     assert_eq!(welcome.calendar, calendar);
     assert_eq!(welcome.time, time);
+    assert_eq!(welcome.ore, Abundance::Rich);
     assert_eq!(
         h.server.world().resource::<WorldClock>().time(),
         time.advanced(ServerPlugin::TICK.as_secs_f64(), &calendar)
@@ -388,6 +393,31 @@ fn worlds_keep_the_season_they_began_in() {
     }
     // The search looks for what is ripe on the first day of this world.
     assert_ne!(spawns[0], spawns[1]);
+}
+
+/// A world with much ore has more of it in its rock, also after a restart.
+#[test]
+fn worlds_keep_their_ore() {
+    let mut save = TestWorld::new();
+    save.0.creation.as_mut().unwrap().ore = Abundance::Rich;
+    save.0.view_radius = 4;
+    let usual = Harness::open(TestWorld::new(), 1);
+    let mut h = Harness::enter(save, 1);
+    for _ in 0..2 {
+        assert_eq!(h.save.metadata()["rules"]["ore"], "rich");
+        let mut other = 0;
+        // Snow and ripe berries change the ground, but nothing reaches the rock down there.
+        let deep = h.received::<ChunkData>(0).iter();
+        for chunk in deep.filter(|chunk| chunk.pos.0.y == 2) {
+            let column = IVec2::new(chunk.pos.0.x, chunk.pos.0.z);
+            let [rich, usual] = [&h, &usual]
+                .map(|h| h.generator().generate_column(column)[2].clone());
+            assert!(chunk.cells == rich);
+            other += usize::from(rich != usual);
+        }
+        assert!(other > 0);
+        h = h.restart();
+    }
 }
 
 /// A world stays without combat between players when it is opened again.
@@ -1494,4 +1524,14 @@ fn last_played_updates_on_save() {
     assert!(updated["last_played"].as_u64().unwrap() >= start);
     assert_eq!(updated["total_hours"], meta["total_hours"]);
     assert_eq!(updated["rules"], meta["rules"]);
+}
+
+/// Everybody who copies the rules out of the manual gets a world that opens.
+#[test]
+fn the_manual_shows_valid_rules() {
+    let readme = include_str!("../../../../README.md");
+    let (_, rest) = readme.split_once("\"rules\": ").expect("example");
+    let mut values = serde_json::Deserializer::from_str(rest);
+    let rules = WorldRules::deserialize(&mut values).expect("valid rules");
+    assert_eq!(rules.ore, Abundance::Standard);
 }

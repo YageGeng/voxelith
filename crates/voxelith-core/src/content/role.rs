@@ -41,6 +41,8 @@ pub enum BlockRole {
     Cutting,
     /// Any part of a column that grows at the top.
     Column,
+    /// Any part of a rope that grows at the bottom.
+    Rope,
     /// Nothing but a place for other blocks.
     Plain,
 }
@@ -69,6 +71,7 @@ impl BlockRole {
             | Self::Hive
             | Self::Cutting
             | Self::Column
+            | Self::Rope
             | Self::Plain => false,
         }
     }
@@ -135,6 +138,9 @@ impl Content {
         }
         if def.stacks() {
             return BlockRole::Column;
+        }
+        if def.is_rope() {
+            return BlockRole::Rope;
         }
         if def.soil().is_some() {
             return BlockRole::Pot;

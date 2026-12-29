@@ -16,6 +16,7 @@
   "fuel_hours": 12,
   "ash": {"item": "ash", "hours": 4, "most": 8},
   "torch": {"lit": "torch", "spent": "torch-out", "stick": "stick", "hours": 48},
+  "lamp": {"lit": "oil-lamp", "spent": "oil-lamp-out", "hours": 192, "rainproof": true},
   "pot": {
     "filled": "cooking-pot-water",
     "empty": "cooking-pot",

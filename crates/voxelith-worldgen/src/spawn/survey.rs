@@ -328,6 +328,10 @@ impl<'a> Survey<'a> {
             return None;
         }
         let surface = terrain.surfaces().get(pos.local().column())?;
+        // Nobody begins on the slope into a cave, or at the bottom of a shaft.
+        if surface.sunk > 0 {
+            return None;
+        }
         Some(
             Site::builder()
                 .ground(ground)
@@ -479,6 +483,10 @@ impl Promise {
         let mut temperate = [0; CHUNK_SIZE as usize];
         let mut camp = Camp::TREES.when(!sites.roots.is_empty());
         for (i, surface) in sites.surfaces().iter().enumerate() {
+            // Nothing lies or grows in the mouth of a cave.
+            if surface.sunk > 0 {
+                continue;
+            }
             let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
             let p = origin + IVec2::new(x.into(), z.into());
             sticks |= surface.forest > 0.;
@@ -717,7 +725,7 @@ mod tests {
                 {
                     let mut surface = grove.surface;
                     surface.temperature = if column.x < 0 { west } else { 3.9 };
-                    world.columns.get_or_build(column, || {
+                    world.reliefs.get_or_build(column, || {
                         let surfaces = vec![surface; COLUMN_CELLS];
                         crate::ColumnTerrain::new(surfaces, Vec::new())
                     });
@@ -797,7 +805,7 @@ mod tests {
                         floors[index(near)] = Floor::Blocked;
                     }
                 }
-                world.columns.get_or_build(column, || {
+                world.reliefs.get_or_build(column, || {
                     crate::ColumnTerrain::new(surfaces, Vec::new())
                 });
                 let supplies = Supplies::builder().floors(floors.into());
@@ -824,7 +832,7 @@ mod tests {
         // The circle cuts through this column on the diagonal.
         let column = IVec2::splat(1448 / CHUNK_SIZE);
         let surfaces = vec![grove.surface; COLUMN_CELLS];
-        world.columns.get_or_build(column, || {
+        world.reliefs.get_or_build(column, || {
             crate::ColumnTerrain::new(surfaces, Vec::new())
         });
         let promise = Promise::of(&world, column);

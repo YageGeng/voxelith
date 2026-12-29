@@ -328,11 +328,12 @@ fn rejected_place_does_not_consume() {
         let replies = h.received::<InventorySnapshot>(0).len();
         h.send(
             0,
-            PlaceBlock {
-                pos,
-                slot: Hotbar(0),
-                expected_item,
-            },
+            PlaceBlock::builder()
+                .pos(pos)
+                .face(voxelith_core::Face::Up)
+                .slot(Hotbar(0))
+                .expected_item(expected_item)
+                .build(),
         );
         h.pump(2);
         assert_eq!(h.block(pos), BlockId::AIR);

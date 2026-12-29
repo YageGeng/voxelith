@@ -1,0 +1,23 @@
+{
+  "variants": {
+    "poor": {},
+    "medium": {"drops[0].count": [2, 2]},
+    "rich": {"drops[0].count": [3, 3]},
+    "bountiful": {"drops[0].count": [5, 5]},
+    "poor-crystal": {"drops[0].count": [4, 4], "overlay.texture": "block/ore_cassiterite_poor_crystal"},
+    "medium-crystal": {"drops[0].count": [4, 4], "overlay.texture": "block/ore_cassiterite_medium_crystal"},
+    "rich-crystal": {"drops[0].count": [6, 6], "overlay.texture": "block/ore_cassiterite_rich_crystal"},
+    "bountiful-crystal": {"drops[0].count": [10, 10], "overlay.texture": "block/ore_cassiterite_bountiful_crystal"}
+  },
+  "rocks": ["granite"],
+  "code": "ore-cassiterite-{variant}-{rock}",
+  "hardness": 6.0,
+  "tool": "pickaxe",
+  "tier": 2,
+  "drops": [{"item": "tin-nugget", "count": [2, 2], "chance": 1.0}],
+  "no_item": true,
+  "solid": true,
+  "cellar_wall": true,
+  "overlay": {"faces": ["sides", "up", "down"], "texture": "block/ore_cassiterite_{variant}", "tint": false},
+  "textures": {"all": "block/{rock}"}
+}

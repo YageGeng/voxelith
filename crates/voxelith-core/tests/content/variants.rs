@@ -225,3 +225,50 @@ fn variant_code_collision_is_rejected() {
     let words = ["blocks/wool.json#red at code: ", "test:wool-red"];
     assert!(words.iter().all(|word| error.contains(word)), "{error}");
 }
+
+/// Every variant occurs in every rock, and each of them can still change single values.
+#[test]
+fn variants_occur_in_every_rock() {
+    let dir = Fixtures::crafting();
+    let mut ore = json!({
+        "variants": {"poor": {}, "rich": {"drops[0].count": [6, 6]}},
+        "rocks": ["rock", "slate"], "code": "ore-{variant}-{rock}",
+        "solid": true, "no_item": true, "textures": {"all": "rock"},
+        "drops": [{"item": "andesite", "count": [3, 3], "chance": 1}]
+    });
+    Fixtures::write(&dir, "blocks/ore", &ore);
+    let content = Content::load(dir.path()).unwrap();
+    for (code, count) in [
+        ("poor-rock", 3),
+        ("rich-rock", 6),
+        ("poor-slate", 3),
+        ("rich-slate", 6),
+    ] {
+        let def = Fixtures::block(&content.blocks, &format!("test:ore-{code}"));
+        assert_eq!(def.mining.drops[0].count, count..=count, "{code}");
+    }
+    // Rocks do not need any variants.
+    let wall = json!({"rocks": ["rock"], "code": "wall-{rock}", "solid": true,
+        "textures": {"all": "{rock}"}});
+    Fixtures::write(&dir, "blocks/wall", &wall);
+    let content = Content::load(dir.path()).unwrap();
+    assert!(content.blocks.id("test:wall-rock").is_some());
+
+    for (key, value, place) in [
+        ("rocks", json!([]), "rocks"),
+        ("rocks", json!(["rock", "rock"]), "rocks[1]"),
+        ("rocks", json!(["Rock"]), "rocks[0]"),
+        ("rocks", json!(null), "rocks"),
+        ("code", json!("ore-{variant}"), "code"),
+    ] {
+        let old = ore[key].take();
+        ore[key] = value;
+        Fixtures::write(&dir, "blocks/ore", &ore);
+        Fixtures::rejected(&dir, "blocks/ore", place, &[]);
+        ore[key] = old;
+    }
+    ore.as_object_mut().unwrap().remove("rocks");
+    Fixtures::write(&dir, "blocks/ore", &ore);
+    let error = Content::load(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("{rock}"), "{error}");
+}

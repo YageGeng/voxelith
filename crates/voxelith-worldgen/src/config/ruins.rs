@@ -232,7 +232,11 @@ impl ConfigFile<'_> {
     }
 
     /// Resolve a block that can carry a wall or replace the ground.
-    fn cube(&self, code: &str, path: &str) -> Result<BlockId, WorldGenError> {
+    pub(super) fn cube(
+        &self,
+        code: &str,
+        path: &str,
+    ) -> Result<BlockId, WorldGenError> {
         let id = self.block(code, path)?;
         let def = self.registry.def(id).expect("resolved block");
         if def.solid && !def.fluid && def.shape.is_full() {
@@ -243,7 +247,7 @@ impl ConfigFile<'_> {
     }
 
     /// Resolve a block that stays where it is on top of a rock.
-    fn standing(
+    pub(super) fn standing(
         &self,
         code: &str,
         path: &str,

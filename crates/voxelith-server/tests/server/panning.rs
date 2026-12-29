@@ -4,13 +4,13 @@ use std::fs;
 use bevy::{math::DVec3, prelude::*};
 use serde_json::{Value, json};
 use voxelith_core::{
-    BlockPos, DamageCause, Feat, GameMode, HeldSlot, HeldSlot::Hotbar,
-    InventoryAction, SlotRef,
+    Abundance, BlockPos, DamageCause, Feat, GameMode, HeldSlot,
+    HeldSlot::Hotbar, InventoryAction, SlotRef,
 };
 use voxelith_protocol::{
     Hold, HoldUse, Noise, Pause, PlayerMove, Posture, WorkStopped, WorldNoise,
 };
-use voxelith_server::{PanYield, ServerConfig};
+use voxelith_server::ServerConfig;
 
 use super::harness::{Harness, TestWorld};
 
@@ -191,7 +191,7 @@ fn a_moment_away_is_enough() {
 /// only a quarter in a poor one.
 #[test]
 fn the_world_sets_the_yield() {
-    let washed = [PanYield::Scarce, PanYield::Rich].map(|panning| {
+    let washed = [Abundance::Scarce, Abundance::Rich].map(|panning| {
         let mut save = TestWorld::with_finds(&json!({"copper-nugget": 0.5}));
         let rules = save.0.creation.as_mut().expect("a new world");
         rules.panning = panning;

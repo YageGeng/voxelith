@@ -1,5 +1,6 @@
 {
   "code": "gold-nugget",
+  "tags": ["later"],
   "texture": "item/gold_nugget",
   "display_size": 0.24,
   "model": {"boxes": [

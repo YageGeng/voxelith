@@ -5,20 +5,23 @@ use bevy::{ecs::system::SystemParam, prelude::*, text::LineHeight};
 use voxelith_climate::{SunPosition, WeatherSample};
 use voxelith_core::{
     Blank, BlockId, BlockPos, Content, GameMode, Hearth, ItemId, ItemStack,
-    Work,
+    WaypointIcon, Work,
 };
-use voxelith_protocol::{Craft, CraftAction, FirePit, PlaceBlock};
+use voxelith_protocol::{
+    Craft, CraftAction, FirePit, MiningTarget, PlaceBlock,
+};
 
 use crate::{
     ClientClock, ClientContent, ClientInventory, ClientSet, DataDir,
     InventoryScreen, LocalWeather, Motion, Paused, Settings,
     blanks::Blanks,
-    chunks::ClientChunks,
+    chunks::{ClientChunks, TerrainQuery},
     climate::ClientClimate,
     fires::ClientFire,
     hud::Hud,
     i18n::{Locale, LocalizedText},
     input::{Action, Keymap},
+    map::Chart,
     session::SessionResources,
     ui::{Slot, UiFont, palette},
     vitals::LocalVitals,
@@ -31,12 +34,13 @@ impl Plugin for HintPlugin {
     fn build(&self, app: &mut App) {
         app.session_resource::<Hints>()
             .session_resource::<OwnStone>()
+            .session_resource::<OreTrace>()
             .add_systems(
                 Update,
                 (
                     Hints::learn,
                     // Whatever has just arrived counts before it is forgotten.
-                    OwnStone::follow,
+                    (OwnStone::follow, OreTrace::follow),
                     (HintCard::fade, Hints::suggest)
                         .chain()
                         .run_if(resource_exists_and_equals(
@@ -64,6 +68,20 @@ struct Hint {
 impl Hint {
     /// Every hint. The first one that is due wins.
     const ALL: &'static [Self] = &[
+        // Nobody can put this mark later without coming back, so it goes first.
+        Self {
+            key: "hint.ore",
+            due: |scene| {
+                scene.trace.news > 0.
+                    && Chart::exists(scene.chart.as_ref().map(Res::clone))
+            },
+            learned: |scene| {
+                scene.chart.as_ref().is_some_and(|chart| {
+                    let mut points = chart.points().iter();
+                    points.any(|(_, it)| it.icon == WaypointIcon::Ore)
+                })
+            },
+        },
         Self {
             key: "hint.lay_blank",
             due: |scene| {
@@ -237,6 +255,55 @@ impl OwnStone {
     }
 }
 
+/// The stones with ore in them that the player has picked up.
+#[derive(Resource, Default)]
+struct OreTrace {
+    /// Where the player works on some, with the seconds left for the answer.
+    aimed: Option<(BlockPos, f32)>,
+    /// The seconds for which the last find is still news.
+    news: f32,
+}
+
+impl OreTrace {
+    /// Long enough for the card of another hint to go first.
+    const NEWS: f32 = 60.;
+
+    /// Tell whether such stones lie in a cell.
+    fn lies_at(
+        pos: BlockPos,
+        terrain: &TerrainQuery<'_>,
+        content: &Content,
+    ) -> bool {
+        let block = terrain.target(pos);
+        let def = block.and_then(|block| content.blocks.def(block));
+        def.is_some_and(|def| def.ore_trace)
+    }
+
+    /// Wait for the stones under the hand of the player to go. One tap is enough for them, so
+    /// the button is usually up again before the answer.
+    fn follow(
+        mut trace: ResMut<'_, Self>,
+        time: Res<'_, Time>,
+        (terrain, content): (TerrainQuery<'_>, Res<'_, ClientContent>),
+        mut targets: MessageReader<'_, '_, MiningTarget>,
+    ) {
+        trace.news = (trace.news - time.delta_secs()).max(0.);
+        if let Some((pos, left)) = trace.aimed {
+            let left = left - time.delta_secs();
+            let gone = !Self::lies_at(pos, &terrain, &content.0);
+            if gone {
+                trace.news = Self::NEWS;
+            }
+            trace.aimed = (!gone && left > 0.).then_some((pos, left));
+        }
+        for pos in targets.read().filter_map(|target| target.0) {
+            if Self::lies_at(pos, &terrain, &content.0) {
+                trace.aimed = Some((pos, InventoryScreen::PATIENCE));
+            }
+        }
+    }
+}
+
 /// A fire pit close to the player.
 #[derive(Clone, Copy)]
 struct NearFire {
@@ -252,6 +319,8 @@ struct Scene<'w, 's> {
     player: Res<'w, ClientInventory>,
     blanks: Res<'w, Blanks>,
     own: Res<'w, OwnStone>,
+    trace: Res<'w, OreTrace>,
+    chart: Option<Res<'w, Chart>>,
     chunks: Res<'w, ClientChunks>,
     motion: Res<'w, Motion>,
     clock: Res<'w, ClientClock>,
@@ -403,8 +472,9 @@ impl Hints {
             hints.next = end + Self::GAP;
             let slots = scene.player.inventory.hotbar.len() as u8;
             let key = keymap.label(Action::OpenHandbook, &locale);
+            let map = keymap.label(Action::OpenMap, &locale);
             let texts = [
-                LocalizedText::from(hint.key),
+                LocalizedText::from(hint.key).with("map", map),
                 LocalizedText::from("hint.handbook").with("key", key),
             ];
             commands.entity(*hud).with_children(|root| {
@@ -536,7 +606,7 @@ mod tests {
     use bevy::{time::TimeUpdateStrategy, ui::UiGlobalTransform};
     use std::time::Duration;
     use voxelith_climate::Latitude;
-    use voxelith_core::{ChunkPos, ChunkStorage, HeldSlot};
+    use voxelith_core::{ChunkPos, ChunkStorage, HeldSlot, MapRule};
     use voxelith_protocol::BlankChanged;
 
     /// A player in an empty world, two steps away from a place for a fire.
@@ -556,7 +626,29 @@ mod tests {
             }
             camp.0.0.update();
             camp.sky(12., false);
+            camp.0.0.insert_resource(Chart::from(MapRule::Full));
             camp
+        }
+
+        /// Let stones with ore lie at the pit.
+        fn stones(&mut self) {
+            self.put(Self::PIT, "base:ore-stones-native-copper");
+        }
+
+        /// Tap on whatever lies at the pit, and hear nothing from the server yet.
+        fn tap(&mut self) {
+            let target = MiningTarget(Some(Self::PIT));
+            self.0.0.world_mut().write_message(target);
+            self.wait(0.);
+            self.0.0.world_mut().write_message(MiningTarget(None));
+            self.wait(0.);
+        }
+
+        /// Pick the stones with ore up.
+        fn find(&mut self) {
+            self.stones();
+            self.tap();
+            self.put(Self::PIT, "core:air");
         }
 
         /// Set the hour of a day at the equator, and the rain.
@@ -611,6 +703,7 @@ mod tests {
             time.advance_by(Duration::from_secs_f32(seconds));
             world.run_system_cached(Hints::learn).unwrap();
             world.run_system_cached(OwnStone::follow).unwrap();
+            world.run_system_cached(OreTrace::follow).unwrap();
             // Without a card there is nothing to fade.
             let _ = world.run_system_cached(HintCard::fade);
             world.run_system_cached(Hints::suggest).unwrap();
@@ -659,11 +752,14 @@ mod tests {
         /// Ask the server for a block at the pit.
         fn ask(&mut self, code: &str) {
             let item = self.0.stack(code, 1).unwrap().item;
-            self.0.0.world_mut().write_message(PlaceBlock {
-                pos: Self::PIT,
-                slot: HeldSlot::Hotbar(0),
-                expected_item: Some(item),
-            });
+            self.0.0.world_mut().write_message(
+                PlaceBlock::builder()
+                    .pos(Self::PIT)
+                    .face(voxelith_core::Face::Up)
+                    .slot(HeldSlot::Hotbar(0))
+                    .expected_item(Some(item))
+                    .build(),
+            );
             self.wait(0.);
         }
 
@@ -710,7 +806,11 @@ mod tests {
     #[test]
     fn hints_follow_the_first_days() {
         type Step = fn(&mut Camp);
-        let steps: [(&str, Step, Step); 6] = [
+        let steps: [(&str, Step, Step); 7] = [
+            ("hint.ore", Camp::find, |camp| {
+                let world = camp.0.0.world_mut();
+                world.resource_mut::<Chart>().mark(WaypointIcon::Ore);
+            }),
             (
                 "hint.lay_blank",
                 |camp| camp.hold("base:stone", 1),
@@ -785,6 +885,44 @@ mod tests {
             camp.wait(2.);
             occasion(&mut camp);
             assert_ne!(camp.wait(2.), Some(key));
+        }
+    }
+
+    /// Only the player's own find is news, and only where there is a map to mark it on.
+    #[test]
+    fn ore_is_worth_a_mark() {
+        let hint = Some("hint.ore");
+        let mut camp = Camp::new();
+        camp.stones();
+        assert_eq!(camp.wait(2.), None);
+        // Somebody else was faster, or the tap never hit anything.
+        camp.put(Camp::PIT, "core:air");
+        assert_eq!(camp.wait(2.), None);
+        camp.stones();
+        camp.tap();
+        assert_eq!(camp.wait(2.), None);
+        camp.put(Camp::PIT, "core:air");
+        assert_eq!(camp.wait(2.), None);
+        // Another mark is no lesson, and other stones are no news.
+        let world = camp.0.0.world_mut();
+        world.resource_mut::<Chart>().mark(WaypointIcon::Camp);
+        camp.put(Camp::PIT, "base:loose-stones");
+        camp.tap();
+        camp.put(Camp::PIT, "core:air");
+        assert_eq!(camp.wait(2.), None);
+        camp.find();
+        assert_eq!(camp.wait(2.), hint);
+        // The news gets old, and the next find is news again.
+        assert_eq!(camp.wait(Hints::REPEAT as f32 + 30.), None);
+        assert_eq!(camp.wait(2.), None);
+        camp.find();
+        assert_eq!(camp.wait(2.), hint);
+        for rule in [MapRule::Off, MapRule::Plain] {
+            let mut camp = Camp::new();
+            camp.0.0.insert_resource(Chart::from(rule));
+            camp.find();
+            let expected = hint.filter(|_| rule != MapRule::Off);
+            assert_eq!(camp.wait(2.), expected, "{rule:?}");
         }
     }
 

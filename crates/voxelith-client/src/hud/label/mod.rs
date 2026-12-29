@@ -50,6 +50,7 @@ impl Label<'_> {
                 hint(name, if ripe { "wild.ripe" } else { "wild.young" })
             },
             Aim::Column(block) => hint(block, "column.use"),
+            Aim::Rope(block) => hint(block, "rope.use"),
             Aim::Sign { block, .. } => hint(block, "sign.use"),
             Aim::Trap { block, .. } => hint(block, "trap.use"),
             _ => None,

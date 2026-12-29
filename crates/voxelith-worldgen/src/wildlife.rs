@@ -21,10 +21,27 @@ impl Den {
     /// Nobody meets hunters right where the world begins.
     const PEACE: i32 = 96;
 
+    /// Settle a herd whose size follows from a draw.
+    fn new(
+        species: AnimalId,
+        def: &AnimalDef,
+        ground: BlockPos,
+        draw: u64,
+    ) -> Self {
+        let [least, most] = [*def.herd.start(), *def.herd.end()];
+        let more = draw % u64::from(most - least + 1);
+        Self {
+            species,
+            ground,
+            size: least + more as u8,
+        }
+    }
+
     /// Tell whether animals of this kind live on such a surface.
     fn suits(def: &AnimalDef, surface: &Surface) -> bool {
         let [low, high] = def.forest;
         surface.y >= SEA_LEVEL
+            && surface.sunk == 0
             && surface.pool_depth == 0
             && !surface.seaside
             && (low..=high).contains(&surface.forest)
@@ -41,10 +58,44 @@ impl Generator {
         column: IVec2,
     ) -> impl Iterator<Item = Den> + 'a {
         let inside = self.rules().border.contains_column(column);
+        let cave = inside.then(|| self.cave_den(animals, column)).flatten();
+        // A column has room for one herd of a species, and those in a cave have it better.
+        let taken = cave.map(|den| den.species);
         animals
             .iter()
-            .filter(move |_| inside)
+            .filter(move |&(species, _)| inside && taken != Some(species))
             .filter_map(move |(species, def)| self.den(species, def, column))
+            .chain(cave)
+    }
+
+    /// Let some of the hunters that live around a cave move into its first hall.
+    fn cave_den(&self, animals: &AnimalBook, column: IVec2) -> Option<Den> {
+        let ground = self.cave(column)?.den?;
+        if ground.column() != column {
+            return None;
+        }
+        let relief = self.relief(column);
+        let surface = relief.surface(ground.local().column());
+        let suited: Vec<_> = animals
+            .iter()
+            .filter(|(_, def)| {
+                def.predator.is_some() && Den::suits(def, surface)
+            })
+            .collect();
+        let draw = self.rules().seed.at(ground.0.xz(), ground.0.y);
+        let pick = draw.hash(WorldSeed::CAVE_DEN) % suited.len().max(1) as u64;
+        let &(species, def) = suited.get(pick as usize)?;
+        let size = draw.hash(WorldSeed::CAVE_DEN + (1 << 16));
+        self.is_peaceful(ground)
+            .then(|| Den::new(species, def, ground, size))
+    }
+
+    /// Tell whether hunters at this place are far enough from where the world begins.
+    fn is_peaceful(&self, ground: BlockPos) -> bool {
+        let spawn = self.spawn_point().floor().as_ivec3();
+        // Far from the spawn the square of a distance needs more than 32 bits.
+        let away = (ground.0 - spawn).xz().as_i64vec2().length_squared();
+        away >= i64::from(Den::PEACE).pow(2)
     }
 
     /// Settle at most one herd of a species in each square of its spacing.
@@ -85,21 +136,12 @@ impl Generator {
             surface.y,
             origin.y + i32::from(z),
         );
-        if def.predator.is_some() {
-            let spawn = self.spawn_point().floor().as_ivec3();
-            // Far from the spawn the square of a distance needs more than 32 bits.
-            let away = (ground - spawn).xz().as_i64vec2().length_squared();
-            if away < i64::from(Den::PEACE).pow(2) {
-                return None;
-            }
+        let ground = BlockPos(ground);
+        if def.predator.is_some() && !self.is_peaceful(ground) {
+            return None;
         }
-        let [least, most] = [*def.herd.start(), *def.herd.end()];
-        let more = draw.hash(WorldSeed::DEN + 3) % u64::from(most - least + 1);
-        Some(Den {
-            species,
-            ground: BlockPos(ground),
-            size: least + more as u8,
-        })
+        let size = draw.hash(WorldSeed::DEN + 3);
+        Some(Den::new(species, def, ground, size))
     }
 }
 
@@ -117,6 +159,7 @@ mod tests {
         let pack = Bundled::load();
         let animals = &Bundled::pack().animals;
         let mut found = BTreeMap::new();
+        let mut hidden = 0;
         for seed in 0..6 {
             let world = pack.world(seed);
             let spawn = world.spawn_point().floor().as_ivec3();
@@ -133,8 +176,18 @@ mod tests {
                         assert_eq!(ground.column(), column);
                         assert!(def.herd.contains(&den.size));
                         let y = world.surface_height(ground.0.x, ground.0.z);
-                        assert_eq!(y, ground.0.y);
-                        assert!(y >= SEA_LEVEL);
+                        if def.predator.is_none() || y == ground.0.y {
+                            assert_eq!(y, ground.0.y);
+                            assert!(y >= SEA_LEVEL);
+                        } else {
+                            // The floor of a hall carries it, and the hall is high enough.
+                            let cave = world.cave(column).unwrap();
+                            assert_eq!(cave.den, Some(ground));
+                            let up = [1, 2, 3].map(|y| ground.0 + IVec3::Y * y);
+                            assert!(up.iter().all(|&at| cave.is_hollow(at)));
+                            assert!(!cave.is_hollow(ground.0));
+                            hidden += 1;
+                        }
                         let away = (ground.0 - spawn).xz().as_vec2().length();
                         assert!(def.predator.is_none() || away >= 96.);
                         *found.entry(def.code.clone()).or_insert(0) += 1;
@@ -143,6 +196,7 @@ mod tests {
             }
         }
         assert_eq!(found.len(), animals.iter().count(), "{found:?}");
+        assert!(hidden > 0);
     }
 
     /// The distance to the spawn is no problem anywhere up to the border.

@@ -1,0 +1,1168 @@
+//! Put ore into the rock, one whole lode at a time across all the columns that it covers.
+use std::sync::{Arc, OnceLock};
+
+use glam::{IVec2, IVec3, Vec2, Vec3Swizzles};
+use typed_builder::TypedBuilder;
+use voxelith_core::{
+    Abundance, BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, SEA_LEVEL,
+    WORLD_HEIGHT,
+};
+
+use crate::{
+    Generator, WorldSeed,
+    cache::LruCache,
+    column::{ColumnCells, ColumnPass, Surface, SurfaceSite},
+    config::{Formation, Host, LodePlace, LodeShape, Ore, Ores},
+    seed::{NoisePatch, PositionSeed},
+    trees::IRect,
+};
+
+/// One of the ores of a pack, by its place in the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OreId(u16);
+
+/// Where an ore gathers.
+pub(crate) struct OreField {
+    /// Everything about an ore draws from a seed of its own, so no other one can move it.
+    seed: WorldSeed,
+    patch: NoisePatch,
+    /// Moves the noise, which is zero at its origin for every seed. Without it no world would
+    /// have a field where its players begin.
+    shift: IVec2,
+}
+
+/// The place where a rule may put one lode.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct LodeSite {
+    ore: OreId,
+    formation: u16,
+    middle: IVec2,
+}
+
+/// One ore in a lode.
+struct Part {
+    ore: OreId,
+    /// How much of the lode consists of it.
+    fill: f32,
+    /// How far the draws for its grades move towards the best one.
+    skew: f32,
+}
+
+/// One lode at its place in the world.
+#[derive(TypedBuilder)]
+pub(crate) struct Lode {
+    /// What the lode is made of, apart from its inclusions.
+    pub ore: OreId,
+    /// Always in a rock that can hold the ore.
+    pub center: IVec3,
+    /// The whole shape, also where other rock interrupts it.
+    pub area: IRect,
+    /// The cells of this shape, counted from the middle.
+    cells: Box<[IVec3]>,
+    /// The ore itself, followed by whatever is included in it.
+    parts: Box<[Part]>,
+    /// The places above the ore where stones may lie on the ground.
+    stones: Box<[IVec2]>,
+}
+
+impl PositionSeed {
+    /// Draw a whole number between two others, which are both possible.
+    fn between(&self, channel: u32, [min, max]: [i32; 2]) -> i32 {
+        let count = u64::from(max.abs_diff(min)) + 1;
+        min + (self.hash(channel) % count) as i32
+    }
+}
+
+impl OreField {
+    /// How far the noise moves along each axis. That is many wavelengths of any field.
+    const SHIFT: [i32; 2] = [0, 1 << 20];
+
+    /// Tell how rich a place is. Any place will do, even one that no world reaches.
+    fn density(&self, p: IVec2) -> f32 {
+        self.patch.intensity(p.wrapping_add(self.shift))
+    }
+}
+
+impl Ores {
+    /// Give each ore a field that depends on its code but not on its place in the list.
+    pub(crate) fn seeded(self, seed: WorldSeed) -> Ores<OreField> {
+        let kinds = self.kinds.into_iter().map(|ore| {
+            let seed = seed.named(&ore.code);
+            let patch = NoisePatch::new(seed, WorldSeed::ORE_FIELD, ore.field);
+            let draw = seed.at(IVec2::ZERO, 0);
+            let shift = WorldSeed::ORE_SHIFT
+                .map(|channel| draw.between(channel, OreField::SHIFT));
+            let shift = shift.into();
+            Ore::builder()
+                .code(ore.code)
+                .hosts(ore.hosts)
+                .grades(ore.grades)
+                .deepening(ore.deepening)
+                .field(OreField { seed, patch, shift })
+                .stones(ore.stones)
+                .formations(ore.formations)
+                .inclusion(ore.inclusion)
+                .build()
+        });
+        Ores {
+            crystals: self.crystals,
+            kinds: kinds.collect(),
+        }
+    }
+}
+
+impl Ores<OreField> {
+    /// Look up one of the ores.
+    fn get(&self, id: OreId) -> Option<&Ore<OreField>> {
+        self.kinds.get(usize::from(id.0))
+    }
+
+    /// List all ores with their IDs.
+    fn iter(&self) -> impl Iterator<Item = (OreId, &Ore<OreField>)> {
+        (0..).map(OreId).zip(&self.kinds)
+    }
+}
+
+impl Ore<OreField> {
+    /// Find what a rock is to this ore, if it can hold any.
+    fn host(&self, rock: BlockId) -> Option<&Host> {
+        self.hosts.iter().find(|host| host.rock == rock)
+    }
+
+    /// Recognize the blocks of this ore in any rock.
+    fn owns(&self, block: BlockId) -> bool {
+        let blocks = self.hosts.iter().flat_map(|host| &host.blocks);
+        blocks.flatten().any(|id| *id == block)
+    }
+
+    /// Tell whether a cell of a lode belongs to the share that consists of ore.
+    fn fills(&self, p: IVec3, fill: f32) -> bool {
+        let draw = self.field.seed.at(p.xz(), p.y);
+        draw.unit(WorldSeed::ORE_FILL) < f64::from(fill)
+    }
+
+    /// Choose the block for one cell of this rock.
+    fn block(
+        &self,
+        host: &Host,
+        p: IVec3,
+        skew: f32,
+        crystals: f32,
+    ) -> Option<BlockId> {
+        let draw = self.field.seed.at(p.xz(), p.y);
+        let unit = draw.unit(WorldSeed::ORE_GRADE);
+        let unit = unit + (1. - unit) * f64::from(skew);
+        let grades = self.grades.iter().copied().enumerate();
+        let grade = WorldSeed::weighted_pick(unit, grades)?;
+        let best = host.blocks.len() - 1;
+        let looks = host.blocks.get(grade.min(best))?;
+        let has_crystals =
+            draw.unit(WorldSeed::ORE_CRYSTAL) < f64::from(crystals);
+        looks.get(usize::from(has_crystals)).copied()
+    }
+}
+
+impl LodeShape {
+    /// The most that a vein rises or falls along its way.
+    const SLOPE: f64 = 0.25;
+
+    /// List the cells of one lode around its middle.
+    fn cells(self, height: i32, draw: &PositionSeed) -> Vec<IVec3> {
+        let size = |span| draw.between(WorldSeed::LODE_SIZE, span);
+        let layers = -(height / 2)..height - height / 2;
+        match self {
+            Self::Disc(radius) => {
+                let radius = size(radius);
+                let rim = Vec2::new(radius as f32 + 0.5, height as f32 / 2.);
+                let middle = (height - 1) as f32 / 2. - (height / 2) as f32;
+                let inside = |p: &IVec3| {
+                    let flat = p.xz().as_vec2().length();
+                    let rise = p.y as f32 - middle;
+                    (Vec2::new(flat, rise) / rim).length_squared() < 1.
+                };
+                let cells = layers.flat_map(|y| {
+                    (-radius..=radius).flat_map(move |z| {
+                        let row = -radius..=radius;
+                        row.map(move |x| IVec3::new(x, y, z))
+                    })
+                });
+                cells.filter(inside).collect()
+            },
+            Self::Vein(length) => {
+                let length = size(length);
+                let turn = draw.unit(WorldSeed::LODE_TURN);
+                let way = glam::DVec2::from_angle(turn * std::f64::consts::PI);
+                // Every step enters a new cell.
+                let way = way / way.abs().max_element();
+                let slope = draw.unit(WorldSeed::LODE_SLOPE) * 2. - 1.;
+                let way = way.extend(slope * Self::SLOPE).xzy();
+                let steps = -(length / 2)..length - length / 2;
+                let line = steps.map(|i| (way * f64::from(i)).round());
+                line.flat_map(|p| {
+                    layers.clone().map(move |y| p.as_ivec3() + IVec3::Y * y)
+                })
+                .collect()
+            },
+        }
+    }
+}
+
+impl Lode {
+    /// Stones lie on the ground where the ore is at most so deep in the rock.
+    const SIGNED_DEPTH: i32 = 10;
+    /// So much soil at most covers the rock at a place that is worth a closer look.
+    const SOIL: i32 = 8;
+    /// The fewest and the most places with stones above one lode.
+    const STONES: [i32; 2] = [1, 4];
+}
+
+impl Generator {
+    /// List the ores of this world with their codes.
+    pub fn ores(&self) -> impl Iterator<Item = (OreId, &str)> {
+        let ores = self.rules().ores.iter().flat_map(Ores::iter);
+        ores.map(|(id, ore)| (id, ore.code.as_str()))
+    }
+
+    /// Tell how rich the land is in an ore, from zero to one in the middle of a field.
+    ///
+    /// The lodes draw against this very number. Neither the rules of a world nor the lodes
+    /// in the topmost rock change it.
+    pub fn ore_density(&self, ore: OreId, p: IVec2) -> f32 {
+        let ores = self.rules().ores.as_ref();
+        let ore = ores.and_then(|ores| ores.get(ore));
+        ore.map_or(0., |ore| ore.field.density(p))
+    }
+
+    /// Visit every lode that reaches into an area, in an order that all columns share.
+    pub(crate) fn lodes_near(
+        &self,
+        area: IRect,
+    ) -> impl Iterator<Item = Arc<Lode>> {
+        let ores = self.rules().ores.iter().flat_map(Ores::iter);
+        let rules = ores.flat_map(|(id, ore)| {
+            let formations = (0..).zip(&ore.formations);
+            formations.map(move |(i, rule)| (id, ore, i, rule))
+        });
+        let lodes = rules.flat_map(move |(id, ore, formation, rule)| {
+            let reach = rule.shape.reach();
+            let near = IRect {
+                min: area.min - reach,
+                max: area.max + reach,
+            };
+            let spacing = IVec2::splat(rule.spacing);
+            let start = near.min.div_euclid(spacing);
+            let end = near.max.div_euclid(spacing);
+            let squares = (start.y..=end.y).flat_map(move |z| {
+                (start.x..=end.x).map(move |x| IVec2::new(x, z))
+            });
+            squares.filter_map(move |square| {
+                let draw = ore.field.seed.at(square, i32::from(formation));
+                let middle = self.lode_site(id, rule, square, &draw)?;
+                // Most lodes of the surroundings stay out of this column.
+                if !near.contains(middle) {
+                    return None;
+                }
+                let site = LodeSite {
+                    ore: id,
+                    formation,
+                    middle,
+                };
+                let build = || self.lode(site, rule, &draw).map(Arc::new);
+                let lode = self.lodes.get_or_build(site, build);
+                lode.as_ref().as_ref().map(Arc::clone)
+            })
+        });
+        lodes.filter(move |lode| lode.area.touches(area))
+    }
+
+    /// List a cell of ore in the middle of every lode around the first hall of a cave. The pack
+    /// puts the ores first that people need most, and so does this list.
+    pub(crate) fn cave_goals(&self, near: IRect) -> Vec<IVec3> {
+        let middle = (near.min + near.max) / 2;
+        let mut lodes: Vec<_> = self.lodes_near(near).collect();
+        lodes.sort_by_key(|lode| {
+            (lode.ore.0, lode.center.xz().distance_squared(middle))
+        });
+        let ores = self.rules().ores.as_ref();
+        let ore_in = |lode: Arc<Lode>| {
+            let (ore, part) = (ores?.get(lode.ore)?, lode.parts.first()?);
+            let cells = lode.cells.iter().map(|p| p + lode.center);
+            let mut filled: Vec<_> =
+                cells.filter(|at| ore.fills(*at, part.fill)).collect();
+            filled.sort_by_key(|at| at.distance_squared(lode.center));
+            // Another rock may reach into the lode.
+            filled
+                .into_iter()
+                .find(|at| ore.host(self.bare_line(at.xz()).at(at.y)).is_some())
+        };
+        lodes.into_iter().filter_map(ore_in).collect()
+    }
+
+    /// Draw the place of the only candidate of a square, if the ore is dense enough there.
+    fn lode_site(
+        &self,
+        ore: OreId,
+        rule: &Formation,
+        square: IVec2,
+        draw: &PositionSeed,
+    ) -> Option<IVec2> {
+        let rules = self.rules();
+        let roll = draw.unit(WorldSeed::LODE);
+        let chance = f64::from(rule.chance * rules.abundance.factor());
+        if roll >= chance {
+            return None;
+        }
+        let shift = WorldSeed::LODE_JITTER
+            .map(|channel| draw.between(channel, [0, rule.spacing - 1]));
+        let middle = square * rule.spacing + IVec2::from(shift);
+        let pos = BlockPos(middle.extend(0).xzy());
+        if !rules.border.contains_block(pos) {
+            return None;
+        }
+        // Nobody can prospect for the lodes in the topmost rock, which lie anywhere.
+        let everywhere = matches!(rule.place, LodePlace::Outcrop);
+        let density = || f64::from(self.ore_density(ore, middle));
+        (everywhere || roll < chance * density()).then_some(middle)
+    }
+
+    /// Shape one lode around its place, unless there is some other rock.
+    ///
+    /// Everything comes from the seed and the bare ground, so all columns agree about it.
+    fn lode(
+        &self,
+        site: LodeSite,
+        rule: &Formation,
+        draw: &PositionSeed,
+    ) -> Option<Lode> {
+        let ore = self.rules().ores.as_ref()?.get(site.ore)?;
+        let line = self.bare_line(site.middle);
+        let ground = line.surface.y;
+        let (y, [min, max]) = match rule.place {
+            LodePlace::Outcrop => (line.rock?, [0; 2]),
+            LodePlace::Shallow(range) => {
+                (ground - draw.between(WorldSeed::LODE_DEPTH, range), range)
+            },
+            LodePlace::SeaLevel(range) => (
+                SEA_LEVEL - draw.between(WorldSeed::LODE_DEPTH, range),
+                range,
+            ),
+            LodePlace::Any(range @ [min, max]) => {
+                let whole = [0, ground.max(0)];
+                let depth = draw.between(WorldSeed::LODE_DEPTH, whole);
+                if !(min..=max).contains(&depth) {
+                    return None;
+                }
+                (ground - depth, range)
+            },
+        };
+        ore.host(line.at(y))?;
+        let center = site.middle.extend(y).xzy();
+        let top = match rule.place {
+            LodePlace::SeaLevel(_) => SEA_LEVEL,
+            _ => ground,
+        };
+        let depth = (top - y - min) as f32 / (max - min).max(1) as f32;
+        let own = Part {
+            ore: site.ore,
+            fill: rule.fill,
+            skew: ore.deepening * depth.clamp(0., 1.),
+        };
+        let height = draw.between(WorldSeed::LODE_HEIGHT, rule.height);
+        let mut cells = rule.shape.cells(height, draw);
+        if rule.place == LodePlace::Outcrop {
+            // The highest layer follows the rock below the soil of each place.
+            let highest = height - height / 2 - 1;
+            cells.retain_mut(|p| {
+                let place = site.middle + p.xz();
+                let rock = self.bare_line(place).rock;
+                *p = place.extend(p.y - highest + rock.unwrap_or(0)).xzy();
+                rock.is_some()
+            });
+        } else {
+            cells.iter_mut().for_each(|p| *p += center);
+        }
+        let bounds = |area: IRect, p: &IVec3| IRect {
+            min: area.min.min(p.xz()),
+            max: area.max.max(p.xz()),
+        };
+        let area = IRect {
+            min: site.middle,
+            max: site.middle,
+        };
+        let stones = self.stone_places(ore, &own, &cells, draw);
+        let parts = std::iter::once(own)
+            .chain(self.inclusions(site.ore, center, ground))
+            .collect();
+        Some(
+            Lode::builder()
+                .ore(site.ore)
+                .center(center)
+                .area(cells.iter().fold(area, bounds))
+                .cells(cells.iter().map(|p| p - center).collect())
+                .parts(parts)
+                .stones(stones)
+                .build(),
+        )
+    }
+
+    /// Choose what else the lode of an ore holds.
+    fn inclusions(
+        &self,
+        parent: OreId,
+        center: IVec3,
+        ground: i32,
+    ) -> impl Iterator<Item = Part> {
+        let ores = self.rules().ores.iter().flat_map(Ores::iter);
+        ores.filter_map(move |(id, ore)| {
+            let rule = ore.inclusion.as_ref()?;
+            let [min, max] = rule.depth;
+            let depth = ground - center.y;
+            if rule.parent != usize::from(parent.0)
+                || !(min..=max).contains(&depth)
+            {
+                return None;
+            }
+            // The rule of the world has already changed how many lodes there are.
+            let draw = ore.field.seed.at(center.xz(), center.y);
+            let chance = rule.chance * self.ore_density(id, center.xz());
+            let deep = (depth - min) as f32 / (max - min).max(1) as f32;
+            let found = draw.unit(WorldSeed::LODE) < f64::from(chance);
+            found.then_some(Part {
+                ore: id,
+                fill: rule.fill,
+                skew: ore.deepening * deep,
+            })
+        })
+    }
+
+    /// Find some places on dry ground that have the ore right below them, not too deep.
+    fn stone_places(
+        &self,
+        ore: &Ore<OreField>,
+        part: &Part,
+        cells: &[IVec3],
+        draw: &PositionSeed,
+    ) -> Box<[IVec2]> {
+        let mut places = Vec::new();
+        if ore.stones.is_none() {
+            return places.into();
+        }
+        let count = draw.between(WorldSeed::LODE_STONES, Lode::STONES);
+        let mut cells: Vec<_> =
+            cells.iter().filter(|p| ore.fills(**p, part.fill)).collect();
+        cells.sort_by_cached_key(|p| {
+            ore.field.seed.at(p.xz(), p.y).hash(WorldSeed::LODE_STONES)
+        });
+        for p in cells {
+            if places.len() >= count.cast_unsigned() as usize {
+                break;
+            }
+            // The rock below the soil takes more time to find.
+            let surface = self.bare_surface(p.xz());
+            if surface.y - p.y > Lode::SIGNED_DEPTH + Lode::SOIL
+                || surface.water_depth() > 0
+                || places.contains(&p.xz())
+            {
+                continue;
+            }
+            let line = self.bare_line(p.xz());
+            let depth = line.rock.map(|rock| rock - p.y);
+            if depth.is_some_and(|it| (0..=Lode::SIGNED_DEPTH).contains(&it))
+                && ore.host(line.at(p.y)).is_some()
+            {
+                places.push(p.xz());
+            }
+        }
+        places.into()
+    }
+
+    /// Recognize rock and the ore in it, which nobody can put down again.
+    pub fn is_rock(&self, block: BlockId) -> bool {
+        let rules = self.rules();
+        let mut ores = rules.ores.iter().flat_map(|ores| &ores.kinds);
+        rules.strata.has(block) || ores.any(|ore| ore.owns(block))
+    }
+
+    /// Change how many lodes there are, which the rules of a world decide.
+    pub fn with_ores(mut self, abundance: Abundance) -> Self {
+        self.rules.abundance = abundance;
+        // Caves lead to the lodes, and the ground and the spawn follow the caves.
+        self.caves = LruCache::new(Self::CAVE_CAPACITY);
+        self.columns = LruCache::new(Self::COLUMN_CAPACITY);
+        self.spawn = OnceLock::new();
+        self
+    }
+}
+
+impl ColumnPass<'_> {
+    /// Collect all lodes with a share in this column.
+    pub(super) fn lodes(&self) -> Vec<Arc<Lode>> {
+        self.world.lodes_near(self.area()).collect()
+    }
+
+    /// Cover the whole column.
+    fn area(&self) -> IRect {
+        IRect {
+            min: self.origin,
+            max: self.origin + CHUNK_SIZE - 1,
+        }
+    }
+
+    /// Turn rock into ore, but only the kinds of rock that can hold it.
+    pub(super) fn place_lodes(
+        &self,
+        lodes: &[Arc<Lode>],
+        cells: &mut ColumnCells,
+    ) {
+        let Some(ores) = &self.world.rules().ores else {
+            return;
+        };
+        let area = self.area();
+        for lode in lodes {
+            let parts = lode
+                .parts
+                .iter()
+                .map(|part| (part, ores.get(part.ore).expect("ore of a lode")));
+            for p in lode.cells.iter().map(|p| p + lode.center) {
+                if !area.contains(p.xz()) || !(1..WORLD_HEIGHT).contains(&p.y) {
+                    continue;
+                }
+                let cell = p.y.cast_unsigned() as usize * COLUMN_CELLS
+                    + BlockPos(p).local().column();
+                // An inclusion takes the place of the lode itself, but never of bare rock.
+                for (i, (part, ore)) in parts.clone().enumerate() {
+                    if let Some(host) = ore.host(cells.at(cell))
+                        && ore.fills(p, part.fill)
+                        && let Some(block) =
+                            ore.block(host, p, part.skew, ores.crystals)
+                    {
+                        cells.put(cell, block);
+                    } else if i == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Leave stones on the open ground above the ore that is really there.
+    pub(super) fn mark_lodes(
+        &self,
+        lodes: &[Arc<Lode>],
+        surfaces: &[Surface],
+        cells: &mut ColumnCells,
+    ) {
+        let rules = self.world.rules();
+        let Some(ores) = &rules.ores else {
+            return;
+        };
+        for lode in lodes {
+            let ore = ores.get(lode.ore).expect("ore of a lode");
+            let Some(stones) = ore.stones else {
+                continue;
+            };
+            for &p in &lode.stones {
+                if !self.area().contains(p) {
+                    continue;
+                }
+                let index = BlockPos(p.extend(0).xzy()).local().column();
+                let surface = surfaces.get(index).expect("horizontal cell");
+                let Some(site) = SurfaceSite::new(surface, index) else {
+                    continue;
+                };
+                let below = ColumnCells::down(site.ground)
+                    .map(|cell| cells.at(cell))
+                    .skip_while(|&block| !self.world.is_rock(block));
+                let has_ore = below
+                    .take(Lode::SIGNED_DEPTH as usize + 1)
+                    .any(|block| ore.owns(block));
+                if has_ore
+                    && surface.water_depth() <= 0
+                    && site.vacant(cells)
+                    && !self.is_shaded(&site, cells)
+                    && !self.world.is_ruin(p)
+                    && rules.vegetation.attachments.is_attached(
+                        stones,
+                        cells.at(site.ground).into(),
+                        None,
+                    )
+                {
+                    site.place_above(cells, 1, stones);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::{HashMap, HashSet},
+        thread,
+    };
+
+    use super::*;
+    use crate::{config::RockStrata, tests::Bundled};
+    use voxelith_core::{CELL_COUNT, CellState, ChunkCells, LocalIndex};
+
+    impl IRect {
+        /// Reach so far from a place on every side.
+        fn near(p: IVec2, radius: i32) -> Self {
+            Self {
+                min: p - radius,
+                max: p + radius,
+            }
+        }
+
+        /// List the columns with a share of the area, row by row.
+        fn grid(self) -> impl Iterator<Item = IVec2> {
+            let size = IVec2::splat(CHUNK_SIZE);
+            let (start, end) =
+                (self.min.div_euclid(size), self.max.div_euclid(size));
+            (start.y..=end.y).flat_map(move |z| {
+                (start.x..=end.x).map(move |x| IVec2::new(x, z))
+            })
+        }
+    }
+
+    /// The finished blocks of one column.
+    struct Finished {
+        origin: IVec2,
+        chunks: Vec<ChunkCells>,
+    }
+
+    impl Finished {
+        /// Generate one column.
+        fn of(world: &Generator, column: IVec2) -> Self {
+            Self {
+                origin: column * CHUNK_SIZE,
+                chunks: world.generate_column(column).into(),
+            }
+        }
+
+        /// Read one cell by its place in the world.
+        fn at(&self, p: IVec3) -> CellState {
+            let layer = (p.y / CHUNK_SIZE).cast_unsigned() as usize;
+            self.chunks[layer].cell(BlockPos(p).local())
+        }
+
+        /// List all cells that are not air.
+        fn blocks(&self) -> impl Iterator<Item = (IVec3, BlockId)> {
+            (0..).zip(&self.chunks).flat_map(move |(layer, chunk)| {
+                let empty = *chunk.storage.palette() == [BlockId::AIR];
+                let count = if empty { 0 } else { CELL_COUNT };
+                (0..count as u16).map(LocalIndex).map(move |index| {
+                    let (x, y, z) = index.xyz();
+                    let local = IVec3::new(x.into(), y.into(), z.into());
+                    let base = self.origin.extend(layer * CHUNK_SIZE).xzy();
+                    (base + local, chunk.get(index))
+                })
+            })
+        }
+    }
+
+    impl Generator {
+        /// Lend the ores of a world that has some.
+        fn kinds(&self) -> &Ores<OreField> {
+            self.rules().ores.as_ref().expect("ores")
+        }
+
+        /// Find an ore of the pack by its code.
+        fn ore(&self, code: &str) -> OreId {
+            let mut ores = self.ores();
+            ores.find(|(_, it)| *it == code).expect(code).0
+        }
+
+        /// Tell whether some land around the spawn lies in a field of copper, and whether
+        /// stones with copper lie on the ground there, which may belong to a thin lode.
+        fn copper_signs(&self) -> [bool; 2] {
+            const RADIUS: i32 = 500;
+            let spawn = self.spawn_point().floor().as_ivec3().xz();
+            let copper = ["native-copper", "malachite"].map(|it| self.ore(it));
+            let grid = || (-RADIUS..=RADIUS).step_by(20);
+            let mut places =
+                grid().flat_map(|x| grid().map(move |z| IVec2::new(x, z)));
+            let field = places.any(|p| {
+                p.length_squared() <= RADIUS * RADIUS
+                    && copper
+                        .iter()
+                        .any(|&ore| self.ore_density(ore, spawn + p) > 0.)
+                    && self.bare_surface(spawn + p).water_depth() <= 0
+            });
+            let area = IRect::near(spawn, RADIUS);
+            let lodes = self.lodes_near(area);
+            let mut lodes = lodes.filter(|lode| copper.contains(&lode.ore));
+            let stones = lodes.any(|lode| {
+                let ore = self.kinds().get(lode.ore).expect("copper");
+                lode.stones.iter().any(|p| {
+                    let column = BlockPos(p.extend(0).xzy()).column();
+                    p.distance_squared(spawn) <= RADIUS * RADIUS
+                        && Finished::of(self, column).blocks().any(
+                            |(at, block)| {
+                                at.xz() == *p && Some(block) == ore.stones
+                            },
+                        )
+                })
+            });
+            [field, stones]
+        }
+    }
+
+    impl Lode {
+        /// Tell whether it lies in the topmost rock, where every place has its own height.
+        fn is_outcrop(&self, world: &Generator) -> bool {
+            world.bare_line(self.center.xz()).rock == Some(self.center.y)
+        }
+    }
+
+    /// Whichever column comes first, and whether its neighbours come at all, a lode that
+    /// crosses their seams is the same, and so are the stones above it.
+    #[test]
+    fn every_column_holds_the_same_lodes() {
+        let pack = Bundled::load();
+        let world = pack.world(3);
+        let lodes: Vec<_> =
+            world.lodes_near(IRect::near(IVec2::ZERO, 400)).collect();
+        let crossing = lodes
+            .iter()
+            .filter(|lode| lode.area.grid().count() > 1)
+            .take(12);
+        let mut seen = HashSet::new();
+        for lode in crossing {
+            // No column leaves out any of its share.
+            let ore = world.kinds().get(lode.ore).unwrap();
+            let own = lode.parts.first().unwrap();
+            let finished: HashMap<_, _> = lode
+                .area
+                .grid()
+                .map(|column| (column, Finished::of(&world, column)))
+                .collect();
+            for p in lode.cells.iter().map(|p| p + lode.center) {
+                let rock = world.bare_line(p.xz()).at(p.y);
+                if ore.fills(p, own.fill) && ore.host(rock).is_some() {
+                    let column = &finished[&BlockPos(p).column()];
+                    assert_ne!(column.at(p).block, rock, "{p}");
+                }
+            }
+            let mut columns: Vec<_> = lode.area.grid().collect();
+            // Go against the usual order in the world that knows everything.
+            columns.reverse();
+            for column in columns {
+                if !seen.insert(column) {
+                    continue;
+                }
+                let whole = world.generate_column(column);
+                assert!(
+                    whole == pack.world(3).generate_column(column),
+                    "{column}"
+                );
+            }
+        }
+        assert!(seen.len() > 12);
+    }
+
+    /// Ore only takes the place of a rock that can hold it, in a depth that the rules allow,
+    /// and inclusions only that of the lode around them.
+    #[test]
+    fn ore_stays_in_its_rock() {
+        let pack = Bundled::load();
+        let world = pack.world(5);
+        let ores = world.kinds();
+        let mut counts = vec![0; ores.kinds.len()];
+        for column in IRect::near(IVec2::new(300, 500), 200).grid() {
+            let finished = Finished::of(&world, column);
+            for (p, block) in finished.blocks() {
+                let mut kinds = ores.iter();
+                let Some((id, ore)) = kinds.find(|(_, ore)| ore.owns(block))
+                else {
+                    continue;
+                };
+                counts[usize::from(id.0)] += 1;
+                let hosts = ore.hosts.iter();
+                let mut hosts = hosts.filter(|host| {
+                    host.blocks.iter().flatten().any(|it| *it == block)
+                });
+                let host = hosts.next().unwrap().rock;
+                let bare = world.bare_line(p.xz()).at(p.y);
+                // The rock of an inclusion is itself in a rock.
+                let fits = bare == host
+                    || ores.kinds.iter().any(|vein| {
+                        vein.owns(host) && vein.host(bare).is_some()
+                    });
+                assert!(fits, "{} in {bare:?} at {p}", ore.code);
+            }
+        }
+        assert!(
+            counts.iter().filter(|it| **it > 0).count() > 4,
+            "{counts:?}"
+        );
+        let mut inclusions = 0;
+        for lode in world.lodes_near(IRect::near(IVec2::ZERO, 1200)) {
+            let center = lode.center;
+            let line = world.bare_line(center.xz());
+            let ore = ores.get(lode.ore).unwrap();
+            assert!(ore.host(line.at(center.y)).is_some());
+            let depth = line.surface.y - center.y;
+            let deep = ore.formations.iter().any(|rule| match rule.place {
+                LodePlace::Outcrop => lode.is_outcrop(&world),
+                LodePlace::Shallow([min, max]) | LodePlace::Any([min, max]) => {
+                    (min..=max).contains(&depth)
+                },
+                LodePlace::SeaLevel(_) => false,
+            });
+            assert!(deep, "{} at {center}", ore.code);
+            for part in &lode.parts[1..] {
+                let rule = ores.get(part.ore).unwrap().inclusion.as_ref();
+                let [min, max] = rule.unwrap().depth;
+                assert!((min..=max).contains(&depth));
+                assert!(world.ore_density(part.ore, center.xz()) > 0.);
+                inclusions += 1;
+            }
+        }
+        assert!(inclusions > 5, "{inclusions}");
+    }
+
+    /// Tin that belongs to a quartz vein is in the quartz, and never in the granite of a gap
+    /// that the vein has left, which could hold it as well.
+    #[test]
+    fn inclusions_stay_inside_of_their_lode() {
+        let mut pack = Bundled::load();
+        let kinds = &mut pack.config.ores.as_mut().unwrap().kinds;
+        let tin = kinds.iter_mut().find(|ore| ore.code == "cassiterite");
+        tin.unwrap().formations = Box::default();
+        let world = pack.world(0);
+        let mut count = 0;
+        for column in IRect::near(IVec2::new(60, -587), 300).grid() {
+            for (at, block) in Finished::of(&world, column).blocks() {
+                let code = &pack.registry.def(block).unwrap().code;
+                if code.contains("ore-cassiterite") {
+                    assert!(code.ends_with("quartz-vein"), "{code} at {at}");
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 10, "{count}");
+    }
+
+    /// No rock holds a better grade than its own best one, crystals are rare, and the share
+    /// of better grades rises with the depth where a rule says so.
+    #[test]
+    fn grades_follow_the_rules() {
+        const DRAWS: i32 = 40_000;
+        let pack = Bundled::load();
+        let world = pack.world(1);
+        let ores = world.kinds();
+        let ore = ores.get(world.ore("native-copper")).unwrap();
+        let shares = |rock: &str, skew| {
+            let host = ore.host(pack.id(rock)).unwrap();
+            let mut counts = [0; 4];
+            let mut crystals = 0;
+            for i in 0..DRAWS {
+                let p = IVec3::new(i, 60, -i);
+                let block = ore.block(host, p, skew, ores.crystals).unwrap();
+                let mut grades = host.blocks.iter();
+                let grade = grades.position(|it| it.contains(&block)).unwrap();
+                counts[grade] += 1;
+                crystals += i32::from(host.blocks[grade][1] == block);
+            }
+            let percent =
+                |count: i32| 100. * f64::from(count) / f64::from(DRAWS);
+            (counts.map(percent), percent(crystals))
+        };
+        let (basalt, crystals) = shares("basalt", 0.);
+        for (share, expected) in basalt.into_iter().zip([35., 40., 20., 5.]) {
+            assert!((share - expected).abs() < 1., "{basalt:?}");
+        }
+        assert!((crystals - 2.).abs() < 0.3, "{crystals}");
+        // Granite has no bountiful copper, so its rich one takes over that share.
+        let (granite, _) = shares("granite", 0.);
+        assert!((granite[2] - 25.).abs() < 1. && granite[3] == 0.);
+        let (deep, _) = shares("basalt", 0.5);
+        assert!(deep[0] < 1. && deep[3] > 9., "{deep:?}");
+    }
+
+    /// The number of lodes follows the very density that anybody can read, and there are
+    /// none where it is zero.
+    #[test]
+    fn lodes_follow_the_density() {
+        const SIDE: i32 = 400;
+        let world = Bundled::load().world(7);
+        let id = world.ore("native-copper");
+        let ore = world.kinds().get(id).unwrap();
+        let rule = &ore.formations[0];
+        // Squares and lodes by the density at the place of the candidate.
+        let (mut squares, mut lodes) = ([0.; 5], [0.; 5]);
+        let mut expected = [0.; 5];
+        for i in 0..SIDE * SIDE {
+            let square = IVec2::new(i % SIDE, i / SIDE) - SIDE / 2;
+            let draw = ore.field.seed.at(square, 0);
+            let shift = WorldSeed::LODE_JITTER
+                .map(|channel| draw.between(channel, [0, rule.spacing - 1]));
+            let p = square * rule.spacing + IVec2::from(shift);
+            let density = world.ore_density(id, p);
+            // Bin zero is only for places without any ore.
+            let bin = (0..4).filter(|i| density * 4. > *i as f32).count();
+            squares[bin] += 1.;
+            expected[bin] += f64::from(density * rule.chance);
+            if let Some(site) = world.lode_site(id, rule, square, &draw) {
+                assert_eq!(site, p);
+                lodes[bin] += 1.;
+            }
+        }
+        assert!(squares.iter().all(|count| *count > 500.), "{squares:?}");
+        assert_eq!(lodes[0], 0.);
+        for bin in 1..5 {
+            let error: f64 = lodes[bin] - expected[bin];
+            assert!(
+                error.abs() < 4. * expected[bin].sqrt(),
+                "{lodes:?} {expected:?}"
+            );
+        }
+    }
+
+    /// A rule of the world changes how many lodes there are, but neither the density nor
+    /// the ones that every world has.
+    #[test]
+    fn worlds_have_more_or_less_ore() {
+        let pack = Bundled::load();
+        let area = IRect::near(IVec2::ZERO, 1000);
+        let rules = [Abundance::Scarce, Abundance::Standard, Abundance::Rich];
+        let lodes = rules.map(|rule| {
+            let world = pack.world(2).with_ores(rule);
+            let found: HashSet<_> = world
+                .lodes_near(area)
+                .map(|lode| (lode.ore, lode.center))
+                .collect();
+            let densities: Vec<_> = world
+                .ores()
+                .map(|(id, _)| world.ore_density(id, IVec2::new(90, -40)))
+                .collect();
+            (found, densities)
+        });
+        let [scarce, standard, rich] = &lodes;
+        assert!(scarce.0.is_subset(&standard.0));
+        assert!(standard.0.is_subset(&rich.0));
+        assert!(scarce.1 == standard.1 && standard.1 == rich.1);
+        for (few, many) in [(scarce, standard), (standard, rich)] {
+            let ratio = many.0.len() as f64 / few.0.len() as f64;
+            assert!((1.7..2.3).contains(&ratio), "{ratio}");
+        }
+    }
+
+    /// A pack can add, remove and reorder ores without moving any other one.
+    #[test]
+    fn ores_do_not_move_each_other() {
+        let mut pack = Bundled::load();
+        let list = |world: &Generator, code: &str| -> Vec<_> {
+            let id = world.ore(code);
+            let lodes = world.lodes_near(IRect::near(IVec2::ZERO, 600));
+            let own = lodes.filter(|lode| lode.ore == id);
+            let own = own.map(|lode| (lode.center, lode.stones.clone()));
+            own.chain([(IVec3::ZERO, Box::default())]).collect()
+        };
+        let world = pack.world(4);
+        let before = ["malachite", "coal"].map(|code| list(&world, code));
+        let kinds = &mut pack.config.ores.as_mut().unwrap().kinds;
+        let mut left = std::mem::take(kinds).into_vec();
+        left.retain(|ore| ["malachite", "coal"].contains(&&*ore.code));
+        left.reverse();
+        *kinds = left.into();
+        let world = pack.world(4);
+        assert_eq!(world.ores().count(), 2);
+        let after = ["malachite", "coal"].map(|code| list(&world, code));
+        assert!(before == after && before.iter().all(|it| it.len() > 5));
+    }
+
+    /// Whoever finds stones finds the same ore right below them, not deep in the rock. They
+    /// lie in the open and on dry ground, and a lode below water or trees shows none.
+    #[test]
+    fn stones_lie_above_their_ore() {
+        let pack = Bundled::load();
+        let world = pack.world(11);
+        let ores = world.kinds();
+        let strata: &RockStrata<_> = &world.rules().strata;
+        let wet = [pack.id("water-fresh"), pack.id("water-salt")];
+        let mut counts = vec![0; ores.kinds.len()];
+        for lode in world.lodes_near(IRect::near(IVec2::ZERO, 700)) {
+            assert!(lode.stones.len() <= 4);
+            for &p in &lode.stones {
+                let column =
+                    Finished::of(&world, BlockPos(p.extend(0).xzy()).column());
+                let ore = ores.get(lode.ore).unwrap();
+                let place = |y| p.extend(y).xzy();
+                let height = (0..WORLD_HEIGHT)
+                    .rev()
+                    .find(|&y| Some(column.at(place(y)).block) == ore.stones);
+                let Some(height) = height else {
+                    continue;
+                };
+                counts[usize::from(lode.ore.0)] += 1;
+                let line = (0..height).rev();
+                let line = line.map(|y| column.at(place(y)).block);
+                let mut rock = line.skip_while(|block| {
+                    !strata.has(*block)
+                        && !ores.kinds.iter().any(|ore| ore.owns(*block))
+                });
+                assert!(rock.by_ref().take(11).any(|it| ore.owns(it)), "{p}");
+                assert!(
+                    !wet.contains(&column.at(place(height + 1)).occupant())
+                );
+                for y in height + 1..height + 10 {
+                    let block = column.at(place(y)).block;
+                    assert!(!world.rules().trees.is_leaf(block), "{p}");
+                }
+                assert!(!world.is_ruin(p));
+            }
+        }
+        assert!(counts.iter().sum::<i32>() > 20, "{counts:?}");
+        // Gold, silver and tin in a vein do not show from above.
+        for code in ["gold", "silver"] {
+            assert_eq!(counts[usize::from(world.ore(code).0)], 0);
+        }
+    }
+
+    /// Whoever digs a hole through the ore, such as a cave, takes the stones above it along.
+    #[test]
+    fn stones_vanish_with_their_ore() {
+        let pack = Bundled::load();
+        let world = pack.world(11);
+        let ores = world.kinds();
+        let granite = pack.id("granite");
+        let lodes = world.lodes_near(IRect::near(IVec2::ZERO, 700));
+        let places = lodes.flat_map(|lode| lode.stones.to_vec());
+        let columns: HashSet<_> = places
+            .map(|p| BlockPos(p.extend(0).xzy()).column())
+            .collect();
+        let mut counts = [0; 2];
+        for &column in &columns {
+            let pass = ColumnPass::new(&world, column);
+            let sites = world.terrain(column);
+            let lodes = pass.lodes();
+            let finished = Finished::of(&world, column);
+            let stones =
+                |block| ores.kinds.iter().any(|ore| ore.stones == Some(block));
+            for (count, barren) in counts.iter_mut().zip([false, true]) {
+                let chunks = finished.chunks.iter();
+                let blocks = chunks.flat_map(|chunk| {
+                    (0..CELL_COUNT as u16).map(|i| chunk.get(LocalIndex(i)))
+                });
+                // Start with the ground before anybody has put stones there.
+                let blocks = blocks.map(|block| {
+                    if stones(block) {
+                        BlockId::AIR
+                    } else if barren
+                        && ores.kinds.iter().any(|ore| ore.owns(block))
+                    {
+                        granite
+                    } else {
+                        block
+                    }
+                });
+                let mut cells = ColumnCells::from(blocks.collect::<Vec<_>>());
+                pass.mark_lodes(&lodes, sites.surfaces(), &mut cells);
+                let all = cells.blocks().iter();
+                *count += all.filter(|block| stones(**block)).count();
+            }
+        }
+        let [there, gone] = counts;
+        assert!(there > 20 && gone == 0, "{counts:?}");
+    }
+
+    /// Everybody who prospects relies on these numbers, and so do worlds that exist.
+    #[test]
+    fn readings_and_lodes_stay_as_they_are() {
+        let world = Bundled::load().world(1);
+        let readings: Vec<_> = world
+            .ores()
+            .map(|(id, code)| {
+                let places = [(0, 0), (-1500, 2100), (900, -1700)];
+                let read = places.map(|p| {
+                    (world.ore_density(id, p.into()) * 1000.).round() as i32
+                });
+                (code, read)
+            })
+            .collect();
+        let expected = [
+            ("native-copper", [163, 0, 504]),
+            ("malachite", [490, 455, 363]),
+            ("quartz", [55, 855, 0]),
+            ("cassiterite", [348, 0, 140]),
+            ("sphalerite", [0, 0, 364]),
+            ("bismuthinite", [241, 146, 0]),
+            ("silver", [0, 234, 0]),
+            ("gold", [872, 264, 0]),
+            ("hematite", [0, 0, 0]),
+            ("magnetite", [0, 441, 223]),
+            ("coal", [0, 139, 556]),
+        ];
+        assert_eq!(readings, expected);
+        let lodes = world.lodes_near(IRect::near(IVec2::new(-1500, 2100), 90));
+        let lodes: Vec<_> = lodes
+            .map(|lode| {
+                let code = &world.kinds().get(lode.ore).unwrap().code;
+                (code.as_str(), lode.center.to_array(), lode.cells.len())
+            })
+            .collect();
+        let expected = [
+            ("malachite", [-1567, 176, 2189], 69),
+            ("quartz", [-1574, 164, 2013], 22),
+            ("quartz", [-1524, 119, 2035], 42),
+            ("quartz", [-1483, 119, 2067], 66),
+            ("quartz", [-1407, 90, 2070], 30),
+            ("quartz", [-1595, 203, 2082], 38),
+            ("quartz", [-1414, 88, 2116], 39),
+            ("quartz", [-1533, 141, 2166], 42),
+            ("magnetite", [-1539, 133, 2032], 138),
+        ];
+        assert_eq!(lodes, expected);
+    }
+
+    /// The noise behind the fields is zero at its origin, but players begin there, so the
+    /// fields of every world lie somewhere else.
+    #[test]
+    fn worlds_can_begin_in_a_field() {
+        const WORLDS: i64 = 200;
+        let pack = Bundled::load();
+        let ore = pack.config.ores.as_ref().unwrap().kinds[0].clone();
+        let cover = ore.field.cover;
+        let mut ores = pack.config.ores.clone().unwrap();
+        ores.kinds = [ore].into();
+        let rich = (0..WORLDS).filter(|&seed| {
+            let ores = ores.clone().seeded(WorldSeed(seed));
+            ores.kinds[0].field.density(IVec2::ZERO) > 0.
+        });
+        let share = rich.count() as f64 / WORLDS as f64;
+        assert!((share - cover).abs() < 0.12, "{share}");
+    }
+
+    /// Nearly every world has a field of copper within half a kilometre of its spawn, and stones
+    /// on the ground that tell of it. Without any fields only the stones of thin lodes remain.
+    #[test]
+    fn copper_is_never_far() {
+        const WORLDS: i64 = 20;
+        let mut pack = Bundled::load();
+        let mut bare = pack.config.clone();
+        for ore in &mut bare.ores.as_mut().unwrap().kinds {
+            ore.field.cover = 0.;
+        }
+        let whole = std::mem::replace(&mut pack.config, bare);
+        assert_eq!(pack.world(2).copper_signs(), [false, true]);
+        pack.config = whole;
+        let found = thread::scope(|scope| {
+            let jobs: Vec<_> = (0..4)
+                .map(|worker| {
+                    let pack = &pack;
+                    let seeds = (1..=WORLDS).filter(move |it| it % 4 == worker);
+                    scope.spawn(move || {
+                        let worlds = seeds.map(|seed| pack.world(seed));
+                        worlds
+                            .filter(|it| it.copper_signs() == [true; 2])
+                            .count()
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|it| it.join().unwrap()).sum::<usize>()
+        });
+        assert!(found >= 19, "{found}");
+    }
+}

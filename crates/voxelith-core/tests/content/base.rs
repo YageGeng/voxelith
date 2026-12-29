@@ -337,10 +337,16 @@ fn only_rooted_blocks_need_support() {
             assert!(ground.len() == 4 && ground.iter().all(fertile), "{code}");
             continue;
         }
+        // Dripstone has a test of its own.
+        if code.starts_with("base:stala") {
+            continue;
+        }
         let rooted = Fixtures::VEGETATION.contains(&code)
             || [
                 "base:seashell-",
                 "base:loose-",
+                "base:ore-stones-",
+                "base:borax-crust",
                 "base:stone-blank",
                 "base:clay-lump",
                 "base:storage-vessel",
@@ -355,6 +361,9 @@ fn only_rooted_blocks_need_support() {
                 "base:berry-bush-",
                 "base:mushroom-",
                 "base:torch",
+                "base:oil-lamp",
+                "base:ladder",
+                "base:rope-hanging",
                 "base:fire-pit",
                 "base:door",
                 "base:hay-bed",
@@ -374,6 +383,7 @@ fn only_rooted_blocks_need_support() {
                 "base:cracked-vessel-",
                 "base:skeleton",
                 "base:broken-chest",
+                "base:saltpeter-crust",
             ]
             .iter()
             .any(|prefix| code.starts_with(prefix));
@@ -382,12 +392,44 @@ fn only_rooted_blocks_need_support() {
                 BlockSupport::BelowAny(Box::new([lower]))
             });
         // The only thing from the wild that hangs in a tree.
-        let support = if code == "base:wild-beehive" {
-            BlockSupport::Above
-        } else {
-            support
+        let support = match block.family() {
+            "base:wild-beehive" => BlockSupport::Above,
+            "base:ladder" => BlockSupport::Wall,
+            "base:rope-hanging" => BlockSupport::Hang,
+            _ => support,
         };
         assert_eq!(block.support, rooted.then_some(support), "{code}");
+    }
+}
+
+/// Dripstone gets thinner away from the rock, and no thin piece carries a thicker one.
+#[test]
+fn dripstone_hangs_and_stands_by_its_thick_end() {
+    let content = Fixtures::bundled();
+    let reg = &content.blocks;
+    let id = |code: &str| reg.id(&format!("base:{code}")).unwrap();
+    let rock = id("limestone");
+    let pieces = ["base", "middle", "tip"];
+    for (i, piece) in pieces.iter().enumerate() {
+        let hanging = id(&format!("stalactite-{piece}"));
+        let standing = id(&format!("stalagmite-{piece}"));
+        let def = reg.def(hanging).unwrap();
+        assert!(def.hangs() && !def.stands() && def.solid);
+        let hangs =
+            |above| reg.is_attached(hanging, BlockId::AIR.into(), Some(above));
+        let stands = |below: BlockId| {
+            reg.is_attached(standing, below.into(), Some(rock))
+        };
+        assert!(hangs(rock) && stands(rock));
+        assert!(!hangs(BlockId::AIR) && !stands(BlockId::AIR));
+        for (j, other) in pieces.iter().enumerate() {
+            // Only the thick piece also carries its own kind.
+            let holds = j < i || j == 0;
+            let [above, below] = ["stalactite", "stalagmite"]
+                .map(|kind| id(&format!("{kind}-{other}")));
+            assert_eq!([hangs(above), stands(below)], [holds; 2], "{j}, {i}");
+            assert!(!hangs(below) && !stands(above));
+        }
     }
 }
 
@@ -630,19 +672,23 @@ fn random_rotation_and_overlay_parse() {
             )
             || def.code.starts_with("base:reef-rock-");
         assert_eq!(def.art.random_rotation, rotates, "{}", def.code);
-        // Unlike grass fringes, glass frames wrap every face and keep their own colour.
-        let glass =
-            def.code == "base:glass" || def.code.starts_with("base:glass-");
+        // Unlike grass fringes, glass frames and ores wrap every face and keep their own
+        // colour.
+        let ore = def.code.starts_with("base:ore-")
+            && !def.code.starts_with("base:ore-stones-");
+        let wrapped = ore
+            || def.code == "base:glass"
+            || def.code.starts_with("base:glass-");
         assert_eq!(
             def.art.overlay.is_some(),
-            grass || turf || glass,
+            grass || turf || wrapped,
             "{}",
             def.code
         );
         if let Some(overlay) = &def.art.overlay {
             assert!(overlay.texture.is_file());
             assert_eq!(overlay.tint, grass || turf, "{}", def.code);
-            if glass {
+            if wrapped {
                 assert_eq!(overlay.faces, [true; 6], "{}", def.code);
             } else if turf {
                 assert_eq!(overlay.faces, Face::ALL.map(|f| f == Face::Up));

@@ -423,7 +423,7 @@ mod tests {
         for column in (-edge..edge)
             .flat_map(|z| (-edge..edge).map(move |x| IVec2::new(x, z)))
         {
-            world.columns.get_or_build(column, || {
+            world.reliefs.get_or_build(column, || {
                 let surfaces = vec![cold; COLUMN_CELLS];
                 crate::ColumnTerrain::new(surfaces, Vec::new())
             });

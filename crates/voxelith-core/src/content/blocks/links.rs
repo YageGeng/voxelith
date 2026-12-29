@@ -46,27 +46,36 @@ impl BlockLinks<'_> {
         blocks: &mut BlockRegistry,
         all: &[Self],
     ) -> Result<(), ContentError> {
+        let resolve = |codes: &[String], side: &str| {
+            let ids = codes.iter().enumerate().map(|(index, code)| {
+                // Use the exact code so a missing namespace cannot silently bind locally.
+                blocks.id(code).ok_or_else(|| {
+                    self.file.invalid(
+                        format!("support.{side}[{index}]"),
+                        format!("unknown block {code}"),
+                    )
+                })
+            });
+            ids.collect::<Result<Box<[_]>, _>>()
+        };
         let (key, ids) = match &self.block.support {
             None | Some(SupportFile::Side(_)) => return Ok(()),
+            Some(SupportFile::AboveAny { above }) => {
+                ("support.above", resolve(above, "above")?)
+            },
             Some(SupportFile::BelowTag { below_tag }) => {
                 ("support.below_tag", Self::tagged(all, below_tag))
             },
             Some(SupportFile::BelowAny { below }) => {
-                let ids = below.iter().enumerate().map(|(index, code)| {
-                    // Use the exact code so a missing namespace cannot silently bind
-                    // locally.
-                    blocks.id(code).ok_or_else(|| {
-                        self.file.invalid(
-                            format!("support.below[{index}]"),
-                            format!("unknown block {code}"),
-                        )
-                    })
-                });
-                ("support.below", ids.collect::<Result<_, _>>()?)
+                ("support.below", resolve(below, "below")?)
             },
         };
         if ids.is_empty() {
             return Err(self.file.invalid(key, "expected at least one block"));
+        }
+        if self.block.hangs() {
+            blocks.def_mut(id).support = Some(BlockSupport::AboveAny(ids));
+            return Ok(());
         }
         // Mark the resolved shape so mesh workers and picking use the same waterline.
         let floats = ids.iter().any(|&id| blocks.is_fluid(id));

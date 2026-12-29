@@ -321,7 +321,7 @@ The land within 128 blocks of you draws itself onto a map once it is loaded. A v
 
 Every player has a map of their own and keeps it after death. It is part of the world folder.
 
-When you create a world, you choose its rules in `world.json`: `map` is `full` (default), `plain` (no coordinates anywhere, not even with F3), or `off` (no map and no waypoints). `panning` is `scarce` (half the chances below), `standard` (default), or `rich` (twice as much).
+When you create a world, you choose its rules in `world.json`: `map` is `full` (default), `plain` (no coordinates anywhere, not even with F3), or `off` (no map and no waypoints). `panning` is `scarce` (half the chances below), `standard` (default), or `rich` (twice as much). `ore` has the same three choices for the number of lodes, and the fields of ore stay where they are.
 
 ## Panning
 
@@ -345,6 +345,24 @@ A step, a blow, or another item in your hand ends the round, but the rest stays 
 On land there is a **ruin** about every 300 blocks. There are 11 kinds, from the corner of a wall to a house with a yard. The walls are of the local rock. In shallow water only they are left, and dense forests hardly have any. A stone pickaxe takes the **worn bricks** home, which nobody can make.
 
 A **cracked vessel** breaks at a touch and drops a few things of its kind, none of them twice. The color of its seal tells which: seeds, grain, gathered goods, ore, tools, farm goods, or, where the yearly mean is 0 °C or less, arctic goods. An ore vessel holds 5 copper nuggets at most. Food starts to spoil when the vessel breaks, and tools and clothes have 30 to 80 percent of their use left. The **bony soil** beside them can be panned.
+
+## Rocks, ores, and caves
+
+From top to bottom there are sandstone, limestone, slate, and a lot of granite, with andesite and basalt at the very bottom. Where lava once ran over the land, these two lie on top instead. Each ore grows only in some rocks:
+
+| Rock | Ores |
+| --- | --- |
+| Sandstone, limestone | Malachite, sphalerite, hematite, coal |
+| Slate | Sphalerite, bismuthinite, magnetite, quartz veins |
+| Granite | Native copper, cassiterite, magnetite, quartz veins |
+| Andesite, basalt | Native copper, bismuthinite, quartz veins |
+| Quartz veins | Cassiterite, silver, gold |
+
+- **Stones with ore** lie on the ground and give 1 to 3 nuggets at a touch, once. Right below them, at most 10 blocks deep in the rock, is the same ore. Orange means native copper and green malachite, and both give copper nuggets. Nearly every spawn has some within 500 blocks, and on a copper field there is a group about every 200 blocks.
+- The four **grades** give 3, 4, 6, and 9 nuggets a block, and 2, 2, 3, and 5 of tin, silver, and gold. About 2 percent of the blocks have crystals and give twice as much.
+- A stone pickaxe breaks coal and quartz. All other ores need a pickaxe of tier 2 or more, which nobody can make yet.
+
+On land there is a **cave** about every 200 blocks. You can walk into more than half of them, and the others begin with a shaft. The way to the first hall needs no climbing, and in many caves an easy passage leads to a lode that lies open. Beyond that you need ropes and ladders. There is no daylight, some caves have fresh water at the bottom, and wolves or bears live in some halls. They fear a torch on the ground. Stalactites hang in sandstone and limestone, and **saltpeter** at the foot of dry walls is found nowhere else.
 
 ## Molding pottery
 
@@ -572,13 +590,17 @@ A **sign** marks clay, berries, or your camp. It needs a full top face below it 
 
 A **scaffold** takes you up and comes back complete. Its first part needs a full top face below it. Right-click any part with another one to add it on top of the column. If the top is out of reach, climb up first. If a block is in the way, nothing happens. Inside, Space goes up and Shift goes down at 3 blocks per second, and you stay where you are without either. You can stand on the top. Climbing never hurts, but grabbing a scaffold in a fall hurts as much as the ground. Break a part by hand and everything above it falls, one item for each, so the lowest part brings the whole column back. A scaffold keeps out neither rain nor light.
 
+A **ladder** leans on a solid wall and falls without it. Four of them take 4 sticks and a rope in the middle. A **rope** hangs from the underside of a block or on a wall. Use another rope on it to lengthen it at its lower end, also while you hold on to it, up to 32 parts. Knock one off and everything below it falls, one rope for each. Space and Shift take you up and down. Grabbing a ladder or a rope in a fall saves you from harm, unlike a scaffold.
+
+An **oil lamp** burns for 192 game hours on the ground, a little brighter than a torch, and rain does not put it out. Water does. Craft it from a bowl, a flax fiber, and oil or fat. Fill an empty one with oil or fat in the crafting grid, or hold right-click on it for a second.
+
 A **room** is closed on all sides and at most 14 blocks long, wide, and high. Full blocks, glass, doors, and the bottom of slabs close it, and a door counts whether it is open or shut. Fences, fence gates, signs, and scaffolds do not. A [cellar](#keeping-food) has rules of its own and can be up to 32 blocks each way. F3 describes the space around you, and F4 outlines it. Rooms keep you [warm](#staying-warm), and cellars keep food fresh.
 
 ## Handbook
 
 Press **H** to open the handbook. It opens the page about the block you aim at or the item under the mouse, or else the goals of the first day. A guide about things that the server does not have stays hidden. H, E, or Esc closes it. A singleplayer world pauses while you read.
 
-- 52 **guides** lead from the first day to farming, keeping food, the winter, the processing of crops, hunting, raising animals, bees, fishing, the map, panning, rocks, and ruins. "The Second Spring" lists what it takes to be settled in this age, and "Finding Copper" tells where the next one begins. The first one compares the two starting seasons. Nine of them list goals. They are ticked off by themselves, without a deadline or a reward.
+- 53 **guides** lead from the first day to farming, keeping food, the winter, the processing of crops, hunting, raising animals, bees, fishing, the map, panning, rocks, ruins, and caves. "The Second Spring" lists what it takes to be settled in this age, and "Finding Copper" tells where the next one begins. The first one compares the two starting seasons. Nine of them list goals. They are ticked off by themselves, without a deadline or a reward.
 - The guide "How Long Food Keeps" has a table with the days that each food lasts in a chest, a granary, a storage vessel, and a cellar.
 - **Item pages** come from the game data. They show how to get an item, what it is for, and which guides mention it. Click an item in a recipe to open its page.
 - The search field looks through titles and texts. Everything is open from the start. The handbook remembers the last search and the place in the list. If you open it at a page that the search leaves out, the search ends.
@@ -605,7 +627,7 @@ Glass supports torches on top and provides a surface for vines to attach to unde
 
 ## Building in water
 
-Slabs, chests, shells, and loose stones can share a block with water. The water stays when you place them and when you remove them. Corals only live in water, on top of reef rock. Any other block pushes the water out, and blocks that need support, such as torches, cannot be placed in water. When you dig out a block next to water, the gap fills up if there is water above it or on at least two sides. Water never flows any farther.
+Slabs, chests, shells, loose stones, ladders, and ropes can share a block with water. The water stays when you place them and when you remove them. Corals only live in water, on top of reef rock. Any other block pushes the water out, and other blocks that need support, such as torches, cannot be placed in water. An oil lamp goes out there. When you dig out a block next to water, the gap fills up if there is water above it or on at least two sides. Water never flows any farther.
 
 The farther your view passes through water, the less you see: shallow water is clear, deep water hides its bed, and things just below the surface stay visible. Lakes are greenish, and the water turns blue toward the open sea. Under water you can see 20 blocks far at first and up to 56 once your eyes have adapted. Rain stops at the surface.
 
@@ -641,7 +663,9 @@ A block file in `blocks/*.json` can define several blocks with a top-level `vari
 
 If the blocks differ in more than their names, `variants` is an object instead. Each name lists the fields that change, such as `"2": {"shape.plant[4]": 7}` for the [flax](assets/content/base/blocks/crop-flax.json). A field is given by its full path, with positions in lists counted from 0, and the position after the last one adds a value. Everything else follows the template.
 
-IDs of packs, every `code`, and the names of content files consist of lowercase letters, digits, underscores, and hyphens. A directory of content holds nothing but `.json` files, and `worldgen/` only its six files, of which `ruins.json` is optional. Misspelled names are errors, while files that begin with a dot do not count.
+A list `rocks` repeats all of that for each rock, whose name replaces `{rock}` in the `code` and elsewhere. [Native copper](assets/content/base/blocks/ore-native-copper.json) has 8 looks in 3 rocks, which makes 24 blocks.
+
+IDs of packs, every `code`, and the names of content files consist of lowercase letters, digits, underscores, and hyphens. A directory of content holds nothing but `.json` files, and `worldgen/` only its eight files, of which `ruins.json`, `ores.json`, and `caves.json` are optional. Misspelled names are errors, while files that begin with a dot do not count.
 
 `variants` must not be empty, and its names must be unique and match `[a-z0-9-]+`. Use `variants` and the literal `{variant}` placeholder in `code` together. The loader validates the block definition, replaces every literal `{variant}` in the source for each name, then validates each result. Apart from these paths, field names cannot contain placeholders. A generated code that matches an existing block code is an error. Item, recipe, and language files do not expand variants. Give each block its own translation.
 
@@ -692,10 +716,11 @@ A finished block takes its form from the pattern with `"shape": {"pattern": "flo
 | `fuel_hours` | The most fuel that a pit or an oven holds |
 | `ash` | Every `hours` leave one `item`, up to `most` of them, at most 255 |
 | `torch` | `lit` and `spent` name the blocks and the items alike, `hours` how long a torch burns, and `stick` the item that becomes a torch over a fire |
+| `lamp` | An oil lamp, like a torch but without `stick`. Rain does not put out a `rainproof` one |
 | `pot` | `filled` is the pot of water that goes onto a pit, `empty` the one without, and `water` the block that fills it. A pot takes `hours`, and `portion_hours` more for each portion after the first |
 | `pot.brine` | `pot` is the one with sea water, which leaves `count` pieces of `salt` after `hours` |
 
-`oven`, `pot`, `pot.brine`, and `ash.item` can be left out, and then there is no such thing.
+`oven`, `lamp`, `pot`, `pot.brine`, and `ash.item` can be left out, and then there is no such thing.
 
 ## Doors, fences, and beds in content packs
 
@@ -715,7 +740,7 @@ Only the look that faces north or joins nothing can have an item.
 
 ## Tools, signs, scaffolds, and weapons in content packs
 
-The first four fields belong to blocks, like [lean soil](assets/content/base/blocks/soil-low.json), the [sign](assets/content/base/blocks/sign.json), and the [scaffold](assets/content/base/blocks/scaffold.json). The last one belongs to items, like the [spear](assets/content/base/items/stone-spear.json).
+All fields but the last belong to blocks, like [lean soil](assets/content/base/blocks/soil-low.json), the [sign](assets/content/base/blocks/sign.json), and the [scaffold](assets/content/base/blocks/scaffold.json). `weapon` belongs to items, like the [spear](assets/content/base/items/stone-spear.json).
 
 | Field | Meaning |
 | --- | --- |
@@ -723,6 +748,10 @@ The first four fields belong to blocks, like [lean soil](assets/content/base/blo
 | `state.furniture` | With `"sign"`, players can write on it. It also needs `"facing": true`. No block is both a bed and a sign |
 | `"climbable": true` | Players inside do not fall, climb up and down, and stand on the top. It also needs `"solid": false` |
 | `"support": "stack"` | It rests on a full top face or on its own kind. A right-click with the same block adds to the top of the column. Without support, everything above falls |
+| `"support": "wall"` | It leans on a full side behind it, also that of a closed door, and needs `"facing": true`. See the [ladder](assets/content/base/blocks/ladder.json) |
+| `"support": "hang"` | It hangs from a full bottom face, from its own kind, or on a wall. A right-click with another one adds to the lower end of the column, up to 32. See the [rope](assets/content/base/blocks/rope-hanging.json) |
+| `"support": {"above": [...]}` | It hangs from a full bottom face or from one of these blocks. See the [stalactite](assets/content/base/blocks/stalactite.json) |
+| `"ore_trace": true` | Whoever picks it up for the first time gets the hint to set an ore waypoint |
 | `weapon` | The damage, such as `{"stab": 3.0, "throw": 5.0}`. Both numbers are required and must be positive. The item also needs `tool`, because weapons wear down |
 
 `craft.worked` uses the names of `tool.kind`. The block and its result must be two different solid, full blocks without a facing, a partner, `toggles`, `support`, a container, or the `soil` of a flowerpot, and neither can be a blank. The work is refused if whatever stands on top could not stay there, unless a new block could replace it anyway, like grass.
@@ -735,9 +764,36 @@ Text always appears in the same place: on the south side of the look that faces 
 
 The green bush describes its berry under `plant.berry`, like the [wild strawberry](assets/content/base/blocks/berry-bush-strawberry.json): the `ripe` block, the `fruit` and its `count`, the `months` of a northern harvest, and the `habitat` with the range of the yearly mean and the least rain. World generation, seasons, and cuttings all read it. The ripe bush points back with `plant.picked_into`. A cutting names under `plant.regrows` what it grows `into`, after how many `days`, and what it `withers_into` in the wrong climate, like the [acerola cutting](assets/content/base/blocks/acerola-cutting.json).
 
-`outcrop` in [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) lets a mineral stick out of dry ground here and there, like [rock salt](assets/content/base/blocks/rock-salt.json). `min_temp` and `max_rain` limit the climate. Each square with a side of `spacing` holds at most one outcrop, with the probability `chance`. `size` gives the fewest and the most blocks, up to 8.
+`outcrops` in [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) lists minerals that stick out of dry ground here and there, like [rock salt](assets/content/base/blocks/rock-salt.json) and borax. With `crust` they only cover the ground. `min_temp` and `max_rain` limit the climate. Each square with a side of `spacing` holds at most one outcrop, with the probability `chance`. `size` gives the fewest and the most blocks, up to 8, or up to 4 with `crust`.
 
 `camp` in [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) names the blocks that count as clay and as reeds. Near every spawn there is a place with at least four of these within 32 blocks: fresh water, clay, reeds, food, and trees.
+
+## Rocks, ores, and caves in content packs
+
+[`worldgen/rockstrata.json`](assets/content/base/worldgen/rockstrata.json) lays beds of rock from the top down and from the bottom up, and `base_rock` fills the rest. A bed is as thick as its noise from 0 to 1 times `amplitude`, plus `offset`, and `groups` limits the sum for each kind. With an `offset` far below zero a bed only occurs in a few places. That is how basalt and andesite get to the surface.
+
+[`worldgen/ores.json`](assets/content/base/worldgen/ores.json) lists the ores:
+
+| Field | Meaning |
+| --- | --- |
+| `code`, `block` | The name, and the beginning of the codes of its blocks. The fields depend on nothing but the name, so a new ore moves no other one |
+| `hosts` | The rocks that can hold it, with the best grade in each: `poor`, `medium`, `rich`, or `bountiful` |
+| `grades`, `deepening` | The shares of the four grades, and how much they improve with the depth, from 0 to 1 |
+| `patch`, `cover` | The size of its fields in blocks, and their share of the world |
+| `stones` | What lies on the ground above it |
+| `lodes` | How it forms lodes. `place` is `outcrop` in the topmost rock, `shallow` below the ground, `sea_level` below the sea level, or `any` depth. `shape` is a `disc` with a radius or a `vein` with a length. `height` is the thickness and `fill` the share of ore. Each square of `spacing` blocks holds at most one, with the probability `chance` in the middle of a field |
+| `child` | It grows in the lodes of the ore `of`, at a certain `depth` |
+
+Ores at the front of the list come first, also when caves look for a lode to lay open. `crystals` is the share of blocks with crystals. Apart from `outcrop`, all lodes are drawn against `Generator::ore_density`, the only formula for the fields.
+
+[`worldgen/caves.json`](assets/content/base/worldgen/caves.json) shapes the caves. Each square of `spacing` columns holds at most one system with the probability `chance`. `shafts`, `water`, and `dens` are the shares of systems that begin with a shaft, have ground water, and are home to wolves or bears. `halls` and `depth` limit their size, `dripstone` tells how much of it each rock has, and `crust` is the saltpeter.
+
+These commands count the ores and the caves of some worlds, and `--out` draws the caves from above and from the side:
+
+```sh
+cargo run --release -p voxelith-worldgen --example ores -- --seeds 100
+cargo run --release -p voxelith-worldgen --example caves -- --seed 8 --radius 700 --out caves
+```
 
 ## Crops and farmland in content packs
 
@@ -923,7 +979,7 @@ The names of the joints are in the [skeleton](assets/content/base/models/travele
 
 A plant declares its selection box with `"shape": {"plant": [...]}`, six integers in sixteenths of a block, and lists interchangeable models under `models`, as in [tall grass](assets/content/base/blocks/grass-tall.json). Models live in the pack's `models/` directory and consist of textured, two-sided cards. The [flora design](docs/superpowers/specs/2026-12-23-flora-design.md#21-文件) (in Chinese) describes their fields. A full block with `models` appears as a cluster of twigs, as in [leaves](assets/content/base/blocks/leaves.json).
 
-The `water` field tells whether a block can share its place with water. Blocks with `"holds"` work on land and in water, like [slabs](assets/content/base/blocks/slab-planks.json). Blocks with `"needs"` only exist in water, like [milfoil](assets/content/base/blocks/water-stems.json). Without the field, a block replaces the water. Full, glowing, and hanging blocks cannot have it. Water plants that stack into stems list the models of their top under `plant.tips`, one for each entry in `models`.
+The `water` field tells whether a block can share its place with water. Blocks with `"holds"` work on land and in water, like [slabs](assets/content/base/blocks/slab-planks.json). Blocks with `"needs"` only exist in water, like [milfoil](assets/content/base/blocks/water-stems.json). Without the field, a block replaces the water. Full and glowing blocks cannot have it, nor can those with support from `above`, but a `hang` like that of the rope can. Water plants that stack into stems list the models of their top under `plant.tips`, one for each entry in `models`.
 
 `wind` tells how plants and leaves move. `none` stands still, `weak` suits bushes and low crops, `normal` grass, flowers, and grain, and `tall` long stalks like reeds. `leaves` tremble on the spot, as crowns and vines do, and `aquatic` plants follow the current. By default, land plants are `normal`, leaves are `leaves`, plants that need water are `aquatic`, and everything else stands still. Values that do not suit the block are errors. Hard corals say `"wind": "none"`. The [design](docs/superpowers/specs/2026-12-27-wind-display-design.md#31-内容字段) lists how far each mode moves.
 
@@ -943,8 +999,8 @@ On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--
 
 Every save goes to a journal first, so a crash never leaves half of one. Drops on land that is not loaded are in `drops.bin`. All of these files have checksums. Damaged files of animals, drops, and maps are kept under another name, and the world still opens. A damaged chunk appears as a gap that stops you and that nobody can edit, and its file stays as it is. You cannot enter while your body is inside of the gap, or with a position outside of the border.
 
-**Only saves in format 28 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, `start_season`, `map`, and `panning`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. Files in `wildlife/` hold the animals of a column with their sex, age, generation, traits, weight, pregnancy, care, health, and place. Files in `maps/` hold the map of one player, 256 by 256 blocks in each. If you delete them, the land has to be explored again, but the waypoints stay, because they are in the player file. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
+**Only saves in format 29 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, `start_season`, `map`, `panning`, and `ore`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. Files in `wildlife/` hold the animals of a column with their sex, age, generation, traits, weight, pregnancy, care, health, and place. Files in `maps/` hold the map of one player, 256 by 256 blocks in each. If you delete them, the land has to be explored again, but the waypoints stay, because they are in the player file. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
 
 The server records farmland when a player changes something in its column, when a crop reaches a new stage, and every 12 game hours. After a crash it works out the hours since that record again.
 
-The client and built-in server must both use **protocol v32** and the same rules in their content packs. `Welcome` carries a fingerprint of the JSON files, except for translations, the handbook, the motions of the character, world generation, and the animal models that only the client reads, and a different one is refused. The order of the packs counts. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.cells.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear, washes a pan, and works at a quern or a press, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed. Animals are entities with `AnimalLook`, `AnimalPose`, and `AnimalAct`, those that people can keep also with `AnimalCare`, and each client hears only of those within 6 columns. The same goes for drops, fires, and other players. The server handles at most 64 actions and 256 moves of a client per tick, and refuses the rest. Too many actions bring the inventory again, and too many moves bring one correction of the position. `PlayerPose.posture` reports a crouch, `HoldUse` draws a bow, butchers, ties a rope, and milks, where `Release` means that the button went up and shoots while `Cancel` only ends the action, `Interact` picks an animal up, `SetDown` puts it down, and `Pat` strokes it. The server judges all of these by position and line of sight. `AnimalCall` tells nearby clients which sound comes from where. The client draws the map and the server keeps it: `Survey` hands in one column near the player, `SheetRequest` asks for a sheet that `SheetData` brings, `WaypointRequest` adds, changes, or removes a waypoint, and `WaypointList` sends all of them back. All of that goes on during a pause.
+The client and built-in server must both use **protocol v33** and the same rules in their content packs. `Welcome` carries a fingerprint of the JSON files, except for translations, the handbook, the motions of the character, world generation, and the animal models that only the client reads, and a different one is refused. The order of the packs counts. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.cells.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear, washes a pan, and works at a quern or a press, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed. Animals are entities with `AnimalLook`, `AnimalPose`, and `AnimalAct`, those that people can keep also with `AnimalCare`, and each client hears only of those within 6 columns. The same goes for drops, fires, and other players. The server handles at most 64 actions and 256 moves of a client per tick, and refuses the rest. Too many actions bring the inventory again, and too many moves bring one correction of the position. `PlayerPose.posture` reports a crouch, `HoldUse` draws a bow, butchers, ties a rope, and milks, where `Release` means that the button went up and shoots while `Cancel` only ends the action, `Interact` picks an animal up, `SetDown` puts it down, and `Pat` strokes it. The server judges all of these by position and line of sight. `AnimalCall` tells nearby clients which sound comes from where. The client draws the map and the server keeps it: `Survey` hands in one column near the player, `SheetRequest` asks for a sheet that `SheetData` brings, `WaypointRequest` adds, changes, or removes a waypoint, and `WaypointList` sends all of them back. All of that goes on during a pause.

@@ -268,6 +268,76 @@ fn torches_light_fueled_pits() {
     assert_eq!(choose(true, 0.5, spent), Some(PitAction::LightTorch));
 }
 
+/// An oil lamp lights fires like a torch, but only a torch comes out of them. Water puts it
+/// out and rain does not.
+#[test]
+fn lamps_burn_like_torches() {
+    let hearth = Fireside::load();
+    let content = &hearth.0;
+    let fires = hearth.fires();
+    let block = |code: &str| content.blocks.id(code).unwrap();
+    let stack = |code: &str| {
+        ItemStack::fresh(content.items.id(code).unwrap(), 1, content).unwrap()
+    };
+    let choose = |lit, held: ItemStack| {
+        let view = HearthView::builder().kind(Hearth::Pit).lit(lit).fuel(1.);
+        fires.choose(view.build(), Some(&held), &content.items)
+    };
+    let light = PitAction::Light(Lighter::Torch);
+    assert_eq!(choose(false, stack("base:oil-lamp")), Some(light));
+    for lit in [false, true] {
+        assert_eq!(choose(lit, stack("base:oil-lamp-out")), None);
+    }
+    assert_eq!(fires.lamps().count(), 2);
+    for (code, hours, wet) in [
+        ("base:torch", 48., Some("base:torch-out")),
+        ("base:oil-lamp", 192., None),
+    ] {
+        let out = block(&format!("{code}-out"));
+        let cell = CellState::from(block(code));
+        assert_eq!(fires.extinguished(cell), Some(out.into()), "{code}");
+        assert_eq!(fires.burnt_down(cell, &content.blocks), Some(out.into()));
+        assert_eq!(fires.doused(cell), wet.map(|code| block(code).into()));
+        assert_eq!(fires.drenched(cell.block), out);
+        assert_eq!(fires.drenched(out), out);
+        let mut chunk = Chunk::uniform(BlockId::AIR);
+        fires.replace(&mut chunk, LocalIndex(9), cell);
+        let state = FireState::Torch { hours_left: hours };
+        assert_eq!(chunk.fires.get(&LocalIndex(9)), Some(&state));
+        fires.replace(&mut chunk, LocalIndex(9), out);
+        assert!(chunk.fires.is_empty());
+    }
+    // Only the empty lamp can lie in water, or it would shine there.
+    let water = block("base:water-fresh").into();
+    let placed = |code| content.blocks.placed(water, block(code));
+    assert_eq!(placed("base:oil-lamp"), None);
+    assert_eq!(placed("base:torch-out"), None);
+    assert!(placed("base:oil-lamp-out").is_some());
+}
+
+/// Time away from a lamp counts to the hour, however often its chunk is saved.
+#[test]
+fn a_lamp_burns_on_while_the_chunk_is_away() {
+    let hearth = Fireside::load();
+    let content = &hearth.0;
+    let fires = hearth.fires();
+    let index = LocalIndex(77);
+    let mut chunk = Chunk::uniform(BlockId::AIR);
+    fires.replace(&mut chunk, index, fires.lamp.unwrap().lit);
+    chunk.saved_time = 1000.;
+    for (now, left) in
+        [(1047.5, Some(144.5)), (1100., Some(92.)), (1192., None)]
+    {
+        let bytes = chunk.to_saved_bytes(content);
+        chunk = Chunk::from_saved_bytes(&bytes, content).unwrap();
+        fires.on_load(&mut chunk, now, content, |_, _, _| false);
+        chunk.saved_time = now;
+        let fire = chunk.fires.get(&index);
+        assert_eq!(fire.map(|it| it.hours_left(&fires)), left, "{now}");
+    }
+    assert_eq!(chunk.get(index), fires.lamp.unwrap().spent);
+}
+
 /// Persist exact time and stable item codes even when the runtime order changes.
 #[test]
 fn chunk_fires_roundtrip() {
@@ -337,6 +407,8 @@ fn a_fire_belongs_to_its_block() {
         ("oven", oven(2., 0.001), false),
         ("torch", hearth.pit(1., "base:bolete"), false),
         ("torch", FireState::Torch { hours_left: 1. }, true),
+        ("oil-lamp", FireState::Torch { hours_left: 1. }, true),
+        ("oil-lamp-out", FireState::Torch { hours_left: 1. }, false),
         ("granite", FireState::Torch { hours_left: 1. }, false),
         (
             "torch",

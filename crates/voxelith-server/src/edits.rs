@@ -516,6 +516,38 @@ impl Edits<'_, '_> {
         }
     }
 
+    /// Choose how a block faces when a player puts it down here.
+    ///
+    /// It looks the way that the player does. A ladder leans on the wall that was clicked if
+    /// that can hold it, and a rope goes on as it hangs above.
+    fn turned(
+        &self,
+        player: Entity,
+        pos: BlockPos,
+        block: BlockId,
+        clicked: Face,
+    ) -> Option<BlockId> {
+        let blocks = &self.content().blocks;
+        let (pose, ..) = self.players.get(player).ok()?;
+        let ahead = blocks.faced(block, Facing::from_yaw(pose.yaw))?;
+        let def = blocks.def(block)?;
+        if def.back().is_none() {
+            return Some(ahead);
+        }
+        let above = self.terrain.cell(BlockPos(pos.0 + IVec3::Y));
+        let above = above.map(CellState::occupant).filter(|&above| {
+            def.is_rope() && blocks.kind(above) == blocks.kind(block)
+        });
+        let wall = Facing::ALL
+            .into_iter()
+            .find(|&side| Face::from(side) == clicked.opposite())
+            .and_then(|side| blocks.faced(block, side));
+        let mut looks = above.into_iter().chain(wall);
+        let held = looks
+            .find(|&look| self.terrain.is_attached(pos, look) == Some(true));
+        Some(held.unwrap_or(ahead))
+    }
+
     /// Resolve the block from the predicted slot and charge it only after all checks.
     fn place(
         &mut self,
@@ -524,7 +556,8 @@ impl Edits<'_, '_> {
         inventory: &mut PlayerInventory,
     ) -> Result<(), &'static str> {
         let PlaceBlock {
-            pos,
+            pos: named,
+            face,
             slot,
             expected_item,
         } = request;
@@ -540,16 +573,24 @@ impl Edits<'_, '_> {
             .and_then(|stack| self.content().items.def(stack.item))
             .and_then(ItemDef::placed)
             .ok_or("no block in placement slot")?;
-        let (pose, ..) =
-            self.players.get(player).map_err(|_gone| "player missing")?;
-        let block = blocks
-            .faced(block, Facing::from_yaw(pose.yaw))
-            .ok_or("the block lacks this direction")?;
         // Somebody else may have built the column higher since the click.
         let pos = blocks
-            .landing(block, pos, |at| self.terrain.cell(at))
-            .ok_or("no room on top of the column")?;
-        self.reach().target(player, pos)?;
+            .landing(block, named, |at| self.terrain.cell(at))
+            .ok_or("no room at the end of the column or the rope")?;
+        // The end of a rope can be far below the part in the hand.
+        let rope = blocks.def(block).is_some_and(BlockDef::is_rope);
+        self.reach()
+            .target(player, if rope { named } else { pos })?;
+        let block = self
+            .turned(player, pos, block, face)
+            .ok_or("the block lacks this direction")?;
+        // Water puts out a lamp.
+        let fluid = |cell: CellState| blocks.is_fluid(cell.block);
+        let block = if self.terrain.cell(pos).is_some_and(fluid) {
+            self.terrain.fires.blocks.drenched(block)
+        } else {
+            block
+        };
         let mut parts = vec![(pos, block)];
         if let Some(half) = blocks.def(block).and_then(|def| def.partner()) {
             parts.push((BlockPos(pos.0 + half.side.normal()), half.block));

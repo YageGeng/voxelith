@@ -3,6 +3,8 @@
 // Waters take their plants before the land around them.
 mod aquatic;
 mod cache;
+// Caves cut through the bare land before anything grows on it.
+mod caves;
 mod climate;
 mod column;
 mod config;
@@ -11,6 +13,8 @@ mod environment;
 // Whoever fells a tree has to know which cells are its own.
 mod grown;
 mod growth;
+// Ore lies in the rock before anything grows or stands on the ground.
+mod lodes;
 mod outcrop;
 mod region;
 // Old buildings stand between the trees, and everything smaller grows around them.
@@ -29,11 +33,12 @@ use std::sync::{Arc, OnceLock};
 
 use aquatic::AquaticPatch;
 use cache::LruCache;
+pub use caves::Cave;
 use column::{ColumnPass, ColumnSites, ColumnTerrain, PoolFields};
 use config::{
-    Bed, BlockLayers, Deposit, GenDirection, Growth, Landform, LayerBlock,
-    LayerGate, RockGroup, RockStrata, Ruins, SeaBed, SpawnRules, Stratum,
-    TreeSpecies, Trees, Vegetation,
+    Bed, BlockLayers, Caves, Deposit, GenDirection, Growth, Landform,
+    LayerBlock, LayerGate, Ores, RockGroup, RockStrata, Ruins, SeaBed,
+    SpawnRules, Stratum, TreeSpecies, Trees, Vegetation,
 };
 pub use config::{WorldGenConfig, WorldGenError};
 // Both surface extraction and server edits use the negotiated environment IDs.
@@ -44,6 +49,8 @@ pub use environment::{
 use glam::{DVec3, IVec2, IVec3};
 pub use grown::GrownTree;
 use growth::Tree;
+pub use lodes::OreId;
+use lodes::{Lode, LodeSite, OreField};
 use region::{RegionFields, RegionMaps, RegionPos};
 use seed::{Field2, Field3, NoisePatch, WorldSeed};
 use trees::TreeRoot;
@@ -52,8 +59,8 @@ use vegetation::FlowerPatch;
 // Shared climate types are exposed by their owning crate.
 use voxelith_climate::{ClimateGrid, StartSeason};
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, ChunkCells,
-    ChunkStorage, LocalIndex, WorldBorder,
+    Abundance, BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
+    ChunkCells, ChunkStorage, LocalIndex, WorldBorder,
 };
 pub use wildlife::Den;
 
@@ -67,9 +74,15 @@ pub struct Generator {
     land_cover: f32,
     fields: RegionFields,
     regions: LruCache<RegionPos, RegionMaps>,
+    // The land without any caves, which decides where they run.
+    reliefs: LruCache<IVec2, ColumnTerrain>,
+    // One system or none for each square of the grid.
+    caves: LruCache<IVec2, Option<Arc<Cave>>>,
     columns: LruCache<IVec2, ColumnTerrain>,
     // A crown reaches several columns, which would each grow the tree again.
     trees: LruCache<IVec3, Tree>,
+    // A lode often lies in several columns as well. Most sites turn out to have none.
+    lodes: LruCache<LodeSite, Option<Arc<Lode>>>,
 }
 
 /// Immutable terrain inputs shared by sampling and decoration, separate from the caches.
@@ -91,7 +104,14 @@ struct ColumnRules {
     seabed: SeaBed<NoisePatch>,
     trees: Trees,
     #[builder(default)]
+    ores: Option<Ores<OreField>>,
+    /// How many lodes there are. No reading of the ore density tells about it.
+    #[builder(default)]
+    abundance: Abundance,
+    #[builder(default)]
     ruins: Option<Ruins>,
+    #[builder(default)]
+    caves: Option<(Caves, Field3)>,
     // Each plant retains its fields and calibrated thresholds for every column.
     vegetation: Vegetation<FlowerPatch, AquaticPatch>,
     density: [Field3; Landform::OCTAVES],
@@ -101,8 +121,12 @@ struct ColumnRules {
 impl Generator {
     const COLUMN_CAPACITY: usize = 2048;
     const REGION_CAPACITY: usize = 64;
+    // A wide view crosses about ten squares.
+    const CAVE_CAPACITY: usize = 64;
     // The edge of a wide view crosses about two thousand trees.
     const TREE_CAPACITY: usize = 2048;
+    // About as many sites pass their draw in the same area.
+    const LODE_CAPACITY: usize = 2048;
 
     /// Borrow the same seeded pack for all stages of a column pass.
     fn rules(&self) -> &ColumnRules {
@@ -135,16 +159,25 @@ impl Generator {
             .lakebed(config.lakebed.seeded(seed, WorldSeed::BED_PATCH))
             .seabed(config.seabed.seeded(seed))
             .trees(config.trees)
+            .ores(config.ores.map(|ores| ores.seeded(seed)))
             .ruins(config.ruins)
+            .caves(
+                config
+                    .caves
+                    .map(|it| (it, Field3::new(&seed, WorldSeed::CAVE_WAVE))),
+            )
             .vegetation(config.vegetation.seeded(seed))
             .build();
         Self::builder()
             .rules(rules)
             .land_cover(config.land_cover)
+            .reliefs(LruCache::new(Self::COLUMN_CAPACITY))
+            .caves(LruCache::new(Self::CAVE_CAPACITY))
             .columns(LruCache::new(Self::COLUMN_CAPACITY))
             .fields(RegionFields::from(seed))
             .regions(LruCache::new(Self::REGION_CAPACITY))
             .trees(LruCache::new(Self::TREE_CAPACITY))
+            .lodes(LruCache::new(Self::LODE_CAPACITY))
             .build()
     }
 
@@ -195,16 +228,34 @@ impl Generator {
         data
     }
 
+    /// Shape the land of a column as it is without any caves.
+    ///
+    /// Caves run where this land and the lodes in it allow, so neither of them may ask for
+    /// [`column`](Self::column), which would wait for the very same cave.
+    fn relief(&self, column: IVec2) -> Arc<ColumnTerrain> {
+        self.reliefs
+            .get_or_build(column, || ColumnPass::new(self, column).build())
+    }
+
     /// Shape the bare terrain of a column for the first of all passes that ask for it.
     fn column(&self, column: IVec2) -> Arc<ColumnTerrain> {
-        self.columns
-            .get_or_build(column, || ColumnPass::new(self, column).build())
+        self.columns.get_or_build(column, || {
+            let relief = self.relief(column);
+            match self.cave(column) {
+                Some(cave) => relief.hollowed(&cave, column),
+                None => relief.solid(),
+            }
+        })
     }
 
     /// Query beds and roots without allocating a dense block column.
     fn terrain(&self, column: IVec2) -> Arc<ColumnSites> {
-        // Height and root queries never need a dense block buffer.
-        Arc::clone(self.column(column).sites(self, column))
+        // Only an opening changes the ground, so most queries never wait for a cave.
+        let terrain = match self.opening(column) {
+            Some(_) => self.column(column),
+            None => self.relief(column),
+        };
+        Arc::clone(terrain.sites(self, column))
     }
 
     /// Grow a tree for the first column that it reaches.
@@ -333,8 +384,11 @@ mod tests {
 
         /// Control surface climate independently of the world seed and the ocean mask.
         pub(crate) fn load() -> Self {
+            let mut pack = Bundled::load();
+            // Those would run through the land that the seed has here, not through this one.
+            pack.config.caves = None;
             Self {
-                pack: Bundled::load(),
+                pack,
                 lone_root: None,
                 surface: Surface::builder()
                     .y(voxelith_core::SEA_LEVEL + 6)
@@ -366,7 +420,7 @@ mod tests {
             for z in -1..=0 {
                 for x in -1..=0 {
                     let column = IVec2::new(x, z);
-                    world.columns.get_or_build(column, || {
+                    world.reliefs.get_or_build(column, || {
                         let mut surfaces = vec![self.surface; COLUMN_CELLS];
                         if let Some(root) = self.lone_root {
                             let local = root - column * CHUNK_SIZE;
@@ -536,6 +590,8 @@ mod tests {
         let mut pack = Bundled::load();
         pack.config.land_cover = 1.0;
         pack.config.landforms.retain(|f| f.code == "flatlands");
+        // The mouth of a cave says nothing about the curve.
+        pack.config.caves = None;
         assert_eq!(pack.config.landforms.len(), 1);
         for seed in 1..=4 {
             let world = pack.world(seed);

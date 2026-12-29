@@ -374,6 +374,21 @@ impl TerrainWriter<'_, '_> {
             // No half can stay alone, just like a block without support.
             self.detach(other, half);
         }
+        // Nothing of a rope stays below a cut, not even in front of a wall.
+        let rope = |cell: CellState| {
+            let blocks = &self.registry.0.blocks;
+            let rope = cell.occupant();
+            let hangs = blocks.def(rope).is_some_and(BlockDef::is_rope);
+            hangs.then(|| blocks.kind(rope))
+        };
+        let below = BlockPos(pos.0 - IVec3::Y);
+        if let Some(cut) = rope(old)
+            && rope(cell) != Some(cut)
+            && let Some(rest) = self.cell(below)
+            && rope(rest) == Some(cut)
+        {
+            self.detach(below, rest);
+        }
         // Player edits and seasonal batches must visit the same neighbors.
         self.settle_neighbors(pos);
     }
@@ -384,7 +399,8 @@ impl TerrainWriter<'_, '_> {
     }
 
     /// Clear every half on the rim of a new layer whose other half did not come along, and
-    /// let those pairs fall that had to wait for each other.
+    /// let those pairs fall that had to wait for each other. Ladders and ropes fall as well
+    /// that have lost their hold meanwhile.
     ///
     /// A neighbor may have been out of sight, or on a damaged disk, when one of them fell.
     /// Nothing drops for a lone half, because the one that fell first has paid for both. See
@@ -398,10 +414,14 @@ impl TerrainWriter<'_, '_> {
                 let Some(chunk) = self.chunks.0.get(&layer) else {
                     continue;
                 };
-                // Few layers have any pair that reaches in this direction.
+                // Few layers have any pair, ladder or rope that reaches in this direction.
                 let blocks = &self.registry.0.blocks;
                 let reaches = |id: &BlockId| {
-                    blocks.def(*id).is_some_and(|def| def.half(side).is_some())
+                    blocks.def(*id).is_some_and(|def| {
+                        def.half(side).is_some()
+                            || def.back() == Some(side)
+                            || side == Face::Up && def.is_rope()
+                    })
                 };
                 if !chunk.cells.storage.palette().iter().any(reaches)
                     && !chunk.cells.inner.values().any(reaches)
@@ -415,7 +435,7 @@ impl TerrainWriter<'_, '_> {
                     if !reaches(&block) {
                         return None;
                     }
-                    let lone = self.half(at, block)? == Half::Missing;
+                    let lone = self.half(at, block) == Some(Half::Missing);
                     (lone || self.is_attached(at, block) == Some(false))
                         .then_some((at, cell, lone))
                 }));
@@ -442,16 +462,25 @@ impl TerrainWriter<'_, '_> {
     pub(crate) fn settle_neighbors(&mut self, pos: BlockPos) {
         self.settle_above(pos);
         self.settle_below(pos);
-        self.join_fences(pos);
+        self.settle_beside(pos);
     }
 
-    /// Let the fences in and beside a changed cell reach out to their new neighbours.
-    fn join_fences(&mut self, pos: BlockPos) {
+    /// Release what leans on a changed cell, and let the fences in and beside it reach out to
+    /// their new neighbours.
+    fn settle_beside(&mut self, pos: BlockPos) {
         let sides = Facing::ALL.map(|side| Face::from(side).normal());
         for offset in std::iter::once(IVec3::ZERO).chain(sides) {
             let at = BlockPos(pos.0 + offset);
             let Some(cell) = self.cell(at) else { continue };
             let fence = cell.occupant();
+            let back =
+                self.registry.0.blocks.def(fence).and_then(BlockDef::back);
+            if back.is_some_and(|back| back.normal() == -offset)
+                && self.is_attached(at, fence) == Some(false)
+            {
+                self.detach(at, cell);
+                continue;
+            }
             let joined = self.registry.0.blocks.joined(fence, |side| {
                 self.block(BlockPos(at.0 + side.normal()))
             });
@@ -484,12 +513,13 @@ impl TerrainWriter<'_, '_> {
     /// Release a hanging neighbor and let its removal settle the rest of the chain.
     fn settle_below(&mut self, pos: BlockPos) {
         let below = BlockPos(pos.0 - IVec3::Y);
-        if let Some(block) = self.block(below)
-            && let Some(def) = self.registry.0.blocks.def(block)
-            && def.hangs()
-            && self.is_attached(below, block) == Some(false)
+        if let Some(cell) = self.cell(below)
+            && let hanging = cell.occupant()
+            && let Some(def) = self.registry.0.blocks.def(hanging)
+            && (def.hangs() || def.is_rope())
+            && self.is_attached(below, hanging) == Some(false)
         {
-            self.detach(below, block.into());
+            self.detach(below, cell);
         }
     }
 

@@ -12,9 +12,10 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    Aabb, Blank, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CellState,
-    ChestSlots, Chunk, ChunkPos, ChunkStorage, Content, FireContent, FireState,
-    LocalIndex, Pot, Ray, ShapeBox, SignText, Span, WorldBorder,
+    Aabb, Blank, BlockDef, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS,
+    CellState, ChestSlots, Chunk, ChunkPos, ChunkStorage, Climb, Content, Face,
+    FireContent, FireState, LocalIndex, Pot, Ray, ShapeBox, SignText, Span,
+    WORLD_HEIGHT, WorldBorder,
 };
 use voxelith_worldgen::PastWeather;
 
@@ -176,13 +177,50 @@ impl ChunkMap {
         // hanging block needs only its ceiling, even at the bottom of the world.
         let (below, above) = match def.support {
             None => return Some(true),
-            Some(_) if def.hangs() => (
-                BlockId::AIR.into(),
-                Some(self.block(BlockPos(pos.0 + IVec3::Y))?),
-            ),
+            Some(_) if def.hangs() => {
+                (BlockId::AIR.into(), Some(self.overhead(pos)?.block))
+            },
+            Some(_) if let Some(side) = def.back() => {
+                return self.is_mounted(pos, block, side, blocks);
+            },
             Some(_) => (self.cell(BlockPos(pos.0 - IVec3::Y))?, None),
         };
         Some(blocks.is_attached(block, below, above))
+    }
+
+    /// Read the cell above another one. There is only air above the world.
+    fn overhead(&self, pos: BlockPos) -> Option<CellState> {
+        let above = BlockPos(pos.0 + IVec3::Y);
+        if above.0.y < WORLD_HEIGHT {
+            self.cell(above)
+        } else {
+            Some(BlockId::AIR.into())
+        }
+    }
+
+    /// Tell whether a ladder or a rope has a hold at the wall on this side or above it.
+    ///
+    /// One hold that is there will do, whatever nobody knows about the other one.
+    fn is_mounted(
+        &self,
+        pos: BlockPos,
+        block: BlockId,
+        side: Face,
+        blocks: &BlockRegistry,
+    ) -> Option<bool> {
+        let behind = self.block(BlockPos(pos.0 + side.normal()));
+        let leans = behind.map(|behind| blocks.leans(block, behind));
+        if leans == Some(true)
+            || !blocks.def(block).is_some_and(BlockDef::is_rope)
+        {
+            return leans;
+        }
+        // The rope above may hang in water.
+        let above = self.overhead(pos)?;
+        let hangs = above.blocks().any(|above| {
+            blocks.is_attached(block, BlockId::AIR.into(), Some(above))
+        });
+        if hangs { Some(true) } else { leans }
     }
 
     /// Tell whether animals can leave their dung in this cell.
@@ -520,10 +558,8 @@ impl Terrain<'_> {
     }
 
     /// Look for something to climb. Unknown terrain offers nothing.
-    pub(crate) fn is_climbable(&self, pos: BlockPos) -> bool {
-        self.chunks
-            .block(pos)
-            .is_some_and(|id| self.content().blocks.is_climbable(id))
+    pub(crate) fn climb(&self, pos: BlockPos) -> Option<Climb> {
+        self.content().blocks.climb(self.chunks.cell(pos)?)
     }
 
     /// Use only resident terrain because generation could undo a saved excavation.

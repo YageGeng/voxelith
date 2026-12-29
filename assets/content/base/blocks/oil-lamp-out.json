@@ -1,0 +1,25 @@
+{
+  "code": "oil-lamp-out",
+  "hardness": 0,
+  "support": "below",
+  "water": "holds",
+  "solid": false,
+  "render": "cutout",
+  "shape": {
+    "boxes": [
+      [5, 0, 5, 11, 1, 11],
+      [4, 1, 4, 12, 3, 12],
+      [12, 1, 7, 14, 3, 9],
+      {
+        "box": [12, 3, 7, 14, 4, 9],
+        "texture": "block/charred"
+      }
+    ]
+  },
+  "item_texture": "item/oil_lamp_out",
+  "textures": {
+    "all": "block/clay_fired",
+    "up": "block/oil_bowl_top"
+  },
+  "grip": "palm"
+}

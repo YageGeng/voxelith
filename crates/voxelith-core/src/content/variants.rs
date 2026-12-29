@@ -75,24 +75,46 @@ impl<'de> Visitor<'de> for VariantsVisitor {
 
 impl Block {
     pub(super) const VARIANT: &str = "{variant}";
+    pub(super) const ROCK: &str = "{rock}";
 
-    /// Read every block of a file. The original schema is checked before any substitution.
+    /// Read every block of a file: all variants in each of the rocks, if there are any. The
+    /// original schema is checked before any substitution.
     pub(super) fn read(
         file: PackFile<'_>,
     ) -> Result<Vec<(Self, PackFile<'_>)>, ContentError> {
         let text = file.text()?;
         let block: Self = file.parse(&text)?;
+        let Some(rocks) = &block.rocks else {
+            return Self::read_variants(block, file, &text);
+        };
+        let field = ("rocks", Self::ROCK);
+        Self::validate_names(&file, &block.code, field, rocks)?;
+        let mut blocks = Vec::new();
+        for name in rocks {
+            let rock = file.about(name);
+            let text = text.replace(Self::ROCK, name);
+            let block = rock.parse(&text)?;
+            blocks.extend(Self::read_variants(block, rock, &text)?);
+        }
+        Ok(blocks)
+    }
+
+    /// Read every variant of a template that no longer depends on a rock.
+    fn read_variants<'a>(
+        block: Self,
+        file: PackFile<'a>,
+        text: &str,
+    ) -> Result<Vec<(Self, PackFile<'a>)>, ContentError> {
         let Some(variants) = &block.variants else {
             return Ok(vec![(block, file)]);
         };
-        Self::validate_variants(&file, &block.code, variants.names())?;
+        let field = ("variants", Self::VARIANT);
+        Self::validate_names(&file, &block.code, field, variants.names())?;
         variants
             .names()
             .iter()
             .map(|name| {
-                // Only diagnostics use the suffix. Textures resolve against the original pack.
-                let mut variant = file.clone();
-                variant.path.as_mut_os_string().push(format!("#{name}"));
+                let variant = file.about(name);
                 let text = text.replace(Self::VARIANT, name);
                 let block = match variants {
                     Variants::Named(_) => variant.parse(&text)?,
@@ -140,21 +162,19 @@ impl Block {
     }
 
     /// Check every name before expansion so replacements cannot change JSON syntax.
-    fn validate_variants(
+    fn validate_names(
         file: &PackFile<'_>,
         code: &str,
+        (field, placeholder): (&str, &str),
         names: &[String],
     ) -> Result<(), ContentError> {
         if names.is_empty() {
-            return Err(
-                file.invalid("variants", "expected at least one variant")
-            );
+            return Err(file.invalid(field, "expected at least one name"));
         }
         let mut seen = HashSet::with_capacity(names.len());
         for (index, name) in names.iter().enumerate() {
-            let invalid = |reason| {
-                Err(file.invalid(format!("variants[{index}]"), reason))
-            };
+            let invalid =
+                |reason| Err(file.invalid(format!("{field}[{index}]"), reason));
             if name.is_empty()
                 || !name
                     .bytes()
@@ -163,13 +183,12 @@ impl Block {
                 return invalid("expected a name matching [a-z0-9-]+");
             }
             if !seen.insert(name) {
-                return invalid("duplicate variant name");
+                return invalid("duplicate name");
             }
         }
-        if !code.contains(Self::VARIANT) {
-            return Err(
-                file.invalid("code", "expected a code containing {variant}")
-            );
+        if !code.contains(placeholder) {
+            let reason = format!("expected a code containing {placeholder}");
+            return Err(file.invalid("code", reason));
         }
         Ok(())
     }

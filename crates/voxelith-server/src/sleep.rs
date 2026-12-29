@@ -443,11 +443,12 @@ mod tests {
                 action: InventoryAction::Close,
                 chest: None,
             };
-            let place = PlaceBlock {
-                pos,
-                slot,
-                expected_item: None,
-            };
+            let place = PlaceBlock::builder()
+                .pos(pos)
+                .face(voxelith_core::Face::Up)
+                .slot(slot)
+                .expected_item(None)
+                .build();
             let click = Interact {
                 pos,
                 slot,

@@ -168,6 +168,7 @@ impl Interactions<'_, '_> {
             | BlockRole::Hive
             | BlockRole::Cutting
             | BlockRole::Column
+            | BlockRole::Rope
             | BlockRole::Plain => {
                 tracing::debug!("{id} clicked in vain at {pos:?}: {role:?}");
             },

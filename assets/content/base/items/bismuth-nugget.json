@@ -1,0 +1,14 @@
+{
+  "code": "bismuth-nugget",
+  "tags": ["later"],
+  "texture": "item/bismuth_nugget",
+  "display_size": 0.24,
+  "model": {"boxes": [
+    [5, 0, 5, 11, 1, 11],
+    [6, 1, 6, 10, 2, 10],
+    [7, 2, 7, 9, 4, 9],
+    [5, 1, 5, 6, 3, 8],
+    [10, 1, 8, 11, 3, 11]
+  ]},
+  "textures": {"all": "item3d/bismuth_nugget"}
+}

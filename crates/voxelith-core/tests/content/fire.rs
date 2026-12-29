@@ -60,6 +60,7 @@ fn fire_content_loads() {
             block.light_emission,
             match code {
                 "base:torch" => 14,
+                "base:oil-lamp" => 15,
                 "base:oven-lit" => 13,
                 "base:fire-pit-lit" | "base:kiln-lit" => 15,
                 _ => 0,
@@ -260,6 +261,13 @@ fn shipped_fires_keep_their_numbers() {
     let oven = oven.preheat_hours(0.5).fuel_rate(0.5).build();
     assert_eq!((fires.pit, fires.oven), (pit, Some(oven)));
     assert_eq!((fires.fuel_hours, fires.torch.hours), (12., 48.));
+    let lamp = fires.lamp.expect("a lamp");
+    assert_eq!((lamp.lit, lamp.item), {
+        (block("base:oil-lamp"), item("base:oil-lamp"))
+    });
+    // Four torches would last as long, but none of them in the rain.
+    assert_eq!((lamp.hours, lamp.rainproof), (192., true));
+    assert!(!fires.torch.rainproof);
     let ash = Ash {
         item: Some(item("base:ash")),
         hours: 4.,
@@ -313,6 +321,12 @@ fn fire_files_are_checked() {
         ("torch.lit", json!("kiln-lit")),
         ("torch.stick", json!("nothing")),
         ("torch.hours", json!(1e100)),
+        ("torch.stick", Value::Null),
+        ("lamp.lit", json!("torch")),
+        ("lamp.spent", json!("oven")),
+        // Oil is all that it needs.
+        ("lamp.stick", json!("stick")),
+        ("lamp.hours", json!(0)),
         ("pot.empty", json!("nothing")),
         // The pot takes its water from the world.
         ("pot.water", json!("cooking-pot-water")),
@@ -437,6 +451,7 @@ fn fires_survive_reordering() {
     let (pot, moved_pot) = (fires.pot.unwrap(), moved.pot.unwrap());
     let (brine, moved_brine) = (pot.brine.unwrap(), moved_pot.brine.unwrap());
     let kilns = (fires.kiln.unwrap(), moved.kiln.unwrap());
+    let lamps = (fires.lamp.unwrap(), moved.lamp.unwrap());
     for (old, new) in [
         (fires.pit.cold, moved.pit.cold),
         (fires.pit.lit, moved.pit.lit),
@@ -444,6 +459,8 @@ fn fires_survive_reordering() {
         (oven.lit, moved_oven.lit),
         (fires.torch.lit, moved.torch.lit),
         (fires.torch.spent, moved.torch.spent),
+        (lamps.0.lit, lamps.1.lit),
+        (lamps.0.spent, lamps.1.spent),
         (pot.water, moved_pot.water),
         (kilns.0.lit, kilns.1.lit),
     ] {
@@ -453,7 +470,9 @@ fn fires_survive_reordering() {
         (fires.ash.item.unwrap(), moved.ash.item.unwrap()),
         (fires.torch.item, moved.torch.item),
         (fires.torch.spent_item, moved.torch.spent_item),
-        (fires.torch.stick, moved.torch.stick),
+        (fires.torch.stick.unwrap(), moved.torch.stick.unwrap()),
+        (lamps.0.item, lamps.1.item),
+        (lamps.0.spent_item, lamps.1.spent_item),
         (pot.filled, moved_pot.filled),
         (pot.empty, moved_pot.empty),
         (brine.pot, moved_brine.pot),

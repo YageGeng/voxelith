@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use glam::{IVec2, IVec3, Vec3Swizzles};
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, SEA_LEVEL, WORLD_HEIGHT};
+use voxelith_core::{BlockId, BlockPos, WORLD_HEIGHT};
 
 use crate::{
     Generator,
@@ -162,12 +162,10 @@ impl TreeGround for Claims<'_> {
         let sites = terrain.sites(self.world, column);
         let surface = sites.surfaces().get(cell).expect("horizontal cell");
         if p.y <= surface.y {
-            if !terrain.is_gap(cell, p.y) {
-                rules.strata.base_rock
-            } else if p.y < SEA_LEVEL {
-                rules.layers.fresh_water
-            } else {
-                BlockId::AIR
+            match terrain.gap(cell, p.y) {
+                None => rules.strata.base_rock,
+                Some(gap) if gap.is_flooded(p.y) => rules.layers.fresh_water,
+                Some(_) => BlockId::AIR,
             }
         } else if p.y <= surface.y + surface.water_depth() {
             rules.layers.fresh_water
@@ -187,7 +185,9 @@ impl TreeGround for Claims<'_> {
 mod tests {
     use std::time::Instant;
 
-    use voxelith_core::{CHUNK_SIZE, COLUMN_CELLS, ChunkCells, LocalIndex};
+    use voxelith_core::{
+        CHUNK_SIZE, COLUMN_CELLS, ChunkCells, LocalIndex, SEA_LEVEL,
+    };
 
     use super::*;
     use crate::{
@@ -300,7 +300,7 @@ mod tests {
             for column in
                 [IVec2::ZERO, IVec2::NEG_X, IVec2::NEG_Y, IVec2::NEG_ONE]
             {
-                world.columns.get_or_build(column, || {
+                world.reliefs.get_or_build(column, || {
                     let bed = |index| {
                         let (x, _, z) = LocalIndex::from_column(index, 0).xyz();
                         let deep = (x / 2 + z / 2) % 2 == 0;

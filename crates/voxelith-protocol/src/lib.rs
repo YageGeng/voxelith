@@ -25,8 +25,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 32 keeps the map of a player on the server, together with the waypoints on it.
-pub const PROTOCOL_VERSION: u32 = 32;
+/// Version 33 tells a player how much ore the world has.
+pub const PROTOCOL_VERSION: u32 = 33;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

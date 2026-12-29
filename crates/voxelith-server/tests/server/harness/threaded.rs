@@ -97,12 +97,17 @@ impl Harness {
                             .expect("registered block")
                             .fluid
                     {
-                        client.world_mut().write_message(PlaceBlock {
-                            pos,
-                            slot: Hotbar(0),
-                            // The threaded server reads this same stack from the seeded save.
-                            expected_item: inventory.hotbar[0].map(|s| s.item),
-                        });
+                        client.world_mut().write_message(
+                            PlaceBlock::builder()
+                                .pos(pos)
+                                .face(voxelith_core::Face::Up)
+                                .slot(Hotbar(0))
+                                // The threaded server reads this same stack from the seeded save.
+                                .expected_item(
+                                    inventory.hotbar[0].map(|s| s.item),
+                                )
+                                .build(),
+                        );
                     } else {
                         client
                             .world_mut()

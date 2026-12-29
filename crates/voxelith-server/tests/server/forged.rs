@@ -235,11 +235,12 @@ fn forged_placements_are_refused() {
             let pos = at;
             h.send(
                 0,
-                PlaceBlock {
-                    pos,
-                    slot,
-                    expected_item,
-                },
+                PlaceBlock::builder()
+                    .pos(pos)
+                    .face(voxelith_core::Face::Up)
+                    .slot(slot)
+                    .expected_item(expected_item)
+                    .build(),
             );
             h.pump(2);
             assert!(

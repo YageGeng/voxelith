@@ -74,6 +74,9 @@ pub(crate) struct MineralOutcrop<T> {
     pub chance: f64,
     /// The fewest and the most blocks, including those in the ground.
     pub size: [u8; 2],
+    /// Whether the mineral only covers the ground, one block at each place.
+    #[serde(default)]
+    pub crust: bool,
 }
 
 /// Another ground that takes the place of the grass in patches of low land.
@@ -106,7 +109,7 @@ pub(crate) struct BlockLayers {
     #[builder(default)]
     pub shallows: Option<Shallows<BlockId>>,
     #[builder(default)]
-    pub outcrop: Option<MineralOutcrop<BlockId>>,
+    pub outcrops: Box<[MineralOutcrop<BlockId>]>,
     pub ice: BlockId,
     // Seasonal ice and snow are overlays, independent of permanent glacier ice.
     pub lake_ice: BlockId,
@@ -181,7 +184,8 @@ struct LayersFile {
     lakebed: BedRule,
     oceanbed: SeaBedRule,
     shallows: Option<Shallows<String>>,
-    outcrop: Option<MineralOutcrop<String>>,
+    #[serde(default)]
+    outcrops: Vec<MineralOutcrop<String>>,
     ice: String,
     lake_ice: String,
     snow_layers: [String; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize],
@@ -312,7 +316,10 @@ impl ConfigFile<'_> {
         let scatter = data.scatter.map(|rule| self.scatter(rule));
         let forage = data.forage.map(|rule| self.forage(&rule, &grass));
         let shallows = data.shallows.map(|rule| self.shallows(rule));
-        let outcrop = data.outcrop.map(|rule| self.outcrop(&rule));
+        self.fits("outcrops", data.outcrops.len())?;
+        let outcrops = data.outcrops.iter().enumerate();
+        let outcrops = outcrops
+            .map(|(i, rule)| self.outcrop(&format!("outcrops[{i}]"), rule));
         let layers = BlockLayers::builder()
             .layers(layers)
             .grass(grass)
@@ -320,7 +327,7 @@ impl ConfigFile<'_> {
             .scatter(scatter.transpose()?)
             .forage(forage.transpose()?)
             .shallows(shallows.transpose()?)
-            .outcrop(outcrop.transpose()?)
+            .outcrops(outcrops.collect::<Result<_, _>>()?)
             .beach(self.block(&data.beach, "beach")?)
             .ice(self.block(&data.ice, "ice")?)
             .lake_ice(self.block(&data.lake_ice, "lake_ice")?)
@@ -475,28 +482,32 @@ impl ConfigFile<'_> {
     /// Resolve the mineral and reject outcrops that no column could hold.
     fn outcrop(
         &self,
+        path: &str,
         rule: &MineralOutcrop<String>,
     ) -> Result<MineralOutcrop<BlockId>, WorldGenError> {
         if !rule.min_temp.is_finite() {
-            return Err(self.invalid("outcrop.min_temp must be finite"));
+            return Err(self.invalid(format!("{path}.min_temp must be finite")));
         }
         if rule.spacing <= 0 {
-            return Err(self.invalid("outcrop.spacing must be positive"));
+            return Err(
+                self.invalid(format!("{path}.spacing must be positive"))
+            );
         }
         let [min, max] = rule.size;
-        let most = MineralOutcrop::<BlockId>::CELLS.len();
+        let most = MineralOutcrop::<BlockId>::cells(rule.crust).len();
         if min == 0 || min > max || usize::from(max) > most {
             return Err(self.invalid(format!(
-                "outcrop.size must be ordered within 1..={most}"
+                "{path}.size must be ordered within 1..={most}"
             )));
         }
         Ok(MineralOutcrop::builder()
-            .block(self.block(&rule.block, "outcrop.block")?)
+            .block(self.block(&rule.block, &format!("{path}.block"))?)
             .min_temp(rule.min_temp)
             .max_rain(rule.max_rain)
             .spacing(rule.spacing)
             .chance(rule.chance)
             .size(rule.size)
+            .crust(rule.crust)
             .build())
     }
 

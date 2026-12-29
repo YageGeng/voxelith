@@ -55,12 +55,6 @@ impl WorldSeed {
     pub(crate) const FLOWER_PATCH: u32 = 1 << 20;
     /// Reserve all patch channels before density draws in the same list order.
     pub(crate) const FLOWER_DRAW: u32 = Self::FLOWER_PATCH + Self::LIST;
-    /// Jitter the outcrops on a wide grid of their own.
-    pub(crate) const OUTCROP_JITTER: [u32; 2] = [u32::MAX - 19, u32::MAX - 18];
-    /// Decide whether a site has an outcrop, how large it is and where it points.
-    pub(crate) const OUTCROP_DRAW: u32 = u32::MAX - 17;
-    pub(crate) const OUTCROP_SIZE: u32 = u32::MAX - 16;
-    pub(crate) const OUTCROP_TURN: u32 = u32::MAX - 15;
     /// Pick one of the shells independently of the draw that places it.
     pub(crate) const SHELL_PICK: u32 = u32::MAX - 14;
     /// Test every climate gate at this cell against the same uniform draw.
@@ -128,6 +122,56 @@ impl WorldSeed {
     pub(crate) const RUIN_PART: u32 = Self::RUIN_PLAN + 4;
     /// Take the blocks off the top of a wall, one channel for each of them.
     pub(crate) const RUIN_DECAY: u32 = Self::RUIN_PLAN + 5;
+
+    /// Jitter the outcrops of each mineral on a wide grid of their own, in pack order.
+    pub(crate) const OUTCROP_JITTER: [u32; 2] =
+        [1 << 30, (1 << 30) + Self::LIST];
+    /// Decide whether a site has an outcrop, how large it is and where it points.
+    pub(crate) const OUTCROP_DRAW: u32 = (1 << 30) + 2 * Self::LIST;
+    pub(crate) const OUTCROP_SIZE: u32 = Self::OUTCROP_DRAW + Self::LIST;
+    pub(crate) const OUTCROP_TURN: u32 = Self::OUTCROP_SIZE + Self::LIST;
+
+    /// Shape the field of an ore. All channels of ores draw from the seed of one of them.
+    pub(crate) const ORE_FIELD: u32 = 1 << 29;
+    /// Decide whether a lode lies in a square, and move it around there.
+    pub(crate) const LODE: u32 = Self::ORE_FIELD + 1;
+    pub(crate) const LODE_JITTER: [u32; 2] =
+        [Self::ORE_FIELD + 2, Self::ORE_FIELD + 3];
+    /// Choose the depth and the shape of a lode.
+    pub(crate) const LODE_DEPTH: u32 = Self::ORE_FIELD + 4;
+    pub(crate) const LODE_SIZE: u32 = Self::ORE_FIELD + 5;
+    pub(crate) const LODE_HEIGHT: u32 = Self::ORE_FIELD + 6;
+    pub(crate) const LODE_TURN: u32 = Self::ORE_FIELD + 7;
+    pub(crate) const LODE_SLOPE: u32 = Self::ORE_FIELD + 8;
+    /// Decide how many stones lie above a lode, and where.
+    pub(crate) const LODE_STONES: u32 = Self::ORE_FIELD + 9;
+    /// Decide which cells of a lode have ore, and which blocks they become.
+    pub(crate) const ORE_FILL: u32 = Self::ORE_FIELD + 10;
+    pub(crate) const ORE_GRADE: u32 = Self::ORE_FIELD + 11;
+    pub(crate) const ORE_CRYSTAL: u32 = Self::ORE_FIELD + 12;
+    /// Move the field of an ore away from the origin of its noise.
+    pub(crate) const ORE_SHIFT: [u32; 2] =
+        [Self::ORE_FIELD + 13, Self::ORE_FIELD + 14];
+
+    /// Derive the seed of something from its name, whatever else there is.
+    pub(crate) fn named(&self, name: &str) -> Self {
+        let start = self.0.cast_unsigned();
+        let seed = name.bytes().fold(start, |state, byte| {
+            voxelith_core::SplitMix64(state ^ u64::from(byte)).draw()
+        });
+        Self(seed.cast_signed())
+    }
+
+    /// Decide whether a square has a cave, lay it out, and bend its walls.
+    pub(crate) const CAVE: u32 = 3 << 28;
+    pub(crate) const CAVE_PLAN: u32 = Self::CAVE + 1;
+    pub(crate) const CAVE_WAVE: u32 = Self::CAVE + 2;
+    /// Pick the hunters that live in a cave, and how many there are.
+    pub(crate) const CAVE_DEN: u32 = Self::CAVE + 3;
+    /// Grow dripstone and crust in one cell of a cave.
+    pub(crate) const DRIPSTONE: u32 = Self::CAVE + 4;
+    pub(crate) const DRIPSTONE_SIZE: u32 = Self::CAVE + 5;
+    pub(crate) const CRUST: u32 = Self::CAVE + 6;
 
     /// Draw a block ID or index in pack order, retaining the last for rounding ties.
     pub(crate) fn weighted_pick<T>(
@@ -391,9 +435,6 @@ mod tests {
             Seed::BERRY_DRAW,
             Seed::SCATTER_DRAW,
             Seed::SHELL_PICK,
-            Seed::OUTCROP_DRAW,
-            Seed::OUTCROP_SIZE,
-            Seed::OUTCROP_TURN,
             Seed::POOL_PATCH,
             Seed::POOL_DEPTH,
         ]);
@@ -406,7 +447,6 @@ mod tests {
             Seed::BOLETE_JITTER,
             Seed::BERRY_JITTER,
             Seed::SCATTER_JITTER,
-            Seed::OUTCROP_JITTER,
             Seed::SEA_ROCKS,
         ] {
             used.extend(channels);
@@ -426,6 +466,11 @@ mod tests {
                 Seed::AQUATIC_RANGE,
                 Seed::AQUATIC_PATCH,
                 Seed::AQUATIC_DRAW,
+                Seed::OUTCROP_JITTER[0],
+                Seed::OUTCROP_JITTER[1],
+                Seed::OUTCROP_DRAW,
+                Seed::OUTCROP_SIZE,
+                Seed::OUTCROP_TURN,
             ] {
                 assert!(
                     used.insert(channel + i),

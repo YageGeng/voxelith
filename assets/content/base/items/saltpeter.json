@@ -1,0 +1,14 @@
+{
+  "code": "saltpeter",
+  "tags": ["later"],
+  "texture": "item/saltpeter",
+  "display_size": 0.28,
+  "model": {"boxes": [
+    [5, 0, 6, 11, 2, 10],
+    [7, 2, 7, 9, 8, 9],
+    [5, 1, 7, 7, 6, 9],
+    [9, 1, 7, 11, 5, 8],
+    [7, 2, 5, 9, 5, 7]
+  ]},
+  "textures": {"all": "item3d/saltpeter"}
+}

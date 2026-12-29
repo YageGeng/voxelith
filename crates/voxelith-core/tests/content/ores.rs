@@ -1,0 +1,120 @@
+//! What the ores of the shipped pack hold, and what it takes to get it out.
+use voxelith_core::{BlockDef, GameMode};
+
+use crate::Fixtures;
+
+/// Every grade holds a fixed count, crystals hold twice as much, and tin, silver and gold are
+/// scarcer than the rest. The tier of the pickaxe is the same in every rock.
+#[test]
+fn ores_hold_fixed_counts() {
+    const COMMON: [u16; 4] = [3, 4, 6, 9];
+    const SCARCE: [u16; 4] = [2, 2, 3, 5];
+    let content = Fixtures::bundled();
+    let mut seen = 0;
+    for (ore, item, tier, counts, rocks) in [
+        (
+            "native-copper",
+            "copper-nugget",
+            2,
+            COMMON,
+            &["granite", "basalt", "andesite"][..],
+        ),
+        (
+            "malachite",
+            "copper-nugget",
+            2,
+            COMMON,
+            &["limestone", "sandstone"],
+        ),
+        (
+            "cassiterite",
+            "tin-nugget",
+            2,
+            SCARCE,
+            &["granite", "quartz-vein"],
+        ),
+        (
+            "sphalerite",
+            "zinc-nugget",
+            2,
+            COMMON,
+            &["sandstone", "limestone", "slate"],
+        ),
+        (
+            "bismuthinite",
+            "bismuth-nugget",
+            2,
+            COMMON,
+            &["slate", "basalt", "andesite"],
+        ),
+        ("silver", "silver-nugget", 2, SCARCE, &["quartz-vein"]),
+        ("gold", "gold-nugget", 2, SCARCE, &["quartz-vein"]),
+        (
+            "hematite",
+            "iron-nugget",
+            3,
+            COMMON,
+            &["sandstone", "limestone"],
+        ),
+        ("magnetite", "iron-nugget", 3, COMMON, &["slate", "granite"]),
+        ("coal", "coal", 1, COMMON, &["sandstone", "limestone"]),
+    ] {
+        let grades = ["poor", "medium", "rich", "bountiful"];
+        for (grade, count) in grades.into_iter().zip(counts) {
+            for rock in rocks {
+                for (look, count) in [("", count), ("crystal-", 2 * count)] {
+                    let code = format!("base:ore-{ore}-{grade}-{look}{rock}");
+                    let def = Fixtures::block(&content.blocks, &code);
+                    let [drop] = &def.mining.drops[..] else {
+                        panic!("{code} has one drop");
+                    };
+                    let item = content.items.id(&format!("base:{item}"));
+                    let item = item.expect("nugget");
+                    assert_eq!(
+                        (drop.item, &drop.count),
+                        (item, &(count..=count))
+                    );
+                    assert_eq!(drop.chance, 1., "{code}");
+                    assert_eq!(def.mining.tier, tier, "{code}");
+                    assert!(def.no_item && def.solid && def.cellar_wall);
+                    seen += 1;
+                }
+            }
+        }
+    }
+    let is_ore = |def: &BlockDef| {
+        def.code.starts_with("base:ore-")
+            && !def.code.starts_with("base:ore-stones-")
+    };
+    let all = content.blocks.iter().filter(|(_, def)| is_ore(def)).count();
+    assert_eq!(seen, all);
+}
+
+/// A stone pickaxe breaks coal and quartz. Everything else in the rock has to wait.
+#[test]
+fn stone_only_breaks_the_softest_ores() {
+    let content = Fixtures::bundled();
+    let pickaxe = Fixtures::item(&content.items, "base:stone-pickaxe");
+    for (code, breaks) in [
+        ("ore-coal-poor-sandstone", true),
+        ("quartz-vein-crystal", true),
+        ("ore-native-copper-poor-granite", false),
+        ("ore-magnetite-poor-slate", false),
+    ] {
+        let def = Fixtures::block(&content.blocks, &format!("base:{code}"));
+        let time = def.mining_seconds(Some(pickaxe), GameMode::Survival);
+        assert_eq!(time.is_some(), breaks, "{code}");
+        assert!(def.mining_seconds(None, GameMode::Survival).is_none());
+    }
+    // Loose stones need no tool, and hold one to three nuggets.
+    for (id, def) in content.blocks.iter() {
+        if def.code.starts_with("base:ore-stones-") {
+            let time = def.mining_seconds(None, GameMode::Survival);
+            assert_eq!(time, Some(0.), "{}", def.code);
+            assert_eq!(def.mining.drops[0].count, 1..=3, "{}", def.code);
+            let item = Fixtures::item(&content.items, &def.code);
+            let tag = content.items.tag("ore-stones").unwrap();
+            assert!(item.tags.contains(&tag) && item.block == Some(id));
+        }
+    }
+}

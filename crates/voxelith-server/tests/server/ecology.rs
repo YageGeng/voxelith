@@ -1,5 +1,10 @@
 //! Keep bees, look after ill animals, and stay out of the way of a bear.
-use bevy::{math::DVec3, prelude::*};
+use std::collections::HashSet;
+
+use bevy::{
+    math::{DVec3, IVec2, Vec3Swizzles},
+    prelude::*,
+};
 use voxelith_climate::Season;
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_LAYERS, Care, ChunkPos, DamageCause, Feat,
@@ -8,7 +13,7 @@ use voxelith_core::{
 use voxelith_protocol::{AnimalAct, AnimalCare, PlayerPose, Respawn};
 use voxelith_server::{ChunkMap, WorldClock};
 
-use super::harness::{Harness, NOON};
+use super::harness::{Harness, NOON, TestWorld};
 
 /// A swarm moves from one hive into the next, fills it, and starts over once somebody has
 /// taken the honey. A straw man takes the stings.
@@ -680,4 +685,77 @@ fn measure_hives() {
         let [.., year] = h.spend(365. * 24., 60);
         eprintln!("{} hives: {hourly:?}, a year {year:?}", side * side);
     }
+}
+
+/// Whoever lives in a cave appears on its floor, below a roof and in the middle of rock, but
+/// neither on the land above nor in the cellar that somebody has dug next to it. It keeps off
+/// the fire there, and stays when time passes.
+#[test]
+fn herds_of_a_cave_keep_to_its_floor() {
+    let mut save = TestWorld::new();
+    save.0.view_radius = 2;
+    let mut h = Harness::enter(save, 1);
+    // Find a cave that is home to somebody.
+    let near = IVec2::splat(4000);
+    let middle = h.spawn.floor().as_ivec3().xz();
+    let (cave, home, size) = {
+        let world = h.generator();
+        let mut caves = world.caves_in(middle - near, middle + near);
+        let found = caves.find_map(|cave| {
+            let floor = BlockPos(cave.halls[0].0 - IVec3::Y);
+            let mut dens = world.dens(&h.content.animals, floor.column());
+            let den = dens.find(|den| den.ground == floor && den.size > 1)?;
+            Some((cave, floor.0, usize::from(den.size)))
+        });
+        found.expect("a cave with a den")
+    };
+    let open: HashSet<_> = cave.cells().map(|it| it.0).collect();
+    // Nobody is in sight, and the land stays loaded.
+    let watch = home.as_dvec3() + DVec3::Y * 60.;
+    h.pose(0).position = watch;
+    let rim = [-15, 15].map(|away| home + IVec3::new(away, 0, away));
+    h.pump_until(|h| rim.iter().all(|&at| h.is_loaded(BlockPos(at))), 600);
+    // Dig cellars everywhere around, with a wall of rock between them and the cave.
+    let planks = h.id("base:planks");
+    for (x, z) in (-14..=14).flat_map(|x| (-14..=14).map(move |z| (x, z))) {
+        let line = home + IVec3::new(x, 0, z);
+        let walled = (-2..=5).all(|y| {
+            [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .all(|side| {
+                    let at = line + IVec3::new(side.0, y, side.1);
+                    !open.contains(&at)
+                })
+        });
+        if walled {
+            h.stamp(BlockPos(line), planks);
+            for y in 1..=3 {
+                h.stamp(BlockPos(line + IVec3::Y * y), BlockId::AIR);
+            }
+        }
+    }
+    // Other herds graze on the land above.
+    let high = home.as_dvec3().y + 8.;
+    let near = |h: &Harness| -> Vec<_> {
+        let all = h.animals().into_iter().map(|it| it.at);
+        let away = |at: &DVec3| at.distance(home.as_dvec3());
+        all.filter(|at| at.y < high && away(at) < 40.).collect()
+    };
+    let inside = |all: &[DVec3]| {
+        all.iter().all(|at| open.contains(&at.floor().as_ivec3()))
+    };
+    h.pump_until(|h| near(h).len() >= size, 600);
+    let before = near(&h);
+    assert!(inside(&before), "{before:?}");
+    // They stroll, and nobody walks through the rock.
+    h.pump(600);
+    let after = near(&h);
+    assert!(inside(&after), "{after:?}");
+    assert!(before.iter().zip(&after).any(|(old, new)| old != new));
+    // Fire keeps them at a distance here as well.
+    let torch = home + IVec3::Y;
+    h.put_up(BlockPos(torch), "base:torch");
+    let flame = torch.as_dvec3() + DVec3::splat(0.5);
+    // They get up one after the other, and some have to find a way around the light.
+    h.pump_until(|h| near(h).iter().all(|at| at.distance(flame) > 6.), 2400);
 }

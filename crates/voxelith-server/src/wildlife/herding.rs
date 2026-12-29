@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     ColumnLoader, DropSpawn, PlayerInventory, PlayerVitals, WorldClock,
-    WorldRules,
+    WorldRules, WorldSave,
     deeds::Did,
     environment::Environment,
     fire::Fires,
@@ -50,6 +50,7 @@ pub(crate) struct Herds<'w, 's> {
     names: Query<'w, 's, &'static PlayerName>,
     pub(super) world: Terrain<'w>,
     loader: Res<'w, ColumnLoader>,
+    save: Res<'w, WorldSave>,
     pub(super) environment: Res<'w, Environment>,
     pub(super) weather: Weather<'w>,
     pub(super) clock: Res<'w, WorldClock>,
@@ -400,28 +401,39 @@ impl Herds<'_, '_> {
     /// Find a place for an animal near its home that nobody has in sight.
     fn place(&mut self, home: BlockPos) -> Option<DVec3> {
         const TRIES: usize = 6;
-        (0..TRIES).find_map(|_| {
+        /// Most of the land around a home in a cave is rock.
+        const DEEP_TRIES: usize = 30;
+        let deep = self.save.generator.is_cave(BlockPos(home.0 + IVec3::Y));
+        let tries = if deep { DEEP_TRIES } else { TRIES };
+        (0..tries).find_map(|_| {
             let mut draw =
                 || self.wildlife.rng.i32(-Self::SPREAD..=Self::SPREAD);
             let (dx, dz) = (draw(), draw());
             let (x, z) = (home.0.x + dx, home.0.z + dz);
             let feet = self.ground().landing(x, z, home.0.y + 1)?;
             let at = feet.0.as_dvec3() + DVec3::new(0.5, 0., 0.5);
-            // Nobody grazes on a roof or on a field. Those are the work of players.
+            // Nobody grazes on a roof or on a field, or lives in a cellar. Those are the work
+            // of players. The floor of a cave is where it has always been, and of rock.
             let blocks = &self.world.content().blocks;
-            let natural = self.earth(feet)?.is_wild_ground();
             let layer = |chunk| Some(&self.world.chunks().0.get(&chunk)?.cells);
-            let roofed = blocks.is_sheltered(feet, layer);
+            let suits = if deep {
+                let floor = BlockPos(feet.0 - IVec3::Y);
+                let caves = &self.save.generator;
+                let rock = self.world.chunks().block(floor);
+                caves.is_cave(feet)
+                    && !caves.is_cave(floor)
+                    && rock.is_some_and(|block| caves.is_rock(block))
+            } else {
+                self.earth(feet)?.is_wild_ground()
+                    && !blocks.is_sheltered(feet, layer)
+            };
             let seen = self
                 .wildlife
                 .hunters
                 .iter()
                 .any(|it| it.at.distance(at) < Self::HIDDEN);
-            (natural
-                && !roofed
-                && !seen
-                && !self.fires.is_near(at, Self::FIRELESS))
-            .then_some(at)
+            (suits && !seen && !self.fires.is_near(at, Self::FIRELESS))
+                .then_some(at)
         })
     }
 

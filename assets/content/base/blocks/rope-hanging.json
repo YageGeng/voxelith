@@ -1,0 +1,29 @@
+{
+  "code": "rope-hanging",
+  "state": {
+    "facing": true
+  },
+  "no_item": true,
+  "drops": [
+    {
+      "item": "rope",
+      "count": [1, 1],
+      "chance": 1.0
+    }
+  ],
+  "hardness": 0.3,
+  "solid": false,
+  "support": "hang",
+  "climbable": true,
+  "porous": true,
+  "water": "holds",
+  "shape": {
+    "boxes": [
+      [7, 0, 7, 9, 16, 9],
+      [6, 6, 6, 10, 9, 10]
+    ]
+  },
+  "textures": {
+    "all": "block/rope"
+  }
+}

@@ -36,6 +36,7 @@ impl MenuScreen {
                 controls.seasons(panel);
                 controls.picks(panel, "create.map", &Pick::MAPS);
                 controls.picks(panel, "create.panning", &Pick::YIELDS);
+                controls.picks(panel, "create.ore", &Pick::ORES);
                 for kind in [SliderKind::Day, SliderKind::Month] {
                     controls.slider(panel, kind);
                 }
@@ -124,6 +125,7 @@ impl Form<'_, '_> {
                     Pick::Season(season) => creation.start_season = season,
                     Pick::Map(rule) => creation.map = rule,
                     Pick::Panning(rule) => creation.panning = rule,
+                    Pick::Ore(rule) => creation.ore = rule,
                 }
             }
         }

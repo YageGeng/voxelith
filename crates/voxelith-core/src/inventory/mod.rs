@@ -208,6 +208,7 @@ impl UseAction {
             | BlockRole::Hive
             | BlockRole::Cutting
             | BlockRole::Column
+            | BlockRole::Rope
             | BlockRole::Plain => None,
         }
     }

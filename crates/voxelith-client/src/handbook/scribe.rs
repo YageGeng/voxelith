@@ -2,9 +2,9 @@
 use std::{collections::BTreeSet, fmt::Display, ops::RangeInclusive};
 
 use voxelith_core::{
-    AnimalId, BlockDef, BlockId, Content, FishSize, FoodCategory, FoodDef,
-    Furniture, Gear, GuideWriter, Hearth, Ingredient, ItemDef, ItemId,
-    Nutrient, Step, ToolKind, Way, Work,
+    AnimalId, BlockDef, BlockId, BlockRegistry, BlockSupport, Content,
+    FireContent, FishSize, FoodCategory, FoodDef, Furniture, Gear, GuideWriter,
+    Hearth, Ingredient, ItemDef, ItemId, Nutrient, Step, ToolKind, Way, Work,
 };
 
 use crate::i18n::Words;
@@ -418,6 +418,10 @@ impl<'a> Scribe<'a> {
         if let Some(tool) = &def.tool {
             let args = [("uses", tool.durability.to_string())];
             facts.push(self.words.format("handbook.tool", &args));
+            // Recipes take it as well, so its own use needs another place.
+            if matches!(tool.gear, Gear::Rope) {
+                facts.push(self.words.text("handbook.leads").to_owned());
+            }
         }
         if let Some(food) = def.food {
             facts.extend(self.food(&food));
@@ -449,6 +453,10 @@ impl<'a> Scribe<'a> {
         }
         let block = def.placed().and_then(|id| blocks.def(id));
         facts.extend(block.into_iter().flat_map(|block| self.block(block)));
+        let mut lamps = self.content.fire.iter().flat_map(FireContent::lamps);
+        if lamps.any(|lamp| lamp.item == id && lamp.rainproof) {
+            facts.push(self.words.text("handbook.rainproof").to_owned());
+        }
         facts
     }
 
@@ -506,6 +514,10 @@ impl<'a> Scribe<'a> {
                 facts.push(self.words.text(key).to_owned());
             }
         }
+        if block.is_rope() {
+            let args = [("most", BlockRegistry::LONGEST_ROPE.to_string())];
+            facts.push(self.words.format("handbook.hangs", &args));
+        }
         facts
     }
 
@@ -537,15 +549,19 @@ impl<'a> Scribe<'a> {
                 "handbook.fertilizes"
             } else if let Some(Gear::Firestarter) = gear {
                 "handbook.lights"
-            } else if let Some(Gear::Rope) = gear {
-                "handbook.leads"
             } else if let Some(Gear::Rod(_)) = gear {
                 "handbook.fishes"
             } else if let Some(Gear::Shield(_)) = gear {
                 "handbook.protects"
-            } else if def.placed().is_some() {
-                "handbook.places"
-            } else if self.is_washed_out(id) {
+            } else if let Some(block) = def.placed() {
+                let block = self.content.blocks.def(block);
+                let support = block.and_then(|it| it.support.as_ref());
+                if support == Some(&BlockSupport::Wall) {
+                    "handbook.leans"
+                } else {
+                    "handbook.places"
+                }
+            } else if self.is_for_later(def) {
                 "handbook.keeps"
             } else {
                 "handbook.useless"
@@ -554,12 +570,10 @@ impl<'a> Scribe<'a> {
         self.words.text(key).to_owned()
     }
 
-    /// Tell whether this comes out of some pan.
-    fn is_washed_out(&self, id: ItemId) -> bool {
-        self.content.items.iter().any(|(_, it)| {
-            let load = it.panful.as_ref();
-            load.is_some_and(|load| load.chance(id).is_some())
-        })
+    /// Tell whether the pack promises a use that does not exist yet.
+    fn is_for_later(&self, def: &ItemDef) -> bool {
+        let tag = self.content.items.tag("later");
+        tag.is_some_and(|tag| def.tags.contains(&tag))
     }
 
     /// Tell whether some bow shoots this.
@@ -707,6 +721,7 @@ mod tests {
             ("base:compost", "可以施在耕地上。"),
             ("base:bow-drill", "可以点火。"),
             ("base:fern", "可以放在地上。"),
+            ("base:ladder", "对准一面完整的墙放，走到跟前就能爬上爬下。"),
             ("base:arrow", "弓射出去的箭，没断的还能捡回来。"),
         ] {
             let id = content.items.id(code).unwrap();

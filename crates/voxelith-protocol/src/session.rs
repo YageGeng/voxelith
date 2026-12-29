@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, GameTime};
-use voxelith_core::{GameMode, MapRule};
+use voxelith_core::{Abundance, GameMode, MapRule};
 
 use crate::PlayerPose;
 
@@ -55,6 +55,9 @@ pub struct Welcome {
     /// The client hides whatever this world keeps from its players.
     #[builder(default)]
     pub map: MapRule,
+    /// How many lodes there are. A player may know that before looking for one.
+    #[builder(default)]
+    pub ore: Abundance,
 }
 
 #[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]

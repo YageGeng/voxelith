@@ -83,6 +83,7 @@ impl<'a> BlockFile<'a, '_> {
             .buries(block.buries)
             .porous(block.porous)
             .climbable(block.climbable)
+            .ore_trace(block.ore_trace)
             .insulation(block.insulation)
             .cellar_wall(block.cellar_wall)
             .ground(block.ground)

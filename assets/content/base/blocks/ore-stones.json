@@ -1,0 +1,33 @@
+{
+  "variants": {
+    "native-copper": {"drops[0].item": "copper-nugget", "textures.all": "block/ore_stones_native_copper", "textures.up": "block/ore_stones_native_copper_top"},
+    "malachite": {"drops[0].item": "copper-nugget", "textures.all": "block/ore_stones_malachite", "textures.up": "block/ore_stones_malachite_top"},
+    "cassiterite": {"drops[0].item": "tin-nugget", "textures.all": "block/ore_stones_cassiterite", "textures.up": "block/ore_stones_cassiterite_top"},
+    "sphalerite": {"drops[0].item": "zinc-nugget", "textures.all": "block/ore_stones_sphalerite", "textures.up": "block/ore_stones_sphalerite_top"},
+    "bismuthinite": {"drops[0].item": "bismuth-nugget", "textures.all": "block/ore_stones_bismuthinite", "textures.up": "block/ore_stones_bismuthinite_top"},
+    "hematite": {"drops[0].item": "iron-nugget", "textures.all": "block/ore_stones_hematite", "textures.up": "block/ore_stones_hematite_top"},
+    "magnetite": {"drops[0].item": "iron-nugget", "textures.all": "block/ore_stones_magnetite", "textures.up": "block/ore_stones_magnetite_top"},
+    "coal": {"drops[0].item": "coal", "textures.all": "block/ore_stones_coal", "textures.up": "block/ore_stones_coal_top"},
+    "quartz": {"drops[0].item": "quartz-shard", "textures.all": "block/ore_stones_quartz", "textures.up": "block/ore_stones_quartz_top"}
+  },
+  "code": "ore-stones-{variant}",
+  "tags": ["ore-stones", "creative"],
+  "support": "below",
+  "ore_trace": true,
+  "hardness": 0.0,
+  "drops": [{"item": "copper-nugget", "count": [1, 3], "chance": 1.0}],
+  "solid": false,
+  "water": "holds",
+  "replaceable": true,
+  "shape": {"boxes": [
+    [9, 0, 1, 15, 2, 7],
+    [10, 2, 1, 15, 4, 6],
+    [1, 0, 9, 8, 2, 14],
+    [1, 2, 10, 7, 3, 14],
+    [3, 0, 2, 7, 1, 6],
+    [4, 1, 2, 7, 2, 5],
+    [10, 0, 10, 14, 1, 15],
+    [10, 1, 11, 13, 2, 15]
+  ]},
+  "textures": {"all": "block/ore_stones_native_copper", "up": "block/ore_stones_native_copper_top"}
+}

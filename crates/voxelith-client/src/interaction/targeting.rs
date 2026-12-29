@@ -123,6 +123,8 @@ pub(crate) enum Aim {
     },
     /// Any part of a column that grows at the top and falls from the bottom.
     Column(BlockId),
+    /// Any part of a rope that grows at the bottom and falls from the top.
+    Rope(BlockId),
     /// Farmland, seen from the soil itself or from the plant on it.
     Field {
         /// The one of the two that is under the crosshair.
@@ -257,6 +259,7 @@ impl Targeting<'_, '_> {
                 BlockRole::Trap(_) => Some(Aim::Trap { pos, block }),
                 BlockRole::Sign => Some(Aim::Sign { pos, block }),
                 BlockRole::Column => Some(Aim::Column(block)),
+                BlockRole::Rope => Some(Aim::Rope(block)),
                 BlockRole::Pot => {
                     let cell = terrain.cell(pos)?;
                     Some(Aim::Pot { pos, cell })
@@ -484,15 +487,18 @@ mod tests {
                     .resource_mut::<Messages<PlaceBlock>>()
                     .drain()
                     .collect::<Vec<_>>(),
-                [PlaceBlock {
-                    pos: BlockPos(pos.0 + IVec3::Z),
-                    slot: Hotbar(0),
-                    expected_item: world
-                        .resource::<ClientContent>()
-                        .0
-                        .items
-                        .id("base:planks"),
-                }]
+                [PlaceBlock::builder()
+                    .pos(BlockPos(pos.0 + IVec3::Z))
+                    .face(voxelith_core::Face::South)
+                    .slot(Hotbar(0))
+                    .expected_item(
+                        world
+                            .resource::<ClientContent>()
+                            .0
+                            .items
+                            .id("base:planks")
+                    )
+                    .build()]
             );
             let camera = world
                 .query_filtered::<&Transform, With<WorldCamera>>()

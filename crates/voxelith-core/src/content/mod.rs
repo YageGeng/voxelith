@@ -43,7 +43,7 @@ pub use crops::{Crop, WildCrop};
 use def::Remap;
 pub use def::{
     BlockArt, BlockCraft, BlockDef, BlockMining, BlockOverlay, BlockPlant,
-    BlockState, BlockSupport, Container, Furniture, Partner, Regrowth,
+    BlockState, BlockSupport, Climb, Container, Furniture, Partner, Regrowth,
     RenderLayer, WaterUse, WindMode,
 };
 pub use display::{DisplayScale, DisplaySize, ItemDisplay};

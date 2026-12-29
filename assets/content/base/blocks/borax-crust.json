@@ -1,0 +1,11 @@
+{
+  "code": "borax-crust",
+  "tags": ["creative"],
+  "support": "below",
+  "hardness": 1.0,
+  "tool": "pickaxe",
+  "drops": [{"item": "borax", "count": [1, 2], "chance": 1.0}],
+  "solid": false,
+  "shape": {"boxes": [[0, 0, 0, 16, 1, 16]]},
+  "textures": {"all": "block/borax"}
+}

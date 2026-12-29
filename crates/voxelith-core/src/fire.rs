@@ -21,7 +21,10 @@ pub struct FireContent {
     /// The most fuel that a pit or an oven takes, in hours of a fire pit.
     pub fuel_hours: f32,
     pub ash: Ash,
-    pub torch: Torch,
+    pub torch: Lamp,
+    /// Burns oil. Packs can do without one.
+    #[builder(default)]
+    pub lamp: Option<Lamp>,
     /// Packs can do without one, and then nobody cooks a meal.
     #[builder(default)]
     pub pot: Option<CookingPot>,
@@ -56,16 +59,20 @@ pub struct Ash {
     pub most: u8,
 }
 
-/// A torch in the world and in the hand, burning and burnt out.
+/// A light that burns out, in the world and in the hand, burning and burnt out.
 #[derive(Clone, Copy, Debug, TypedBuilder)]
-pub struct Torch {
+pub struct Lamp {
     pub lit: BlockId,
     pub spent: BlockId,
     pub item: ItemId,
     pub spent_item: ItemId,
-    /// Becomes a torch in a fire, like one that has burnt out.
-    pub stick: ItemId,
+    /// Becomes this light in a fire, like one that has burnt out. Without it no fire helps.
+    #[builder(default)]
+    pub stick: Option<ItemId>,
     pub hours: f32,
+    /// Whether it goes on burning in the rain.
+    #[builder(default)]
+    pub rainproof: bool,
 }
 
 /// The two kinds of fire that take fuel and food.
@@ -216,7 +223,7 @@ impl CookingPot {
 /// What a hand can light a pit or a kiln with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lighter {
-    /// A burning torch works at once and stays in the hand.
+    /// A burning torch or lamp works at once and stays in the hand.
     Torch,
     /// Rubbing takes time and wears the drill.
     Drill(ItemStack),
@@ -244,6 +251,7 @@ impl Quotable for FireContent {
         Some(match field {
             "fuel" => self.fuel_hours.to_string(),
             "torch" => self.torch.hours.to_string(),
+            "lamp" => self.lamp?.hours.to_string(),
             "drill" => FireState::IGNITE_DURATION.as_secs_f64().to_string(),
             "ash" => self.ash.hours.to_string(),
             "ashes" => self.ash.most.to_string(),
@@ -257,6 +265,21 @@ impl FireContent {
     pub(crate) fn with_kiln(self, kiln: Option<&Kiln>) -> Self {
         let kiln = kiln.map(KilnFire::from);
         Self { kiln, ..self }
+    }
+
+    /// List the lights that burn out.
+    pub fn lamps(&self) -> impl Iterator<Item = &Lamp> {
+        std::iter::once(&self.torch).chain(&self.lamp)
+    }
+
+    /// Find the light that burns in this block.
+    fn burning(&self, block: BlockId) -> Option<&Lamp> {
+        self.lamps().find(|lamp| lamp.lit == block)
+    }
+
+    /// Tell what a block becomes in water, which puts out any light.
+    pub fn drenched(&self, block: BlockId) -> BlockId {
+        self.burning(block).map_or(block, |lamp| lamp.spent)
     }
 
     /// Look up a kind of fire that takes fuel and food. Only the oven can be missing.
@@ -288,7 +311,7 @@ impl FireContent {
                 *heat == 0.
             },
             (Some((kind, false)), _) => fire.hearth() == Some(kind),
-            (None, FireState::Torch { .. }) => block == self.torch.lit,
+            (None, FireState::Torch { .. }) => self.burning(block).is_some(),
             (None, FireState::Kiln { .. }) => self.kiln_lit(block).is_some(),
             (None, _) => false,
         }
@@ -313,7 +336,7 @@ impl FireContent {
         stack: &ItemStack,
         items: &ItemRegistry,
     ) -> Option<Lighter> {
-        if stack.item == self.torch.item {
+        if self.lamps().any(|lamp| lamp.item == stack.item) {
             Some(Lighter::Torch)
         } else {
             (stack.usable_tool(items) == Some(ToolKind::Firestarter))
@@ -338,18 +361,22 @@ impl FireContent {
         let oven = self.oven.filter(|oven| cell.block == oven.lit);
         let block = match cell.block {
             block if block == self.pit.lit => self.pit.cold,
-            block if block == self.torch.lit => self.torch.spent,
-            block => oven.map(|oven| oven.cold).or_else(|| {
-                Some(self.kiln.filter(|kiln| block == kiln.lit)?.ready)
-            })?,
+            block => oven
+                .map(|oven| oven.cold)
+                .or_else(|| Some(self.burning(block)?.spent))
+                .or_else(|| {
+                    Some(self.kiln.filter(|kiln| block == kiln.lit)?.ready)
+                })?,
         };
         Some(CellState { block, ..cell })
     }
 
-    /// Return what rain leaves of a burning cell. The dome of an oven keeps it off.
+    /// Return what rain leaves of a burning cell. The dome of an oven keeps it off, and some
+    /// lights do not mind.
     pub fn doused(&self, cell: CellState) -> Option<CellState> {
         let oven = self.oven.is_some_and(|oven| cell.block == oven.lit);
-        self.extinguished(cell).filter(|_| !oven)
+        let lamp = self.burning(cell.block).is_some_and(|it| it.rainproof);
+        self.extinguished(cell).filter(|_| !oven && !lamp)
     }
 
     /// Return what a burning cell becomes at the end of its time.
@@ -389,13 +416,9 @@ impl FireContent {
             chunk.fires.insert(index, fire);
             return Vec::new();
         }
-        if block == self.torch.lit {
-            chunk.fires.insert(
-                index,
-                FireState::Torch {
-                    hours_left: self.torch.hours,
-                },
-            );
+        if let Some(lamp) = self.burning(block) {
+            let hours_left = lamp.hours;
+            chunk.fires.insert(index, FireState::Torch { hours_left });
         }
         if let Some(kiln) = self.kiln
             && let Some(lit) = self.kiln_lit(block)
@@ -516,7 +539,8 @@ impl FireContent {
             return Some(PitAction::AddFuel(hours));
         }
         if lit
-            && [self.torch.stick, self.torch.spent_item].contains(&stack.item)
+            && [self.torch.stick, Some(self.torch.spent_item)]
+                .contains(&Some(stack.item))
         {
             return Some(PitAction::LightTorch);
         }
@@ -545,7 +569,8 @@ impl FireContent {
     }
 }
 
-/// The block ID determines whether a pit, an oven or a kiln burns. Only lit torches carry state.
+/// The block ID determines whether a pit, an oven or a kiln burns. Only lit torches and
+/// lamps carry state.
 ///
 /// Saves refer to the variants by their position, so new ones go to the end.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -557,9 +582,8 @@ pub enum FireState<S = ItemStack> {
         /// up the short steps of the fire without a loss.
         ash: f64,
     },
-    Torch {
-        hours_left: f32,
-    },
+    /// Any light that burns out. The block tells which one.
+    Torch { hours_left: f32 },
     Kiln {
         hours_left: f32,
         /// The last material, which comes back until the first fire takes it.

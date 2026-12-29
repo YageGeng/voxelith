@@ -285,9 +285,9 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
     use voxelith_climate::StartSeason;
-    use voxelith_core::{GameMode, MapRule};
+    use voxelith_core::{Abundance, GameMode, MapRule};
     use voxelith_protocol::{Hello, LocalTransport, PROTOCOL_VERSION, Pause};
-    use voxelith_server::{DeathPenalty, PanYield, WorldRules};
+    use voxelith_server::{DeathPenalty, WorldRules};
 
     struct Menus(App, TempDir);
 
@@ -553,7 +553,7 @@ mod tests {
             assert_eq!(c.game_mode, GameMode::Survival);
             assert_eq!(c.death_penalty, DeathPenalty::Drop);
             assert!(c.pvp);
-            assert_eq!((c.map, c.panning), default());
+            assert_eq!((c.map, c.panning, c.ore), default());
         }
     }
 
@@ -754,7 +754,8 @@ mod tests {
         // Each answer leaves the other questions alone.
         ui.choose(Pick::Map(MapRule::Off));
         ui.choose(Pick::Map(MapRule::Plain));
-        ui.choose(Pick::Panning(PanYield::Rich));
+        ui.choose(Pick::Panning(Abundance::Rich));
+        ui.choose(Pick::Ore(Abundance::Scarce));
         let request = ui.create();
         assert_eq!(request.dir, ui.1.path().join("saves/春_天"));
         let c = request.creation.unwrap();
@@ -765,7 +766,10 @@ mod tests {
         assert_eq!(c.calendar.days_per_month, 3);
         assert_eq!(c.calendar.minutes_per_day as i32, 120);
         assert_eq!(c.start_season, StartSeason::Spring);
-        assert_eq!((c.map, c.panning), (MapRule::Plain, PanYield::Rich));
+        assert_eq!(
+            (c.map, c.panning, c.ore),
+            (MapRule::Plain, Abundance::Rich, Abundance::Scarce)
+        );
         assert!(matches!(
             *ui.0.world().resource::<NextState<AppState>>(),
             NextState::Pending(AppState::Session)

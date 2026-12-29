@@ -194,45 +194,89 @@ fn a_rope_leads_through_a_gate() {
     assert!(care.led && sheep.distance(inside) < 2.8, "{sheep} {inside}");
 }
 
+/// Leading an animal wears down one rope of a bundle. The others go into the bags as they
+/// were, or to the ground if there is no room, and no use is lost or won on the way.
+#[test]
+fn one_rope_of_a_bundle_wears_down() {
+    for full in [false, true] {
+        let place = DVec3::new(0., 0., -2.5);
+        let herds = [("base:sheep", &[place][..])];
+        let mut h = Harness::meadow_with(NOON, 1, &herds, |own| {
+            own.generation = Individual::LED;
+        });
+        let mut bundle = h.stack("base:rope", 3);
+        bundle.durability = Some(9);
+        if full {
+            let stone = Some(h.stack("base:granary", 1));
+            let bags = &mut h.player(0).inventory;
+            bags.hotbar.fill(stone);
+            bags.backpack.fill(stone);
+        }
+        h.player(0).inventory.hotbar[0] = Some(bundle);
+        h.player(0).mode = GameMode::Survival;
+        h.follow(0, 2, 2., 0.6);
+        h.hold_at(0, 25, 2., 0.6);
+        h.pump(20);
+        assert!(h.cares()[0].1.led);
+        let bags = h.player(0).inventory.clone();
+        let held = bags.hotbar[0].expect("the rope in use");
+        assert_eq!((held.count, held.durability), (1, Some(8)));
+        let mut others = bags.hotbar.iter().chain(&bags.backpack).skip(1);
+        let rest =
+            others.find(|it| it.is_some_and(|it| it.item == bundle.item));
+        let ground = h.ground_items();
+        let rest = rest.copied().flatten().or(ground.first().map(|it| it.1));
+        let rest = rest.expect("the rest of the bundle");
+        assert_eq!((rest.count, rest.durability), (2, Some(9)));
+        assert_eq!(ground.len(), usize::from(full));
+    }
+}
+
 /// The last use of a rope lasts for a whole walk, and nobody takes over the animal of
 /// somebody else.
 #[test]
 fn a_rope_belongs_to_its_holder() {
-    let place = DVec3::new(0., 0., -2.5);
-    let herds = [("base:sheep", &[place][..])];
-    let mut h = Harness::meadow_of(NOON, 2, &herds, |herd| {
-        herd.animals[0].generation = Individual::LED;
-    });
-    let holder = |h: &Harness| {
-        let world = h.server.world();
-        let mut query = world.try_query::<&LedBy>().expect("replicated");
-        query.iter(world).next().map(|it| it.0.clone())
-    };
-    let mut rope = h.stack("base:rope", 1);
-    h.player(1).inventory.hotbar[0] = Some(rope);
-    rope.durability = Some(1);
-    h.player(0).inventory.hotbar[0] = Some(rope);
-    h.player(0).mode = GameMode::Survival;
-    h.follow(0, 2, 2., 0.6);
-    h.hold_at(0, 25, 2., 0.6);
-    h.pump(60);
-    assert_eq!(holder(&h).as_deref(), Some("Player0"));
-    // The other one tries it from the same place.
-    let slot = Hotbar(0);
-    let target = None;
-    h.send(1, HoldUse::Start(Hold { slot, target }));
-    for _ in 0..30 {
-        h.follow(0, 1, 2., 0.6);
-        let at = *h.pose(0);
-        *h.pose(1) = at;
+    // All ropes of a bundle are equally worn, but only one of them breaks.
+    for count in [1, 3] {
+        let place = DVec3::new(0., 0., -2.5);
+        let herds = [("base:sheep", &[place][..])];
+        let mut h = Harness::meadow_of(NOON, 2, &herds, |herd| {
+            herd.animals[0].generation = Individual::LED;
+        });
+        let holder = |h: &Harness| {
+            let world = h.server.world();
+            let mut query = world.try_query::<&LedBy>().expect("replicated");
+            query.iter(world).next().map(|it| it.0.clone())
+        };
+        let mut rope = h.stack("base:rope", count);
+        h.player(1).inventory.hotbar[0] = Some(rope);
+        rope.durability = Some(1);
+        h.player(0).inventory.hotbar[0] = Some(rope);
+        h.player(0).mode = GameMode::Survival;
+        h.follow(0, 2, 2., 0.6);
+        h.hold_at(0, 25, 2., 0.6);
+        h.pump(60);
+        assert_eq!(holder(&h).as_deref(), Some("Player0"));
+        // The other one tries it from the same place.
+        let slot = Hotbar(0);
+        let target = None;
+        h.send(1, HoldUse::Start(Hold { slot, target }));
+        for _ in 0..30 {
+            h.follow(0, 1, 2., 0.6);
+            let at = *h.pose(0);
+            *h.pose(1) = at;
+        }
+        h.send(1, HoldUse::Release);
+        h.pump(25);
+        assert_eq!(holder(&h).as_deref(), Some("Player0"));
+        assert_eq!(h.owned(0, "base:rope"), count);
+        h.hold_at(0, 25, 2., 0.6);
+        h.pump(25);
+        rope.count = count - 1;
+        let rest = (count > 1).then_some(rope);
+        assert_eq!(holder(&h), None);
+        assert_eq!(h.player(0).inventory.hotbar[0], rest);
     }
-    h.send(1, HoldUse::Release);
-    h.pump(25);
-    assert_eq!(holder(&h).as_deref(), Some("Player0"));
-    assert_eq!(h.owned(0, "base:rope"), 1);
-    h.hold_at(0, 25, 2., 0.6);
-    h.pump(25);
-    assert_eq!((holder(&h), h.owned(0, "base:rope")), (None, 0));
 }
 
 /// Animals find each other across the border of two columns, and hours that nobody has

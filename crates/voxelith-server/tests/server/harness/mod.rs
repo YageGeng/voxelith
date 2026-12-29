@@ -171,6 +171,7 @@ impl Harness {
                 .expect("worldgen pack"),
             )
             .starting_in(rules.start_season)
+            .with_ores(rules.ore)
         })
     }
 

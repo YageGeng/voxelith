@@ -380,11 +380,14 @@ mod tests {
             .world_mut()
             .resource_mut::<MiningProgress>()
             .previous = None;
-        session.0.world_mut().write_message(PlaceBlock {
-            pos: BlockPos(IVec3::ZERO),
-            slot: Hotbar(0),
-            expected_item: Some(ItemId(1)),
-        });
+        session.0.world_mut().write_message(
+            PlaceBlock::builder()
+                .pos(BlockPos(IVec3::ZERO))
+                .face(voxelith_core::Face::Up)
+                .slot(Hotbar(0))
+                .expected_item(Some(ItemId(1)))
+                .build(),
+        );
         session.0.update();
         session
             .0
@@ -618,11 +621,14 @@ mod tests {
         for kind in 0..4 {
             match kind {
                 0 => {
-                    world.write_message(PlaceBlock {
-                        pos,
-                        slot,
-                        expected_item: Some(ItemId(1)),
-                    });
+                    world.write_message(
+                        PlaceBlock::builder()
+                            .pos(pos)
+                            .face(voxelith_core::Face::Up)
+                            .slot(slot)
+                            .expected_item(Some(ItemId(1)))
+                            .build(),
+                    );
                 },
                 1 => {
                     world.write_message(Interact {

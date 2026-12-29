@@ -327,6 +327,14 @@ impl PackFile<'_> {
         Ok(text)
     }
 
+    /// Name one of the things that a template expands into. Only errors show this, while
+    /// textures resolve against the original pack.
+    pub(super) fn about(&self, name: &str) -> Self {
+        let mut file = self.clone();
+        file.path.as_mut_os_string().push(format!("#{name}"));
+        file
+    }
+
     /// Read a file without variants.
     pub(super) fn read<T: DeserializeOwned>(&self) -> Result<T, ContentError> {
         self.parse(&self.text()?)

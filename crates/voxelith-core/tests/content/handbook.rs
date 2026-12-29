@@ -251,7 +251,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 52);
+        assert_eq!(texts.len(), 53);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -279,7 +279,7 @@ fn shipped_guides_are_filled_in() {
     assert_eq!([first, camp].map(|text| text.goals.len()), [5, 5]);
     assert!(find(&zh, "淘洗").contains("每段 3.75 秒，用掉 1 点饱食度"));
     assert!(find(&en, "Panning").contains("Gold Nugget 0.1%"));
-    assert!(find(&zh, &camp.title).contains("找铜矿还没有开放"));
+    assert!(find(&zh, &camp.title).contains("铜矿石还挖不动"));
     assert!(find(&zh, "草料和冬天").contains("一只羊要 54 份"));
     assert!(find(&zh, "繁殖和驯化").contains("牛 14 天"));
     assert!(find(&en, "Wooden Armor and Shield").contains("20% of the rest"));
@@ -502,6 +502,7 @@ fn any_block_leads_to_its_page() {
         ("dead-bush", "guide base:food"),
         ("cracked-vessel-ore", "guide base:ruins"),
         ("skeleton-west", "guide base:ruins"),
+        ("stalactite-tip", "guide base:caves"),
         // Otherwise it is worth what it drops, also when the drop is in the other half.
         ("fire-pit-lit", "base:fire-pit"),
         ("grass-double-upper", "base:dry-grass"),
@@ -537,8 +538,8 @@ fn impossible_junk_has_no_page() {
     }
 }
 
-/// Every nugget leads back to the ground that it is washed out of. Old vessels hold some of
-/// them as well.
+/// Every nugget leads back to the ground that it is washed out of. Old vessels and loose
+/// stones hold some of them as well.
 #[test]
 fn panning_is_explained_step_by_step() {
     let base = Base::load();
@@ -546,7 +547,9 @@ fn panning_is_explained_step_by_step() {
     let one = |code| Ingredient::Item(base.item(code));
     let from = |code: &str| -> Vec<_> {
         let ways = ways.sources(base.item(code));
-        let washed = ways.filter(|way| !matches!(way.step, Step::Loot { .. }));
+        let washed = ways.filter(|way| {
+            !matches!(way.step, Step::Loot { .. } | Step::Mine { .. })
+        });
         washed
             .map(|way| {
                 let inputs = way.inputs.iter().flatten().map(|it| it.item);
@@ -912,11 +915,11 @@ fn sources_keep_their_word() {
                 },
                 Step::Light | Step::BurnOut { .. } => {
                     let fire = FireContent::try_from(&content).expect(code);
-                    let lit = matches!(way.step, Step::Light);
-                    id == if lit {
-                        fire.torch.item
-                    } else {
-                        fire.torch.spent_item
+                    match way.step {
+                        Step::BurnOut { hours } => fire
+                            .lamps()
+                            .any(|it| (it.spent_item, it.hours) == (id, hours)),
+                        _ => id == fire.torch.item,
                     }
                 },
                 Step::Butcher(animal) => {
@@ -1123,4 +1126,37 @@ fn chances_are_told_apart_from_certainty() {
     ] {
         assert_eq!(GuideWriter::chance(chance), text);
     }
+}
+
+/// The page of a nugget only names what somebody can break with the tools of this pack, and
+/// a better pickaxe opens the rest.
+#[test]
+fn ore_waits_for_a_better_pickaxe() {
+    let mined = |content: &Content, item: &str| -> Vec<String> {
+        let id = content.items.id(&format!("base:{item}")).unwrap();
+        let ways = Ways::from(content);
+        let mined = ways
+            .sources(id)
+            .filter(|way| matches!(way.step, Step::Mine { .. }));
+        let blocks = mined.flat_map(|way| way.blocks.clone());
+        blocks
+            .map(|id| content.blocks.def(id).unwrap().code.clone())
+            .collect()
+    };
+    let shipped = Fixtures::bundled();
+    assert_eq!(
+        mined(&shipped, "copper-nugget"),
+        ["base:ore-stones-malachite", "base:ore-stones-native-copper"]
+    );
+    assert!(mined(&shipped, "silver-nugget").is_empty());
+    assert!(mined(&shipped, "coal").len() > 16);
+    let better = [("items/stone-pickaxe", "tool.tier", json!(2))];
+    let better = Fixtures::shipped_with(&better).unwrap();
+    assert!(mined(&better, "copper-nugget").len() > 40);
+    // Iron is harder than copper and silver.
+    let iron = mined(&better, "iron-nugget");
+    assert!(
+        iron.iter().all(|code| code.contains("-stones-")),
+        "{iron:?}"
+    );
 }

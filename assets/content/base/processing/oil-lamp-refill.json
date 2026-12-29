@@ -1,0 +1,6 @@
+{
+  "station": "oil-lamp-out",
+  "input": {"tag": "fat"},
+  "becomes": "oil-lamp",
+  "seconds": 1
+}

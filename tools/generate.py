@@ -22,6 +22,7 @@ import ui
 from animals import bear, chicken, cow, deer, goat, pig, rabbit, sheep, wolf
 from blocks import (
     baskets,
+    caves,
     colored,
     cracks,
     doors,
@@ -29,6 +30,7 @@ from blocks import (
     granary,
     hives,
     litter,
+    ores,
     pens,
     ruins,
     signs,
@@ -52,19 +54,19 @@ from flora.crops import (
     soybean,
     sunflower,
 )
-from items import food, gear, models, panning, produce, tools
+from items import food, gear, minerals, models, panning, produce, tools
 from references import References
 
 # Every module that draws assets, by the name that the command line takes
 MODULES: dict[str, Callable[[Output], None]] = {
     module.__name__.rpartition(".")[2]: module.build
     for module in (
-        *(terrain, soil, litter, cracks),
+        *(terrain, soil, litter, cracks, ores, caves),
         *(trees, plants, berries, bolete, cactus, reeds, water, sea, reef),
         *(beet, carrot, corn, flax, grain, potato, pumpkin, soybean, sunflower),
         *(walls, colored, doors, signs, furniture, baskets, pottery),
         *(granary, vessels, workbenches, pens, traps, hives, ruins),
-        *(produce, food, tools, gear, models, panning),
+        *(produce, food, tools, gear, models, panning, minerals),
         *(rabbit, chicken, pig, deer, wolf, sheep, goat, cow, bear),
         *(figure, skin, garments, sky, ui, soundgen),
     )

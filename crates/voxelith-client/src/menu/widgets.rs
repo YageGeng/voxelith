@@ -19,8 +19,8 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, StartSeason};
-use voxelith_core::{GameMode, MapRule, Translations};
-use voxelith_server::{DeathPenalty, PanYield, WorldRules};
+use voxelith_core::{Abundance, GameMode, MapRule, Translations};
+use voxelith_server::{DeathPenalty, WorldRules};
 
 /// Read initial values and typography once per page, independently of widget layout.
 #[derive(SystemParam)]
@@ -43,7 +43,8 @@ pub(super) struct LanguagePick;
 pub(super) enum Pick {
     Season(StartSeason),
     Map(MapRule),
-    Panning(PanYield),
+    Panning(Abundance),
+    Ore(Abundance),
 }
 
 /// Tells what the chosen season has to offer.
@@ -506,9 +507,14 @@ impl Pick {
         Self::Map(MapRule::Off),
     ];
     pub(super) const YIELDS: [Self; 3] = [
-        Self::Panning(PanYield::Scarce),
-        Self::Panning(PanYield::Standard),
-        Self::Panning(PanYield::Rich),
+        Self::Panning(Abundance::Scarce),
+        Self::Panning(Abundance::Standard),
+        Self::Panning(Abundance::Rich),
+    ];
+    pub(super) const ORES: [Self; 3] = [
+        Self::Ore(Abundance::Scarce),
+        Self::Ore(Abundance::Standard),
+        Self::Ore(Abundance::Rich),
     ];
 
     /// Name the answer, a season with its first day.
@@ -519,9 +525,11 @@ impl Pick {
             Self::Map(MapRule::Full) => "create.map_full",
             Self::Map(MapRule::Plain) => "create.map_plain",
             Self::Map(MapRule::Off) => "create.map_off",
-            Self::Panning(PanYield::Scarce) => "create.panning_scarce",
-            Self::Panning(PanYield::Standard) => "create.panning_standard",
-            Self::Panning(PanYield::Rich) => "create.panning_rich",
+            Self::Panning(much) | Self::Ore(much) => match much {
+                Abundance::Scarce => "create.scarce",
+                Abundance::Standard => "create.standard",
+                Abundance::Rich => "create.rich",
+            },
         }
     }
 
@@ -531,6 +539,7 @@ impl Pick {
             Self::Season(_) => Self::Season(default()),
             Self::Map(_) => Self::Map(default()),
             Self::Panning(_) => Self::Panning(default()),
+            Self::Ore(_) => Self::Ore(default()),
         }
     }
 

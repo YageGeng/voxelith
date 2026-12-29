@@ -4,7 +4,7 @@ use bevy::prelude::Resource;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, StartSeason};
-use voxelith_core::{GameMode, MapRule, WorldBorder};
+use voxelith_core::{Abundance, GameMode, MapRule, WorldBorder};
 
 /// Choose whether a death releases the entire inventory into the world.
 #[derive(
@@ -15,29 +15,6 @@ pub enum DeathPenalty {
     #[default]
     Drop,
     Keep,
-}
-
-/// How much washing sand and gravel yields.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum PanYield {
-    Scarce,
-    #[default]
-    Standard,
-    Rich,
-}
-
-impl PanYield {
-    /// Multiply the chance of everything that a pan can hold.
-    pub fn factor(self) -> f32 {
-        match self {
-            Self::Scarce => 0.5,
-            Self::Standard => 1.,
-            Self::Rich => 2.,
-        }
-    }
 }
 
 /// Persist the rules selected at creation and share them throughout the session.
@@ -66,8 +43,12 @@ pub struct WorldRules {
     /// How much the players may know about where they are.
     #[builder(default)]
     pub map: MapRule,
+    /// How much washing sand and gravel yields.
     #[builder(default)]
-    pub panning: PanYield,
+    pub panning: Abundance,
+    /// How many lodes of ore there are.
+    #[builder(default)]
+    pub ore: Abundance,
 }
 
 impl WorldRules {

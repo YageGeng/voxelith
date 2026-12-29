@@ -13,7 +13,7 @@ use bevy::{
 use bevy_replicon::prelude::ClientState as ConnectionState;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CellState, ChunkCells,
-    ChunkPos, ChunkStorage, Colormap, LocalIndex, ShapeBox, VoxelFace,
+    ChunkPos, ChunkStorage, Climb, Colormap, LocalIndex, ShapeBox, VoxelFace,
 };
 use voxelith_protocol::{
     ChunkData, FarmView, LocalClient, PlantTended, PlayerPose, SignChanged,
@@ -299,6 +299,16 @@ impl TerrainQuery<'_> {
         })
     }
 
+    /// Tell whether there is a roof above the water around this cell, as in a cave.
+    pub(crate) fn is_roofed_over(&self, pos: BlockPos) -> bool {
+        // Water keeps off the rain itself, so look from the top of it.
+        let up = |pos: &BlockPos| Some(BlockPos(pos.0 + IVec3::Y));
+        let water = std::iter::successors(Some(pos), up);
+        let top = water.take_while(|&at| self.fluid(at)).last();
+        let blocks = &self.content.0.blocks;
+        blocks.is_sheltered(top.unwrap_or(pos), |chunk| self.layer(chunk))
+    }
+
     /// Tell whether somebody could wash a pan right here, by the rule of the server.
     pub(crate) fn can_pan(&self, pose: &PlayerPose) -> bool {
         pose.stands_in_water(
@@ -309,11 +319,9 @@ impl TerrainQuery<'_> {
         )
     }
 
-    /// Tell whether a body can climb in this cell.
-    pub(crate) fn climbable(&self, pos: BlockPos) -> bool {
-        self.chunks.snapshot(pos.chunk()).is_some_and(|cells| {
-            self.content.0.blocks.is_climbable(cells.get(pos.local()))
-        })
+    /// Tell how a body climbs in this cell.
+    pub(crate) fn climb(&self, pos: BlockPos) -> Option<Climb> {
+        self.content.0.blocks.climb(self.cell(pos)?)
     }
 
     /// Return the owner of the visible selection boxes in the visited cell.

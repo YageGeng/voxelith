@@ -85,9 +85,12 @@ pub(crate) struct SurfaceSite<'a> {
 }
 
 impl<'a> SurfaceSite<'a> {
-    /// Exclude missing surfaces and the ceiling before computing a dense index.
+    /// Exclude missing surfaces, the mouths of caves and the ceiling before computing a dense
+    /// index.
     pub(crate) fn new(surface: &'a Surface, index: usize) -> Option<Self> {
-        (0..WORLD_HEIGHT - 1).contains(&surface.y).then(|| Self {
+        let grows =
+            surface.sunk == 0 && (0..WORLD_HEIGHT - 1).contains(&surface.y);
+        grows.then(|| Self {
             surface,
             ground: surface.y.cast_unsigned() as usize * COLUMN_CELLS + index,
         })

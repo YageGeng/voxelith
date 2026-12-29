@@ -1,0 +1,9 @@
+{
+  "code": "caves",
+  "order": 63,
+  "icon": "saltpeter",
+  "about": [
+    "saltpeter", "saltpeter-crust", "stalactite-base", "stalactite-middle", "stalactite-tip",
+    "stalagmite-base", "stalagmite-middle", "stalagmite-tip"
+  ]
+}

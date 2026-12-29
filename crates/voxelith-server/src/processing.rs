@@ -34,6 +34,14 @@ impl Edits<'_, '_> {
         }) {
             return Err(Self::CROWDED);
         }
+        // Neither a flame nor anything else that water takes no part in comes about in it.
+        let cell = self.terrain.cell(pos).ok_or("chunk not loaded")?;
+        if process
+            .becomes
+            .is_some_and(|next| content.blocks.placed(cell, next).is_none())
+        {
+            return Err("the station is under water");
+        }
         if !process.is_fed_by(held) {
             return Err("too little in the hand for one batch");
         }

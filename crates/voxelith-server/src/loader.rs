@@ -84,9 +84,7 @@ impl SeamRepair<'_> {
             return false;
         };
         let detached = if anchor < y {
-            def.support.is_some()
-                && !def.hangs()
-                && !self.blocks.is_attached(block, support, None)
+            def.stands() && !self.blocks.is_attached(block, support, None)
         } else {
             // A lower half also requires its matching upper, independent of its floor.
             def.half(Face::Up)

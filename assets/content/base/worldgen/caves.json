@@ -1,0 +1,22 @@
+{
+  "spacing": 12,
+  "chance": 0.8,
+  "shafts": 0.4,
+  "halls": [2, 5],
+  "depth": 90,
+  "water": 0.5,
+  "dens": 0.4,
+  "dripstone": {
+    "rocks": {
+      "base:limestone": 0.16,
+      "base:sandstone": 0.1,
+      "base:slate": 0.02,
+      "base:basalt": 0.01,
+      "base:andesite": 0.01,
+      "base:granite": 0.01
+    },
+    "stalactite": ["base:stalactite-base", "base:stalactite-middle", "base:stalactite-tip"],
+    "stalagmite": ["base:stalagmite-base", "base:stalagmite-middle", "base:stalagmite-tip"]
+  },
+  "crust": {"block": "base:saltpeter-crust", "chance": 0.16}
+}

@@ -301,8 +301,24 @@ pub enum BlockSupport {
     BelowAny(Box<[BlockId]>),
     /// Hang from a solid bottom face or another block of the same kind.
     Above,
+    /// Hang from a solid bottom face or from one of these blocks.
+    AboveAny(Box<[BlockId]>),
     /// Rest on a complete top face or on another block of the same kind.
     Stack,
+    /// Lean on a complete solid side, in the direction that this block faces.
+    Wall,
+    /// Hang like [`Self::Above`], or lean like [`Self::Wall`].
+    Hang,
+}
+
+/// How far the hold of a block reaches that bodies can climb.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Climb {
+    /// Carries every body that is anywhere inside of it. It ends a fall like the ground.
+    Frame,
+    /// A ladder or a rope only carries whoever is right in front of it, so that nobody who
+    /// brushes against it gets stuck. It catches a fall without any harm.
+    Line,
 }
 
 /// How long a block resists a player, and what comes out of it.
@@ -498,6 +514,9 @@ pub struct BlockDef {
     /// Bodies inside this block hold on to it instead of falling.
     #[builder(default)]
     pub(crate) climbable: bool,
+    /// Whether this lies on the ground above some ore, which is worth a mark on the map.
+    #[builder(default)]
+    pub ore_trace: bool,
     /// How well the block keeps the warmth in, from zero to one.
     #[builder(default)]
     pub insulation: f32,
@@ -583,6 +602,7 @@ impl BlockDef {
             buries: _,
             porous: _,
             climbable: _,
+            ore_trace: _,
             insulation: _,
             cellar_wall: _,
             ground: _,
@@ -607,14 +627,19 @@ impl BlockDef {
 }
 
 impl BlockSupport {
-    /// Translate the ground. An empty list allows nothing, unlike absent support.
+    /// Translate the carriers. Without any of them the list allows nothing of its own, unlike
+    /// absent support.
     fn remap(&mut self, ids: &Remap<'_>) {
         match self {
-            Self::BelowAny(ground) => {
-                let known = ground.iter().filter_map(|&id| (ids.block)(id));
-                *ground = known.collect();
+            Self::BelowAny(carriers) | Self::AboveAny(carriers) => {
+                let known = carriers.iter().filter_map(|&id| (ids.block)(id));
+                *carriers = known.collect();
             },
-            Self::Below | Self::Above | Self::Stack => {},
+            Self::Below
+            | Self::Above
+            | Self::Stack
+            | Self::Wall
+            | Self::Hang => {},
         }
     }
 }
@@ -726,6 +751,9 @@ impl BlockCraft {
 impl Quotable for BlockDef {
     /// Tell a property of what the block is for, or else how long it takes to change.
     fn quote(&self, field: &str) -> Option<String> {
+        if field == "longest" && self.is_rope() {
+            return Some(BlockRegistry::LONGEST_ROPE.to_string());
+        }
         let days = || {
             let [min, max] = self.timed().filter(|_| field == "days")?.days;
             Some(Self::range(min..=max))
@@ -916,12 +944,36 @@ impl BlockDef {
 
     /// Recognize a block that needs something above it.
     pub fn hangs(&self) -> bool {
-        matches!(self.support, Some(BlockSupport::Above))
+        matches!(
+            self.support,
+            Some(BlockSupport::Above | BlockSupport::AboveAny(_))
+        )
     }
 
     /// Check whether this block falls once the ground below it is gone.
     pub fn stands(&self) -> bool {
-        self.support.is_some() && !self.hangs()
+        matches!(
+            self.support,
+            Some(
+                BlockSupport::Below
+                    | BlockSupport::BelowAny(_)
+                    | BlockSupport::Stack
+            )
+        )
+    }
+
+    /// Recognize a block that trails down from others of its kind.
+    pub fn is_rope(&self) -> bool {
+        matches!(self.support, Some(BlockSupport::Hang))
+    }
+
+    /// Name the side on which this block may lean on a wall.
+    pub fn back(&self) -> Option<Face> {
+        let leans = matches!(
+            self.support,
+            Some(BlockSupport::Wall | BlockSupport::Hang)
+        );
+        self.facing().filter(|_| leans).map(Into::into)
     }
 
     /// Recognize a block that players pile up into columns.

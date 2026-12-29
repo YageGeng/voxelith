@@ -1,0 +1,23 @@
+{
+  "code": "stalactite-{variant}",
+  "variants": {
+    "base": {},
+    "middle": {
+      "support": {"above": ["base:stalactite-base"]},
+      "shape.boxes": [[5, 10, 5, 11, 16, 11], [6, 0, 6, 10, 10, 10]]
+    },
+    "tip": {
+      "support": {"above": ["base:stalactite-base", "base:stalactite-middle"]},
+      "shape.boxes": [[6, 11, 6, 10, 16, 10], [7, 2, 7, 9, 11, 9]]
+    }
+  },
+  "hardness": 1.0,
+  "tool": "pickaxe",
+  "drops": [],
+  "no_item": true,
+  "solid": true,
+  "support": {"above": ["base:stalactite-base"]},
+  "light_opacity": 0,
+  "shape": {"boxes": [[3, 12, 3, 13, 16, 13], [4, 6, 4, 12, 12, 12], [5, 0, 5, 11, 6, 11]]},
+  "textures": {"all": "block/dripstone"}
+}

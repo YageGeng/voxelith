@@ -1,7 +1,7 @@
 //! Survey the clay that the bundled pack scatters over low land and shallow lakes.
 use std::{collections::HashSet, iter::Sum};
 
-use glam::IVec2;
+use glam::{IVec2, Vec3Swizzles};
 use typed_builder::TypedBuilder;
 use voxelith_climate::ClimateClock;
 use voxelith_core::{
@@ -67,6 +67,13 @@ impl Survey {
             .build()
     }
 
+    /// Tell whether some cave opens at this place, or runs right below it.
+    fn is_mouth(&self, p: IVec2) -> bool {
+        // No cave is wider than this.
+        let mut caves = self.world.caves_in(p - 400, p + 400);
+        caves.any(|cave| cave.cells().any(|it| it.0.xz() == p))
+    }
+
     /// Check all clay of one column and everything around it.
     fn check(&self, pos: IVec2) -> Counts {
         let column = Column(self.world.generate_column(pos));
@@ -93,7 +100,9 @@ impl Survey {
                 def.water == WaterUse::Holds && (-1..=0).contains(&rise);
             if rise >= 0 {
                 counts.land += 1;
-                assert_ne!(ground, self.clay, "bare clay at {place}");
+                // Only the mouths of caves cut into the layers below the turf.
+                let bare = ground == self.clay;
+                assert!(!bare || self.is_mouth(p), "bare clay at {place}");
                 if ground != self.turf {
                     continue;
                 }

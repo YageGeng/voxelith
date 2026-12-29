@@ -49,6 +49,10 @@ harness = false
 name = "environment"
 harness = false
 
+# Count what the rules for rocks and ores really put into the ground.
+[[example]]
+name = "ores"
+
 # The preview has tests of its own, which Cargo skips in examples by default.
 [[example]]
 name = "map"

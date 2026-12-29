@@ -134,6 +134,22 @@ impl PlayerInventory {
         self.queue_snapshot();
     }
 
+    /// Charge a survival player for one use of a tool that comes in bundles. The rest of the
+    /// bundle goes into the bags as it is, and whatever finds no room there is returned.
+    pub(crate) fn wear_one(
+        &mut self,
+        slot: HeldSlot,
+        content: &Content,
+    ) -> Option<ItemStack> {
+        let survives = self.mode == GameMode::Survival;
+        let held = self.inventory.held(slot).filter(|_| survives);
+        let others = held.map_or(0, |held| held.count.saturating_sub(1));
+        let rest = self.inventory.take_held_count(slot, others);
+        // The one in the hand is worn by now, so the others do not go back to it.
+        self.wear(slot, content);
+        rest.and_then(|rest| self.inventory.insert(rest, content))
+    }
+
     /// Break the rope whose last use is over, wherever in the bags it is by now.
     // shortcut: whoever drops it in time can lead one more animal with it.
     pub(crate) fn break_rope(&mut self, content: &Content) {
@@ -143,11 +159,17 @@ impl PlayerInventory {
         };
         let mut slots = self.inventory.slots_mut();
         let found = slots.find(|cell| cell.as_ref().is_some_and(is_last));
-        let Some(rope) = found.and_then(Option::take) else {
+        let Some(cell) = found else {
             return;
         };
+        let rope = *cell;
+        // All ropes of a bundle are equally worn, but only one of them breaks.
+        if let Some(stack) = cell {
+            stack.count -= 1;
+        }
+        cell.take_if(|stack| stack.count == 0);
         drop(slots);
-        self.note_wear(Some(rope), None, content);
+        self.note_wear(rope, None, content);
         self.queue_snapshot();
     }
 

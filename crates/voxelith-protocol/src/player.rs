@@ -8,9 +8,9 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, ChestSlots, Container,
-    DamageCause, Deeds, GameMode, HeldSlot, Hull, Inventory, InventoryAction,
-    ItemId, Nutrition, Ray, SignText, Vitals, Wear,
+    Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, ChestSlots, Climb,
+    Container, DamageCause, Deeds, Face, GameMode, HeldSlot, Hull, Inventory,
+    InventoryAction, ItemId, Nutrition, Ray, SignText, Vitals, Wear,
 };
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,12 +178,25 @@ impl PlayerPose {
         self.hull().bounds()
     }
 
+    /// Tell whether a body right here could hold on to what is in a cell that it touches.
+    ///
+    /// The server and the clients share this rule. A client with another one would keep
+    /// falling where the server thinks that it hangs.
+    pub fn grasps(&self, pos: BlockPos, climb: Climb) -> bool {
+        match climb {
+            Climb::Frame => true,
+            Climb::Line => BlockPos::from(self.position).0.xz() == pos.0.xz(),
+        }
+    }
+
     /// Check whether something climbable carries a body, from the inside or from below.
     ///
     /// Such a body is not falling, exactly as if it stood on the ground.
-    pub fn is_held(&self, climbable: impl Fn(BlockPos) -> bool) -> bool {
+    pub fn is_held(&self, climb: impl Fn(BlockPos) -> Option<Climb>) -> bool {
         let below = DVec3::NEG_Y * Self::GROUND_PROBE;
-        self.bounds().translated(below).enters(climbable)
+        self.bounds()
+            .translated(below)
+            .enters(|pos| climb(pos).is_some_and(|it| self.grasps(pos, it)))
     }
 
     /// Apply the same exposed fluid surface to server breathing and client fog.
@@ -390,13 +403,25 @@ pub struct Interact {
 }
 
 #[derive(
-    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+    Message,
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    TypedBuilder,
 )]
 pub struct PlaceBlock {
+    /// Where the block goes. A click on a rope names that part, and the server finds the end.
     pub pos: BlockPos,
+    /// The side that was clicked, which tells a ladder its wall.
+    pub face: Face,
     /// Charge the predicted hand because hotbar selection travels separately.
     pub slot: HeldSlot,
     /// A swap must never redirect a placement to a different block item.
+    #[builder(default)]
     pub expected_item: Option<ItemId>,
 }
 

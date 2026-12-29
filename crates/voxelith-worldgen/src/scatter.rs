@@ -112,8 +112,8 @@ impl ColumnPass<'_> {
     const BOLETE_CHANCE: f64 = 0.08;
     /// Minimum forest cover for boletes, including the boundary.
     const BOLETE_MIN_FOREST: f32 = 0.5;
-    /// Maximum vertical distance from the mushroom to a canopy leaf.
-    const BOLETE_CANOPY_HEIGHT: usize = 12;
+    /// Maximum vertical distance from a loose block to the leaves that shade it.
+    const CANOPY_HEIGHT: usize = 12;
     /// Stone probability on fully covered flat ground.
     const STONE_BASE: f64 = 0.04;
     /// Extra stone probability on fully exposed ground.
@@ -155,6 +155,17 @@ impl ColumnPass<'_> {
         let full = f64::from(BlockLayers::MAX_SOIL_DEPTH);
         let thin = (full - depth as f64) / (full - 1.);
         slope * Self::SLOPE_WEIGHT + thin * (1. - Self::SLOPE_WEIGHT)
+    }
+
+    /// Look for leaves right above the ground, also those of trees that lean over it.
+    pub(crate) fn is_shaded(
+        &self,
+        site: &SurfaceSite<'_>,
+        cells: &ColumnCells,
+    ) -> bool {
+        let trees = &self.world.rules().trees;
+        (2..2 + Self::CANOPY_HEIGHT)
+            .any(|height| trees.is_leaf(cells.at(site.above(height))))
     }
 
     /// Map world-space jitter to the same ground index and seed coordinates for each grid.
@@ -228,10 +239,7 @@ impl ColumnPass<'_> {
             if !rules.layers.feeds_forage(cells.at(site.ground)) {
                 continue;
             }
-            // Look for leaves directly above the mushroom, including overhanging trees.
-            let canopy = (2..2 + Self::BOLETE_CANOPY_HEIGHT)
-                .any(|h| rules.trees.is_leaf(cells.at(site.above(h))));
-            if canopy {
+            if self.is_shaded(&site, cells) {
                 site.place_above(cells, 1, forage.bolete);
             }
         }

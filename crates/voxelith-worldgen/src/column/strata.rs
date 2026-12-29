@@ -27,6 +27,12 @@ impl RockStrata {
 }
 
 impl RockStrata<(Stratum, Field2)> {
+    /// Tell rock from everything that covers it.
+    pub(crate) fn has(&self, block: BlockId) -> bool {
+        block == self.base_rock
+            || self.beds.iter().any(|(rule, _)| rule.block == block)
+    }
+
     /// Share exact boundary samples with adjacent columns for long-wavelength beds.
     pub(crate) fn sample(
         &self,
@@ -154,20 +160,22 @@ mod tests {
         let mut line = [base; WORLD_HEIGHT as usize];
         let layers = &f.strata.beds;
         line[158] = BlockId::AIR;
-        line[159] = layers[4].0.block;
+        line[159] = layers[6].0.block;
         f.strata
             .sample(IVec2::ZERO)
             .apply(IVec2::ZERO, 160, &mut line);
         assert_eq!(line[160], layers[0].0.block);
-        assert_eq!(line[159], layers[4].0.block);
+        assert_eq!(line[159], layers[6].0.block);
         assert_eq!(line[158], BlockId::AIR);
         assert_eq!(line[155..158], [layers[0].0.block; 3]);
-        assert_eq!(line[152..155], [layers[1].0.block; 3]);
-        assert_eq!(line[146..152], [layers[2].0.block; 6]);
-        assert_eq!(line[145], base);
+        assert_eq!(line[149..155], [layers[1].0.block; 6]);
+        assert_eq!(line[143..149], [layers[2].0.block; 6]);
+        assert_eq!(line[140..143], [layers[3].0.block; 3]);
+        assert_eq!(line[134..140], [layers[4].0.block; 6]);
+        assert_eq!(line[133], base);
         assert_eq!(line[0], base);
-        assert_eq!(line[1..7], [layers[3].0.block; 6]);
-        assert_eq!(line[7..13], [layers[4].0.block; 6]);
+        assert_eq!(line[1..7], [layers[5].0.block; 6]);
+        assert_eq!(line[7..13], [layers[6].0.block; 6]);
         assert_eq!(line[13], base);
     }
 
@@ -182,7 +190,7 @@ mod tests {
                 voxelith_core::SEA_LEVEL + rise,
                 &mut line,
             );
-            for (i, expected) in [(0, count), (1, count), (2, 6)] {
+            for (i, expected) in [(2, count), (3, count), (4, 6)] {
                 assert_eq!(
                     line.iter()
                         .filter(|&&id| id == f.strata.beds[i].0.block)

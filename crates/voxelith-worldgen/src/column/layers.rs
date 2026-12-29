@@ -14,7 +14,8 @@ impl Surface {
 
     /// Count the cells up to the sea level, where flooding ends.
     fn flood_depth(&self) -> i32 {
-        SEA_LEVEL - 1 - self.y
+        // Caves only open on dry land, and no water gets into their mouths.
+        SEA_LEVEL - 1 - self.natural().y
     }
 
     /// Count the open water above this surface. Dry ground has none.
@@ -30,7 +31,9 @@ impl Surface {
 
     /// Sand replaces the ground on both sides of a waterline by the sea.
     pub(crate) fn is_beach(&self) -> bool {
-        self.seaside && Self::BEACH_ALTITUDE.contains(&(self.y - SEA_LEVEL))
+        self.seaside
+            && self.sunk == 0
+            && Self::BEACH_ALTITUDE.contains(&(self.y - SEA_LEVEL))
     }
 
     /// Find the ground that the sea washes: its beaches, and its floor as deep as light
@@ -43,7 +46,7 @@ impl Surface {
 
     /// Accept dry ground as high as the water of a lake, which lies next to it.
     pub(crate) fn is_shore(&self) -> bool {
-        self.flood_depth() == 0 && !self.is_beach()
+        self.flood_depth() == 0 && self.sunk == 0 && !self.is_beach()
     }
 
     /// Only exposed fresh water can freeze, using temperature at sea level.

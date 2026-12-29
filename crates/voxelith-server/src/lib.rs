@@ -91,7 +91,7 @@ use mining::Mining;
 use movement::Movement;
 use playlog::Playlog;
 // The death policy belongs to the server simulation.
-pub use rules::{DeathPenalty, PanYield, WorldRules};
+pub use rules::{DeathPenalty, WorldRules};
 pub use save::{
     Catalog, OpenWorld, PlayerSave, WorldEntry, WorldSave, WorldSummary,
 };

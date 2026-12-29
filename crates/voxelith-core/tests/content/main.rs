@@ -5,6 +5,8 @@ mod berries;
 mod camp;
 mod chunk;
 mod clay;
+// Ladders and ropes, and what holds them.
+mod climbing;
 // Exercise the colormap schema and sampling through the public registry.
 mod colormap;
 // Blocks that store items or hold a plant.
@@ -22,6 +24,7 @@ mod looks;
 mod loot;
 mod meals;
 mod models;
+mod ores;
 mod packs;
 mod panning;
 mod particles;

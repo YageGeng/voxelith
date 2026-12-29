@@ -26,6 +26,13 @@ impl IRect {
         self.min.cmple(other.max).all() && other.min.cmple(self.max).all()
     }
 
+    /// List all places, across any number of columns.
+    pub(crate) fn cells(self) -> impl Iterator<Item = IVec2> {
+        (self.min.y..=self.max.y).flat_map(move |z| {
+            (self.min.x..=self.max.x).map(move |x| IVec2::new(x, z))
+        })
+    }
+
     /// List the places in the column that begins here, with their vertical lines.
     pub(crate) fn cells_in(
         self,
@@ -93,8 +100,12 @@ impl ColumnPass<'_> {
         if trees.species.is_empty() {
             return Vec::new();
         }
+        let cave = self.world.opening(self.origin / CHUNK_SIZE);
         // Preserve tree channels and traversal order while sharing grid clipping.
         self.jittered_sites(trees.spacing, WorldSeed::TREE_JITTER)
+            .filter(|&(p, _)| {
+                !cave.as_ref().is_some_and(|cave| cave.needs_light(p))
+            })
             .filter_map(|(p, index)| {
                 self.root_at(
                     p,
@@ -107,7 +118,7 @@ impl ColumnPass<'_> {
     /// Sample the bed material and select an eligible species before its density roll.
     fn root_at(&self, p: IVec2, surface: &Surface) -> Option<TreeRoot> {
         let rules = self.world.rules();
-        if surface.y < 0 {
+        if surface.y < 0 || surface.sunk > 0 {
             return None;
         }
         let draw = rules.seed.at(p, surface.y);
@@ -721,6 +732,7 @@ mod tests {
     fn tree_parts_match_across_column_border() {
         let mut grove = Grove::load();
         // Isolate the tree rasterizer so the reference can still check every air cell.
+        grove.pack.config.ores = None;
         grove.pack.config.layers.scatter = None;
         grove.pack.config.layers.forage = None;
         grove.pack.config.trees.nests = None;

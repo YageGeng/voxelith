@@ -208,6 +208,7 @@ impl Admission<'_> {
             // Use the reopened world's limit, even if the new-world default changed.
             .border(self.rules.border)
             .map(self.rules.map)
+            .ore(self.rules.ore)
             .build()
     }
 }
