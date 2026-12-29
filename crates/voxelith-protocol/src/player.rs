@@ -16,6 +16,49 @@ use voxelith_core::{
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerName(pub String);
 
+/// How a body holds itself, which decides how much room it takes and where its eye is.
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub enum Posture {
+    #[default]
+    Standing,
+    /// Low and slow. The server still measures how fast the player really is.
+    Sneaking,
+    /// Stretched out flat, to swim or to crawl where nobody can stand.
+    Swimming,
+    /// Upright in the air, at the speed of flight, which also counts under water.
+    Flying,
+}
+
+impl Posture {
+    /// A flat body fits through a gap of one block.
+    const FLAT: f64 = 0.6;
+
+    /// Tell how high the eye is above the feet, in blocks.
+    pub fn eye_height(self) -> f64 {
+        match self {
+            Self::Standing | Self::Flying => PlayerPose::EYE_HEIGHT,
+            Self::Sneaking => PlayerPose::EYE_HEIGHT - PlayerPose::DIP,
+            Self::Swimming => 0.4,
+        }
+    }
+
+    /// Put the solid body of a player at a proposed feet position.
+    pub fn hull(self, feet: DVec3) -> Hull {
+        let height = match self {
+            Self::Swimming => Self::FLAT,
+            _ => PlayerPose::HEIGHT,
+        };
+        Hull::standing(feet, [PlayerPose::HALF_WIDTH * 2., height])
+    }
+
+    /// Build the collision box at a proposed feet position.
+    pub fn bounds(self, feet: DVec3) -> Aabb {
+        self.hull(feet).bounds()
+    }
+}
+
 #[derive(
     Component,
     Copy,
@@ -30,9 +73,10 @@ pub struct PlayerPose {
     pub position: DVec3,
     pub yaw: f32,
     pub pitch: f32,
-    /// Keeps low and slow. The server still measures how fast the player really is.
+    /// A save only knows whether the body lies flat, and its files need not tell.
+    #[serde(default)]
     #[builder(default)]
-    pub sneaking: bool,
+    pub posture: Posture,
 }
 
 // Keep client physics, edit reach and server validation in the same f64 world frame.
@@ -40,9 +84,13 @@ impl PlayerPose {
     pub const REACH: f64 = 8.;
     // Infer sprinting from accepted batches using the same cadence and speeds as prediction.
     pub const MOVEMENT_HZ: f64 = 60.;
-    pub const SPRINT_SPEED: f64 = 8.;
-    pub const WALK_SPEED: f64 = 4.3;
-    pub const SNEAK_SPEED: f64 = 1.6;
+    pub const SPRINT_SPEED: f64 = 5.612;
+    pub const WALK_SPEED: f64 = 4.317;
+    pub const SNEAK_SPEED: f64 = 1.295;
+    /// Upright in water, on the level.
+    pub const WADE_SPEED: f64 = 2.2;
+    /// Stretched out in water, in any direction.
+    pub const SWIM_SPEED: f64 = 3.918;
     pub const GROUND_PROBE: f64 = 0.001;
     pub const FLY_SPEED: f64 = 10.;
     pub const CLIMB_SPEED: f64 = 3.;
@@ -99,21 +147,22 @@ impl PlayerPose {
     /// Nobody runs with an animal in both arms, on foot or in flight.
     pub const LADEN: f64 = Self::WALK_SPEED / Self::SPRINT_SPEED;
 
-    /// Put the solid body of a player at a proposed feet position.
-    pub fn hull_at(feet: DVec3) -> Hull {
-        Hull::standing(feet, [Self::HALF_WIDTH * 2., Self::HEIGHT])
+    /// Fill the room that the body takes where it is, as it is.
+    pub fn hull(&self) -> Hull {
+        self.posture.hull(self.position)
     }
 
-    /// Build the collision box at a proposed feet position.
-    pub fn bounds_at(feet: DVec3) -> Aabb {
-        Self::hull_at(feet).bounds()
+    /// Build the collision box of the body where it is, as it is.
+    pub fn bounds(&self) -> Aabb {
+        self.hull().bounds()
     }
 
     /// Check whether something climbable carries a body, from the inside or from below.
     ///
     /// Such a body is not falling, exactly as if it stood on the ground.
-    pub fn is_held(feet: DVec3, climbable: impl Fn(BlockPos) -> bool) -> bool {
-        Self::bounds_at(feet - DVec3::Y * Self::GROUND_PROBE).enters(climbable)
+    pub fn is_held(&self, climbable: impl Fn(BlockPos) -> bool) -> bool {
+        let below = DVec3::NEG_Y * Self::GROUND_PROBE;
+        self.bounds().translated(below).enters(climbable)
     }
 
     /// Apply the same exposed fluid surface to server breathing and client fog.
@@ -129,8 +178,7 @@ impl PlayerPose {
 
     /// Locate the origin of the view, of targeting and of reach checks.
     pub fn eye(&self) -> DVec3 {
-        let dip = if self.sneaking { Self::DIP } else { 0. };
-        self.position + DVec3::Y * (Self::EYE_HEIGHT - dip)
+        self.position + DVec3::Y * self.posture.eye_height()
     }
 }
 
@@ -455,5 +503,28 @@ mod tests {
         assert!(pose.look().abs_diff_eq(DVec3::NEG_X, 1e-7));
         pose.pitch = FRAC_PI_2;
         assert!(pose.look().abs_diff_eq(DVec3::Y, 1e-7));
+    }
+
+    /// The posture alone decides how tall a body is and where its eye is.
+    #[test]
+    fn postures_shape_the_body() {
+        let feet = DVec3::new(-3.5, 60., 7.25);
+        for (posture, height, eye) in [
+            (Posture::Standing, 1.8, 1.62),
+            (Posture::Sneaking, 1.8, 1.47),
+            (Posture::Swimming, 0.6, 0.4),
+        ] {
+            let pose = PlayerPose::builder()
+                .position(feet)
+                .yaw(0.)
+                .pitch(0.)
+                .posture(posture)
+                .build();
+            let Aabb { min, max } = pose.bounds();
+            let size = DVec3::new(0.6, height, 0.6);
+            assert!((max - min).abs_diff_eq(size, 1e-9), "{posture:?}");
+            assert!((pose.eye().y - feet.y - eye).abs() < 1e-9);
+            assert_eq!(pose.ray(DVec3::X).origin, pose.eye());
+        }
     }
 }

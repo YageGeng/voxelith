@@ -12,6 +12,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+import figure
 import garments
 import pottery
 import skin
@@ -64,7 +65,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
         *(granary, vessels, workbenches, pens, traps, hives),
         *(produce, food, tools, gear, models),
         *(rabbit, chicken, pig, deer, wolf, sheep, goat, cow, bear),
-        *(skin, garments, sky, ui, soundgen),
+        *(figure, skin, garments, sky, ui, soundgen),
     )
 }
 

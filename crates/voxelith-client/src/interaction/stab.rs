@@ -39,9 +39,7 @@ impl Fight<'_, '_> {
             .filter(|(other, _, state)| {
                 other.0 != name && state.0.dead.is_none()
             })
-            .filter_map(|(_, pose, _)| {
-                sight.distance(&PlayerPose::bounds_at(pose.position))
-            })
+            .filter_map(|(_, pose, _)| sight.distance(&pose.bounds()))
             .min_by(f64::total_cmp)
     }
 }

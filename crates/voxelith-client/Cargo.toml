@@ -51,6 +51,7 @@ bevy_replicon = { workspace = true }
 serde = { workspace = true }
 # Key bindings keep the order of their file.
 serde_json = { workspace = true, features = ["preserve_order"] }
+serde_path_to_error = { workspace = true }
 
 # Infrastructure
 bytemuck = { workspace = true }

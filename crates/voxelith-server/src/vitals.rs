@@ -13,7 +13,7 @@ use voxelith_core::{
     ShapeBox, Shield, Vitals, VitalsInput,
 };
 use voxelith_protocol::{
-    BodyWarmth, Carrying, Correction, Hurt, Noise, PlayerPose,
+    BodyWarmth, Carrying, Correction, Hurt, Noise, PlayerPose, Posture,
     ReplicatedVitals, Respawn,
 };
 
@@ -237,7 +237,7 @@ impl PlayerVitals {
                 continue;
             };
             // The cold slows walking and sprinting alike.
-            let sprinting = gait.sprinted(state.vitals.pace());
+            let sprinting = gait.sprints(time.delta());
             // A lethal landing skips passive changes.
             if inventory.mode == GameMode::Survival
                 && state.vitals.dead.is_none()
@@ -269,23 +269,21 @@ impl PlayerVitals {
                     f64::from(before) - f64::from(state.vitals.satiety);
                 // Flames occupy the whole cell for damage, independent of collision geometry.
                 let blocks = fires.blocks;
-                if PlayerPose::bounds_at(pose.position).intersects(
-                    |pos, out| {
-                        let cell = world.cell(pos);
-                        let lit = cell
-                            .filter(|cell| {
-                                // The walls of an oven keep its fire inside.
-                                !matches!(
-                                    blocks.hearth(cell.block),
-                                    Some((Hearth::Oven, _))
-                                )
-                            })
-                            .and_then(|cell| blocks.is_lit(cell.block));
-                        if lit == Some(true) {
-                            out.push(ShapeBox::FULL.to_aabb(pos));
-                        }
-                    },
-                ) && state.vitals.damage(
+                if pose.bounds().intersects(|pos, out| {
+                    let cell = world.cell(pos);
+                    let lit = cell
+                        .filter(|cell| {
+                            // The walls of an oven keep its fire inside.
+                            !matches!(
+                                blocks.hearth(cell.block),
+                                Some((Hearth::Oven, _))
+                            )
+                        })
+                        .and_then(|cell| blocks.is_lit(cell.block));
+                    if lit == Some(true) {
+                        out.push(ShapeBox::FULL.to_aabb(pos));
+                    }
+                }) && state.vitals.damage(
                     // Keep contact damage with the other survival constants.
                     Vitals::FIRE_DAMAGE,
                     &DamageCause::Fire,
@@ -412,6 +410,7 @@ impl PlayerVitals {
             session.allowance.reset();
             pose.position =
                 beds.place(id, &mut bed).unwrap_or_else(|| save.spawn());
+            pose.posture = Posture::Standing;
             *state = state.vitals.respawned().into();
             record.born = clock.time().total_hours;
             tracing::info!(

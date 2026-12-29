@@ -1,749 +1,776 @@
-"""Paint the skin of the traveler, the player's figure."""
+"""Paint the skin of the traveler: ashen skin, tied chestnut hair and layered travel clothes.
+
+The clothes use few flat tones in even steps, like those of Vintage Story. The weave of a cloth
+moves a texel by half a step or less, so it only shows where the light turns from one tone to the next.
+"""
 
 from __future__ import annotations
 
-from functools import partial
-from math import atan2, cos, hypot, sin, tau
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from math import sin
 
 from canvas import (
-    OPAQUE,
+    RGB,
     SKIN_SIZE,
+    Grid,
     blank_canvas,
     blend_rgb,
-    color_at,
-    shift,
+    paint_pixel,
     skin_face,
 )
 from common import Output
 
-SKIN_RING_SIDES = ("east", "north", "west", "south")
+# The sides of a box in the order in which they lie on the sheet, seen from outside
+SIDES = ("east", "north", "west", "south")
+FACES = ("up", "down", *SIDES)
+OPPOSITE = {"east": "west", "west": "east"}
 
-# Muted natural palette matched to the pack's earth, wood and cloth tones (no pure black/white).
-TRAVELER_PALETTE = {
-    "skin_lit": (226, 184, 150),
-    "skin_mid": (212, 166, 130),
-    "skin_warm": (206, 150, 122),
-    "skin_shade": (182, 134, 100),
-    "skin_deep": (152, 106, 78),
-    "hair_hi": (126, 86, 58),
-    "hair_mid": (96, 62, 40),
-    "hair_low": (72, 46, 30),
-    "sclera": (226, 222, 212),
-    "sclera_shade": (202, 196, 186),
-    "iris_hi": (106, 128, 104),
-    "iris": (70, 92, 74),
-    "pupil": (44, 42, 40),
-    "brow": (76, 49, 34),
-    "mouth": (162, 110, 92),
-    "mouth_soft": (182, 132, 110),
-    "tunic_hi": (118, 134, 106),
-    "tunic_mid": (94, 110, 86),
-    "tunic_low": (74, 88, 68),
-    "tunic_deep": (58, 70, 54),
-    "trim_ochre": (166, 144, 106),
-    "linen_hi": (216, 208, 186),
-    "linen_mid": (196, 186, 162),
-    "linen_low": (168, 158, 134),
-    "linen_deep": (142, 130, 108),
-    "leather_hi": (136, 92, 58),
-    "leather_mid": (108, 70, 44),
-    "leather_low": (82, 52, 34),
-    "leather_dark": (58, 39, 28),
-    "brass_hi": (204, 174, 102),
-    "brass_mid": (170, 138, 74),
-    "brass_low": (124, 98, 52),
-    "pants_mid": (96, 90, 80),
-    "pants_low": (78, 72, 64),
-    "pants_deep": (62, 58, 52),
+# The parts of the body from top to bottom with the row where each begins. A lower part reaches
+# two rows into the upper one, so both take the same texels there.
+Column = tuple[tuple[str, int], ...]
+TRUNK: Column = (("chest", 0), ("hips", 14))
+# Only the right limbs are painted, and then mirrored. Their outside is east.
+ARM: Column = (("upper_arm_r", 0), ("forearm_r", 14))
+LEG: Column = (("thigh_r", 0), ("shin_r", 14), ("foot_r", 32))
+# The row of the trunk where the legs begin
+CROTCH = 28
+
+
+@dataclass(frozen=True)
+class Spot:
+    """One texel on the side of a body part, counted from the top of its column of parts."""
+
+    side: str
+    x: int
+    y: int
+    # The way around the whole part, so that weaves run on across the corners
+    around: int
+    width: int
+
+    @property
+    def half(self) -> int:
+        """Count the columns from the nearer edge, for motifs that mirror in the middle."""
+        return min(self.x, self.width - 1 - self.x)
+
+    @property
+    def across(self) -> bool:
+        """Tell the two narrow sides of the trunk from its front and back."""
+        return self.side in OPPOSITE
+
+
+Paint = Callable[[Spot], RGB | None]
+Weave = Callable[[int, int], float]
+
+
+def scatter(x: int, y: int, seed: int = 0) -> float:
+    """Return a fixed random number from 0 to 1 for a texel."""
+    n = (x * 374761393 + y * 668265263 + seed * 1442695041) & 0xFFFFFFFF
+    n = ((n ^ (n >> 13)) * 1274126177) & 0xFFFFFFFF
+    return ((n ^ (n >> 16)) & 0xFF) / 255
+
+
+def linen(x: int, y: int) -> float:
+    """Weave thread over thread, with a darker slub here and there."""
+    slub = scatter(x // 2, y, 5) < 0.1
+    return (0.25 if (x + y) % 2 else -0.25) - slub
+
+
+def twill(x: int, y: int) -> float:
+    """Weave narrow diagonal ribs."""
+    return (0.45, 0.1, -0.45, 0.0)[(x + y) % 4] - (scatter(x, y, 7) < 0.06)
+
+
+def leather(x: int, y: int) -> float:
+    """Wear long scuffs into the hide, all from top to bottom."""
+    return 1.2 * (scatter(x, (y + 3 * x) // 7, 11) - 0.5) + 0.3 * sin(x + y / 2)
+
+
+def plain(_x: int, _y: int) -> float:
+    """Leave a smooth surface."""
+    return 0.0
+
+
+@dataclass(frozen=True)
+class Material:
+    """The tones of a material from its deepest shadow to its light, and its texture."""
+
+    tones: tuple[RGB, ...]
+    weave: Weave
+
+    # The place of the base color among the tones
+    BASE = 4
+
+    @classmethod
+    def of(cls, shade: RGB, base: RGB, light: RGB, weave: Weave) -> Material:
+        """Fill in even steps: four from the shadow to the base, and two on to the light."""
+        dark = (blend_rgb(shade, base, step / cls.BASE) for step in range(cls.BASE))
+        bright = (blend_rgb(base, light, step / 2) for step in range(3))
+        return cls((*dark, *bright), weave)
+
+    def tone(self, light: float) -> RGB:
+        """Pick a tone by its number of steps from the base."""
+        last = len(self.tones) - 1
+        return self.tones[max(0, min(last, round(self.BASE + light)))]
+
+    def at(self, spot: Spot, light: float = 0.0) -> RGB:
+        """Color a texel in this light."""
+        return self.tone(light + self.weave(spot.around, spot.y))
+
+
+SKIN = Material.of((132, 130, 150), (196, 197, 210), (218, 219, 228), plain)
+HAIR = Material.of((36, 21, 22), (98, 60, 42), (158, 104, 68), plain)
+COAT = Material.of((130, 108, 82), (208, 192, 158), (228, 215, 186), linen)
+PATCH = Material.of((62, 44, 40), (114, 84, 68), (144, 110, 88), linen)
+UNDER = Material.of((22, 34, 42), (46, 70, 80), (72, 100, 108), linen)
+OCHRE = Material.of((70, 42, 24), (146, 98, 50), (184, 134, 76), leather)
+STRAP = Material.of((40, 25, 21), (88, 55, 37), (124, 84, 56), leather)
+ROLL = Material.of((44, 56, 56), (98, 118, 108), (132, 150, 136), linen)
+TROUSERS = Material.of((30, 38, 58), (64, 82, 110), (94, 114, 142), twill)
+# What the letters in the end of the rolled blanket stand for
+WINDINGS = {"r": ROLL, "d": STRAP}
+LACE: RGB = (176, 148, 104)
+BRASS = Material.of((112, 68, 26), (214, 152, 56), (246, 206, 110), plain)
+
+
+class Sheet:
+    """A skin sheet that is painted part by part and side by side."""
+
+    def __init__(self) -> None:
+        """Start with an empty sheet."""
+        self.rows: Grid = blank_canvas(SKIN_SIZE, SKIN_SIZE)
+
+    def face(
+        self, part: str, side: str, paint: Callable[[int, int], RGB | None], outer: bool
+    ) -> None:
+        """Paint one face, leaving the texels without a color as they are."""
+        left, top, width, height = skin_face(part, side, outer=outer)
+        for y in range(height):
+            for x in range(width):
+                color = paint(x, y)
+                if color is not None:
+                    paint_pixel(self.rows, left + x, top + y, color)
+
+    def wrap(self, column: Column, paint: Paint, outer: bool = False) -> None:
+        """Paint around the parts of a column."""
+        for part, start in column:
+            around = 0
+            for side in SIDES:
+                width = skin_face(part, side, outer=outer)[2]
+
+                def texel(
+                    x: int, y: int, side=side, around=around, width=width, start=start
+                ) -> RGB | None:
+                    """Find the place of the texel on the whole column."""
+                    return paint(Spot(side, x, start + y, around + x, width))
+
+                self.face(part, side, texel, outer)
+                around += width
+
+    def mirror(self) -> None:
+        """Copy every limb from the right to the left."""
+        for part, _ in (*ARM, ("hand_r", 0), *LEG):
+            for side in FACES:
+                for outer in (False, True):
+                    x, y, w, h = skin_face(part, side, outer=outer)
+                    source = self.rows[y : y + h, x : x + w]
+                    twin, other = part[:-1] + "l", OPPOSITE.get(side, side)
+                    x, y, w, h = skin_face(twin, other, outer=outer)
+                    self.rows[y : y + h, x : x + w] = source[:, ::-1]
+
+    def cap(
+        self,
+        part: str,
+        end: str,
+        material: Material,
+        light: float = 0.0,
+        outer: bool = False,
+    ) -> None:
+        """Close the top or the bottom of a part with one material."""
+        self.face(
+            part, end, lambda x, y: material.at(Spot(end, x, y, x, 0), light), outer
+        )
+
+
+def folds(around: int, y: int) -> float:
+    """Let soft folds run down a cloth, slowly drifting to one side."""
+    return 0.4 * sin((around + y / 5) * 1.3) + 0.25 * sin(around * 0.7 + y / 3)
+
+
+def drape(spot: Spot) -> float:
+    """Light the clothes of the trunk from above and in front, falling off toward the arms."""
+    light = 1.0 - 0.06 * spot.y + 0.6 * folds(spot.around, spot.y)
+    if spot.across:
+        return light - 1.0
+    light -= {0: 1.0, 1: 0.5, 2: 0.2}.get(spot.half, 0.0)
+    return light - (0.3 if spot.side == "south" else 0.0)
+
+
+def limb_light(spot: Spot) -> float:
+    """Light an arm or a leg: the outside bright, the inside dark, the edges darker still."""
+    side = {"east": 0.3, "north": 0.5, "south": -0.3, "west": -1.0}[spot.side]
+    edge = {0: 0.6, 1: 0.2}.get(spot.half, 0.0)
+    # A dark line keeps the legs apart.
+    if (spot.side, spot.x) in (("north", spot.width - 1), ("south", 0)):
+        edge += 0.9
+    return side - edge + 0.5 * folds(spot.around, spot.y)
+
+
+def motif(pattern: Sequence[str], x: int, y: int) -> str:
+    """Read a key of a small drawing. Outside of it everything is a dot, which means nothing."""
+    inside = 0 <= y < len(pattern) and 0 <= x < len(pattern[y])
+    return pattern[y][x] if inside else "."
+
+
+# --- The head ---------------------------------------------------------------------------------
+
+# How far the hair hangs down on each side of the head, in rows, seen from outside
+HANG = {
+    "east": (14, 13, 14, 12, 13, 10, 6, 6, 7, 9, 7, 9, 12, 14),
+    "north": (14, 12, 5, 4, 5, 4, 3, 4, 2, 2, 3, 4, 11, 13),
+    "west": (13, 11, 8, 7, 9, 7, 6, 6, 10, 13, 12, 14, 13, 14),
+    "south": (13, 14, 12, 14, 13, 14, 12, 13, 14, 12, 14, 13, 14, 12),
 }
+# Neighbouring columns with the same letter are one lock.
+LOCKS = {
+    "east": "aaabbccddeeffg",
+    "north": "gghhhiijjkkkll",
+    "west": "lnnooppqqrrsss",
+    "south": "sttuuvvwwxxyya",
+}
+# The hair falls to both sides from this column of the crown.
+PARTING = 8
+# The braid, whose two strands cross in turn: d dark, m middle, l light, h highlight. Below the cord
+# its end is loose.
+BRAID = ("hhld", "hlmd", "dlhh", "dmlh")
+BRAID_LIGHT = {"d": -2.2, "m": -0.2, "l": 0.9, "h": 1.9}
+BRAID_CORD = range(12, 14)
+# The row of the cord around the knot, right above the crown
+BUN_CORD = 3
+# How far the thick locks of the fringe hang down, from the temple to the parting
+FRINGE = (5, 4, 5, 4, 4, 3, 3, 2)
+# The face: b brows, i irises, p pupils, w the glint in them, m the mouth
+FACE_CORNER = (3, 5)
+FACE = (
+    "bbb..bbb",
+    "........",
+    "iwp..wpi",
+    "iii..iii",
+    "........",
+    "........",
+    "..mmmm..",
+)
+FACE_COLORS: Mapping[str, RGB] = {
+    "b": (50, 72, 80),
+    "i": (118, 230, 196),
+    "p": (20, 24, 34),
+    "w": (222, 246, 236),
+    "m": (84, 104, 114),
+}
+# Light on the skin around the features, in steps: the bridge of the nose, cheekbones and the chin
+RELIEF = (
+    "......hh......",
+    "......hh......",
+    "......hh......",
+    "..hhh.hh.hhh..",
+    "...h..dd..h...",
+    "..............",
+    ".....dddd.....",
+    "dd...hhhh...dd",
+)
+RELIEF_TOP = 6
+RELIEF_LIGHT = {"h": 1.0, "d": -1.0, ".": 0.0}
+# The ear of the east side, from its corner. The other one is mirrored.
+EAR_CORNER = (5, 6)
+EAR = (".hh.", "hhdm", "hddm", "hhdm", ".hhm", "..mm")
+EAR_LIGHT = {"h": 1.0, "m": -1.8, "d": -3.2}
 
 
-class SkinCanvas:
-    """128x128 character skin buffer addressed strictly by (part, layer, side)."""
+def lock_light(side: str, x: int, y: int) -> float:
+    """Light a lock of hair: a gleam around the crown, a dark groove beside every lock."""
+    locks = LOCKS[side]
+    lock = ord(locks[x])
+    light = 2.2 * (scatter(lock, (y + lock) // 6, 31) - 0.5) - 0.06 * y
+    if locks[x : x + 2] != 2 * locks[x]:
+        light -= 1.4
+    if y <= 1 + lock % 2:
+        light += 1.1
+    return light
 
-    def __init__(self):
-        """Allocate a fully transparent 128x128 RGBA pixel grid."""
-        # Unpainted overlay pixels stay transparent without a separate clearing pass.
-        self.rows = blank_canvas(SKIN_SIZE, SKIN_SIZE)
 
-    def set(self, part, layer, side, lx, ly, color):
-        """Write an opaque RGB colour into local coordinates of the addressed face."""
-        rx, ry, rw, rh = skin_face(part, side, outer=layer == "outer")
-        if 0 <= lx < rw and 0 <= ly < rh:
-            # Clamp slightly away from pure black/white to honour the muted palette rule.
-            clamped = tuple(max(12, min(244, round(c))) for c in color)
-            self.rows[ry + ly][rx + lx] = (*clamped, OPAQUE)
+def paint_head(sheet: Sheet) -> None:
+    """Paint the face, the ears and two layers of hair."""
 
-    def get(self, part, layer, side, lx, ly):
-        """Read the color at local coordinates of the addressed face."""
-        rx, ry, _, _ = skin_face(part, side, outer=layer == "outer")
-        return color_at(self.rows, rx + lx, ry + ly)
+    def head(spot: Spot) -> RGB:
+        """Paint the skin and the dark hair below the outer locks."""
+        side, x, y = spot.side, spot.x, spot.y
+        hang = HANG[side][x]
+        if y < hang - 1 or side == "south":
+            return HAIR.tone(lock_light(side, x, y) - 1.8)
+        light = 0.0 if side == "north" else -0.2 - 0.08 * y
+        # The hair and the jaw throw soft shadows.
+        light -= 1.3 if y <= hang else 0.0
+        light -= {12: 0.4, 13: 1.4}.get(y, 0.0)
+        if side == "north":
+            light += RELIEF_LIGHT[motif(RELIEF, x, y - RELIEF_TOP)]
+            key = motif(FACE, x - FACE_CORNER[0], y - FACE_CORNER[1])
+            if key != ".":
+                return FACE_COLORS[key]
+        else:
+            column = x if side == "east" else spot.width - 1 - x
+            ear = motif(EAR, column - EAR_CORNER[0], y - EAR_CORNER[1])
+            light = EAR_LIGHT.get(ear, light)
+        return SKIN.tone(light)
 
-    def rim(self, part, end, lx, ly):
-        """Continue the vertical faces of a part onto the rim of its cap, or return None inside."""
-        _, _, w, h = skin_face(part, end, outer=False)
-        # Count from the back edge of the cap to its front edge, seen from above as well as below.
-        down = ly if end == "up" else h - 1 - ly
-        row = 0 if end == "up" else skin_face(part, "north", outer=False)[3] - 1
-        for touches, side, x in (
-            (down == h - 1, "north", lx),
-            (down == 0, "south", w - 1 - lx),
-            (lx == 0, "east", down),
-            (lx == w - 1, "west", h - 1 - down),
-        ):
-            if touches:
-                return self.get(part, "inner", side, x, row)
+    def hair(spot: Spot) -> RGB | None:
+        """Cut the outer locks into a fringe, strands beside the face and ragged ends."""
+        side, x, y = spot.side, spot.x, spot.y
+        if y >= HANG[side][x]:
+            return None
+        return HAIR.tone(lock_light(side, x, y))
+
+    def crown(x: int, y: int) -> RGB | None:
+        """Comb the hair from the parting to both sides."""
+        away = abs(x - PARTING)
+        if away == 0 and 3 < y < 12:
+            return HAIR.tone(-3.0)
+        lock, place = divmod(y + (away + 1) // 3, 3)
+        light = 0.9 - 0.15 * away + 1.4 * (scatter(lock, away // 4, 37) - 0.5)
+        return HAIR.tone(light - (0.9 if place == 0 else 0.0))
+
+    def bun(spot: Spot) -> RGB:
+        """Wind the hair into a knot above a cord."""
+        if spot.y == BUN_CORD:
+            return STRAP.tone(-3.0)
+        turn = (spot.around + 2 * spot.y) % 6 < 2
+        return HAIR.tone(1.4 - 0.7 * spot.y - (1.4 if turn else 0.0))
+
+    def braid(spot: Spot) -> RGB | None:
+        """Let two strands cross in turn down to a cord, and leave the end loose."""
+        if spot.y in BRAID_CORD:
+            return BRASS.tone(0.0 if spot.half else -1.6)
+        if spot.y > BRAID_CORD.stop and scatter(spot.around, 0, 61) < 0.4:
+            return None
+        key = motif(BRAID, spot.x, spot.y % len(BRAID))
+        return HAIR.tone(BRAID_LIGHT[key] if spot.side == "south" else -0.6)
+
+    def lock(spot: Spot) -> RGB | None:
+        """Hang a loose lock with a light front edge and a thin end."""
+        height = skin_face("lock_r", "north", outer=False)[3]
+        if spot.y == height - 1 and spot.around % 3:
+            return None
+        streak = 1.6 * (scatter(spot.around, spot.y // 4, 67) - 0.5)
+        return HAIR.tone(0.9 + streak - 0.12 * spot.y)
+
+    def fringe(spot: Spot) -> RGB | None:
+        """Sweep thick locks over the brow, longer toward the temple."""
+        long = {"north": FRINGE[spot.x % 8], "east": 5, "south": 3, "west": 3}
+        if spot.y >= long[spot.side]:
+            return None
+        streak = 1.8 * (scatter(spot.around // 2, spot.y // 3, 71) - 0.5)
+        return HAIR.tone(0.8 + streak - 0.9 * (spot.x % 2) - 0.1 * spot.y)
+
+    sheet.wrap((("head", 0),), head)
+    for piece, paint in {
+        "bun": bun,
+        "braid": braid,
+        "lock_r": lock,
+        "lock_l": lock,
+        "fringe": fringe,
+    }.items():
+        sheet.wrap(((piece, 0),), paint)
+        sheet.cap(piece, "up", HAIR, 1.2)
+        sheet.cap(piece, "down", HAIR, -2.5)
+    sheet.wrap((("head", 0),), hair, outer=True)
+    sheet.cap("head", "up", HAIR, -3.0)
+    sheet.face("head", "up", crown, outer=True)
+    sheet.cap("head", "down", SKIN, -3.0)
+
+
+def paint_neck(sheet: Sheet) -> None:
+    """Paint the high collar of the undershirt, with the ends of the hair over it."""
+
+    def collar(spot: Spot) -> RGB:
+        """Darken the collar under the chin."""
+        return UNDER.at(spot, -2.6 if spot.y <= 2 else -1.2)
+
+    def nape(spot: Spot) -> RGB | None:
+        """Let the longest locks reach over the collar."""
+        ends = (5, 4, 6, 5, 4, 6, 5, 4)
+        if spot.side == "south" and spot.y < ends[spot.x]:
+            return HAIR.tone(-1.2 + 0.8 * (spot.x % 2))
         return None
 
-    def fill_face(self, part, layer, side, fn):
-        """Fill every pixel of one face using fn(lx, ly, rw, rh) -> RGB or None."""
-        _, _, rw, rh = skin_face(part, side, outer=layer == "outer")
-        for ly in range(rh):
-            for lx in range(rw):
-                color = fn(lx, ly, rw, rh)
-                if color is not None:
-                    self.set(part, layer, side, lx, ly, color)
-
-    def ring_layout(self, part, layer):
-        """Return the ordered [(side, start_p, width, height)] around east, north, west and south."""
-        segments = []
-        offset = 0
-        for side in SKIN_RING_SIDES:
-            _, _, rw, rh = skin_face(part, side, outer=layer == "outer")
-            segments.append((side, offset, rw, rh))
-            offset += rw
-        return segments, offset
-
-    def set_ring(self, part, layer, p, ly, color):
-        """Set a pixel by wrap-around perimeter coordinate p and vertical row ly."""
-        segments, perimeter = self.ring_layout(part, layer)
-        wrapped = p % perimeter
-        for side, start, rw, _ in segments:
-            if start <= wrapped < start + rw:
-                self.set(part, layer, side, wrapped - start, ly, color)
-                return
-
-    def fill_ring(self, part, layer, fn):
-        """Fill the four vertical faces seamlessly via fn(p, ly, perimeter, side, lx, rw, rh)."""
-        segments, perimeter = self.ring_layout(part, layer)
-        for side, start, rw, rh in segments:
-            for ly in range(rh):
-                for lx in range(rw):
-                    color = fn(start + lx, ly, perimeter, side, lx, rw, rh)
-                    if color is not None:
-                        self.set(part, layer, side, lx, ly, color)
+    sheet.wrap((("neck", 0),), collar)
+    sheet.wrap((("neck", 0),), nape, outer=True)
+    sheet.cap("neck", "up", UNDER, -3.0)
+    sheet.cap("neck", "down", UNDER, -3.0)
 
 
-def _weave_delta(p, y, perimeter, amp=4):
-    """Return a gentle periodic woven-fabric tonal offset that wraps seamlessly around a ring."""
-    # Alternating 2x2 twill gives subtle hand-loomed wool texture without noisy speckle.
-    cell = ((p // 2) + (y // 2)) % 2
-    thread = (p % 2) if cell == 0 else (y % 2)
-    # Integer harmonic over perimeter guarantees exact continuity across the back-right seam.
-    freq = max(2, perimeter // 8)
-    wave = (
-        sin(tau * freq * p / perimeter + y * 0.35) * 0.45 + cos(tau * y / 10.0) * 0.35
-    )
-    return round((1 if thread == 0 else -1) * (amp * 0.55) + wave * amp * 0.45)
+# --- The trunk --------------------------------------------------------------------------------
+
+# The left half of the yoke, whose tongues of darker cloth spread from the neck over the shoulders.
+# u the open neckline, p patch, s its shaded edge, g golden stitch, c clasp
+YOKE_FRONT = (
+    "psppsuuu",
+    "psppspuu",
+    "gs.pspsu",
+    "...ps.pc",
+    "...gs.pc",
+    "......ps",
+    "......gs",
+)
+YOKE_BACK = (
+    "pspspppp",
+    "psppspps",
+    "ps.ps.ps",
+    "gs.ps.ps",
+    "...gs.ps",
+    "......ps",
+    "......gs",
+)
+YOKE_SIDE = ("psppspps", "gs.ps.gs", "...gs...")
+YOKE = {
+    "north": YOKE_FRONT,
+    "south": YOKE_BACK,
+    "east": YOKE_SIDE,
+    "west": YOKE_SIDE,
+}
+# Rows of the trunk with a strap across the front opening, and the rows of the belt
+STRAPS = (8, 11, 14)
+BELT = range(17, 20)
+# The last row of the skirt below the belt, on half of the front and the back and on the sides.
+# The coat is open in front, slit at the sides, and vented in the back.
+HEM = {
+    "north": (31, 33, 34, 32, 30, 32, 29, 19),
+    "south": (32, 34, 33, 31, 33, 32, 31, 27),
+    "east": (32, 31, 28, 25, 25, 29, 33, 32),
+    "west": (32, 31, 28, 25, 25, 29, 33, 32),
+}
+# The pouch on the belt: f flap, b body, e edge, g button
+POUCH = ("ffffff", "ffffff", "effffe", "eeggee", "bbbbbb", "eeeeee")
+POUCH_LIGHT = {"f": 1.0, "b": 0.2, "e": -2.0}
+# The rolled blanket: the columns of its straps from both ends, and the windings of an end
+ROLL_STRAPS = (2,)
+ROLL_END = ("rrrr", "rddr", "rdrr", "rrrr")
+# The buckle in the middle of the belt: G lit and g shaded brass
+BUCKLE = ("GGGg", "G..g", "Gggg")
+
+# A patch on the back, from its corner: x and o stitches around the cloth p
+MEND_CORNER = (10, 10)
+MEND = ("oxox", "xppo", "oppx", "xoxo")
+MEND_LIGHT = {"p": -0.2, "x": -2.0, "o": 1.4}
 
 
-def _ring_side_bias(p, perimeter, outer_center_p, hi, lo):
-    """Smoothly interpolate side lighting around a limb or torso ring with zero corner seams."""
-    angle = tau * (p - outer_center_p) / perimeter
-    t = 0.5 + 0.5 * cos(angle)
-    return round(lo + (hi - lo) * t)
+def in_neckline(spot: Spot) -> bool:
+    """Tell where the undershirt shows in front, for every coat."""
+    return spot.side == "north" and motif(YOKE_FRONT, spot.half, spot.y) == "u"
 
 
-def _hair_shade(angle, y, phase=0.0):
-    """Evaluate smooth, tousled chestnut hair tone from a periodic angle in [0, tau)."""
-    pal = TRAVELER_PALETTE
-    # Low integer angular harmonics create broad painterly locks that wrap cleanly across corners.
-    strand = sin(5.0 * angle + phase + 0.35 * sin(y * 0.45))
-    fine = cos(8.0 * angle - y * 0.30 + phase)
-    t = 0.5 + 0.36 * strand + 0.14 * fine
-    if t >= 0.55:
-        base = blend_rgb(pal["hair_mid"], pal["hair_hi"], (t - 0.55) / 0.45)
-    else:
-        base = blend_rgb(pal["hair_low"], pal["hair_mid"], max(0.0, t / 0.55))
-    # Light falls from above so lower strands deepen smoothly toward the nape.
-    top_light = round((0.42 - y / 15.0) * 14)
-    return shift(base, top_light)
+def yoke(spot: Spot) -> RGB | None:
+    """Paint the sewn tongues around the neck."""
+    pattern = YOKE[spot.side]
+    key = motif(pattern, spot.x if spot.across else spot.half, spot.y)
+    light = drape(spot)
+    return {
+        "p": PATCH.at(spot, light),
+        "s": PATCH.at(spot, light - 1.8),
+        "g": BRASS.tone(-0.8),
+        "c": BRASS.tone(1.0 if spot.y == 3 else -1.0),
+    }.get(key)
 
 
-def _paint_traveler_head(canvas):
-    """Paint the traveler's head inner face/hair and tousled outer hair volume."""
-    pal = TRAVELER_PALETTE
+def shoulder(x: int, y: int) -> RGB:
+    """Continue the tongues of the yoke over the top of the shoulders."""
+    return PATCH.at(Spot("up", x, y, x, 0), -1.0 if y % 3 == 2 else 0.9)
 
-    # Continuous hairline depth y along the 64-texel ring: right(0..15), front(16..31),
-    # left(32..47), back(48..63). Neighbouring corners share identical depths.
-    hairline = [
-        int(depth, 16)
-        for depth in (
-            # right: back-right(0) -> behind ear(0..5) -> arch over ear(6..10) -> sideburn(11..15)
-            "ddcba86556678765"
-            # front: right temple(16) -> off-center part(20..22) -> swept left bangs(25..31)
-            "5443223344554455"
-            # left: front-left temple(32) -> sideburn(33..36) -> arch over ear(37..41) -> nape(42..47)
-            "56787665568abcdd"
-            # back: tapered tousled nape(48..63) exposing warm neck skin on bottom rows
-            "ddeedeeeeedeeddd"
-        )
-    ]
 
-    def head_ring_inner(p, ly, perimeter, side, lx, rw, rh):
-        """Fill the inner head ring with seamless hair above the hairline and shaded skin below."""
-        cut = hairline[p]
-        angle = tau * p / perimeter
-        if ly < cut:
-            color = _hair_shade(angle, ly, phase=0.6)
-            # Soft darker tips right along the hairline edge separate hair from skin.
-            if ly == cut - 1:
-                color = shift(color, -9)
+def skirt_light(spot: Spot) -> float:
+    """Shade the cloth right below the belt and let folds run down from there."""
+    fold = (0.4, 0.0, -0.5, 0.0)[spot.around % 4]
+    return drape(spot) + fold + 0.5 - (1.6 if spot.y == BELT.stop else 0.0)
+
+
+def paint_skirt(
+    sheet: Sheet, paint: Paint, hem: Mapping[str, Sequence[int]], edge: Paint
+) -> None:
+    """Hang the cloth below the belt over the hips and both thighs, down to a ragged hem."""
+
+    def last(side: str, x: int, width: int) -> int:
+        """Find the last row of a column."""
+        rows = hem[side]
+        return rows[x] if len(rows) == width else rows[min(x, width - 1 - x)]
+
+    def cloth(spot: Spot) -> RGB | None:
+        """Cut the cloth at the hem and border it."""
+        end = last(spot.side, spot.x, spot.width)
+        if not BELT.stop <= spot.y <= end:
+            return None
+        beside = [
+            last(spot.side, x, spot.width)
+            for x in (spot.x - 1, spot.x + 1)
+            if 0 <= x < spot.width
+        ]
+        border = (spot.y == end and end >= CROTCH) or spot.y > min(beside)
+        return (edge if border else paint)(spot)
+
+    def over_thigh(spot: Spot) -> RGB | None:
+        """Continue the trunk on the right leg, whose inner side stays free."""
+        if spot.side == "west":
+            return None
+        # Seen from behind, the right leg is the right half of the back.
+        x = spot.x + 8 * (spot.side == "south")
+        width = 8 if spot.across else 16
+        around = {"east": 0, "north": 8, "south": 32}[spot.side] + x
+        return cloth(Spot(spot.side, x, spot.y, around, width))
+
+    sheet.wrap((("hips", 14),), cloth, outer=True)
+    sheet.wrap((("thigh_r", CROTCH),), over_thigh, outer=True)
+
+
+def paint_belt(sheet: Sheet) -> None:
+    """Lay a leather belt around the waist, with a buckle in front."""
+
+    def belt(spot: Spot) -> RGB | None:
+        """Paint the three rows of the belt."""
+        if spot.y not in BELT:
+            return None
+        row = spot.y - BELT.start
+        if spot.side == "north" and (key := motif(BUCKLE, spot.x - 6, row)) != ".":
+            return BRASS.tone(0.8 if key == "G" else -1.6)
+        return STRAP.at(spot, (1.0, 0.0, -1.6)[row] - (0.6 if spot.across else 0.0))
+
+    sheet.wrap((("hips", 14),), belt, outer=True)
+
+
+def paint_trunk(sheet: Sheet) -> None:
+    """Paint the undershirt and the trousers, and over them the coat with its belt and skirt."""
+
+    def under(spot: Spot) -> RGB:
+        """Paint what lies on the skin."""
+        if spot.y >= BELT.stop:
+            return TROUSERS.at(spot, -1.4)
+        return UNDER.at(spot, 0.2 - 0.3 * spot.y)
+
+    def coat(spot: Spot) -> RGB | None:
+        """Sew the yoke, the straps and the seams on the cloth, and leave the front open."""
+        light = drape(spot) - (0.9 if spot.y >= BELT.start - 1 else 0.0)
+        if in_neckline(spot):
+            return None
+        if color := yoke(spot):
             return color
-
-        # Base skin with soft top-down lighting and subtle cheek/jaw curvature.
-        vert = round((0.45 - ly / 15.0) * 14)
-        skin = shift(pal["skin_mid"], vert)
-        if ly == cut:
-            # Hairline casts a soft warm shadow onto the brow, temples and nape.
-            skin = shift(skin, -13)
-        elif ly == 15:
-            # Bottom jaw/neck edge darkens subtly to meet the head bottom face seamlessly.
-            skin = shift(skin, -10)
-        return skin
-
-    canvas.fill_ring("head", "inner", head_ring_inner)
-
-    # Paint head top so its perimeter blends continuously into row 0 of all four vertical faces.
-    def head_top_inner(lx, ly, rw, rh):
-        """Paint sunlit tousled crown hair with an off-center part matching the forehead."""
-        dist_edge = min(lx, rw - 1 - lx, ly, rh - 1 - ly)
-        # Crown radial angle around the head center flows smoothly to all four edges.
-        crown_angle = atan2(ly - 7.5, lx - 7.5)
-        crown = shift(_hair_shade(crown_angle, 0, phase=1.1), 10)
-        if dist_edge <= 2:
-            if ly == dist_edge:
-                p_edge = 63 - lx
-            elif rh - 1 - ly == dist_edge:
-                p_edge = 16 + lx
-            elif lx == dist_edge:
-                p_edge = ly
-            else:
-                p_edge = 47 - ly
-            edge_col = _hair_shade(tau * p_edge / 64.0, 0, phase=0.6)
-            return blend_rgb(edge_col, crown, dist_edge / 3.0)
-        # Subtle off-center crown part around (5, 9) aligned with the forehead part.
-        d_part = hypot(lx - 5.0, (ly - 9.0) * 0.8)
-        if d_part < 1.3:
-            return shift(crown, -14)
-        if d_part < 4.5:
-            return shift(crown, 6)
-        return crown
-
-    canvas.fill_face("head", "inner", "up", head_top_inner)
-
-    # Paint softly integrated ears on right and left head sides nestled below the hairline arch.
-    ear_rim = blend_rgb(pal["skin_mid"], pal["skin_lit"], 0.45)
-    ear_hollow = blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.72)
-    for side, ear_x in (("east", 7), ("west", 6)):
-        for dy, row_pat in enumerate(("rl ", "rhr", "rhr", " hh")):
-            for dx, ch in enumerate(row_pat):
-                if ch == " ":
-                    continue
-                col = (
-                    ear_rim
-                    if ch == "r"
-                    else (pal["skin_mid"] if ch == "l" else ear_hollow)
-                )
-                canvas.set("head", "inner", side, ear_x + dx, 7 + dy, col)
-
-    # Paint readable, plain friendly facial features on the 16x16 front face.
-    face = partial(canvas.set, "head", "inner", "north")
-    for lx in range(3, 13):
-        if canvas.get("head", "inner", "north", lx, 5)[0] > 140:
-            face(lx, 5, blend_rgb(pal["skin_mid"], pal["skin_lit"], 0.7))
-    # Gentle warm cheek tint below outer eyes.
-    for cx in (2, 3, 12, 13):
-        face(cx, 10, blend_rgb(pal["skin_mid"], pal["skin_warm"], 0.55))
-        face(cx, 11, blend_rgb(pal["skin_mid"], pal["skin_warm"], 0.30))
-
-    # Expressive arched eyebrows at row 6 (3 texels wide directly above each eye).
-    for bx in (3, 4, 5, 10, 11, 12):
-        edge = bx in (3, 12)
-        col = blend_rgb(pal["brow"], pal["skin_shade"], 0.25) if edge else pal["brow"]
-        face(bx, 6, col)
-
-    # Soft upper-eyelid shadow at row 7 for eye depth without harsh outlines.
-    for ex in (3, 4, 5, 10, 11, 12):
-        face(ex, 7, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.75))
-
-    # Symmetric forward-looking eyes (3x2 at y=8..9): outer sclera, centered dark pupil, inner hazel iris.
-    # Centering the pupil in each 3-texel eye keeps the gaze calm and straight ahead from any distance.
-    # Right eye (viewer's left, x=3..5):
-    face(3, 8, pal["sclera_shade"])
-    face(3, 9, pal["sclera"])
-    face(4, 8, pal["pupil"])
-    face(4, 9, pal["pupil"])
-    face(5, 8, pal["iris_hi"])
-    face(5, 9, pal["iris"])
-    # Left eye (viewer's right, x=10..12), symmetrically mirrored:
-    face(10, 8, pal["iris_hi"])
-    face(10, 9, pal["iris"])
-    face(11, 8, pal["pupil"])
-    face(11, 9, pal["pupil"])
-    face(12, 8, pal["sclera_shade"])
-    face(12, 9, pal["sclera"])
-
-    # Gentle sculpted nose hint at y=9..10 leaving clean skin above the mouth at y=11.
-    face(7, 9, pal["skin_lit"])
-    face(8, 9, blend_rgb(pal["skin_mid"], pal["skin_lit"], 0.5))
-    face(7, 10, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.55))
-    face(8, 10, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.75))
-
-    # Plain friendly closed smile at row 12 with subtle lower-lip shadow at row 13.
-    face(6, 12, pal["mouth_soft"])
-    face(7, 12, pal["mouth"])
-    face(8, 12, pal["mouth"])
-    face(9, 12, pal["mouth_soft"])
-    face(7, 13, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.40))
-    face(8, 13, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.40))
-
-    # Head bottom: shaded under-jaw/neck skin matching row 15 of front, sides and back.
-    def head_bottom_inner(lx, ly, rw, rh):
-        """Shade the head underside continuously with the jaw and neck perimeter."""
-        if edge := canvas.rim("head", "down", lx, ly):
-            return edge
-        d_center = hypot(lx - 7.5, ly - 7.5)
-        return blend_rgb(pal["skin_deep"], pal["skin_shade"], min(1.0, d_center / 8.0))
-
-    canvas.fill_face("head", "inner", "down", head_bottom_inner)
-
-    # Outer head layer: tousled hair volume (crown tufts, overhanging bangs, temple locks, shaggy nape).
-    outer_drop = [
-        int(depth, 16)
-        for depth in (
-            # right: shaggy back hair -> arches high over ear -> temple wisp at front corner
-            "ccba864334456545"
-            # front: asymmetric tousled fringe overhanging the forehead cleanly above brows
-            "5432123445543455"
-            # left: temple wisp -> arches over ear -> shaggy back hair
-            "545654433468abcc"
-            # back: layered tousled locks with slight natural length variation
-            "cdcddcdedcddcdcc"
-        )
-    ]
-
-    def head_ring_outer(p, ly, perimeter, side, lx, rw, rh):
-        """Sculpt tousled outer hair locks with binary alpha and soft sunlit tips."""
-        cut = outer_drop[p]
-        if ly >= cut:
+        # The tongues throw a shadow on the cloth.
+        if yoke(Spot(spot.side, spot.x, spot.y - 1, spot.around, spot.width)):
+            light -= 1.0
+        if spot.side == "north" and 5 <= spot.x <= 11 and spot.y in STRAPS:
+            buckle = {10: BRASS.tone(1.0), 11: BRASS.tone(-1.6)}
+            return buckle.get(spot.x, STRAP.at(spot, 0.4))
+        if spot.side == "north" and spot.x == 8:
             return None
-        if side == "north" and lx in (4, 5) and ly >= 1:
-            return None
-        angle = tau * p / perimeter
-        color = shift(_hair_shade(angle, ly, phase=0.9), 6)
-        if ly == cut - 1:
-            color = shift(color, -8)
-        return color
+        if spot.side == "north" and spot.x in (7, 9):
+            light += 0.8 if spot.x == 7 else -1.0
+        if spot.side == "south":
+            key = motif(MEND, spot.x - MEND_CORNER[0], spot.y - MEND_CORNER[1])
+            if key != ".":
+                return PATCH.at(spot, MEND_LIGHT[key])
+            if spot.half == 7:
+                light += 0.6 if spot.x == 7 else -1.4
+        if spot.across and spot.x == 4:
+            light -= 1.0
+        return COAT.at(spot, light)
 
-    canvas.fill_ring("head", "outer", head_ring_outer)
-
-    def head_top_outer(lx, ly, rw, rh):
-        """Sculpt layered crown hair volume on the outer top face, leaving the part open."""
-        if lx in (4, 5) and 6 <= ly <= 15:
-            return None
-        if (lx in (0, 15) and ly in (0, 15)) or (lx in (0, 15) and ly in (7, 8)):
-            return None
-        return shift(canvas.get("head", "inner", "up", lx, ly), 8)
-
-    canvas.fill_face("head", "outer", "up", head_top_outer)
-
-
-def _paint_traveler_body(canvas):
-    """Paint the traveler's weathered wool tunic, linen collar, belt, hem and outer belt pouch."""
-    pal = TRAVELER_PALETTE
-
-    def body_ring_inner(p, ly, perimeter, side, lx, rw, rh):
-        """Fill torso sides seamlessly with woven wool tunic, leather belt, trim hem and trouser top."""
-        weave = _weave_delta(p, ly, perimeter, amp=4)
-        # Smooth underarm shadow centered on the narrow right (p=3.5) and left (p=27.5) sides.
-        side_ao = 0
-        if ly < 9:
-            d_side = min(abs(p - 3.5), abs(p - 27.5), abs(p - 51.5))
-            side_ao = -round(max(0.0, 1.0 - d_side / 5.5) * 10)
-
-        # Bottom row (y=23) shows trousers peeking below the tunic hem to blend into the legs.
-        if ly == 23:
-            return shift(pal["pants_mid"], weave // 2 - 6)
-
-        # Worn leather belt wrapping seamlessly across all four torso faces at rows 15..18.
-        if 15 <= ly <= 18:
-            grain = round(sin(tau * 6 * p / perimeter + ly * 1.3) * 3)
-            if ly == 15:
-                return shift(pal["leather_hi"], grain - 4)
-            if ly == 18:
-                return shift(pal["leather_dark"], grain)
-            return shift(pal["leather_mid"], grain)
-
-        # Tunic skirt below belt (rows 19..22) with earthy ochre woven trim stripe at row 21.
-        if ly >= 19:
-            if side == "north" and lx in (7, 8) and ly >= 21:
-                return shift(pal["pants_mid"], -4)
-            if ly == 19:
-                return shift(pal["tunic_low"], weave - 6)
-            if ly == 21:
-                return shift(pal["trim_ochre"], weave // 2)
-            if ly == 22:
-                return shift(pal["tunic_deep"], weave // 2)
-            pleat = round(sin(tau * 12 * p / perimeter) * 5)
-            return shift(pal["tunic_mid"], weave + pleat - 4)
-
-        # Upper wool tunic (rows 0..14) with top-down lighting and seamless gathered waist folds.
-        top_light = round((0.55 - ly / 15.0) * 14)
-        fold = round(sin(tau * 6 * p / perimeter) * 5) if ly >= 9 else 0
-        seam = -9 if (side in ("east", "west") and lx == 4) else 0
-        color = shift(pal["tunic_mid"], weave + top_light + fold + side_ao + seam)
-
-        # Back shoulder yoke seam (y=4) and gentle center-back pleat distinguish back from front.
-        if side == "south":
-            if ly == 4:
-                color = shift(color, -12)
-            elif ly == 5:
-                color = shift(color, 6)
-            elif ly > 5 and lx in (7, 8):
-                color = shift(color, -8 if lx == 7 else 5)
-            if ly == 0 and 4 <= lx <= 11:
-                color = shift(pal["linen_low"], weave // 2)
-        elif side == "north":
-            # Open V-neck with oatmeal linen undertunic and warm neck skin at the collar apex.
-            if ly == 0 and 6 <= lx <= 9:
-                return pal["skin_mid"]
-            if ly == 1 and 7 <= lx <= 8:
-                return pal["skin_shade"]
-            if (
-                (ly == 0 and lx in (4, 5, 10, 11))
-                or (ly == 1 and lx in (5, 6, 9, 10))
-                or (ly == 2 and 6 <= lx <= 9)
-                or (ly == 3 and lx in (7, 8))
-            ):
-                return shift(pal["linen_mid"], (1 - ly) * 5 + weave // 2)
-            # Laced tunic placket running down center front (rows 4..7).
-            if 4 <= ly <= 7 and lx in (7, 8):
-                if ly in (4, 6):
-                    return pal["linen_low"]
-                return pal["tunic_deep"]
-
-        return color
-
-    canvas.fill_ring("body", "inner", body_ring_inner)
-
-    # Front aged brass belt buckle (fx=6..9, y=15..18) and back leather belt keeper loop.
-    for by in range(15, 19):
-        for bx in range(6, 10):
-            if bx in (6, 9) or by in (15, 18):
-                tone = pal["brass_hi"] if (by == 15 or bx == 6) else pal["brass_low"]
-                if bx == 9 and by == 15:
-                    tone = pal["brass_mid"]
-                canvas.set("body", "inner", "north", bx, by, tone)
-            else:
-                canvas.set("body", "inner", "north", bx, by, pal["leather_dark"])
-    canvas.set("body", "inner", "north", 7, 16, pal["brass_mid"])
-
-    # Back center belt loop (distinct from front buckle).
-    for by in range(15, 19):
-        canvas.set("body", "inner", "south", 7, by, pal["leather_low"])
-        canvas.set("body", "inner", "south", 8, by, pal["leather_dark"])
-
-    # Body top: shoulders match row 0 of front/back/right/left, with neck opening at center.
-    def body_top_inner(lx, ly, rw, rh):
-        """Fill torso top shoulders and centered neck collar seamlessly with row 0."""
-        if edge := canvas.rim("body", "up", lx, ly):
-            return edge
-        if 5 <= lx <= 10 and 2 <= ly <= 5:
-            return pal["skin_shade"]
-        if 4 <= lx <= 11 and 1 <= ly <= 6:
-            return pal["linen_mid"]
-        return shift(pal["tunic_hi"], _weave_delta(lx, ly, 16, amp=3))
-
-    canvas.fill_face("body", "inner", "up", body_top_inner)
-
-    # Body bottom: trousers matching row 23 of all four sides.
-    def body_bottom_inner(lx, ly, rw, rh):
-        """Fill torso underside seamlessly with trouser top colour."""
-        if edge := canvas.rim("body", "down", lx, ly):
-            return edge
-        return pal["pants_low"]
-
-    canvas.fill_face("body", "inner", "down", body_bottom_inner)
-
-    # Outer body layer: folded oatmeal-lined collar, raised belt buckle & right-hip leather pouch.
-    collar_front = (
-        (3, 0, "linen_hi"),
-        (4, 0, "linen_hi"),
-        (5, 0, "linen_mid"),
-        (10, 0, "linen_mid"),
-        (11, 0, "linen_hi"),
-        (12, 0, "linen_hi"),
-        (3, 1, "tunic_hi"),
-        (4, 1, "linen_mid"),
-        (5, 1, "linen_mid"),
-        (6, 1, "linen_low"),
-        (9, 1, "linen_low"),
-        (10, 1, "linen_mid"),
-        (11, 1, "linen_mid"),
-        (12, 1, "tunic_hi"),
-        (4, 2, "tunic_mid"),
-        (5, 2, "linen_low"),
-        (6, 2, "linen_low"),
-        (9, 2, "linen_low"),
-        (10, 2, "linen_low"),
-        (11, 2, "tunic_mid"),
-        (5, 3, "tunic_low"),
-        (6, 3, "linen_deep"),
-        (9, 3, "linen_deep"),
-        (10, 3, "tunic_low"),
+    sheet.wrap(TRUNK, under)
+    sheet.wrap(TRUNK, coat, outer=True)
+    paint_belt(sheet)
+    paint_skirt(
+        sheet,
+        lambda spot: COAT.at(spot, skirt_light(spot)),
+        HEM,
+        lambda spot: PATCH.at(spot, skirt_light(spot)),
     )
-    for lx, ly, key in collar_front:
-        canvas.set("body", "outer", "north", lx, ly, pal[key])
-
-    for lx in range(3, 13):
-        canvas.set("body", "outer", "south", lx, 0, pal["linen_hi"])
-        canvas.set(
-            "body",
-            "outer",
-            "south",
-            lx,
-            1,
-            pal["linen_mid"] if 4 <= lx <= 11 else pal["tunic_hi"],
-        )
-        if 4 <= lx <= 11:
-            canvas.set("body", "outer", "south", lx, 2, pal["tunic_mid"])
-
-    for lx in range(3, 13):
-        for ly in range(8):
-            if (lx in (3, 12) or ly in (0, 7)) and not (6 <= lx <= 9 and ly == 7):
-                canvas.set("body", "outer", "up", lx, ly, pal["linen_hi"])
-
-    # Raised brass buckle detail on front outer layer.
-    for by in range(15, 19):
-        for bx in (6, 9):
-            canvas.set(
-                "body",
-                "outer",
-                "north",
-                bx,
-                by,
-                pal["brass_hi"] if bx == 6 else pal["brass_mid"],
-            )
-    for bx in (7, 8):
-        canvas.set("body", "outer", "north", bx, 15, pal["brass_hi"])
-        canvas.set("body", "outer", "north", bx, 18, pal["brass_low"])
-
-    # Leather belt pouch wrapping seamlessly across the right-front hip corner:
-    # right side lx=5..7 (touching front lx=0) and front lx=0..4, rows 16..21.
-    for p_off in range(8):
-        p = 5 + p_off
-        for ly in range(16, 22):
-            if ly == 21 and p_off in (0, 7):
-                continue
-            if ly == 16:
-                col = pal["leather_dark"]
-            elif ly == 17:
-                col = pal["leather_hi"]
-            elif ly == 18:
-                col = pal["leather_mid"]
-            elif ly == 19:
-                col = pal["leather_dark"]
-            elif ly == 20:
-                col = pal["leather_mid"] if 1 <= p_off <= 6 else pal["leather_low"]
-            else:
-                col = pal["leather_low"]
-            canvas.set_ring("body", "outer", p, ly, col)
-    canvas.set("body", "outer", "north", 2, 18, pal["brass_hi"])
-    canvas.set("body", "outer", "north", 2, 19, pal["brass_mid"])
+    sheet.face("chest", "up", shoulder, outer=True)
+    for part, end, material in (
+        ("chest", "up", UNDER),
+        ("chest", "down", UNDER),
+        ("hips", "up", UNDER),
+        ("hips", "down", TROUSERS),
+    ):
+        sheet.cap(part, end, material, -2.0)
 
 
-def _paint_traveler_arm(canvas, part):
-    """Paint a wool sleeve, rolled linen cuff and plain block-shaped hand."""
-    pal = TRAVELER_PALETTE
-    is_right = part == "right_arm"
-    outer_side = "east" if is_right else "west"
-    inner_side = "west" if is_right else "east"
-    # Center perimeter coordinate of the arm's outward-facing side (right=3.5, left=19.5).
-    outer_p = 3.5 if is_right else 19.5
+def paint_gear(sheet: Sheet) -> None:
+    """Paint the pouch and the rolled blanket that hang on the belt over every coat."""
 
-    def arm_ring_inner(p, ly, perimeter, side, lx, rw, rh):
-        """Wrap the sleeve and cuff shadow around a solid-color hand."""
-        weave = _weave_delta(p, ly, perimeter, amp=4)
-        # Smooth wrap-around lighting: outer arm sunlit, inner arm toward torso softly shaded.
-        side_bias = _ring_side_bias(p, perimeter, outer_p, hi=7, lo=-10)
+    def pouch(spot: Spot) -> RGB:
+        """Close the pouch with a flap and a button."""
+        key = motif(POUCH, spot.x, spot.y) if spot.side == "north" else "f"
+        if key == "g":
+            return BRASS.tone(0.5)
+        side = 0.0 if spot.side == "north" else -1.2
+        return OCHRE.at(spot, POUCH_LIGHT[key] + side - 0.2 * spot.y)
 
-        if ly <= 14:
-            top_light = round((0.55 - ly / 14.0) * 14)
-            # Soft elbow fold around rows 10..11, centered away from side corners.
-            elbow = 0
-            if side == "south" and ly == 10 and 1 <= lx <= 6:
-                elbow = -7
-            elif side == "north" and ly == 11 and 1 <= lx <= 6:
-                elbow = 5
-            if ly == 14:
-                return shift(pal["tunic_deep"], weave // 2 + side_bias // 2)
-            return shift(pal["tunic_mid"], weave + top_light + side_bias + elbow)
+    def roll(spot: Spot) -> RGB:
+        """Tie the blanket with two straps, and show its windings at both ends."""
+        if spot.across:
+            return WINDINGS[motif(ROLL_END, spot.x, spot.y)].at(spot, 0.0)
+        if spot.half in ROLL_STRAPS:
+            return STRAP.at(spot, 0.8 - 0.5 * spot.y)
+        return ROLL.at(spot, (1.4, 0.6, -0.4, -1.8)[spot.y] + folds(spot.x, 0))
 
-        # Bare wrist and hand (rows 15..23) shaded smoothly across all four vertical faces.
-        if ly == 15:
-            # Rolled cuff casts a crisp soft shadow onto the wrist right below it.
-            return shift(pal["skin_shade"], side_bias // 2 - 8)
-        if ly == 16:
-            return shift(pal["skin_mid"], side_bias // 2 - 4)
+    def roll_top(x: int, y: int) -> RGB:
+        """Run the straps on over the top."""
+        strap = min(x, 11 - x) in ROLL_STRAPS
+        return (STRAP if strap else ROLL).at(Spot("up", x, y, x, 12), 1.2)
 
-        # Let the faces supply the shading without painted fingers or palm creases.
-        return pal["skin_mid"]
+    sheet.wrap((("pouch", 0),), pouch)
+    sheet.cap("pouch", "up", OCHRE, 0.4)
+    sheet.cap("pouch", "down", OCHRE, -2.5)
+    sheet.wrap((("roll", 0),), roll)
+    sheet.face("roll", "up", roll_top, outer=False)
+    sheet.cap("roll", "down", ROLL, -2.5)
 
-    canvas.fill_ring(part, "inner", arm_ring_inner)
 
-    # Arm top: sunlit wool shoulder cap matching row 0 of all four vertical faces.
-    def arm_top_inner(lx, ly, rw, rh):
-        """Fill shoulder top cap seamlessly with the sleeve top perimeter."""
-        if edge := canvas.rim(part, "up", lx, ly):
-            return edge
-        return shift(pal["tunic_hi"], _weave_delta(lx, ly, 16, amp=3))
+# --- The limbs --------------------------------------------------------------------------------
 
-    canvas.fill_face(part, "inner", "up", arm_top_inner)
+# The tongues of the yoke run on over the shoulder. The patterns begin at the back of the outside.
+YOKE_SLEEVE = {
+    "east": ("ppsppspp", "ps.ps.ps", "gs.ps.gs", "...gs..."),
+    "north": ("ppsppp", "ps.pss", "gs.gs."),
+    "south": ("pppspp", "ssp.sp", ".sg.sg"),
+    "west": ("pppppppp", "ssssssss"),
+}
+# The last row of the coat sleeve around the arm, then the rows of the bracer
+SLEEVE = (10, 11, 10, 9, 10, 11, 10, 9, 10, 11, 9, 10, 11, 10) * 2
+BRACER = range(20, 27)
+# The last row of the trousers, and the patch on one knee with its stitches
+TROUSER_END = 20
+KNEE_CORNER = (1, 7)
+KNEE = ("xoxoxo", "oppppx", "xppppo", "oppppx", "xppppo", "oxoxox")
+KNEE_LIGHT = {"p": 0.8, "x": -1.4, "o": 2.0}
+# Boots: the folded top, the laces that cross on the tongue in the middle, and the shoe
+BOOT_FOLD = range(21, 24)
+TONGUE = (3, 4)
+SOLE = 35
+SHOE = 32
 
-    # The end face continues the same unbroken skin tone as the arm sides.
-    canvas.fill_face(part, "inner", "down", lambda *_: pal["skin_mid"])
 
-    # Outer arm layer: rolled oatmeal linen sleeve cuff wrapping seamlessly around rows 12..15.
-    def arm_ring_outer(p, ly, perimeter, side, lx, rw, rh):
-        """Paint a folded oatmeal-linen cuff with stitched hem and subtle outer button."""
-        if not (12 <= ly <= 15):
+def paint_arms(sheet: Sheet) -> None:
+    """Paint a short coat sleeve over a long one, a bracer and a plain hand."""
+
+    def under(spot: Spot) -> RGB:
+        """Paint the long sleeve on the skin, down to a line of bare wrist."""
+        if spot.y >= BRACER.stop:
+            return SKIN.tone(-1.6 if spot.y == BRACER.stop else 0.0)
+        shadow = spot.y == SLEEVE[spot.around] + 1
+        return UNDER.at(spot, limb_light(spot) - 1.6 * shadow)
+
+    def sleeve(spot: Spot) -> RGB | None:
+        """Lay the short sleeve of the coat over it, with the yoke on the shoulder."""
+        light = limb_light(spot) + 0.8 - 0.05 * spot.y
+        end = SLEEVE[spot.around]
+        key = motif(YOKE_SLEEVE[spot.side], spot.x, spot.y)
+        if key != ".":
+            return {
+                "p": PATCH.at(spot, light),
+                "s": PATCH.at(spot, light - 1.8),
+                "g": BRASS.tone(-0.8),
+            }[key]
+        if spot.y > end:
             return None
-        if ly == 15 and side == inner_side and lx in (3, 4):
+        return (PATCH if spot.y == end else COAT).at(spot, light)
+
+    def bracer(spot: Spot) -> RGB | None:
+        """Lace leather around the forearm, on the outside."""
+        if spot.y not in BRACER:
             return None
-        weave = _weave_delta(p, ly, perimeter, amp=3)
-        side_bias = _ring_side_bias(p, perimeter, outer_p, hi=6, lo=-8)
-        if ly == 12:
-            return shift(pal["linen_hi"], weave + side_bias)
-        if ly == 13:
-            return shift(pal["linen_mid"], weave + side_bias)
-        if ly == 14:
-            if side == outer_side and lx == 4:
-                return pal["leather_mid"]
-            return shift(pal["linen_low"], weave + side_bias)
-        return shift(pal["linen_deep"], weave // 2 + side_bias)
+        light = limb_light(spot)
+        if spot.y in (BRACER.start, BRACER[-1]):
+            return STRAP.at(spot, light)
+        if spot.side == "east" and spot.x in (3, 4):
+            laced = spot.x - 3 == spot.y % 2
+            return LACE if laced else STRAP.tone(-2.0)
+        return OCHRE.at(spot, light + 0.7 - 0.2 * (spot.y - BRACER.start - 1))
 
-    canvas.fill_ring(part, "outer", arm_ring_outer)
+    sheet.wrap(ARM, under)
+    sheet.wrap(ARM[:1], sleeve, outer=True)
+    sheet.wrap(ARM[1:], bracer, outer=True)
+    sheet.face("upper_arm_r", "up", shoulder, outer=True)
+    sheet.cap("upper_arm_r", "up", UNDER)
+    sheet.cap("upper_arm_r", "down", UNDER, -1.0)
+    sheet.cap("forearm_r", "up", UNDER)
+    sheet.cap("forearm_r", "down", SKIN)
+    # The first person sees the bare hand from all sides, so it has one color.
+    sheet.wrap((("hand_r", 0),), lambda _: SKIN.tone(0.0))
+    for end in ("up", "down"):
+        sheet.cap("hand_r", end, SKIN)
 
 
-def _paint_traveler_leg(canvas, part):
-    """Paint one leg: charcoal-taupe trousers, worn leather boots and folded outer boot tops."""
-    pal = TRAVELER_PALETTE
-    is_right = part == "right_leg"
-    outer_side = "east" if is_right else "west"
-    outer_p = 3.5 if is_right else 19.5
+def paint_legs(sheet: Sheet) -> None:
+    """Paint the trousers and the laced boots."""
 
-    def leg_ring_inner(p, ly, perimeter, side, lx, rw, rh):
-        """Fill leg sides with seamless trousers (0..14) and worn saddle-leather boots (15..23)."""
-        weave = _weave_delta(p, ly, perimeter, amp=3)
-        # Smooth cosine shading keeps outer legs lit and inner legs softly separated without seams.
-        side_bias = _ring_side_bias(p, perimeter, outer_p, hi=6, lo=-10)
+    def leg(spot: Spot) -> RGB:
+        """Layer trousers, boot and sole."""
+        light = limb_light(spot)
+        if spot.y <= TROUSER_END:
+            worn = 0.7 if spot.side == "north" and 11 <= spot.y <= 17 else 0.0
+            seam = 1.6 if spot.side == "east" and spot.x == 4 else 0.0
+            return TROUSERS.at(spot, light + worn - seam)
+        if spot.y == SOLE:
+            return STRAP.tone(-4.0)
+        if spot.side == "north" and spot.x in TONGUE and spot.y < SHOE:
+            laced = spot.x - TONGUE[0] == spot.y // 2 % 2
+            return LACE if laced else STRAP.tone(-2.0)
+        if spot.y >= SHOE:
+            # The toe and the heel are of darker leather.
+            toe = spot.side == "north" or (spot.across and spot.x in (0, 1, 6, 7))
+            if toe or spot.side == "south":
+                return STRAP.at(spot, light + (0.8 if spot.y == SHOE else 0.0))
+        # The hide is pale beside the laces and darkens toward the ankle.
+        beside = spot.side == "north" and spot.x in (2, 5)
+        return OCHRE.at(spot, light + 0.6 + 0.8 * beside - 0.12 * (spot.y - 22))
 
-        if ly <= 14:
-            top_light = round((0.45 - ly / 14.0) * 10)
-            knee_y = 9 if is_right else 10
-            knee = 0
-            if side == "north" and 1 <= lx <= 6:
-                if ly == knee_y:
-                    knee = 7
-                elif ly == knee_y + 1:
-                    knee = -8
-            elif side == "south" and ly == knee_y and 1 <= lx <= 6:
-                knee = -8
-            seam = -7 if (side == outer_side and lx == 4) else 0
-            if ly == 14:
-                return shift(pal["pants_deep"], side_bias // 2)
-            return shift(pal["pants_mid"], weave + top_light + side_bias + knee + seam)
-
-        # Worn leather boots (rows 15..23) with periodic leather grain and thick dark sole.
-        grain = round(sin(tau * 4 * p / perimeter + ly * 1.1) * 3)
-        if ly == 23:
-            return shift(pal["leather_dark"], grain - 4)
-        if ly == 22:
-            return shift(pal["leather_low"], grain - 6)
-
-        col = shift(pal["leather_mid"], grain + side_bias // 2)
-        if side == "north":
-            if 15 <= ly <= 18 and lx in (3, 4):
-                return pal["leather_dark"] if ly % 2 == 1 else pal["trim_ochre"]
-            if 19 <= ly <= 21 and 1 <= lx <= 6:
-                scuff = 12 if (ly == 20 and 2 <= lx <= 5) else 6
-                col = shift(pal["leather_hi"], grain + scuff - 6)
-        elif side == "south":
-            if 18 <= ly <= 21 and 1 <= lx <= 6:
-                col = shift(pal["leather_low"], grain)
-        elif ly == 17 and 1 <= lx <= 6:
-            col = shift(col, -8)
-        return col
-
-    canvas.fill_ring(part, "inner", leg_ring_inner)
-
-    # Leg top: trousers matching row 0 perimeter.
-    def leg_top_inner(lx, ly, rw, rh):
-        """Fill leg top hip cap seamlessly with trouser colour."""
-        if edge := canvas.rim(part, "up", lx, ly):
-            return edge
-        return pal["pants_mid"]
-
-    canvas.fill_face(part, "inner", "up", leg_top_inner)
-
-    # Leg bottom: worn leather boot sole with recessed arch and perimeter matching row 23.
-    def leg_bottom_inner(lx, ly, rw, rh):
-        """Fill boot sole underside seamlessly with row 23 and subtle tread relief."""
-        if edge := canvas.rim(part, "down", lx, ly):
-            return edge
-        if ly == 4:
-            return shift(pal["leather_dark"], -6)
-        return (
-            pal["leather_low"]
-            if (lx in (2, 5) or ly in (2, 6))
-            else pal["leather_dark"]
-        )
-
-    canvas.fill_face(part, "inner", "down", leg_bottom_inner)
-
-    # Outer leg layer: folded worn-leather boot tops (rows 13..16) with front lace notch.
-    def leg_ring_outer(p, ly, perimeter, side, lx, rw, rh):
-        """Paint folded leather boot cuffs with a front tongue notch and outer ankle buckle."""
-        if not (13 <= ly <= 16):
+    def fold(spot: Spot) -> RGB | None:
+        """Turn the top of the boot over."""
+        if spot.y not in BOOT_FOLD:
             return None
-        if side == "north" and lx in (3, 4) and ly == 13:
-            return None
-        grain = round(sin(tau * 4 * p / perimeter + ly) * 3)
-        side_bias = _ring_side_bias(p, perimeter, outer_p, hi=6, lo=-8)
-        if ly == 13:
-            return shift(pal["leather_hi"], grain + side_bias)
-        if ly == 14:
-            return shift(pal["leather_mid"], grain + side_bias + 4)
-        if ly == 15:
-            if side == outer_side and lx == 4:
-                return pal["brass_mid"]
-            return shift(pal["leather_mid"], grain + side_bias - 4)
-        return shift(pal["leather_dark"], grain + side_bias // 2)
+        row = spot.y - BOOT_FOLD.start
+        return STRAP.at(spot, limb_light(spot) + (1.6, 0.8, -1.4)[row])
 
-    canvas.fill_ring(part, "outer", leg_ring_outer)
+    sheet.wrap(LEG, leg)
+    sheet.wrap(LEG[1:2], fold, outer=True)
+    sheet.cap("thigh_r", "up", TROUSERS, -1.0)
+    sheet.cap("thigh_r", "down", TROUSERS, -1.0)
+    sheet.cap("shin_r", "up", TROUSERS)
+    sheet.cap("shin_r", "down", OCHRE, -1.0)
+    sheet.cap("foot_r", "up", OCHRE, -1.0)
+    sheet.cap("foot_r", "down", STRAP, -4.0)
 
 
-def traveler_skin():
-    """Generate the 128x128 traveler character skin with deterministic, seam-free painting."""
-    canvas = SkinCanvas()
-    _paint_traveler_head(canvas)
-    _paint_traveler_body(canvas)
-    _paint_traveler_arm(canvas, "right_arm")
-    _paint_traveler_arm(canvas, "left_arm")
-    _paint_traveler_leg(canvas, "right_leg")
-    _paint_traveler_leg(canvas, "left_leg")
-    return canvas.rows
+def paint_knee(sheet: Sheet) -> None:
+    """Sew a patch on the left knee alone."""
+
+    def patch(x: int, y: int) -> RGB | None:
+        """Stitch the border of the patch."""
+        key = motif(KNEE, x - KNEE_CORNER[0], y - KNEE_CORNER[1])
+        spot = Spot("north", x, y, x, 8)
+        light = KNEE_LIGHT.get(key)
+        return None if light is None else UNDER.at(spot, light)
+
+    sheet.face("thigh_l", "north", patch, outer=False)
+
+
+def traveler_skin() -> Grid:
+    """Paint the whole traveler."""
+    sheet = Sheet()
+    paint_head(sheet)
+    paint_neck(sheet)
+    paint_trunk(sheet)
+    paint_gear(sheet)
+    paint_arms(sheet)
+    paint_legs(sheet)
+    sheet.mirror()
+    paint_knee(sheet)
+    return sheet.rows
 
 
 def build(out: Output) -> None:

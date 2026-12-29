@@ -1,6 +1,8 @@
 //! Sample one-shot strokes and sustained hand actions for the avatar.
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::{Gear, InventoryAction, ToolKind, UseAction, Work};
+use voxelith_core::{
+    Gear, HeldSlot, InventoryAction, ItemStack, ToolKind, UseAction, Work,
+};
 use voxelith_protocol::{
     Craft, CraftAction, HoldUse, Interact, InventoryRequest, LineRequest,
     PlaceBlock, Stab,
@@ -10,7 +12,8 @@ use super::{MiningProgress, UseProgress, held_use::UsePress};
 use crate::{
     ClientContent, ClientInventory, Motion,
     animals::Arms,
-    avatar::{Grasp, HandInput, Side},
+    avatar::{Grasp, HandInput, Side, Tackling},
+    fishing::OwnLine,
     items::ItemLook,
 };
 
@@ -34,6 +37,7 @@ pub(crate) struct HandActions<'w, 's> {
     lines: MessageReader<'w, 's, LineRequest>,
     content: Res<'w, ClientContent>,
     arms: Res<'w, Arms>,
+    line: Res<'w, OwnLine>,
     motion: Res<'w, Motion>,
 }
 
@@ -43,14 +47,35 @@ pub(crate) struct Swing {
     remaining: [f32; 2],
     /// The weapon has left the hand, although its hold goes on until the server says so.
     thrown: bool,
+    /// Whether the last request about a line was a cast, the seconds since then and the rod.
+    line: Option<(bool, f32, Rod)>,
 }
+
+/// A fishing rod in its place.
+type Rod = (HeldSlot, ItemStack);
 
 impl Swing {
     pub(super) const STROKE: f32 = 0.3;
+    /// The whole body needs longer for a cast and for pulling in.
+    const CAST: f32 = 0.7;
+    const REEL: f32 = 0.6;
 
     /// Restart just the hand that performed the action.
     fn start(&mut self, side: Side) {
         *side.select(self.remaining.each_mut()) = Self::STROKE;
+    }
+
+    /// Tell what the arm does with a line, which may be in the water by now.
+    fn tackling(&self, out: bool) -> Option<Tackling> {
+        match self.line {
+            Some((true, time, _)) if time < Self::CAST => {
+                Some(Tackling::Cast(time / Self::CAST))
+            },
+            Some((false, time, _)) if time < Self::REEL => {
+                Some(Tackling::Reel(time / Self::REEL))
+            },
+            _ => out.then_some(Tackling::Wait),
+        }
     }
 }
 
@@ -66,6 +91,13 @@ impl HandActions<'_, '_> {
             && self.motion.is_sneaking()
     }
 
+    /// Find the fishing rod in the main hand.
+    fn rod(&self) -> Option<Rod> {
+        let inventory = &self.player.inventory;
+        let rod = *inventory.rod(&self.content.0.items)?;
+        Some((inventory.main_hand(), rod))
+    }
+
     /// Keep mining on the break clock while one-shot actions and bites remain independent.
     pub(crate) fn sample(
         &mut self,
@@ -75,6 +107,23 @@ impl HandActions<'_, '_> {
         // Tick before dispatch so a newly started stroke begins at its neutral endpoint.
         for remaining in &mut swing.remaining {
             *remaining = (*remaining - dt).max(0.);
+        }
+        // A cast ends with the rod, and does not go on with the next one. Pulling in a fish
+        // wears the rod down, though.
+        if let Some((cast, time, (slot, rod))) = &mut swing.line {
+            *time += dt;
+            let same = self.rod().is_some_and(|(place, held)| {
+                place == *slot
+                    && if *cast {
+                        held == *rod
+                    } else {
+                        held.item == rod.item
+                    }
+            });
+            if !same {
+                swing.line = None;
+                *Side::Right.select(swing.remaining.each_mut()) = 0.;
+            }
         }
         self.start_strokes(swing);
         let using = match *self.using {
@@ -125,8 +174,13 @@ impl HandActions<'_, '_> {
             }
         }
         // The line flies out and comes back with one stroke each.
-        let lines = self.lines.read().count();
-        if self.stabs.read().count() + self.whiffs.read().count() + lines > 0 {
+        let line = self.lines.read().last();
+        let line = line.map(|it| matches!(it, LineRequest::Cast { .. }));
+        if let Some(cast) = line {
+            swing.line = self.rod().map(|rod| (cast, 0., rod));
+        }
+        let strokes = self.stabs.read().count() + self.whiffs.read().count();
+        if strokes > 0 || line.is_some() {
             swing.start(Side::Right);
         }
         // Only a throw from the hovered off-hand cell overrides the normal Q hand.
@@ -151,21 +205,27 @@ impl HandActions<'_, '_> {
         let mut hands = Side::ALL.map(|side| {
             // Both arms are full with an animal, whatever the slots hold.
             if self.arms.0.is_some() {
-                return HandInput {
-                    grasp: Some(Grasp::Carry),
-                    ..default()
-                };
+                return HandInput::builder().grasp(Some(Grasp::Carry)).build();
             }
             let remaining = side.select(swing.remaining);
-            HandInput {
-                swing: if remaining > 0. {
-                    1. - remaining / Swing::STROKE
-                } else {
-                    0.
+            let stroke = if remaining > 0. {
+                1. - remaining / Swing::STROKE
+            } else {
+                0.
+            };
+            // Lines hang from the rod in the main hand.
+            let line = match side {
+                Side::Right if self.rod().is_some() => {
+                    swing.tackling(self.line.0.is_some())
                 },
-                grasp: self.guards(side).then_some(Grasp::Guard),
-                item: side.item(&self.player.inventory).map(ItemLook::from),
-            }
+                _ => None,
+            };
+            HandInput::builder()
+                .swing(stroke)
+                .grasp(self.guards(side).then_some(Grasp::Guard))
+                .item(side.item(&self.player.inventory).map(ItemLook::from))
+                .line(line)
+                .build()
         });
         // Mining repeats only on the main hand and stops as soon as the target is lost.
         if self.mining.previous.is_some() {
@@ -211,10 +271,8 @@ impl HandActions<'_, '_> {
                 };
                 hand.grasp = Some(grasp(false));
                 // The free hand puts away whatever it held.
-                *side.other().select(hands.each_mut()) = HandInput {
-                    grasp: Some(grasp(true)),
-                    ..default()
-                };
+                *side.other().select(hands.each_mut()) =
+                    HandInput::builder().grasp(Some(grasp(true))).build();
             },
             _ => {},
         }
@@ -235,10 +293,10 @@ mod tests {
     /// Match the body pose when a previous stroke is still playing at the start of a bite.
     #[test]
     fn eating_takes_priority_over_a_stroke() {
-        use crate::{avatar::AvatarSkin, tests::Harness};
+        use crate::tests::Harness;
         let mut session = Harness::bundled(None);
         session.equip("base:bolete");
-        session.0.insert_resource(AvatarSkin::default()).update();
+        session.0.insert_resource(Harness::skin()).update();
         let arm = session.view_arm();
         let pose = |app: &App| *app.world().get::<Transform>(arm).unwrap();
         let rest = pose(&session.0);
@@ -273,13 +331,13 @@ mod tests {
     /// Observe two consecutive mining strokes and a single placement on the rendered arm.
     #[test]
     fn mining_loops_the_swing_and_placing_swings_once() {
-        use crate::{avatar::AvatarSkin, tests::Harness};
+        use crate::tests::Harness;
         use bevy::time::TimeUpdateStrategy;
         use std::time::Duration;
         let mut session = Harness::new();
         session
             .0
-            .insert_resource(AvatarSkin::default())
+            .insert_resource(Harness::skin())
             .init_resource::<MiningProgress>()
             .update();
         let arm = session.view_arm();
@@ -387,6 +445,81 @@ mod tests {
                 let hands = actions.sample(&mut swing, 0.15);
                 assert_eq!(hands.map(|hand| hand.swing), expected, "{sent:?}");
             }
+        }
+    }
+
+    /// The body casts, waits and pulls in with the rod, and drops all of it along with the rod.
+    #[test]
+    fn casts_end_with_the_rod() {
+        use crate::fishing::OwnLine;
+        use voxelith_core::Plenty;
+        use voxelith_protocol::{Angler, Hook};
+        let mut session = Harness::bundled(None);
+        session.equip("base:fishing-rod");
+        let world = session.0.world_mut();
+        let rod = world.resource::<ClientInventory>().inventory.hotbar[0];
+        let mut state = SystemState::<HandActions<'_, '_>>::new(world);
+        let mut swing = Swing::default();
+        let cast = LineRequest::Cast {
+            yaw: 0.,
+            pitch: -0.5,
+            slot: Hotbar(0),
+            rod: rod.unwrap(),
+            bait: None,
+        };
+        let mut line = |world: &mut World, dt| {
+            let mut actions = state.get_mut(world).unwrap();
+            actions.sample(&mut swing, dt)[0].line
+        };
+        assert_eq!(line(world, 0.1), None);
+        world.write_message(cast);
+        assert_eq!(line(world, 0.1), Some(Tackling::Cast(0.)));
+        let angler = Angler::builder()
+            .float(default())
+            .plenty(Plenty::Many)
+            .hook(Hook::Bare)
+            .build();
+        world.resource_mut::<OwnLine>().0 = Some(angler);
+        assert_eq!(line(world, 0.35), Some(Tackling::Cast(0.5)));
+        // A pause passes no time.
+        assert_eq!(line(world, 0.), Some(Tackling::Cast(0.5)));
+        assert_eq!(line(world, 0.5), Some(Tackling::Wait));
+        world.write_message(cast);
+        assert_eq!(line(world, 0.1), Some(Tackling::Cast(0.)));
+        world.resource_mut::<ClientInventory>().inventory.hotbar[0] = None;
+        assert_eq!(line(world, 0.1), None);
+        world.resource_mut::<ClientInventory>().inventory.hotbar[0] = rod;
+        assert_eq!(line(world, 0.1), Some(Tackling::Wait));
+        // Another rod of the same kind has not been cast.
+        world.write_message(cast);
+        assert_eq!(line(world, 0.1), Some(Tackling::Cast(0.)));
+        let inventory = &mut world.resource_mut::<ClientInventory>().inventory;
+        inventory.hotbar[1] = rod;
+        inventory.selected = 1;
+        assert_eq!(line(world, 0.1), Some(Tackling::Wait));
+        // Neither has a worn one that takes its place, but pulling in wears the same rod.
+        let cast = LineRequest::Cast {
+            yaw: 0.,
+            pitch: -0.5,
+            slot: Hotbar(1),
+            rod: rod.unwrap(),
+            bait: None,
+        };
+        for (sent, begun, expected) in [
+            (cast, Tackling::Cast(0.), Tackling::Wait),
+            (
+                LineRequest::Reel,
+                Tackling::Reel(0.),
+                Tackling::Reel(0.1 / 0.6),
+            ),
+        ] {
+            world.write_message(sent);
+            assert_eq!(line(world, 0.1), Some(begun));
+            let inventory =
+                &mut world.resource_mut::<ClientInventory>().inventory;
+            let rod = inventory.hotbar[1].as_mut().unwrap();
+            rod.durability = rod.durability.map(|left| left - 1);
+            assert_eq!(line(world, 0.1), Some(expected), "{sent:?}");
         }
     }
 

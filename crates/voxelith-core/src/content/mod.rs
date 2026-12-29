@@ -17,6 +17,7 @@ mod lang;
 mod looks;
 mod meals;
 mod model;
+mod motions;
 mod pack;
 mod particles;
 mod patterns;
@@ -62,6 +63,7 @@ pub use lang::Translations;
 pub use meals::{MealBook, MealRecipe, MixError};
 pub(crate) use model::TextureName;
 pub use model::{ItemModel, TextureRef};
+pub use motions::MotionBook;
 use pack::{Known, PackBook, PackLoader};
 pub use particles::{ParticleColor, Particles};
 pub use patterns::PatternBook;
@@ -149,6 +151,8 @@ pub struct Content {
     pub fire: Option<FireContent>,
     /// The guides that packs have written. Pages about items need no file.
     pub handbook: Handbook,
+    /// How the traveller moves. Peers may have different ones.
+    pub motions: MotionBook,
     /// Equal on two peers whose packs say the same about everything that both of them
     /// decide.
     pub fingerprint: u64,
@@ -197,6 +201,7 @@ impl Content {
         let stables = StableBook::load(&packs, known)?;
         let bees = <Option<Apiary>>::load(&packs, known)?;
         let handbook = Handbook::load(&packs, known)?;
+        let motions = MotionBook::load(&packs, known)?;
         Ok(Self::builder()
             .blocks(blocks)
             .items(items)
@@ -211,6 +216,7 @@ impl Content {
             .stables(stables)
             .bees(bees)
             .handbook(handbook)
+            .motions(motions)
             .fingerprint(PackLoader::fingerprint(&packs))
             .build())
     }
@@ -309,6 +315,7 @@ impl Content {
             .stables(self.stables.remapped(&ids))
             .bees(self.bees.remapped(&ids))
             .handbook(self.handbook.remapped(&ids))
+            .motions(self.motions.remapped(&ids))
             .fingerprint(self.fingerprint);
         blocks.remap(&self.blocks, resolve, items.satiety());
         Ok(content.blocks(blocks).items(items).build())

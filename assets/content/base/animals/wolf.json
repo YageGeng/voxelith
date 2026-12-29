@@ -2,7 +2,7 @@
   "code": "wolf",
   "health": 10,
   "size": [0.7, 0.85],
-  "speed": {"walk": 1.8, "run": 7},
+  "speed": {"walk": 1.8, "run": 4.9},
   "sight": 28,
   "night_vision": true,
   "herd": [2, 4],

@@ -15,7 +15,7 @@ use voxelith_climate::GameTime;
 use voxelith_core::{
     BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, Fauna, SavedItem,
 };
-use voxelith_protocol::{PlayerName, PlayerPose};
+use voxelith_protocol::{PlayerName, PlayerPose, Posture};
 
 use super::{Journal, Metadata, PlayerSave, WorldSave};
 use crate::{
@@ -240,7 +240,15 @@ impl SaveQueue {
     ) -> Result<(), ServerError> {
         // Freeze death and the post-penalty inventory at the same boundary.
         let snapshot = PlayerSave::builder()
-            .pose(*pose)
+            // Where only a flat body fits, nobody could come back upright. Everything else
+            // ends with the session.
+            .pose(PlayerPose {
+                posture: match pose.posture {
+                    Posture::Swimming => Posture::Swimming,
+                    _ => Posture::Standing,
+                },
+                ..*pose
+            })
             .inventory((&player.inventory, self.registry.as_ref()).into())
             .game_mode(overridden.map(|_| player.mode))
             .vitals(state.vitals.clone())

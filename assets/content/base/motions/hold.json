@@ -1,0 +1,6 @@
+{
+  "layer": 20,
+  "when": {"hold": true, "wet": false, "swimming": false},
+  "weights": {"upper_arm_r": 0.45, "forearm_r": 0.6},
+  "tracks": {"upper_arm_r": {"rotation": [[0, [14, 0, 3]]]}, "forearm_r": {"rotation": [[0, [36, 0, 0]]]}}
+}

@@ -2,7 +2,7 @@
   "code": "goat",
   "health": 10,
   "size": [0.75, 1.1],
-  "speed": {"walk": 1.5, "run": 8},
+  "speed": {"walk": 1.5, "run": 5.6},
   "sight": 12,
   "herd": [3, 5],
   "spacing": 6,

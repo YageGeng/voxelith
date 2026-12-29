@@ -9,16 +9,16 @@ use image::RgbaImage;
 use typed_builder::TypedBuilder;
 use voxelith_core::Content;
 
-use super::AvatarPart;
+use super::traveler::Traveler;
 use crate::{
     ClientContent, ClientInventory, TerrainMaterial,
     atlas::PixelArt,
     render::{Terrain, TerrainProjection},
 };
 
-/// The skin of the bare traveller and the sheet of every garment, all of one layout.
-#[derive(Default)]
+/// The traveller, the bare skin and the sheet of every garment, all of one layout.
 pub(crate) struct Wardrobe {
+    pub(super) traveler: Traveler,
     skin: RgbaImage,
     garments: HashMap<PathBuf, RgbaImage>,
 }
@@ -26,19 +26,24 @@ pub(crate) struct Wardrobe {
 impl Wardrobe {
     /// Read all sheets at boot, so that bad artwork never comes up during the game.
     pub(crate) fn load(root: &Path, content: &Content) -> Result<Self, String> {
+        let traveler = Traveler::load(root, content)?;
         let skin = root.join("base/textures/entity/traveler.png");
-        let skin = AvatarPart::load_sheet(&skin, false)?;
+        let skin = traveler.load_sheet(&skin, false)?;
         let garments = content
             .items
             .iter()
             .filter_map(|(_, def)| def.garment.as_ref())
             .map(|garment| {
                 let path = garment.texture.clone();
-                let sheet = AvatarPart::load_sheet(&path, true)?;
+                let sheet = traveler.load_sheet(&path, true)?;
                 Ok((path, sheet))
             })
             .collect::<Result<_, String>>()?;
-        Ok(Self { skin, garments })
+        Ok(Self {
+            traveler,
+            skin,
+            garments,
+        })
     }
 
     /// Paint the garments over the skin in their order. Every texel is opaque or empty.
@@ -67,15 +72,7 @@ pub(crate) struct AvatarSkin {
     pub hand: Handle<TerrainMaterial>,
     #[builder(default)]
     pub texture: Handle<Image>,
-    #[builder(default)]
     pub wardrobe: Wardrobe,
-}
-
-impl Default for AvatarSkin {
-    /// Start with handles that nothing has been loaded for.
-    fn default() -> Self {
-        Self::builder().build()
-    }
 }
 
 impl AvatarSkin {

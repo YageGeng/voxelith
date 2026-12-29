@@ -99,7 +99,7 @@ impl PlayerSave {
     /// Out there no land ever loads, and some numbers would keep the server busy for good.
     fn validate(&self, border: WorldBorder) -> Result<(), &'static str> {
         let Self { pose, vitals, .. } = self;
-        let body = PlayerPose::bounds_at(pose.position);
+        let body = pose.bounds();
         if !pose.is_finite() || !border.contains_body(&body) {
             return Err("the position is outside of the world");
         }

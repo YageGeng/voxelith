@@ -43,7 +43,8 @@ impl HeldLight {
         let next = if level == 0 || vitals.dead().is_some() {
             Vec4::ZERO
         } else {
-            let chest = motion.interpolated(&fixed).position + Avatar::CHEST;
+            let pose = motion.interpolated(&fixed);
+            let chest = Avatar::chest(pose.position, pose.posture);
             origin.relative(chest).extend(f32::from(level))
         };
         light.0.rewrite(buffers, &[next]);
@@ -101,13 +102,17 @@ impl Placement {
 }
 
 impl Side {
-    /// Anchor every grip to the same point near the end of the block-shaped arm.
+    /// Find the point near the end of the arm before the eye that holds things.
     pub(crate) fn palm(self) -> Vec3 {
-        Vec3::new(self.sign(), -8.5, 0.) * super::AvatarPart::UNIT
+        Vec3::new(self.sign(), -8.5, 0.) * Hand::UNIT
     }
 }
 
 impl Hand {
+    /// The arm before the eye is twelve of these long and four thick, in blocks.
+    pub(super) const UNIT: f32 = 1.8 / 32.;
+    /// The middle of the fist below the wrist of the body.
+    const FIST: Vec3 = Vec3::new(0., -0.0675, 0.);
     /// The shader shows hands with this vertical field of view, whatever the world has.
     pub(crate) const LENS: f32 = 70_f32.to_radians();
     // Our models are thicker than the pictures of Minecraft, so most of them hang farther
@@ -201,8 +206,7 @@ impl Hand {
         };
         let mut place = place.at(self.side);
         if !self.first_person {
-            // The arm of a body reaches from its shoulder down to the palm.
-            place.translation += self.side.palm();
+            place.translation += Self::FIST;
         } else if grip == Grip::Palm {
             place.translation.y -= Self::SINK * height;
         }
@@ -217,9 +221,8 @@ mod tests {
     use super::HeldLight;
     use crate::{
         AppState, ClientInventory, ClientState, InventoryScreen, MenuScreen,
-        Motion, Paused, TerrainMaterial, avatar::AvatarSkin,
-        render::RenderOrigin, tests::Harness, view::Perspective,
-        vitals::LocalVitals,
+        Motion, Paused, TerrainMaterial, render::RenderOrigin, tests::Harness,
+        view::Perspective, vitals::LocalVitals,
     };
     use bevy::{
         math::DVec3, prelude::*, render::storage::ShaderBuffer,
@@ -259,7 +262,7 @@ mod tests {
                 .inventory;
             inventory.offhand = inventory.hotbar[0].take();
             session.equip("base:stone-pickaxe");
-            session.0.insert_resource(AvatarSkin::default()).update();
+            session.0.insert_resource(Harness::skin()).update();
             session
         }
 

@@ -148,19 +148,22 @@ fn a_whole_camp_survives_a_restart() {
     assert_eq!(h.die(), top);
 }
 
-/// Disconnect must persist the whole pose and update the next welcome.
+/// Disconnect must persist the place and both angles, and update the next welcome. Whoever
+/// lies flat still does so, because there may be no room to stand.
 #[test]
 fn welcome_carries_saved_orientation() {
     let mut h = Harness::playing(1);
     // This offset would disappear if the wire or save rounded to f32.
     let position = h.spawn + DVec3::X * 0.000_000_01;
     h.move_to(position);
+    h.pose(0).posture = voxelith_protocol::Posture::Swimming;
     let mut h = h.restart();
     // The handshake must match the replicated pose, including both angles.
     let expected = PlayerPose::builder()
         .position(position)
         .yaw(0.25)
         .pitch(-0.5)
+        .posture(voxelith_protocol::Posture::Swimming)
         .build();
     assert_eq!(h.received::<Welcome>(0)[0].pose, expected);
     let world = h.server.world_mut();

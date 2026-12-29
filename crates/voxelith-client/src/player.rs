@@ -7,8 +7,10 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{Aabb, BlockPos, CHUNK_SIZE, ChunkPos, Hull, ShapeBox};
-use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
+use voxelith_core::{
+    Aabb, BlockPos, BlockShape, CHUNK_SIZE, ChunkPos, Hull, ShapeBox,
+};
+use voxelith_protocol::{Correction, PlayerMove, PlayerPose, Posture};
 
 use crate::{
     ClientSet, ClientState, Settings,
@@ -85,6 +87,14 @@ struct MoveInput {
     toggle_fly: bool,
 }
 
+impl MoveInput {
+    /// Tell whether the keys ask for a sprint ahead, with both arms free. In water that is a
+    /// swim.
+    fn races(&self) -> bool {
+        self.sprint && self.direction.z < 0. && !self.laden
+    }
+}
+
 /// Sample keyboard and mouse against the same capture and survival state.
 #[derive(SystemParam)]
 struct Controls<'w, 's> {
@@ -119,6 +129,12 @@ pub struct Motion {
     /// The part of the usual speed that the cold leaves over.
     #[builder(default = 1.)]
     pace: f64,
+    /// Whether any part of the body was in water at the last step.
+    #[builder(default)]
+    wet: bool,
+    /// Whether a ladder or a scaffold carried it then.
+    #[builder(default)]
+    climbing: bool,
 }
 
 impl From<PlayerPose> for Motion {
@@ -138,17 +154,103 @@ struct StepTerrain<B, F> {
 impl<B: Fn(BlockPos, &mut Vec<Aabb>), F: Fn(BlockPos) -> bool>
     StepTerrain<B, F>
 {
+    /// Tell whether there is room for a body of this posture right here.
+    fn fits(&self, posture: Posture) -> bool {
+        !posture.bounds(self.hull.place).intersects(&self.boxes)
+    }
+
+    /// Tell whether any part of the body is in water, which fills whole cells here,
+    /// independently of collision shapes.
+    fn is_wet(&self) -> bool {
+        self.hull.bounds().enters(&self.fluid)
+    }
+
+    /// Tell whether the feet are in water that is two blocks deep, near its bottom or its
+    /// surface alike.
+    fn is_deep(&self) -> bool {
+        let feet = BlockPos::from(self.hull.place);
+        let beside = |step: IVec3| (self.fluid)(BlockPos(feet.0 + step));
+        (self.fluid)(feet) && (beside(IVec3::Y) || beside(IVec3::NEG_Y))
+    }
+
+    /// List the cells at this height that a body with its feet here covers.
+    fn footprint(&self, height: f64) -> impl Iterator<Item = BlockPos> {
+        let body = self.hull.bounds();
+        // Whoever only touches the next column is not in it.
+        let low = body.min.floor().as_ivec3();
+        let high = (body.max.ceil().as_ivec3() - 1).max(low);
+        #[expect(clippy::cast_possible_truncation, reason = "within the world")]
+        let y = height.floor() as i32;
+        (low.x..=high.x).flat_map(move |x| {
+            (low.z..=high.z).map(move |z| BlockPos(IVec3::new(x, y, z)))
+        })
+    }
+
+    /// Find the surface of the water around the feet, unless it is out of reach for a head.
+    /// The highest one counts for a body between two columns.
+    fn surface(&self) -> Option<f64> {
+        let feet = self.hull.place.y;
+        let mut surface = None;
+        for mut top in self.footprint(feet).filter(|&at| (self.fluid)(at)) {
+            while (self.fluid)(BlockPos(top.0 + IVec3::Y)) {
+                top = BlockPos(top.0 + IVec3::Y);
+                if f64::from(top.0.y) - feet > PlayerPose::EYE_HEIGHT {
+                    return None;
+                }
+            }
+            surface = surface.max(Some(top.0.y));
+        }
+        let surface =
+            f64::from(surface?) + f64::from(BlockShape::FLUID_SURFACE);
+        (surface - feet <= PlayerPose::EYE_HEIGHT).then_some(surface)
+    }
+
+    /// Find where the feet of a swimmer are who floats with the eye above the surface. There
+    /// is no such place if the surface is out of reach, or if something like ice covers it.
+    fn waterline(&self) -> Option<f64> {
+        let line = self.surface()? + Motion::FREEBOARD
+            - Posture::Swimming.eye_height();
+        let body = Posture::Swimming.bounds(self.hull.place.with_y(line));
+        (!body.intersects(&self.boxes)).then_some(line)
+    }
+
+    /// Tell whether something ahead stops a body in water, or right above it, that a stroke
+    /// upwards leads onto, with room to stand up there. A low roof leaves room for a low bank
+    /// only, and nobody climbs a cliff.
+    fn has_bank(&self, level: DVec3) -> bool {
+        let slide = self.hull.sweep(level, &self.boxes);
+        if !slide.1.any() || !self.fits(Posture::Standing) {
+            return false;
+        }
+        let feet = self.hull.place;
+        // Somebody who has just left the water still has it below.
+        let surface = self.surface().or_else(|| {
+            let mut below = self.footprint(feet.y - 1.);
+            let water = below.find(|&at| (self.fluid)(at))?;
+            Some(f64::from(water.0.y) + f64::from(BlockShape::FLUID_SURFACE))
+        });
+        let Some(surface) = surface else {
+            return false;
+        };
+        let blocked = self.hull.progress(level, &slide);
+        let upright = Posture::Standing.hull(feet);
+        let steps = (surface + Motion::BANK - feet.y) / Motion::BANK_STEP;
+        #[expect(clippy::cast_possible_truncation, reason = "a few steps")]
+        let steps = steps.ceil() as i32;
+        (1..=steps).any(|step| {
+            let lift = DVec3::Y * Motion::BANK_STEP * f64::from(step);
+            let (raised, _) = upright.sweep(lift, &self.boxes);
+            let over = raised.sweep(level, &self.boxes);
+            raised.progress(level, &over) > blocked
+        })
+    }
+
     /// Probe only for jumps and steps that actually need support.
     fn grounded(&self) -> bool {
         self.hull
             .sweep(DVec3::NEG_Y * Motion::GROUND_PROBE, &self.boxes)
             .1
             .y
-    }
-
-    /// Swimming uses whole fluid cells independently of collision shapes.
-    fn wet(&self, body: Aabb) -> bool {
-        body.enters(&self.fluid)
     }
 
     /// Prefer the ordinary slide unless a supported step travels farther horizontally.
@@ -181,14 +283,23 @@ impl Motion {
     const STEP_HEIGHT: f64 = 0.6;
     const GRAVITY: f64 = 32.;
     const JUMP: f64 = 9.;
-    // Separate swimming speed and collision probes from the integration constants.
-    const WATER_SPEED: f64 = 0.5;
     // Use the same contact tolerance as authoritative landings.
     const GROUND_PROBE: f64 = PlayerPose::GROUND_PROBE;
-    const WADE_DEPTH: f64 = 1.;
     const WATER_GRAVITY: f64 = 8.;
     const SINK: f64 = 2.;
+    /// Strokes up and down are equally fast, so the way down is faster than sinking.
     const SWIM_UP: f64 = 3.;
+    /// How far the eye of a swimmer stays above the surface.
+    const FREEBOARD: f64 = 0.15;
+    /// How deep the feet of somebody hang who treads water, with the head above it.
+    const DRAFT: f64 = 1.27;
+    /// Whoever looks down by more than this, about twelve degrees, leaves the surface.
+    const LEVEL: f64 = -0.2;
+    /// How high above the surface a bank may be to get onto it out of the water: one block
+    /// higher than a bank level with the water, with some snow on it. Its height is found in
+    /// steps.
+    const BANK: f64 = 1.25;
+    const BANK_STEP: f64 = 0.125;
     // Share the walk threshold with server-side sprint inference.
     const WALK: f64 = PlayerPose::WALK_SPEED;
     const SENSITIVITY: f32 = 0.002;
@@ -211,11 +322,11 @@ impl Motion {
             self.flying = !self.flying;
             self.vertical_speed = 0.;
         }
-        let hull = PlayerPose::hull_at(self.pose.position);
+        let hull = self.pose.hull();
         let body = hull.bounds();
-        let climbing = !self.flying && body.enters(&is_climbable);
+        self.climbing = !self.flying && body.enters(&is_climbable);
         let descending = input.direction.y < 0.;
-        let terrain = StepTerrain {
+        let mut terrain = StepTerrain {
             hull,
             boxes: |pos: BlockPos, out: &mut Vec<Aabb>| {
                 boxes(pos, out);
@@ -230,12 +341,67 @@ impl Motion {
             },
             fluid: is_fluid,
         };
-        let delta = if self.flying {
+        self.wet = terrain.is_wet();
+        let swims = self.settle(input, &terrain);
+        terrain.hull = self.pose.hull();
+        let delta = if self.pose.posture == Posture::Flying {
             self.fly(input, dt)
+        } else if swims {
+            self.swim(input, &terrain, dt)
         } else {
-            self.walk(input, &terrain, climbing, dt)
+            self.walk(input, &terrain, dt)
         };
-        self.arrive(delta, &terrain, climbing);
+        self.arrive(delta, &terrain);
+        // The server judges the posture by the place where the move ends, so it changes there
+        // and not only with the next step.
+        terrain.hull = self.pose.hull();
+        self.wet = terrain.is_wet();
+        let holds = match self.pose.posture {
+            Posture::Swimming => {
+                swims && self.wet || !terrain.fits(Posture::Standing)
+            },
+            Posture::Sneaking => !self.wet,
+            _ => true,
+        };
+        if !holds {
+            self.pose.posture = Posture::Standing;
+        }
+    }
+
+    /// Hold the body as the keys, the water and the room here allow, and tell whether it
+    /// swims.
+    fn settle(
+        &mut self,
+        input: MoveInput,
+        terrain: &StepTerrain<
+            impl Fn(BlockPos, &mut Vec<Aabb>),
+            impl Fn(BlockPos) -> bool,
+        >,
+    ) -> bool {
+        // Nobody bends down in a jump, but a step of one block down straightens nobody up.
+        if self.grounded {
+            self.footing = self.pose.position.y;
+        }
+        let free = !self.flying && !self.climbing;
+        let flat = self.pose.posture == Posture::Swimming;
+        let swims =
+            free && self.wet && input.races() && (flat || terrain.is_deep());
+        let low = self.grounded || self.pose.posture == Posture::Sneaking;
+        // The same key leads down in water, on ladders and in the air.
+        let sneaks = free && !self.wet && low && input.direction.y < 0.;
+        // Without room to stand a body stays flat, or lies down if it came to be there.
+        let cramped =
+            !terrain.fits(Posture::Standing) && terrain.fits(Posture::Swimming);
+        self.pose.posture = if swims || cramped {
+            Posture::Swimming
+        } else if self.flying {
+            Posture::Flying
+        } else if sneaks {
+            Posture::Sneaking
+        } else {
+            Posture::Standing
+        };
+        swims
     }
 
     /// Turn a direction of the keys by the view, in simulation precision even though the
@@ -246,7 +412,6 @@ impl Motion {
 
     /// Find the way of one interval through the air.
     fn fly(&mut self, input: MoveInput, dt: f64) -> DVec3 {
-        self.pose.sneaking = false;
         // The server slows a frozen or laden body down in the air as well.
         let load = if input.laden { PlayerPose::LADEN } else { 1. };
         self.turned(input.direction).normalize_or_zero()
@@ -256,8 +421,44 @@ impl Motion {
             * dt
     }
 
-    /// Find the way of one interval on foot, in water or on a ladder, and bend down or
-    /// straighten up for it.
+    /// Find the way of one interval through water with the body stretched out, wherever the
+    /// view leads.
+    ///
+    /// Near the surface a swimmer who neither looks nor dives down floats up to it and stays
+    /// there, with the eye in the air. Nothing else gets a swimmer above that line, except
+    /// for a bank.
+    fn swim(
+        &mut self,
+        input: MoveInput,
+        terrain: &StepTerrain<
+            impl Fn(BlockPos, &mut Vec<Aabb>),
+            impl Fn(BlockPos) -> bool,
+        >,
+        dt: f64,
+    ) -> DVec3 {
+        let speed = PlayerPose::SWIM_SPEED * self.pace;
+        let keys = input.direction.with_y(0.).normalize_or_zero() * speed;
+        let mut way = self.pose.rotation() * keys;
+        way.y =
+            (way.y + input.direction.y * Self::SWIM_UP).clamp(-speed, speed);
+        if let Some(line) = terrain.waterline() {
+            let gap = line - self.pose.position.y;
+            if input.direction.y >= 0. && self.pose.look().y >= Self::LEVEL {
+                way = self.turned(keys);
+                way.y = if terrain.has_bank(way * dt) {
+                    Self::SWIM_UP
+                } else {
+                    (gap / dt).clamp(-Self::SWIM_UP, Self::SWIM_UP)
+                };
+            } else {
+                way.y = way.y.min(gap.max(0.) / dt);
+            }
+        }
+        self.vertical_speed = way.y;
+        way * dt
+    }
+
+    /// Find the way of one interval on foot, upright in water or on a ladder.
     fn walk(
         &mut self,
         input: MoveInput,
@@ -265,20 +466,13 @@ impl Motion {
             impl Fn(BlockPos, &mut Vec<Aabb>),
             impl Fn(BlockPos) -> bool,
         >,
-        climbing: bool,
         dt: f64,
     ) -> DVec3 {
         let direction = self.turned(input.direction);
-        let wet = terrain.wet(terrain.hull.bounds());
-        // The same key leads down in water, on ladders and in the air.
-        // Nobody bends down in a jump, but a step of one block down straightens nobody up.
-        if self.grounded {
-            self.footing = self.pose.position.y;
-        }
-        let low = self.grounded || self.pose.sneaking;
-        let descending = input.direction.y < 0.;
-        self.pose.sneaking = descending && !wet && !climbing && low;
-        let speed = if self.pose.sneaking {
+        let speed = if self.wet {
+            PlayerPose::WADE_SPEED
+        } else if self.pose.posture != Posture::Standing {
+            // Crawling is no faster than sneaking.
             PlayerPose::SNEAK_SPEED
         } else if input.sprint && !input.laden {
             PlayerPose::SPRINT_SPEED
@@ -287,14 +481,11 @@ impl Motion {
         };
         let mut delta =
             direction.with_y(0.).normalize_or_zero() * speed * self.pace * dt;
-        if wet {
-            delta *= Self::WATER_SPEED;
-        }
-        delta.y = if climbing {
+        delta.y = if self.climbing {
             self.vertical_speed = 0.;
             input.direction.y * PlayerPose::CLIMB_SPEED * dt
         } else {
-            self.vertical_delta(terrain, wet, direction.y > 0., delta, dt)
+            self.vertical_delta(input, terrain, delta, dt)
         };
         delta
     }
@@ -307,7 +498,6 @@ impl Motion {
             impl Fn(BlockPos, &mut Vec<Aabb>),
             impl Fn(BlockPos) -> bool,
         >,
-        climbing: bool,
     ) {
         let slide = terrain.hull.sweep(delta, &terrain.boxes);
         let (level, blocked) = slide;
@@ -322,43 +512,43 @@ impl Motion {
             step.unwrap_or((level, blocked.y));
         // A ceiling contact also resets vertical speed but cannot start a walking pose.
         self.grounded =
-            climbing || !self.flying && vertical_hit && delta.y < 0.;
+            self.climbing || !self.flying && vertical_hit && delta.y < 0.;
         self.pose.position = feet;
         // Below that step it is a fall.
         let fallen = self.footing - feet.y;
-        if !self.grounded && fallen > 1. + Self::GROUND_PROBE {
-            self.pose.sneaking = false;
+        if !self.grounded
+            && fallen > 1. + Self::GROUND_PROBE
+            && self.pose.posture == Posture::Sneaking
+        {
+            self.pose.posture = Posture::Standing;
         }
         if vertical_hit {
             self.vertical_speed = 0.;
         }
     }
 
-    /// Continue a swim stroke over a bank, otherwise integrate the jump and gravity.
+    /// Continue a stroke over a bank, otherwise integrate the jump and gravity.
     fn vertical_delta(
         &mut self,
+        input: MoveInput,
         terrain: &StepTerrain<
             impl Fn(BlockPos, &mut Vec<Aabb>),
             impl Fn(BlockPos) -> bool,
         >,
-        wet: bool,
-        jump: bool,
         horizontal: DVec3,
         dt: f64,
     ) -> f64 {
-        if wet {
-            return self.swim(jump, dt);
+        if self.wet {
+            return self.tread(input.direction.y, terrain, horizontal, dt);
         }
-        if jump && self.vertical_speed > 0. {
+        let jump = input.direction.y > 0.;
+        // Whoever swims towards a bank gets onto it without a jump.
+        if (jump || input.races())
+            && self.vertical_speed > 0.
+            && terrain.has_bank(horizontal)
+        {
             // Air gravity would cut the stroke short just above the waterline.
-            let below = PlayerPose::bounds_at(
-                self.pose.position - DVec3::Y * Self::WADE_DEPTH,
-            );
-            if terrain.wet(below)
-                && terrain.hull.sweep(horizontal, &terrain.boxes).1.any()
-            {
-                return self.swim(true, dt);
-            }
+            return self.stroke(Self::SWIM_UP, dt);
         }
         if jump && self.vertical_speed == 0. && terrain.grounded() {
             self.vertical_speed = Self::JUMP;
@@ -369,16 +559,50 @@ impl Motion {
         rise
     }
 
-    /// Limit even the first submerged tick after a long fall to the sink speed.
-    fn swim(&mut self, jump: bool, dt: f64) -> f64 {
-        if jump {
-            self.vertical_speed = Self::SWIM_UP;
-            return self.vertical_speed * dt;
+    /// Go up or down in water with the body upright, or sink without either key.
+    ///
+    /// The way up ends with the head above the surface, except in front of a bank and for a
+    /// hop from the ground of shallow water. Otherwise everybody could walk on water.
+    fn tread(
+        &mut self,
+        way: f64,
+        terrain: &StepTerrain<
+            impl Fn(BlockPos, &mut Vec<Aabb>),
+            impl Fn(BlockPos) -> bool,
+        >,
+        horizontal: DVec3,
+        dt: f64,
+    ) -> f64 {
+        if way < 0. {
+            return self.stroke(-Self::SWIM_UP, dt);
         }
+        if way > 0. {
+            let line = terrain.surface().map(|it| it - Self::DRAFT);
+            let gap = line.map_or(f64::MAX, |it| it - terrain.hull.place.y);
+            let stroke = Self::SWIM_UP * dt;
+            if gap >= stroke
+                || gap <= 0. && self.grounded
+                || terrain.has_bank(horizontal)
+            {
+                return self.stroke(Self::SWIM_UP, dt);
+            }
+            // Come to rest exactly there, so that a body that keeps still sends no moves.
+            if gap >= 0. || -gap <= stroke && self.vertical_speed <= 0. {
+                self.vertical_speed = 0.;
+                return gap;
+            }
+        }
+        // Limit even the first submerged tick after a long fall to the sink speed.
         let start = self.vertical_speed.max(-Self::SINK);
         self.vertical_speed =
             (start - Self::WATER_GRAVITY * dt).max(-Self::SINK);
         (start + self.vertical_speed) * 0.5 * dt
+    }
+
+    /// Go up or down at an even speed.
+    fn stroke(&mut self, speed: f64, dt: f64) -> f64 {
+        self.vertical_speed = speed;
+        speed * dt
     }
 
     /// Expose the movement mode to key binding conditions.
@@ -388,7 +612,17 @@ impl Motion {
 
     /// Tell whether the body is bent down, for the camera and the avatar.
     pub(crate) fn is_sneaking(&self) -> bool {
-        self.pose.sneaking
+        self.pose.posture == Posture::Sneaking
+    }
+
+    /// Tell whether any part of the body is in water.
+    pub fn is_wet(&self) -> bool {
+        self.wet
+    }
+
+    /// Tell whether a ladder or a scaffold carries the body.
+    pub fn is_climbing(&self) -> bool {
+        self.climbing
     }
 
     /// Apply corrections and sample mouse and keyboard once per rendered frame.
@@ -478,7 +712,7 @@ impl Motion {
         // Whoever comes back beside a seam can already reach into a layer that is still on
         // its way, and has to wait for whatever is there to stand on.
         let feet = motion.pose.position;
-        let mut body = PlayerPose::bounds_at(feet);
+        let mut body = motion.pose.bounds();
         body.min.y -= Self::GROUND_PROBE;
         let below = BlockPos::from(feet - DVec3::Y * f64::from(CHUNK_SIZE));
         if !terrain.awaits(below) && !body.enters(|pos| terrain.awaits(pos)) {
@@ -726,7 +960,7 @@ mod tests {
                                 |_| false,
                             );
                             let feet = motion.pose.position;
-                            let body = PlayerPose::bounds_at(feet);
+                            let body = motion.pose.bounds();
                             assert!(!body.intersects(boxes), "{feet} {yaw}");
                             feet
                         };
@@ -970,11 +1204,12 @@ mod tests {
     /// a step down keeps a body low.
     #[test]
     fn bodies_bend_down_only_on_the_ground() {
-        for (flying, grounded, sneaking, expected) in [
-            (false, true, false, true),
-            (false, false, false, false),
-            (false, false, true, true),
-            (true, false, true, false),
+        use Posture::{Flying, Sneaking, Standing};
+        for (flying, grounded, posture, expected) in [
+            (false, true, Standing, Sneaking),
+            (false, false, Standing, Standing),
+            (false, false, Sneaking, Sneaking),
+            (true, false, Sneaking, Flying),
         ] {
             // There is only air, so the body falls from the first step on.
             let mut pool = Pool::new("core:air", DVec3::NEG_Y);
@@ -982,17 +1217,17 @@ mod tests {
             let mut motion = world.resource_mut::<Motion>();
             motion.flying = flying;
             motion.grounded = grounded;
-            motion.pose.sneaking = sneaking;
+            motion.pose.posture = posture;
             pool.advance(1);
             let world = pool.0.world_mut();
             let mut sent = world.resource_mut::<Messages<PlayerMove>>();
             let postures: Vec<_> =
-                sent.drain().map(|it| it.0.sneaking).collect();
-            assert_eq!(postures, [expected], "{flying} {grounded} {sneaking}");
+                sent.drain().map(|it| it.0.posture).collect();
+            assert_eq!(postures, [expected], "{flying} {grounded} {posture:?}");
             let motion = world.resource::<Motion>();
             let dip = PlayerPose::EYE_HEIGHT
                 - (motion.pose.eye().y - motion.pose.position.y);
-            let low = if expected { PlayerPose::DIP } else { 0. };
+            let low = PlayerPose::EYE_HEIGHT - expected.eye_height();
             assert!((dip - low).abs() < 1e-9);
         }
     }
@@ -1009,10 +1244,11 @@ mod tests {
             let pose = pool.0.world().resource::<Motion>().pose;
             let fallen = start - pose.position.y;
             let low = fallen <= 1. + Motion::GROUND_PROBE;
-            assert_eq!(pose.sneaking, low, "{fallen}");
+            assert_eq!(pose.posture == Posture::Sneaking, low, "{fallen}");
         }
         let pose = pool.0.world().resource::<Motion>().pose;
-        assert!(start - pose.position.y > 2. && !pose.sneaking, "{pose:?}");
+        assert!(start - pose.position.y > 2., "{pose:?}");
+        assert_eq!(pose.posture, Posture::Standing);
     }
 
     /// An animal in the arms slows down everything that the server measures.
@@ -1048,6 +1284,7 @@ mod tests {
         world.init_resource::<Settings>();
         world.init_resource::<Perspective>();
         world.init_resource::<Time>();
+        world.init_resource::<crate::Paused>();
         world.run_system_once(WorldCamera::spawn).unwrap();
         world.resource_mut::<Motion>().pose.yaw = 1.;
         let mut fixed = world.resource_mut::<Time<Fixed>>();
@@ -1151,10 +1388,13 @@ mod tests {
             .blocks
             .id("base:water-fresh")
             .unwrap();
-        let pos = BlockPos(IVec3::new(7, 8, 7));
         let mut chunks = world.resource_mut::<ClientChunks>();
-        let cells = chunks.0.get_mut(&pos.chunk()).unwrap();
-        cells.set(pos.local(), water.into());
+        // Two blocks deep, so that the surface is above the chest.
+        for y in 8..=9 {
+            let pos = BlockPos(IVec3::new(7, y, 7));
+            let cells = chunks.0.get_mut(&pos.chunk()).unwrap();
+            cells.set(pos.local(), water.into());
+        }
         assert!((pool.advance(10).y - 8.5).abs() < 1e-6);
     }
 
@@ -1194,11 +1434,11 @@ mod tests {
         assert!((pool.advance(60).y - 5.75).abs() < 1e-6);
     }
 
-    /// Normalizing movement input must not cancel the water slowdown.
+    /// The fluids of the real pack slow a walk down.
     #[test]
-    fn half_speed_in_water() {
+    fn wading_is_slow() {
         let mut pool = Pool::new("base:water-fresh", DVec3::NEG_X);
-        assert!((pool.advance(60).x - 5.85).abs() < 1e-6);
+        assert!((pool.advance(60).x - 5.8).abs() < 1e-6);
     }
 
     /// A frozen body predicts the same slow steps and flight that the server allows.
@@ -1237,7 +1477,7 @@ mod tests {
     #[test]
     fn bodies_wait_beside_unknown_layers() {
         let size = f64::from(CHUNK_SIZE);
-        let body = PlayerPose::bounds_at(DVec3::ZERO);
+        let body = Posture::Standing.bounds(DVec3::ZERO);
         for (axis, step) in [(0, IVec3::X), (1, IVec3::Y)] {
             let mut pool = Pool::new("core:air", step.as_dvec3());
             let world = pool.0.world_mut();
@@ -1278,6 +1518,483 @@ mod tests {
             chunks.0.insert(ChunkPos(own.0 + IVec3::X), air);
             assert!(pool.advance(1).y < start.y);
         }
+    }
+
+    /// What fills a cell of a small pool in these tests.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Cell {
+        Air,
+        Water,
+        Rock,
+    }
+
+    /// A player in a world that is a rule for its cells.
+    struct Swimmer<W> {
+        motion: Motion,
+        world: W,
+    }
+
+    impl MoveInput {
+        /// Hold sprint and forward.
+        fn swim() -> Self {
+            Self::builder().direction(DVec3::NEG_Z).sprint(true).build()
+        }
+    }
+
+    impl<W: Fn(IVec3) -> Cell> Swimmer<W> {
+        /// Put somebody into this world who looks north, up or down by this angle.
+        fn new(world: W, position: DVec3, pitch: f32) -> Self {
+            let pose = PlayerPose::builder()
+                .position(position)
+                .yaw(0.)
+                .pitch(pitch)
+                .build();
+            Self {
+                motion: Motion::from(pose),
+                world,
+            }
+        }
+
+        /// List the solid boxes of a cell.
+        fn rocks(world: &W, pos: BlockPos, out: &mut Vec<Aabb>) {
+            if world(pos.0) == Cell::Rock {
+                out.push(ShapeBox::FULL.to_aabb(pos));
+            }
+        }
+
+        /// Hold the keys for some ticks, and never let the body get into a block, or the
+        /// posture say anything else than the body does.
+        fn hold(&mut self, input: MoveInput, ticks: usize) -> PlayerPose {
+            for _ in 0..ticks {
+                let Self { motion, world } = self;
+                motion.step(
+                    input,
+                    1. / 60.,
+                    |pos, out| Self::rocks(world, pos, out),
+                    |pos| world(pos.0) == Cell::Water,
+                    |_| false,
+                );
+                let pose = motion.pose;
+                let stuck = pose
+                    .bounds()
+                    .intersects(|pos, out| Self::rocks(world, pos, out));
+                assert!(!stuck, "{pose:?}");
+                // The server asks at the end of every move whether a flat body belongs there.
+                let room = !Posture::Standing
+                    .bounds(pose.position)
+                    .intersects(|pos, out| Self::rocks(world, pos, out));
+                let flat = pose.posture == Posture::Swimming;
+                assert!(!flat || motion.wet || !room, "{pose:?}");
+            }
+            self.motion.pose
+        }
+
+        /// Tell whether the eye is under water, as fog and breath see it.
+        fn is_diving(&self) -> bool {
+            let Self { motion, world } = self;
+            let water = |pos: BlockPos| world(pos.0) == Cell::Water;
+            motion.pose.eye_underwater(water)
+        }
+    }
+
+    impl Cell {
+        /// Fill so many cells above the rock at the bottom of the world with water.
+        fn lake(pos: IVec3, top: i32) -> Self {
+            match pos.y {
+                ..=0 => Self::Rock,
+                y if y <= top => Self::Water,
+                _ => Self::Air,
+            }
+        }
+    }
+
+    /// One second of every way to move covers as much as the player is told.
+    #[test]
+    fn every_speed_is_what_it_says() {
+        let input = |sprint, down| {
+            MoveInput::builder()
+                .direction(DVec3::NEG_Z - DVec3::Y * down)
+                .sprint(sprint)
+                .build()
+        };
+        for (depth, input, speed) in [
+            (0, input(false, 0.), PlayerPose::WALK_SPEED),
+            (0, input(true, 0.), PlayerPose::SPRINT_SPEED),
+            (0, input(false, 1.), PlayerPose::SNEAK_SPEED),
+            (1, input(false, 0.), PlayerPose::WADE_SPEED),
+            // Nobody can swim where the water is only one block deep.
+            (1, input(true, 0.), PlayerPose::WADE_SPEED),
+            (3, input(false, 0.), PlayerPose::WADE_SPEED),
+            (3, input(true, 0.), PlayerPose::SWIM_SPEED),
+        ] {
+            let lake = |pos| Cell::lake(pos, depth);
+            let mut swimmer = Swimmer::new(lake, DVec3::new(0.5, 1., 0.5), 0.);
+            let start = swimmer.hold(input, 5).position;
+            let end = swimmer.hold(input, 60).position;
+            let covered = start.xz().distance(end.xz());
+            assert!((covered / speed - 1.).abs() < 0.01, "{speed}: {covered}");
+        }
+    }
+
+    /// A swimmer goes where the view leads, at the same speed in every direction.
+    #[test]
+    fn swimming_follows_the_view() {
+        for pitch in [-1.5, -0.8, -0.3, 0., 0.5, 1.2] {
+            let start = DVec3::new(0.5, 30., 0.5);
+            let lake = |pos| Cell::lake(pos, 60);
+            let mut swimmer = Swimmer::new(lake, start, pitch);
+            let pose = swimmer.hold(MoveInput::swim(), 60);
+            assert_eq!(pose.posture, Posture::Swimming);
+            let way = pose.position - start;
+            let expected = pose.look() * PlayerPose::SWIM_SPEED;
+            assert!(way.distance(expected) < 0.04, "{pitch}: {way}");
+        }
+        // Jump and descend add to that, but no level speed.
+        for (stroke, rise) in [(1., 3.), (-1., -3.)] {
+            let start = DVec3::new(0.5, 30., 0.5);
+            let lake = |pos| Cell::lake(pos, 60);
+            let mut swimmer = Swimmer::new(lake, start, 0.);
+            let mut input = MoveInput::swim();
+            input.direction.y = stroke;
+            let way = swimmer.hold(input, 60).position - start;
+            assert!((way.y - rise).abs() < 0.03, "{way}");
+            assert!((way.z + PlayerPose::SWIM_SPEED).abs() < 0.04, "{way}");
+        }
+    }
+
+    /// The surface holds a swimmer with the eye above it, and only looking down or the key
+    /// for it leads away.
+    #[test]
+    fn swimmers_float_at_the_surface() {
+        let lake = |pos| Cell::lake(pos, 10);
+        let surface = 10. + f64::from(BlockShape::FLUID_SURFACE);
+        // Upright they come from below, with the eye at the surface or just below it.
+        for (pitch, below) in [(0., 1.6), (-0.19, 1.), (1.5, 0.5), (0.7, -0.2)]
+        {
+            let feet = DVec3::new(0.5, surface - below, 0.5);
+            let mut swimmer = Swimmer::new(lake, feet, pitch);
+            swimmer.hold(MoveInput::swim(), 40);
+            for _ in 0..60 {
+                let mut input = MoveInput::swim();
+                // Not even a stroke up leads out of the water.
+                input.direction.y = f64::from(u8::from(pitch > 1.));
+                let before = swimmer.motion.pose.position;
+                let pose = swimmer.hold(input, 1);
+                let eye = pose.eye().y - surface;
+                assert!((eye - 0.15).abs() < 1e-6, "{pitch}: {eye}");
+                assert!(!swimmer.is_diving() && swimmer.motion.is_wet());
+                let speed = before.distance(pose.position) * 60.;
+                assert!((speed - PlayerPose::SWIM_SPEED).abs() < 1e-6);
+            }
+            swimmer.motion.pose.pitch = -0.4;
+            swimmer.hold(MoveInput::swim(), 30);
+            assert!(swimmer.is_diving());
+            swimmer.motion.pose.pitch = 0.;
+            swimmer.hold(MoveInput::swim(), 60);
+            assert!(!swimmer.is_diving());
+            let mut dive = MoveInput::swim();
+            dive.direction.y = -1.;
+            swimmer.hold(dive, 30);
+            assert!(swimmer.is_diving());
+        }
+        // Farther below nothing pulls a swimmer up who looks ahead.
+        let feet = DVec3::new(0.5, surface - 2., 0.5);
+        let pose = Swimmer::new(lake, feet, 0.).hold(MoveInput::swim(), 60);
+        assert_eq!(pose.position.y, feet.y);
+        // A roof of ice leaves no surface to go to.
+        let ice = |pos: IVec3| match pos.y {
+            11 => Cell::Rock,
+            _ => Cell::lake(pos, 10),
+        };
+        let feet = DVec3::new(0.5, 9.2, 0.5);
+        let mut swimmer = Swimmer::new(ice, feet, 0.);
+        assert_eq!(swimmer.hold(MoveInput::swim(), 60).position.y, feet.y);
+        assert!(swimmer.is_diving());
+    }
+
+    /// Upright in water, jump leads up, descend leads down and nothing means sinking.
+    #[test]
+    fn treading_water_goes_up_and_down() {
+        let lake = |pos| Cell::lake(pos, 60);
+        for (stroke, rise) in [(1., 3.), (0., -2.), (-1., -3.)] {
+            let start = DVec3::new(0.5, 30., 0.5);
+            let mut swimmer = Swimmer::new(lake, start, 0.);
+            let direction = DVec3::new(1., stroke, 0.);
+            let input = MoveInput::builder().direction(direction).build();
+            swimmer.hold(input, 30);
+            let from = swimmer.motion.pose.position;
+            let pose = swimmer.hold(input, 60);
+            assert_eq!(pose.posture, Posture::Standing);
+            let way = pose.position - from;
+            assert!((way.y - rise).abs() < 1e-6, "{way}");
+            assert!((way.x - PlayerPose::WADE_SPEED).abs() < 1e-6, "{way}");
+        }
+    }
+
+    /// Whoever treads water keeps the head above the surface and the chest below it, so nobody
+    /// walks on water. In shallow water the same key is a hop.
+    #[test]
+    fn treading_water_keeps_the_chest_wet() {
+        let lake = |pos| Cell::lake(pos, 10);
+        let surface = 10. + f64::from(BlockShape::FLUID_SURFACE);
+        for (feet, ahead) in [(5., 0.), (9.5, 0.), (5., 1.), (9.5, 1.)] {
+            let start = DVec3::new(0.5, feet, 0.5);
+            let mut swimmer = Swimmer::new(lake, start, 0.);
+            let direction = DVec3::new(ahead, 1., 0.);
+            let input = MoveInput::builder().direction(direction).build();
+            for _ in 0..120 {
+                let pose = swimmer.hold(input, 1);
+                let above = pose.eye().y - surface;
+                assert!(feet > 9. || above < 0.4, "{above}");
+            }
+            let from = swimmer.motion.pose.position;
+            for _ in 0..60 {
+                let pose = swimmer.hold(input, 1);
+                let above = pose.eye().y - surface;
+                assert!((0.3..0.4).contains(&above), "{above}");
+                assert!(!swimmer.motion.grounded);
+            }
+            let way = swimmer.motion.pose.position.x - from.x;
+            let expected = PlayerPose::WADE_SPEED * ahead;
+            assert!((way - expected).abs() < 1e-6, "{way}");
+            // A body that keeps still sends no moves.
+            let still = swimmer.motion.pose;
+            assert!(ahead != 0. || still == swimmer.hold(input, 9));
+        }
+        // The water of this puddle is one block deep.
+        let puddle = |pos| Cell::lake(pos, 1);
+        let mut wader = Swimmer::new(puddle, DVec3::new(0.5, 1., 0.5), 0.);
+        let input = MoveInput::builder().direction(DVec3::Y).build();
+        wader.hold(MoveInput::default(), 5);
+        let top = (0..60)
+            .map(|_| wader.hold(input, 1).position.y)
+            .fold(0., f64::max);
+        assert!((1.4..1.7).contains(&top), "{top}");
+    }
+
+    /// Only a sprint ahead with free arms is a swim, and whatever ends it lets the body stand.
+    #[test]
+    fn letting_go_of_the_keys_ends_a_swim() {
+        let lake = |pos| Cell::lake(pos, 10);
+        let mut walk = MoveInput::swim();
+        walk.sprint = false;
+        let mut back = MoveInput::swim();
+        back.direction = DVec3::Z;
+        let mut laden = MoveInput::swim();
+        laden.laden = true;
+        let mut fly = MoveInput::swim();
+        fly.toggle_fly = true;
+        for (input, speed) in [
+            (walk, PlayerPose::WADE_SPEED),
+            (back, PlayerPose::WADE_SPEED),
+            (laden, PlayerPose::WADE_SPEED),
+            (MoveInput::default(), 0.),
+            (fly, PlayerPose::FLY_SPEED),
+        ] {
+            let feet = DVec3::new(0.5, 5., 0.5);
+            let mut swimmer = Swimmer::new(lake, feet, 0.);
+            let before = swimmer.hold(MoveInput::swim(), 10);
+            assert_eq!(before.posture, Posture::Swimming);
+            let after = swimmer.hold(input, 1);
+            let expected = if input.toggle_fly {
+                Posture::Flying
+            } else {
+                Posture::Standing
+            };
+            assert_eq!(after.posture, expected);
+            let way = after.position.xz().distance(before.position.xz()) * 60.;
+            assert!((way - speed).abs() < 1e-6, "{way} {speed}");
+        }
+        // On the bottom of a shallow pool nobody lies down, but whoever comes swimming
+        // from the deep part goes on.
+        let shelf = |pos: IVec3| match pos.z {
+            ..=-3 if pos.y < 10 => Cell::Rock,
+            _ => Cell::lake(pos, 10),
+        };
+        let mut swimmer = Swimmer::new(shelf, DVec3::new(0.5, 10., -5.), 0.);
+        assert_eq!(
+            swimmer.hold(MoveInput::swim(), 30).posture,
+            Posture::Standing
+        );
+        let mut swimmer = Swimmer::new(shelf, DVec3::new(0.5, 9.5, 0.5), 0.);
+        let pose = swimmer.hold(MoveInput::swim(), 120);
+        assert_eq!(pose.posture, Posture::Swimming);
+        assert!(pose.position.z < -6., "{pose:?}");
+    }
+
+    /// A gap of one block lets swimmers in, and nobody gets stuck there, wet or dry.
+    #[test]
+    fn low_channels_let_swimmers_through_and_out() {
+        // A pool in the south, then a channel through the rock at its bottom that rises out
+        // of the water in the middle, and a room in the north.
+        for water in [-20, -8] {
+            let world = |pos: IVec3| match (pos.y, pos.z) {
+                (..=0, _) => Cell::Rock,
+                (2.., -14..=-3) => Cell::Rock,
+                (1, -14..=-3) if pos.z < water => Cell::Air,
+                (_, ..=-15) if pos.z < water => Cell::Air,
+                _ => Cell::lake(pos, 4),
+            };
+            let feet = DVec3::new(0.5, 1.2, 0.5);
+            let mut swimmer = Swimmer::new(world, feet, 0.);
+            swimmer.motion.pose.pitch = -0.3;
+            let pose = swimmer.hold(MoveInput::swim(), 90);
+            assert!((-6. ..-4.).contains(&pose.position.z), "{pose:?}");
+            // Without any key the body stays where it is, flat on the ground.
+            let pose = swimmer.hold(MoveInput::default(), 60);
+            assert_eq!(pose.posture, Posture::Swimming);
+            assert!((pose.position.y - 1.).abs() < 1e-6, "{pose:?}");
+            // Back out again, upright as soon as there is room.
+            let back = MoveInput::builder().direction(DVec3::Z).build();
+            let mut other = Swimmer::new(world, pose.position, 0.);
+            let pose = other.hold(back, 240);
+            assert_eq!(pose.posture, Posture::Standing);
+            assert!(pose.position.z > 0., "{pose:?}");
+            // Through to the other side, partly at a crawl.
+            let pose = swimmer.hold(MoveInput::swim(), 120);
+            let dry = water == -8;
+            let expected = if dry { -11. ..-8. } else { -15. ..-12. };
+            assert!(expected.contains(&pose.position.z), "{pose:?}");
+            if dry {
+                let before = pose.position;
+                let after = swimmer.hold(MoveInput::swim(), 30);
+                assert_eq!(after.posture, Posture::Swimming);
+                let way = before.distance(after.position) * 2.;
+                assert!((way - PlayerPose::SNEAK_SPEED).abs() < 1e-6, "{way}");
+                assert!(swimmer.motion.grounded && !swimmer.motion.is_wet());
+            }
+            swimmer.hold(MoveInput::swim(), 240);
+            let pose = swimmer.hold(MoveInput::default(), 2);
+            assert_eq!(pose.posture, Posture::Standing);
+            assert!(pose.position.z < -14.3, "{pose:?}");
+        }
+    }
+
+    /// Whoever keeps swimming towards a bank ends up standing on it. A cliff stops a swimmer
+    /// without a bob.
+    #[test]
+    fn swimmers_get_onto_a_bank() {
+        for depth in [1, 2, 6] {
+            for height in 0..=2 {
+                let shore = |pos: IVec3| match pos.z {
+                    ..=-6 if pos.y <= depth + height => Cell::Rock,
+                    _ => Cell::lake(pos, depth),
+                };
+                let feet = f64::from(depth) + 0.625;
+                let start = DVec3::new(0.5, feet, 0.5);
+                let mut swimmer = Swimmer::new(shore, start, -0.1);
+                swimmer.motion.pose.posture = Posture::Swimming;
+                swimmer.motion.pose.yaw = 0.3;
+                let pose = swimmer.hold(MoveInput::swim(), 180);
+                if height == 2 {
+                    assert_eq!(pose.posture, Posture::Swimming);
+                    assert!((pose.position.y - feet).abs() < 1e-6, "{pose:?}");
+                    continue;
+                }
+                assert!(pose.position.z < -6.3, "{depth} {height} {pose:?}");
+                assert_eq!(pose.position.y, f64::from(depth + height + 1));
+                assert_eq!(pose.posture, Posture::Standing);
+                assert!(swimmer.motion.grounded);
+            }
+        }
+    }
+
+    /// A roof two blocks above the land leaves room to get out of the water.
+    #[test]
+    fn low_roofs_let_swimmers_out() {
+        for height in 0..=1 {
+            let shore = |pos: IVec3| match pos.z {
+                ..=-6 if pos.y <= 6 + height => Cell::Rock,
+                ..=-6 if pos.y >= 9 + height => Cell::Rock,
+                _ => Cell::lake(pos, 6),
+            };
+            let start = DVec3::new(0.5, 6.625, 0.5);
+            let mut swimmer = Swimmer::new(shore, start, 0.);
+            swimmer.motion.pose.posture = Posture::Swimming;
+            let pose = swimmer.hold(MoveInput::swim(), 180);
+            assert!(pose.position.z < -6.3, "{height} {pose:?}");
+            assert_eq!(pose.position.y, f64::from(7 + height));
+            assert_eq!(pose.posture, Posture::Standing);
+        }
+    }
+
+    /// Nobody gets out of the water at a cliff, and holding the keys there ends in rest. A bank
+    /// of one block is no cliff.
+    #[test]
+    fn cliffs_keep_waders_in_the_water() {
+        let surface = 6. + f64::from(BlockShape::FLUID_SURFACE);
+        // In the middle of the water, and with only one side of the body in it.
+        for (height, x) in [0, 1, 2, 9]
+            .into_iter()
+            .flat_map(|height| [0.5, 1.1].map(|x| (height, x)))
+        {
+            let shore = |pos: IVec3| match pos.z {
+                ..=-3 if pos.y <= 6 + height => Cell::Rock,
+                _ if pos.x > 0 && pos.y > 0 => Cell::Air,
+                _ => Cell::lake(pos, 6),
+            };
+            let start = DVec3::new(x, 4., 0.5);
+            let mut wader = Swimmer::new(shore, start, 0.);
+            let direction = DVec3::new(0., 1., -1.);
+            let input = MoveInput::builder().direction(direction).build();
+            let mut last = wader.motion.pose;
+            for step in 0..300 {
+                let pose = wader.hold(input, 1);
+                if height > 1 {
+                    assert!(pose.position.y < surface - 1.2, "{pose:?}");
+                    assert!(step < 200 || pose == last, "{pose:?}");
+                }
+                last = pose;
+            }
+            let landed = last.position.z < -3.;
+            assert_eq!(landed, height <= 1, "{height} {x}: {last:?}");
+        }
+    }
+
+    /// Whoever runs off a cliff into a lake swims at once, and falls again behind the edge of
+    /// a waterfall.
+    #[test]
+    fn dives_and_falls_change_the_posture() {
+        // Rock in the south, a lake that ends at an edge in the north.
+        let world = |pos: IVec3| match pos.z {
+            1.. if pos.y < 25 => Cell::Rock,
+            -10..=0 => Cell::lake(pos, 15),
+            ..=-11 if pos.y < 5 => Cell::Rock,
+            _ => Cell::Air,
+        };
+        let mut swimmer = Swimmer::new(world, DVec3::new(0.5, 25., 2.5), 0.);
+        let mut wet = false;
+        for _ in 0..400 {
+            let pose = swimmer.hold(MoveInput::swim(), 1);
+            wet |= swimmer.motion.is_wet();
+            // The body is flat exactly while it is in the water.
+            let flat = pose.posture == Posture::Swimming;
+            let bound = pose.position.z > -10.4 && pose.position.y < 16.;
+            assert!(!flat || bound, "{pose:?}");
+        }
+        let pose = swimmer.motion.pose;
+        assert!(wet && pose.position.z < -12., "{pose:?}");
+        assert_eq!((pose.position.y, pose.posture), (5., Posture::Standing));
+    }
+
+    /// Scaffolds carry a body in water as well, upright and without any swim.
+    #[test]
+    fn scaffolds_in_water_are_climbed() {
+        let mut input = MoveInput::swim();
+        input.direction = DVec3::Y;
+        let pose = PlayerPose::builder()
+            .position(DVec3::new(0.5, 1., 0.5))
+            .yaw(0.)
+            .pitch(0.)
+            .build();
+        let mut motion = Motion::from(pose);
+        for _ in 0..30 {
+            let column = |pos: BlockPos| pos.0.xz() == IVec2::ZERO;
+            motion.step(input, 1. / 60., Motion::floor, |_| true, column);
+        }
+        assert!((motion.pose.position.y - 2.5).abs() < 1e-6);
+        assert!(motion.is_climbing() && motion.is_wet());
+        assert_eq!(motion.pose.posture, Posture::Standing);
     }
 
     /// Yaw rotates horizontal input while pitch never changes walking speed.
@@ -1321,7 +2038,9 @@ mod tests {
                 |_| false,
             );
         }
-        assert!(motion.pose.position.distance(DVec3::new(0., 1., -4.3)) < 0.05);
+        assert!(
+            motion.pose.position.distance(DVec3::new(0., 1., -4.317)) < 0.04
+        );
     }
 
     /// Each tick must advance the far coordinate by a fraction of a block.
@@ -1340,7 +2059,7 @@ mod tests {
             motion.step(input, 1. / 60., Motion::floor, |_| false, |_| false);
         }
         assert!(
-            (motion.pose.position - start).abs_diff_eq(DVec3::X * 4.3, 0.01)
+            (motion.pose.position - start).abs_diff_eq(DVec3::X * 4.317, 0.01)
         );
     }
 
@@ -1486,5 +2205,199 @@ mod tests {
         climb.0.flying = true;
         let risen = climb.hold(DVec3::Y, 6);
         assert!((risen - 3.).abs() < 1e-9, "{risen}");
+    }
+
+    /// A real client and a real server, with land, a lake and land again to the north.
+    #[derive(TypedBuilder)]
+    struct Shore {
+        app: App,
+        server: App,
+        /// The feet of a player at the beginning.
+        home: DVec3,
+        /// Client frames before the server gets anything, so that moves arrive in bursts.
+        burst: usize,
+        #[builder(default)]
+        refusals: usize,
+    }
+
+    impl Shore {
+        /// The lake lies between these blocks north of the beginning.
+        const LAKE: std::ops::RangeInclusive<i32> = 5..=13;
+
+        /// Shape the land around the spawn, and wait until the client knows it.
+        fn new(dir: &std::path::Path, burst: usize) -> Self {
+            use bevy::time::TimeUpdateStrategy;
+            use voxelith_server::{ChunkMap, PlayerVitals, ServerPlugin};
+            let (mut app, mut server, _) = Harness::placement_scene(dir);
+            // The middle of a layer keeps the whole course within a small view.
+            let spawn = app.world().resource::<Motion>().pose.position;
+            let size = f64::from(CHUNK_SIZE);
+            let middle = (spawn / size).floor() * size + size / 2.;
+            let home = DVec3::new(middle.x + 0.5, spawn.y, middle.z + 10.5);
+            let feet = home.floor().as_ivec3();
+            let home = home.with_y(f64::from(feet.y));
+            let blocks = Harness::pack();
+            let [rock, water] = ["base:granite", "base:water-fresh"]
+                .map(|code| blocks.blocks.id(code).unwrap());
+            for (x, z) in
+                (-3..=3_i32).flat_map(|x| (-3..=26).map(move |z| (x, z)))
+            {
+                for y in -7..=5 {
+                    let wet = Self::LAKE.contains(&z) && (-4..0).contains(&y);
+                    let block = match y {
+                        _ if wet && x.abs() < 3 => water,
+                        ..0 => rock,
+                        _ => BlockId::AIR,
+                    };
+                    let at = BlockPos(feet + IVec3::new(x, y, -z));
+                    ChunkMap::set_block(server.world_mut(), at, block);
+                }
+            }
+            let step = TimeUpdateStrategy::ManualDuration(ServerPlugin::TICK);
+            app.insert_resource(step);
+            Harness::capture(&mut app);
+            for _ in 0..20 {
+                server.update();
+                app.update();
+            }
+            let world = server.world_mut();
+            let pose = PlayerPose::builder()
+                .position(home)
+                .yaw(0.)
+                .pitch(0.)
+                .build();
+            let mut players =
+                world.query::<(&mut PlayerPose, &mut PlayerVitals)>();
+            let (mut place, mut state) =
+                players.single_mut(world).expect("player");
+            *place = pose;
+            *state = voxelith_core::Vitals::fresh().into();
+            *app.world_mut().resource_mut::<Motion>() = Motion::from(pose);
+            Self::builder()
+                .app(app)
+                .server(server)
+                .home(home)
+                .burst(burst)
+                .build()
+        }
+
+        /// Let half a second pass on both sides, and check that they agree after every burst.
+        fn wait(&mut self) {
+            for _ in 0..10_usize.div_ceil(self.burst) {
+                for _ in 0..self.burst {
+                    self.app.update();
+                    let mut sent = self
+                        .app
+                        .world_mut()
+                        .resource_mut::<Messages<Correction>>();
+                    self.refusals += sent.drain().count();
+                }
+                for _ in 0..self.burst {
+                    self.server.update();
+                }
+                assert_eq!(self.refusals, 0, "{:?}", self.pose());
+                let world = self.server.world_mut();
+                let mut poses = world.query::<&PlayerPose>();
+                let pose = *poses.single(world).unwrap();
+                assert_eq!(pose, self.pose());
+            }
+        }
+
+        /// Read the prediction of the client.
+        fn pose(&self) -> PlayerPose {
+            self.app.world().resource::<Motion>().pose
+        }
+
+        /// Tell how far north the player is, and how high above the land.
+        fn place(&self) -> (f64, f64) {
+            let way = self.pose().position - self.home;
+            (-way.z, way.y)
+        }
+
+        /// Read the air that the server leaves.
+        fn air(&mut self) -> f32 {
+            let world = self.server.world_mut();
+            let mut states = world.query::<&voxelith_server::PlayerVitals>();
+            states.single(world).unwrap().vitals.air
+        }
+    }
+
+    /// Nobody is pulled back in flight, however long it takes and also through water.
+    #[test]
+    fn a_real_server_follows_a_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut shore = Shore::new(dir.path(), 1);
+        shore.wait();
+        Harness::press_key(&mut shore.app, KeyCode::KeyF);
+        Harness::press_key(&mut shore.app, KeyCode::KeyW);
+        // To and fro above the land first, and then below the surface of the lake.
+        for turn in 0..16_u8 {
+            let mut motion = shore.app.world_mut().resource_mut::<Motion>();
+            motion.pose.yaw = f32::from(turn % 2) * std::f32::consts::PI;
+            if turn == 11 {
+                Harness::press_key(&mut shore.app, KeyCode::ShiftLeft);
+            }
+            shore.wait();
+            assert_eq!(shore.pose().posture, Posture::Flying);
+        }
+        assert!(shore.place().1 < 0., "{:?}", shore.place());
+    }
+
+    /// Run into a lake, swim through it, dive, climb the other bank and run on: the server
+    /// agrees with every step of a real client, also when a whole second arrives at once.
+    #[test]
+    fn a_real_server_follows_a_swim() {
+        use voxelith_core::Vitals;
+        for burst in [1, 7, 20] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut shore = Shore::new(dir.path(), burst);
+            shore.wait();
+            for key in [KeyCode::KeyW, KeyCode::ControlLeft] {
+                Harness::press_key(&mut shore.app, key);
+            }
+            let mut swum = false;
+            for _ in 0..16 {
+                shore.wait();
+                swum |= shore.pose().posture == Posture::Swimming;
+                assert!(shore.air() >= Vitals::MAX_AIR, "{:?}", shore.pose());
+                if shore.place().0 > 14. {
+                    break;
+                }
+            }
+            // It stands on the other side, where the land is as high as here.
+            let (north, high) = shore.place();
+            assert!(swum && north > 14. && high < 0.2, "{north} {high}");
+            Harness::release_key(&mut shore.app, KeyCode::ControlLeft);
+            // Back into the lake, and down to its bottom.
+            let mut motion = shore.app.world_mut().resource_mut::<Motion>();
+            motion.pose.yaw = std::f32::consts::PI;
+            while shore.place().0 > 11. {
+                shore.wait();
+            }
+            let mut motion = shore.app.world_mut().resource_mut::<Motion>();
+            motion.pose.pitch = -1.;
+            Harness::press_key(&mut shore.app, KeyCode::ControlLeft);
+            for _ in 0..3 {
+                shore.wait();
+            }
+            assert_eq!(shore.pose().posture, Posture::Swimming);
+            assert!(shore.place().1 < -2., "{:?}", shore.place());
+            assert!(shore.air() < Vitals::MAX_AIR);
+            // Look ahead and up again, and leave the lake where it began.
+            let mut motion = shore.app.world_mut().resource_mut::<Motion>();
+            motion.pose.pitch = 0.9;
+            for _ in 0..20 {
+                shore.wait();
+                if shore.place().0 < 3. {
+                    break;
+                }
+            }
+            let (north, high) = shore.place();
+            assert!(north < 3. && high < 0.2, "{north} {high}");
+            assert_eq!(shore.pose().posture, Posture::Standing);
+            Harness::release_key(&mut shore.app, KeyCode::ControlLeft);
+            Harness::release_key(&mut shore.app, KeyCode::KeyW);
+            shore.wait();
+        }
     }
 }

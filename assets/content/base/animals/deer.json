@@ -2,7 +2,7 @@
   "code": "deer",
   "health": 14,
   "size": [0.8, 1.4],
-  "speed": {"walk": 1.5, "run": 9},
+  "speed": {"walk": 1.5, "run": 6.3},
   "sight": 22,
   "herd": [3, 6],
   "spacing": 4,

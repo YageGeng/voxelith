@@ -858,7 +858,7 @@ mod tests {
     fn only_the_terrain_filters_between_texels() {
         use bevy::image::ImageSampler;
         let Harness(mut app, _peer) = Harness::bundled(None);
-        AvatarSkin::install(&mut app, default());
+        AvatarSkin::install(&mut app, Harness::wardrobe());
         let world = app.world();
         let terrain = world.resource::<Terrain>();
         let materials = world.resource::<Assets<TerrainMaterial>>();
@@ -881,7 +881,7 @@ mod tests {
     #[test]
     fn hand_materials_reuse_terrain_bindings() {
         let Harness(mut app, _peer) = Harness::bundled(None);
-        AvatarSkin::install(&mut app, default());
+        AvatarSkin::install(&mut app, Harness::wardrobe());
         let body = app.world().resource::<AvatarSkin>().body.clone();
         app.update();
         let world = app.world_mut();
@@ -936,7 +936,7 @@ mod tests {
     #[test]
     fn held_items_win_depth_ties_with_the_sleeve() {
         let Harness(mut app, _peer) = Harness::bundled(None);
-        AvatarSkin::install(&mut app, default());
+        AvatarSkin::install(&mut app, Harness::wardrobe());
         let world = app.world();
         let skin = world.resource::<AvatarSkin>();
         let terrain = world.resource::<Terrain>();

@@ -178,7 +178,7 @@ impl Reach<'_> {
         old: BlockId,
     ) -> bool {
         self.players.iter().any(|(pose, ..)| {
-            let body = PlayerPose::bounds_at(pose.position);
+            let body = pose.bounds();
             let touches = |block| {
                 body.intersects(|at, out| {
                     if at == pos {

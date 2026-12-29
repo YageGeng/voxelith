@@ -442,7 +442,7 @@ mod tests {
     /// A pause stops the line in the air, but nobody loses sight of it.
     #[test]
     fn pauses_hold_the_line_in_sight() {
-        use crate::{Paused, avatar::AvatarSkin, tests::Harness};
+        use crate::{Paused, tests::Harness};
         use bevy::{gizmos::gizmos::GizmoStorage, time::TimeUpdateStrategy};
         use std::time::Duration;
         use voxelith_protocol::PlayerName;
@@ -459,7 +459,7 @@ mod tests {
             .hook(Hook::Bare)
             .build();
         let app = &mut session.0;
-        app.insert_resource(AvatarSkin::default()).insert_resource(
+        app.insert_resource(Harness::skin()).insert_resource(
             TimeUpdateStrategy::ManualDuration(Duration::from_millis(20)),
         );
         app.world_mut().spawn((PlayerName("Player".into()), angler));

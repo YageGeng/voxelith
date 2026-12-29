@@ -294,8 +294,6 @@ impl Hunt {
 impl Thought<'_, '_, '_> {
     /// How much faster than a walk an animal trots, on a rope or around its prey.
     const TROT: f64 = 1.6;
-    /// How fast it runs after whoever pulls at its rope, as a part of its best.
-    const TOWED: f64 = 0.8;
     /// Flames this much beyond the reach of their light still count on the way.
     const FORESIGHT: f64 = 6.;
 
@@ -436,8 +434,9 @@ impl Thought<'_, '_, '_> {
             animal.stay(AnimalAct::Idle);
             return true;
         }
+        // Only at its best an animal keeps up with a walk.
         let speed = if away > Leash::TIGHT {
-            f64::from(def.speed.run) * Self::TOWED
+            f64::from(def.speed.run)
         } else {
             f64::from(def.speed.walk) * Self::TROT
         };

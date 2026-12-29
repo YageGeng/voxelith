@@ -10,7 +10,7 @@ use voxelith_core::{
 use voxelith_protocol::{
     AnimalAct, AnimalLook, Carrying, Hello, Hold, HoldUse, Hurt,
     InventoryRequest, MiningTarget, PROTOCOL_VERSION, PlayerName, PlayerPose,
-    Respawn, SetDown, Stab, Welcome,
+    Posture, Respawn, SetDown, Stab, Welcome,
 };
 use voxelith_server::{ChunkMap, PlayerSave, PlayerVitals};
 
@@ -63,7 +63,7 @@ impl Harness {
 
     /// Creep up to an animal, and keep the distance until it can mind somebody.
     fn stalk(&mut self, animal: usize, distance: f64) {
-        self.pose(0).sneaking = true;
+        self.pose(0).posture = Posture::Sneaking;
         // Every jump looks like a run, so the last one has to be long ago.
         self.follow(animal, 12, distance, 0.);
         self.player(0).mode = GameMode::Survival;
@@ -249,7 +249,7 @@ fn a_walker_scares_the_whole_herd() {
             |it: &Seen| matches!(it.act, AnimalAct::Idle | AnimalAct::Graze);
         assert!(h.animals().iter().all(calm), "{:?}", h.animals());
     }
-    h.pose(0).sneaking = false;
+    h.pose(0).posture = Posture::Standing;
     // The first tick in which any of them looks up or runs, and the first with all of them.
     let [mut any, mut all] = [[None; 2]; 2];
     for step in 0..100 {
@@ -908,7 +908,7 @@ fn only_letting_go_shoots() {
 fn wolves_bite_nobody_in_the_first_night() {
     let mut h =
         Harness::meadow(14., 1, &[("base:wolf", &[DVec3::new(0., 0., -3.)])]);
-    h.pose(0).sneaking = true;
+    h.pose(0).posture = Posture::Sneaking;
     h.in_hand(0, "base:stone-spear", 1);
     h.pump(10);
     h.player(0).mode = GameMode::Survival;

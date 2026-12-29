@@ -1,0 +1,28 @@
+{
+  "layer": 10,
+  "when": {
+    "grounded": false,
+    "flying": false,
+    "wet": false,
+    "climbing": false,
+    "swimming": false,
+    "airborne": [0.03, 1000],
+    "rise": [0.5, 1000]
+  },
+  "ease": [0.09, 0.14],
+  "gaze": {"head": 1, "neck": 0.45},
+  "tracks": {
+    "hips": {"rotation": [[0, [-6, 0, 0]]]},
+    "chest": {"rotation": [[0, [-6, -10, 0]]]},
+    "thigh_r": {"rotation": [[0, [62, 0, 0]]]},
+    "shin_r": {"rotation": [[0, [-84, 0, 0]]]},
+    "foot_r": {"rotation": [[0, [-10, 0, 0]]]},
+    "thigh_l": {"rotation": [[0, [-12, 0, 0]]]},
+    "shin_l": {"rotation": [[0, [-30, 0, 0]]]},
+    "foot_l": {"rotation": [[0, [-38, 0, 0]]]},
+    "upper_arm_r": {"rotation": [[0, [-30, 0, 16]]]},
+    "forearm_r": {"rotation": [[0, [40, 0, 0]]]},
+    "upper_arm_l": {"rotation": [[0, [58, 0, -12]]]},
+    "forearm_l": {"rotation": [[0, [56, 0, 0]]]}
+  }
+}

@@ -11,9 +11,9 @@ use serde_json::Value;
 
 use super::{
     AnimalBook, BlockRegistry, ContentError, Crop, FoodDef, Handbook, ItemId,
-    ItemRegistry, MealBook, PatternLinks, ProcessBook, RecipeBook, StableBook,
-    TagId, Translations, TrapBook, blocks::BlockLinks, colormap::Colormaps,
-    def::Remap,
+    ItemRegistry, MealBook, MotionBook, PatternLinks, ProcessBook, RecipeBook,
+    StableBook, TagId, Translations, TrapBook, blocks::BlockLinks,
+    colormap::Colormaps, def::Remap,
 };
 use crate::{Apiary, BlockId, FireContent, Kiln};
 
@@ -78,7 +78,7 @@ impl PackLoader {
     const TEXTURES: &str = "textures";
     const WORLDGEN: &str = "worldgen";
     /// The directories that give a pack a purpose.
-    const CONTENT: [&str; 19] = [
+    const CONTENT: [&str; 20] = [
         AnimalBook::DIRECTORY,
         <Option<Apiary>>::DIRECTORY,
         BlockRegistry::DIRECTORY,
@@ -93,6 +93,7 @@ impl PackLoader {
         Translations::DIRECTORY,
         MealBook::DIRECTORY,
         Self::MODELS,
+        MotionBook::DIRECTORY,
         ProcessBook::DIRECTORY,
         RecipeBook::DIRECTORY,
         StableBook::DIRECTORY,
@@ -103,8 +104,12 @@ impl PackLoader {
     /// The directories whose files somebody asks for by name.
     const NAMED: [&str; 2] = [Self::MODELS, Self::WORLDGEN];
     /// The directories that only one of two peers reads. They may differ.
-    const PRIVATE: [&str; 3] =
-        [Handbook::DIRECTORY, Translations::DIRECTORY, Self::WORLDGEN];
+    const PRIVATE: [&str; 4] = [
+        Handbook::DIRECTORY,
+        Translations::DIRECTORY,
+        MotionBook::DIRECTORY,
+        Self::WORLDGEN,
+    ];
     /// The directories that only serve the others.
     const AUXILIARY: [&str; 2] = [Self::SOUNDS, Self::TEXTURES];
 

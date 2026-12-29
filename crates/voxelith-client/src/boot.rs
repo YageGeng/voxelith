@@ -367,6 +367,11 @@ mod tests {
         )
         .unwrap();
         fs::write(pack.join("textures/rock.png"), b"invalid image").unwrap();
+        fs::create_dir(pack.join("models")).unwrap();
+        let bundled =
+            PathBuf::from(voxelith_core::BlockRegistry::BUNDLED_CONTENT);
+        let skeleton = "base/models/traveler.json";
+        fs::copy(bundled.join(skeleton), root.path().join(skeleton)).unwrap();
         let mut cli = Cli::parse_from(["voxelith"]);
         cli.content = root.path().to_owned();
         let mut app = Harness::stores();
@@ -376,16 +381,16 @@ mod tests {
         assert!(!app.world().contains_resource::<ClientAssets>());
 
         let mut partial = image::RgbaImage::from_pixel(
-            128,
-            128,
+            256,
+            256,
             image::Rgba([30, 60, 90, 255]),
         );
         // The hair overlay may be transparent, but may not be translucent.
         partial.put_pixel(80, 16, image::Rgba([30, 60, 90, 100]));
         let content = Content::load(root.path()).unwrap();
         for (image, reason) in [
-            (image::RgbaImage::new(64, 64), "128x128"),
-            (image::RgbaImage::new(128, 128), "invalid skin alpha"),
+            (image::RgbaImage::new(128, 128), "256x256"),
+            (image::RgbaImage::new(256, 256), "invalid skin alpha"),
             (partial, "(80, 16)"),
         ] {
             image.save(&file).unwrap();
@@ -421,9 +426,9 @@ mod tests {
             app.init_resource::<Lang>().add_plugins(BootPlugin(cli));
             app.world().resource::<AssetError>().0.clone()
         };
-        // The rock has no guide, and the start gets as far as the missing skin.
+        // The rock has no guide, and the start gets as far as the missing traveller.
         let error = boot();
-        assert!(error.contains("traveler.png"), "{error}");
+        assert!(error.contains("traveler.json"), "{error}");
         fs::write(
             pack.join("handbook/rocks.json"),
             r#"{"code":"rocks","order":1,"icon":"rock","about":["rock"]}"#,

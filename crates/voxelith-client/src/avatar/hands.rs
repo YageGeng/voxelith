@@ -8,8 +8,8 @@ use bevy::{
 use typed_builder::TypedBuilder;
 
 use super::{
-    Avatar, AvatarInput, AvatarItems, AvatarPart, AvatarSkin, Grasp, Hand,
-    HandInput, LocalAvatar, Side, pose::AvatarPose,
+    Avatar, AvatarInput, AvatarItems, AvatarSkin, Grasp, Hand, HandInput,
+    Joint, LocalAvatar, Side,
 };
 use crate::{
     ClientState, WorldCamera, items::ItemLook, view::Perspective,
@@ -85,11 +85,8 @@ impl Arm {
     pub(super) fn sync(
         mut commands: Commands<'_, '_>,
         (view, vitals): (Res<'_, Perspective>, Res<'_, LocalVitals>),
-        (skin, body): (
-            Res<'_, AvatarSkin>,
-            Query<'_, '_, (&AvatarPart, &Mesh3d)>,
-        ),
-        input: Single<'_, '_, &AvatarInput, With<LocalAvatar>>,
+        skin: Res<'_, AvatarSkin>,
+        local: Single<'_, '_, (&Avatar, &AvatarInput), With<LocalAvatar>>,
         camera: Single<'_, '_, Entity, With<WorldCamera>>,
         arms: Query<'_, '_, Entity, With<Self>>,
     ) {
@@ -103,13 +100,9 @@ impl Arm {
             return;
         }
         // Re-enter the view with the current item even if F5 interrupted an equip.
+        let (avatar, input) = *local;
         for side in Side::ALL {
-            // The sleeve shares its mesh with the same arm of the body.
-            let sleeve = body
-                .iter()
-                .find(|(part, _)| **part == AvatarPart::Arm(side))
-                .map(|(_, mesh)| mesh.clone());
-            let sleeve = sleeve.unwrap_or_default();
+            let sleeve = side.select(avatar.sleeves.each_ref()).clone();
             commands.spawn((
                 ChildOf(*camera),
                 DespawnOnExit(ClientState::Playing),
@@ -174,7 +167,7 @@ impl Arm {
             * self.shift(5.6 + JOINT.x, JOINT.y, JOINT.z)
             * self.turn(0., 0., 180.)
             // The body is a little smaller than that of Minecraft, but this arm is not.
-            * Transform::from_scale(Vec3::splat(1. / 16. / AvatarPart::UNIT))
+            * Transform::from_scale(Vec3::splat(1. / 16. / Hand::UNIT))
     }
 
     /// Strike with the item: in and up at first, and then down through the crosshair.
@@ -267,7 +260,7 @@ impl Arm {
     }
 }
 
-/// Keep first-person arm writes disjoint from the body and its six joints.
+/// Keep first-person arm writes disjoint from the body and its joints.
 pub(super) type ViewArms<'w, 's> = Query<
     'w,
     's,
@@ -279,7 +272,7 @@ pub(super) type ViewArms<'w, 's> = Query<
         &'static mut MeshTag,
         &'static mut Mesh3d,
     ),
-    (Without<Avatar>, Without<AvatarPart>),
+    (Without<Avatar>, Without<Joint>),
 >;
 
 impl AvatarItems<'_, '_> {
@@ -288,14 +281,14 @@ impl AvatarItems<'_, '_> {
         &mut self,
         arms: &mut ViewArms<'_, '_>,
         input: &AvatarInput,
-        pose: &AvatarPose,
+        bob: Vec2,
         level: u8,
         dt: f32,
     ) {
         let view = Vec2::new(input.pitch, input.yaw);
         let drift = Drift {
             bob: if input.grounded && !input.flying {
-                pose.bob
+                bob
             } else {
                 Vec2::ZERO
             },
@@ -354,7 +347,7 @@ mod tests {
     use crate::{
         AppState, ClientContent, ClientInventory, Motion, Settings,
         SkyViewPlugin, TerrainMaterial, WorldCamera,
-        avatar::{AvatarPart, AvatarSkin, HandInput, Side},
+        avatar::{AvatarSkin, HandInput, Side},
         render::Terrain,
         sky::{Environment, SkyLayer},
         tests::Harness,
@@ -421,24 +414,25 @@ mod tests {
 
         /// Resolve both equipped layers through the actual wrist hierarchy.
         fn paired_layers(&mut self, first: bool) -> [Entity; 2] {
-            use super::Arm;
-            let world = self.0.world_mut();
-            let mut joints =
-                world.query::<(Option<&Arm>, Option<&AvatarPart>, &Children)>();
             Side::ALL.map(|side| {
-                let (_, _, children) = joints
-                    .iter(world)
-                    .find(|(arm, body, _)| {
-                        if first {
-                            arm.is_some_and(|a| a.side == side)
-                        } else {
-                            *body == Some(&AvatarPart::Arm(side))
-                        }
-                    })
-                    .expect("both hands must have an item");
+                let hand = self.hand(side, first);
+                let children = self.0.world().get::<Children>(hand);
+                let children = children.expect("both hands must have an item");
                 assert_eq!(children.len(), 1);
                 children[0]
             })
+        }
+
+        /// Find what holds the item of this side, before the eye or on the body.
+        fn hand(&mut self, side: Side, first: bool) -> Entity {
+            use super::Arm;
+            if !first {
+                return self.joint(&side.part("hand"));
+            }
+            let world = self.0.world_mut();
+            let mut arms = world.query::<(Entity, &Arm)>();
+            let mut arms = arms.iter(world);
+            arms.find(|(_, arm)| arm.side == side).unwrap().0
         }
 
         /// Measure face direction after applying the item's joint-local transform.
@@ -466,13 +460,7 @@ mod tests {
             let arm = if first {
                 self.view_arm()
             } else {
-                let world = self.0.world_mut();
-                world
-                    .query::<(Entity, &AvatarPart)>()
-                    .iter(world)
-                    .find(|(_, part)| **part == AvatarPart::Arm(Side::Right))
-                    .unwrap()
-                    .0
+                self.hand(Side::Right, false)
             };
             let world = self.0.world();
             let layers: [Entity; N] =
@@ -506,7 +494,7 @@ mod tests {
         .unwrap();
         app.insert_resource(sky).add_plugins(SkyViewPlugin);
         let Harness(mut app, _peer) = Harness::bundled_in(app, None);
-        app.insert_resource(AvatarSkin::default());
+        app.insert_resource(Harness::skin());
         for (view, fov) in [
             (Perspective::First, 50.),
             (Perspective::Back, 70.),
@@ -552,7 +540,7 @@ mod tests {
     #[test]
     fn hands_only_in_first_person() {
         let Harness(mut app, _peer) = Harness::new();
-        app.insert_resource(AvatarSkin::default());
+        app.insert_resource(Harness::skin());
         for (view, dead) in [
             (Perspective::First, false),
             (Perspective::Back, false),
@@ -584,7 +572,7 @@ mod tests {
     #[test]
     fn empty_main_hand_shows_the_arm_only() {
         let mut session = Harness::new();
-        session.0.insert_resource(AvatarSkin::default()).update();
+        session.0.insert_resource(Harness::skin()).update();
         let arm = session.view_arm();
         let world = session.0.world();
         assert!(world.get::<Children>(arm).is_none());
@@ -595,7 +583,8 @@ mod tests {
                 .get(mesh)
                 .unwrap()
                 .count_vertices(),
-            48
+            // Three segments with a skin and clothes each.
+            144
         );
         assert!(world.get::<Transform>(arm).unwrap().translation.x > 0.);
     }
@@ -606,7 +595,7 @@ mod tests {
         use super::Arm;
         let mut session = Harness::bundled(None);
         session.equip("base:stone-axe");
-        session.0.insert_resource(AvatarSkin::default()).update();
+        session.0.insert_resource(Harness::skin()).update();
         let right = session.view_arm();
         let world = session.0.world_mut();
         let left = world
@@ -661,12 +650,9 @@ mod tests {
         }
         for view in [Perspective::Back, Perspective::Front] {
             session.0.insert_resource(view).update();
-            let world = session.0.world_mut();
-            let (_, layers) = world
-                .query::<(&AvatarPart, &Children)>()
-                .iter(world)
-                .find(|(part, _)| **part == AvatarPart::Arm(Side::Left))
-                .unwrap();
+            let hand = session.hand(Side::Left, false);
+            let world = session.0.world();
+            let layers = world.get::<Children>(hand).unwrap();
             assert_eq!(layers.len(), 2);
             for layer in layers.iter() {
                 assert!(world.get::<NoFrustumCulling>(layer).is_none());
@@ -732,7 +718,7 @@ mod tests {
         session.equip("base:stone-axe");
         session
             .0
-            .insert_resource(AvatarSkin::default())
+            .insert_resource(Harness::skin())
             .init_resource::<Dirty>()
             .add_systems(
                 Last,
@@ -778,8 +764,8 @@ mod tests {
             let world = session.0.world();
             let original_root = *world.get::<GlobalTransform>(root).unwrap();
             let uploads = world.resource::<Assets<Mesh>>().len();
-            let arms = layers
-                .map(|layer| world.get::<ChildOf>(layer).unwrap().parent());
+            let still = ["hips", "thigh_r", "shin_l", "foot_r"]
+                .map(|name| session.joint(name));
             for frame in 0..5 {
                 if frame == 2 {
                     // Neither a stack count nor a tool's wear changes the displayed item.
@@ -812,33 +798,19 @@ mod tests {
                         dirty.global
                     );
                 } else {
-                    // Only the joints move locally. Their children inherit breathing globally.
-                    assert_eq!(
-                        dirty.local.len(),
-                        2,
-                        "local: {:?}",
-                        dirty.local
-                    );
+                    // Only the chest and both arms breathe. Whatever hangs from them follows
+                    // globally, but neither the hips nor the legs move.
+                    let moved = dirty.local.len();
+                    assert!((1..=7).contains(&moved), "{:?}", dirty.local);
+                    for still in &still {
+                        assert!(!dirty.global.contains(still));
+                    }
                     // Bevy 0.20 assigns the non-rendered root's GlobalTransform whenever
                     // descendants move. Its value and its local change tick must stay fixed.
                     assert_eq!(
                         world.get::<GlobalTransform>(root),
                         Some(&original_root)
                     );
-                    assert_eq!(
-                        dirty.global.iter().filter(|&&id| id != root).count(),
-                        4,
-                        "global: {:?}, root: {root:?}",
-                        dirty.global
-                    );
-                    for arm in arms {
-                        assert!(matches!(
-                            world.get::<AvatarPart>(arm),
-                            Some(AvatarPart::Arm(_))
-                        ));
-                        assert!(dirty.local.contains(&arm));
-                        assert!(dirty.global.contains(&arm));
-                    }
                     assert!(
                         layers.iter().all(|layer| dirty.global.contains(layer))
                     );
@@ -852,7 +824,7 @@ mod tests {
     fn held_block_uses_every_layer() {
         let mut session = Harness::bundled(None);
         session.equip("base:torch");
-        session.0.insert_resource(AvatarSkin::default()).update();
+        session.0.insert_resource(Harness::skin()).update();
         let [torch] = session.held_layers(true);
         session.equip("base:glass-red");
         session
@@ -893,7 +865,7 @@ mod tests {
     fn planks_fit_the_view() {
         let mut session = Harness::bundled(None);
         session.equip("base:planks");
-        session.0.insert_resource(AvatarSkin::default()).update();
+        session.0.insert_resource(Harness::skin()).update();
         let [layer] = session.held_layers(true);
         let arm = session.view_arm();
         let hand = session.0.world().get::<Transform>(arm).unwrap();
@@ -910,14 +882,14 @@ mod tests {
         let mut session = Harness::bundled(None);
         session
             .0
-            .insert_resource(AvatarSkin::default())
+            .insert_resource(Harness::skin())
             .insert_resource(TimeUpdateStrategy::ManualDuration(
                 Duration::from_millis(250),
             ))
             .update();
         let arm = session.view_arm();
         let sleeve = session.0.world().get::<Mesh3d>(arm).unwrap().clone();
-        assert_eq!(session.layer_mesh(arm).count_vertices(), 48);
+        assert_eq!(session.layer_mesh(arm).count_vertices(), 144);
         for code in ["base:planks", "base:stone-axe", "base:bolete"] {
             session.equip(code);
             session.0.update();
@@ -939,10 +911,10 @@ mod tests {
     #[test]
     fn palm_models_touch_the_hand() {
         let mut session = Harness::bundled(None);
-        session.0.insert_resource(AvatarSkin::default());
-        let unit = AvatarPart::UNIT;
-        let center = Vec3::new(1., -8.5, 0.) * unit;
-        let half = Vec3::new(2., 1.5, 2.) * unit;
+        session.0.insert_resource(Harness::skin());
+        // The box of the hand below its wrist.
+        let center = Vec3::NEG_Y * 0.0675;
+        let half = Vec3::new(1.5, 1.5, 2.) * 0.045;
         for code in [
             "base:loose-stones",
             "base:stone",
@@ -969,12 +941,9 @@ mod tests {
     fn hands_and_the_ground_show_the_same_size() {
         use voxelith_protocol::{DroppedItem, ItemPosition};
         let mut session = Harness::bundled(None);
-        session
-            .0
-            .insert_resource(AvatarSkin::default())
-            .insert_resource(TimeUpdateStrategy::ManualDuration(
-                Duration::from_millis(250),
-            ));
+        session.0.insert_resource(Harness::skin()).insert_resource(
+            TimeUpdateStrategy::ManualDuration(Duration::from_millis(250)),
+        );
         for code in [
             "base:planks",
             "base:chest",
@@ -1007,7 +976,7 @@ mod tests {
     #[test]
     fn held_items_use_three_dimensional_models() {
         let mut session = Harness::bundled(None);
-        session.0.insert_resource(AvatarSkin::default());
+        session.0.insert_resource(Harness::skin());
         for code in [
             "base:torch",
             "base:torch-out",
@@ -1030,7 +999,7 @@ mod tests {
     #[test]
     fn handles_cross_both_fists_and_mirror_outward_faces() {
         let mut session = Harness::bundled(None);
-        session.0.insert_resource(AvatarSkin::default());
+        session.0.insert_resource(Harness::skin());
         // Half-pixel handles must use their shaft centre, even on asymmetric heads.
         for (code, [x, z], shaft_top) in [
             ("base:stone-axe", [7.5, 8.], 10.),
@@ -1063,8 +1032,9 @@ mod tests {
                 let first = view == Perspective::First;
                 let [right, left] = session.paired_layers(first);
                 let world = session.0.world();
-                let unit = AvatarPart::UNIT;
-                let half = 2. * unit;
+                // The fist is this deep, around its middle below the wrist.
+                let half = 0.09;
+                let palm = Vec3::NEG_Y * 0.0675;
                 for (side, child) in [(1., right), (-1., left)] {
                     let grip = world.get::<Transform>(child).unwrap();
                     let [foot, tip] = axis.map(|point| {
@@ -1073,7 +1043,6 @@ mod tests {
                     let shaft = |y: f32| foot.lerp(tip, y / 16.);
                     // The cell of the model is almost as large as a block.
                     assert!((foot.distance(tip) - 0.9).abs() < 1e-5, "{code}");
-                    let palm = Vec3::new(side, -8.5, 0.) * unit;
                     // The lowest actual vertices must surround the expected centre line.
                     let points =
                         Terrain::unpack(session.layer_mesh(child)).positions;
@@ -1123,12 +1092,9 @@ mod tests {
     fn tools_show_beside_the_reticle_and_swap_out_of_sight() {
         use super::Arm;
         let mut session = Harness::bundled(None);
-        session
-            .0
-            .insert_resource(AvatarSkin::default())
-            .insert_resource(TimeUpdateStrategy::ManualDuration(
-                Duration::from_millis(250),
-            ));
+        session.0.insert_resource(Harness::skin()).insert_resource(
+            TimeUpdateStrategy::ManualDuration(Duration::from_millis(250)),
+        );
         let tan = 35_f32.to_radians().tan();
         for code in [
             "base:stone-pickaxe",
@@ -1183,7 +1149,7 @@ mod tests {
         use super::Arm;
         let mut session = Harness::bundled(None);
         session.equip("base:stone-pickaxe");
-        session.0.insert_resource(AvatarSkin::default()).update();
+        session.0.insert_resource(Harness::skin()).update();
         let arm = session.view_arm();
         let arm = session.0.world().get::<Arm>(arm).unwrap();
         let at = |swing| {
@@ -1219,10 +1185,12 @@ mod tests {
     fn moving_sleeve_keeps_its_shoulder_off_screen() {
         use super::Arm;
         let mut session = Harness::new();
-        session.0.insert_resource(AvatarSkin::default()).update();
+        session.0.insert_resource(Harness::skin()).update();
         let entity = session.view_arm();
         let arm = session.0.world().get::<Arm>(entity).unwrap();
         let vertices = Terrain::unpack(session.layer_mesh(entity)).positions;
+        // Only the end at the shoulder is open to view, and not the joints below it.
+        let top = vertices.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
         for i in 0..=20 {
             let t = i as f32 / 20.;
             let input = HandInput {
@@ -1230,7 +1198,7 @@ mod tests {
                 ..default()
             };
             let pose = arm.pose(0., input, Drift::default());
-            for &v in vertices.iter().filter(|p| p[1] > 0.) {
+            for &v in vertices.iter().filter(|p| p[1] > top - 0.05) {
                 let p = pose.transform_point(v.into());
                 let half = -p.z * 35_f32.to_radians().tan();
                 // Behind the eye nobody sees it either.
@@ -1246,7 +1214,7 @@ mod tests {
     #[test]
     fn held_picture_has_a_body() {
         let mut session = Harness::new();
-        session.0.insert_resource(AvatarSkin::default());
+        session.0.insert_resource(Harness::skin());
         session.equip("base:stick");
         for view in [Perspective::First, Perspective::Back] {
             session.0.insert_resource(view).update();
@@ -1260,7 +1228,7 @@ mod tests {
     fn changing_item_plays_one_equip() {
         let mut session = Harness::bundled(None);
         session.equip("base:planks");
-        session.0.insert_resource(AvatarSkin::default()).update();
+        session.0.insert_resource(Harness::skin()).update();
         let arm = session.view_arm();
         session.equip("base:torch");
         session.0.update();
@@ -1314,7 +1282,7 @@ mod tests {
         use bevy::render::render_resource::AsBindGroup;
         let mut session = Harness::bundled(None);
         session.equip("base:planks");
-        AvatarSkin::install(&mut session.0, default());
+        AvatarSkin::install(&mut session.0, Harness::wardrobe());
         session.0.update();
         let previous = session.view_arm();
         let revision = |app: &App| {
@@ -1373,7 +1341,7 @@ mod tests {
     #[test]
     fn held_items_follow_light() {
         let mut session = Harness::bundled(None);
-        session.0.insert_resource(AvatarSkin::default());
+        session.0.insert_resource(Harness::skin());
         session.equip("base:glass-red");
         session.block(ChunkPos(IVec3::ZERO), BlockId::AIR);
         session.light(IVec2::ZERO);
@@ -1416,7 +1384,7 @@ mod tests {
     #[test]
     fn failed_session_leaves_no_hands() {
         let Harness(mut app, _peer) = Harness::new();
-        app.insert_resource(AvatarSkin::default()).update();
+        app.insert_resource(Harness::skin()).update();
         let world = app.world_mut();
         assert_eq!(world.query::<&super::Arm>().iter(world).count(), 2);
         world.insert_resource(crate::Failure("test disconnect".into()));
@@ -1440,7 +1408,7 @@ mod tests {
     fn despawned_session_leaves_no_hands() {
         let mut session = Harness::bundled(None);
         session.equip("base:glass-red");
-        session.0.insert_resource(AvatarSkin::default()).update();
+        session.0.insert_resource(Harness::skin()).update();
         let [frame, pane] = session.held_layers(true);
         let world = session.0.world_mut();
         let arms = world

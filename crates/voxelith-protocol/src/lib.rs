@@ -25,7 +25,7 @@ pub use terrain::*;
 
 /// Version 30 compares the rules of the content packs before a player gets in, and names the
 /// layers whose save is damaged.
-pub const PROTOCOL_VERSION: u32 = 30;
+pub const PROTOCOL_VERSION: u32 = 31;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

@@ -641,7 +641,7 @@ mod tests {
 
     impl crate::tests::Harness {
         /// Give headless pointer tests a focused window and CPU-only selection gizmos.
-        pub(super) fn capture(app: &mut App) {
+        pub(crate) fn capture(app: &mut App) {
             use bevy::gizmos::gizmos::GizmoStorage;
             let world = app.world_mut();
             // Supply the selection gizmo's CPU storage without starting a renderer.
@@ -880,7 +880,7 @@ mod tests {
 
     impl crate::tests::Harness {
         /// Drive a real peer with a fixed clock until both sides have the placement target.
-        pub(super) fn placement_scene(
+        pub(crate) fn placement_scene(
             dir: &std::path::Path,
         ) -> (App, App, BlockPos) {
             use crate::ClientChunks;

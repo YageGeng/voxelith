@@ -9,7 +9,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::{
     AnimalAct, AnimalCare, AnimalLook, AnimalPose, Hold, HoldUse, Hurt, Pause,
-    PlayerPose, Progress,
+    PlayerPose, Posture, Progress,
 };
 use voxelith_server::{PlayerSave, ServerConfig, WorldClock};
 
@@ -306,7 +306,11 @@ impl Harness {
 
     /// Become somebody whom animals mind, on foot or low.
     pub fn hunter(&mut self, player: usize, sneaks: bool) {
-        self.pose(player).sneaking = sneaks;
+        self.pose(player).posture = if sneaks {
+            Posture::Sneaking
+        } else {
+            Posture::Standing
+        };
         // The speed has to be measured.
         self.pump(12);
         self.player(player).mode = GameMode::Survival;

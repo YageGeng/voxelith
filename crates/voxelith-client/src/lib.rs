@@ -38,6 +38,7 @@ mod rooms;
 mod session;
 mod settings;
 mod signs;
+mod skeleton;
 mod skin_box;
 mod sky;
 // A sleeper sees nothing but the dark until the server reports the morning.
@@ -280,7 +281,11 @@ mod tests {
     use voxelith_core::{ChestSlots, InventoryAction, ItemStack};
     use voxelith_protocol::{ChestView, InventoryRequest};
 
-    use crate::{ClientContent, ClientInventory, i18n::Lang};
+    use crate::{
+        ClientContent, ClientInventory,
+        avatar::{AvatarSkin, Wardrobe},
+        i18n::Lang,
+    };
 
     /// One shader module that the CPU runs, to compare its numbers with those of the game.
     pub(crate) struct ShaderCode(wesl::CompileResult);
@@ -338,6 +343,17 @@ mod tests {
     }
 
     impl Harness {
+        /// Load the traveller of the bundled pack with all clothes.
+        pub(crate) fn wardrobe() -> Wardrobe {
+            let root = std::path::Path::new(BlockRegistry::BUNDLED_CONTENT);
+            Wardrobe::load(root, &Self::pack()).unwrap()
+        }
+
+        /// Show the bundled traveller without uploading its materials.
+        pub(crate) fn skin() -> AvatarSkin {
+            AvatarSkin::builder().wardrobe(Self::wardrobe()).build()
+        }
+
         /// Run a session on the real UI stack, so layout and picking see every overlay.
         pub(crate) fn with_ui(mut app: App) -> Self {
             app.init_resource::<Assets<TextureAtlasLayout>>()

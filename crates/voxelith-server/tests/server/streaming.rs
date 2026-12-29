@@ -126,6 +126,59 @@ fn a_gap_away_from_the_body_lets_everybody_back_in() {
     assert_eq!(h.received::<Welcome>(0)[0].pose.position, there);
 }
 
+/// A swimmer gets closer to a gap above than anybody who stands, and is let in there again.
+#[test]
+fn a_swimmer_right_below_a_gap_comes_back() {
+    let mut h = Harness::connected(2);
+    let spawn = BlockPos::from(h.spawn).chunk();
+    let gap = ChunkPos(spawn.0 + IVec3::Y);
+    std::fs::write(h.save.chunk_path(gap), b"damaged").unwrap();
+    h.hello(0, PROTOCOL_VERSION);
+    h.pump_until(|h| h.received::<Damaged>(0).len() == 1, 300);
+    let roof = gap.origin().0.y;
+    let water = h.id("base:water-fresh");
+    let column = h.spawn.floor().as_ivec3();
+    for y in column.y..roof {
+        h.stamp(BlockPos(column.with_y(y)), water);
+    }
+    // The body fits below the gap, but nobody could stand up here.
+    let below = h.spawn.with_y(f64::from(roof) - 0.75);
+    *h.pose(0) = PlayerPose::builder()
+        .position(below - DVec3::Y * 0.125)
+        .yaw(0.)
+        .pitch(0.)
+        .posture(Posture::Swimming)
+        .build();
+    h.pump(2);
+    let pose = PlayerPose::builder()
+        .position(below)
+        .yaw(0.)
+        .pitch(0.)
+        .posture(Posture::Swimming)
+        .build();
+    h.send(0, PlayerMove(pose));
+    h.pump(2);
+    assert!(h.received::<Correction>(0).is_empty());
+    assert_eq!(h.pose(0).position, below);
+    // The body stays flat without any water as well, since nobody can stand up into the gap.
+    for y in column.y..roof {
+        h.stamp(BlockPos(column.with_y(y)), BlockId::AIR);
+    }
+    let mut lower = pose;
+    lower.position.y -= 0.0625;
+    h.send(0, PlayerMove(lower));
+    h.pump(2);
+    assert!(h.received::<Correction>(0).is_empty());
+    assert_eq!(*h.pose(0), lower);
+    drop(h.clients.remove(0));
+    h.pump(4);
+    h.hello(0, PROTOCOL_VERSION);
+    h.pump_until(|h| h.received::<Damaged>(0).len() == 1, 300);
+    h.pump(4);
+    assert!(h.received::<Rejected>(0).is_empty());
+    assert_eq!(h.received::<Welcome>(0)[0].pose, lower);
+}
+
 /// Nobody can be inside of a gap, because nothing there lets anybody move.
 #[test]
 fn a_gap_around_the_body_refuses_entry() {
@@ -153,7 +206,7 @@ fn a_body_stops_in_front_of_a_gap() {
     h.pump_until(|h| h.received::<Damaged>(0).len() == 2, 300);
     let size = f64::from(CHUNK_SIZE);
     let edge = (own + IVec3::ONE).as_dvec3() * size;
-    let body = PlayerPose::bounds_at(DVec3::ZERO);
+    let body = Posture::Standing.bounds(DVec3::ZERO);
     let middle = edge - DVec3::splat(size / 2.);
     let mut refused = 0;
     for axis in [DVec3::Y, DVec3::X] {
@@ -195,7 +248,7 @@ fn a_body_waits_for_a_layer_on_its_way() {
     let mut h = Harness::playing(1);
     let own = BlockPos::from(h.spawn).chunk().0.with_y(CHUNK_LAYERS - 2);
     let edge = (own + IVec3::ONE).as_dvec3() * f64::from(CHUNK_SIZE);
-    let reach = PlayerPose::bounds_at(DVec3::ZERO).max.x;
+    let reach = Posture::Standing.bounds(DVec3::ZERO).max.x;
     let touching = edge - DVec3::new(reach, 16., 16.);
     // The next column goes, as if nobody had ever loaded it. Its files are intact.
     let column = ChunkPos::column_layers(own.xz() + IVec2::X);

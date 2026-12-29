@@ -5441,6 +5441,7 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "tempfile",
  "tracing",
  "typed-builder",

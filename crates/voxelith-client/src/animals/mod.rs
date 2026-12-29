@@ -125,10 +125,11 @@ impl LoadedModels {
             self.0.into_iter().map(|((code, gait), model, sheets)| {
                 let world = app.world_mut();
                 let mut meshes = world.resource_mut::<Assets<Mesh>>();
-                let meshes = model
+                let skeleton = &model.skeleton;
+                let meshes = skeleton
                     .parts
                     .iter()
-                    .map(|part| meshes.add(Terrain::mesh(model.mesh(part))))
+                    .map(|part| meshes.add(Terrain::mesh(skeleton.mesh(part))))
                     .collect();
                 let mut images = world.resource_mut::<Assets<Image>>();
                 let sheets = sheets.map(|sheet| images.add(PixelArt(sheet)));
@@ -439,9 +440,7 @@ mod tests {
     use voxelith_protocol::{Carrying, PlayerName};
 
     use super::*;
-    use crate::{
-        ClientContent, avatar::AvatarSkin, tests::Harness, view::Perspective,
-    };
+    use crate::{ClientContent, tests::Harness, view::Perspective};
 
     impl Course {
         /// Stand somewhere along one axis.
@@ -464,7 +463,7 @@ mod tests {
             app.insert_resource(TimeUpdateStrategy::ManualDuration(
                 Duration::from_millis(50),
             ));
-            app.insert_resource(AvatarSkin::default()).update();
+            app.insert_resource(Harness::skin()).update();
             session
         }
 

@@ -47,7 +47,7 @@ impl Figure {
         let hide = if in_arms { arms } else { world };
         let mut entities: Vec<Option<Entity>> = Vec::new();
         let worn = species.model.worn(look);
-        let parts = species.model.parts.iter().zip(&species.meshes);
+        let parts = species.model.skeleton.parts.iter().zip(&species.meshes);
         for ((part, mesh), worn) in parts.zip(worn) {
             let parent =
                 part.parent.and_then(|i| entities.get(i).copied().flatten());
@@ -77,8 +77,7 @@ impl Figure {
 
     /// Find the joint between the neck and the head, which every model has.
     pub(super) fn neck(&self) -> Option<Entity> {
-        let head =
-            self.species.model.parts.iter().position(|part| part.head)?;
+        let head = self.species.model.head;
         let (_, entity) = self.parts.iter().find(|(i, _)| *i == head)?;
         Some(*entity)
     }

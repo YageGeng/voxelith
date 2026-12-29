@@ -2,7 +2,7 @@
   "code": "cow",
   "health": 20,
   "size": [0.95, 1.4],
-  "speed": {"walk": 1.3, "run": 7},
+  "speed": {"walk": 1.3, "run": 4.9},
   "sight": 9,
   "herd": [3, 5],
   "spacing": 6,

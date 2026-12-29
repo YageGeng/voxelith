@@ -8,7 +8,7 @@ use bevy::{
     shape::{Aabb3d, RayCast3d},
 };
 use voxelith_core::{Aabb, BlockPos};
-use voxelith_protocol::PlayerPose;
+use voxelith_protocol::{PlayerPose, Posture};
 
 use crate::{
     Motion, Settings,
@@ -23,22 +23,47 @@ pub struct WorldCamera;
 
 /// Keep an absolute eye for weather and the same fluid-surface test as the player.
 #[derive(Component, Deref, PartialEq)]
-pub(crate) struct CameraView(PlayerPose);
+pub(crate) struct CameraView {
+    /// Stands upright below the camera, wherever the body is.
+    #[deref]
+    pose: PlayerPose,
+    /// How far the camera is from the eye of the body, in blocks.
+    pub(crate) away: f64,
+}
 
-/// How far a sneaking body has gone down, from zero to one. The camera and the avatar
-/// measure it alike.
-#[derive(Component, Clone, Copy, Debug, Default, Deref, PartialEq)]
-pub(crate) struct Crouch(f32);
+/// How high the camera is above the feet. It glides there when the posture changes.
+#[derive(Component)]
+pub(crate) struct EyeLevel {
+    height: f64,
+    goal: Posture,
+    /// Blocks per second on the way to the present goal.
+    speed: f64,
+}
 
-impl Crouch {
-    /// The whole way down or up takes this long.
-    const SECONDS: f32 = 0.15;
+impl From<Posture> for EyeLevel {
+    /// Begin where the eye of this posture is.
+    fn from(goal: Posture) -> Self {
+        Self {
+            height: goal.eye_height(),
+            goal,
+            speed: 0.,
+        }
+    }
+}
 
-    /// Go on towards the present posture at an even speed.
-    pub(crate) fn advance(&mut self, sneaking: bool, seconds: f32) {
-        let step = seconds / Self::SECONDS;
-        let low = f32::from(u8::from(sneaking));
-        self.0 += (low - self.0).clamp(-step, step);
+impl EyeLevel {
+    /// Every change of the posture takes this long, however far it is.
+    const SECONDS: f64 = 0.15;
+
+    /// Go on towards the eye of this posture at an even speed.
+    fn advance(&mut self, goal: Posture, seconds: f64) {
+        let way = goal.eye_height() - self.height;
+        if self.goal != goal {
+            self.goal = goal;
+            self.speed = way.abs() / Self::SECONDS;
+        }
+        let step = self.speed * seconds;
+        self.height += way.clamp(-step, step);
     }
 }
 
@@ -77,8 +102,11 @@ impl WorldCamera {
         commands.spawn((
             DespawnOnExit(crate::AppState::Session),
             Self,
-            CameraView(motion.pose),
-            Crouch::default(),
+            CameraView {
+                pose: motion.pose,
+                away: 0.,
+            },
+            EyeLevel::from(motion.pose.posture),
             Camera3d::default(),
             DistanceFog::default(),
             Projection::Perspective(PerspectiveProjection {
@@ -145,7 +173,11 @@ impl WorldCamera {
 
     /// Move only the rendered view, preserving the current eye and aim for editing.
     pub(crate) fn follow(
-        (time, fixed): (Res<'_, Time>, Res<'_, Time<Fixed>>),
+        (time, fixed, paused): (
+            Res<'_, Time>,
+            Res<'_, Time<Fixed>>,
+            Res<'_, crate::Paused>,
+        ),
         motion: Res<'_, Motion>,
         origin: Res<'_, RenderOrigin>,
         perspective: Res<'_, Perspective>,
@@ -154,19 +186,22 @@ impl WorldCamera {
         camera: Single<
             '_,
             '_,
-            (&mut Transform, &Projection, &mut CameraView, &mut Crouch),
+            (&mut Transform, &Projection, &mut CameraView, &mut EyeLevel),
             With<Self>,
         >,
     ) {
-        let (mut transform, projection, mut view, mut crouch) =
+        let (mut transform, projection, mut view, mut level) =
             camera.into_inner();
         let mut pose = motion.interpolated(&fixed);
         // Glide to where the eye of the body already is.
-        crouch.advance(pose.sneaking, time.delta_secs());
-        pose.sneaking = false;
-        pose.position.y -= PlayerPose::DIP * f64::from(crouch.0);
+        if !paused.0 {
+            level.advance(pose.posture, time.delta_secs_f64());
+        }
+        pose.posture = Posture::Standing;
+        pose.position.y += level.height - pose.posture.eye_height();
         // Use the same unfiltered mouse angles as the eye ray.
         let mut rotation = motion.pose.rotation();
+        let mut away = 0.;
         if *perspective != Perspective::First
             && let Projection::Perspective(lens) = projection
         {
@@ -174,17 +209,17 @@ impl WorldCamera {
                 // A half turn around local Y preserves the up axis even at the poles.
                 rotation *= DQuat::from_rotation_y(std::f64::consts::PI);
             }
-            let distance = Self::distance(
+            away = Self::distance(
                 pose.eye(),
                 rotation,
                 lens,
                 &mut solids,
                 |pos, out| terrain.collision_boxes(pos, out),
             );
-            pose.position += rotation * DVec3::Z * distance;
+            pose.position += rotation * DVec3::Z * away;
         }
         // A stationary camera does not need transform propagation on every frame.
-        view.set_if_neq(CameraView(pose));
+        view.set_if_neq(CameraView { pose, away });
         transform.set_if_neq(
             Transform::from_translation(origin.relative(pose.eye()))
                 .with_rotation(rotation.as_quat()),
@@ -221,6 +256,30 @@ mod tests {
             .set(crate::AppState::MainMenu);
         app.update();
         assert!(!app.world().contains_resource::<Perspective>());
+    }
+
+    /// The eye glides between all postures in the same time, and never jumps.
+    #[test]
+    fn eyes_glide_between_all_postures() {
+        let all = [Posture::Standing, Posture::Sneaking, Posture::Swimming];
+        for from in all {
+            for to in all {
+                let mut level = EyeLevel::from(from);
+                let way = to.eye_height() - from.eye_height();
+                for step in 1..=20 {
+                    level.advance(to, 0.01);
+                    let part = (f64::from(step) / 15.).min(1.);
+                    let height = from.eye_height() + way * part;
+                    assert!((level.height - height).abs() < 1e-6, "{step}");
+                }
+            }
+        }
+        // Whoever turns around on the way does not jump either.
+        let mut level = EyeLevel::from(Posture::Standing);
+        level.advance(Posture::Swimming, 0.1);
+        let before = level.height;
+        level.advance(Posture::Standing, 0.01);
+        assert!((0. ..0.1).contains(&(level.height - before)));
     }
 
     /// The terrain shader spreads plants over four samples and reads the depth behind water.

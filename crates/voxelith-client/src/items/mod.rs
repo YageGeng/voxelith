@@ -69,12 +69,6 @@ impl ItemLook {
         }
     }
 
-    /// Bend a bow only as far as two short arms can hold it between them.
-    pub(crate) fn at_arms_length(self) -> Self {
-        let stage = self.stage.min(1);
-        Self { stage, ..self }
-    }
-
     /// Pick one of this many models. Only a full draw shows the last one.
     pub(crate) fn drawn(item: ItemId, models: usize, power: f32) -> Self {
         let stage = if power >= 1. {
@@ -475,11 +469,5 @@ mod tests {
             assert_eq!(look, ItemLook { item, stage }, "{models} {power}");
         }
         assert_eq!(ItemLook::from(item).stage, 0);
-        // The arms of a body never hold more than the first bend.
-        for (power, stage) in [(0., 1), (1., 1)] {
-            let look = ItemLook::drawn(item, 4, power).at_arms_length();
-            assert_eq!(look, ItemLook { item, stage });
-        }
-        assert_eq!(ItemLook::from(item).at_arms_length().stage, 0);
     }
 }

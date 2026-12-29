@@ -1,5 +1,6 @@
 //! The animal in the arms of the local player, who can do nothing else with them.
 use bevy::prelude::*;
+use voxelith_core::BlockPos;
 use voxelith_protocol::{Carrying, PlayerName};
 
 use super::{AnimalModels, Clip, Figure, Joints, Playback};
@@ -121,7 +122,10 @@ impl Burden {
             let model = &figure.species.model;
             let share =
                 playback.advance(model, Clip::Held, time.delta_secs(), 0.);
-            let level = light.sample(Avatar::chest(motion.pose.position));
+            let level = light.sample(BlockPos::from(Avatar::chest(
+                motion.pose.position,
+                motion.pose.posture,
+            )));
             figure.show(playback, share, level, &mut joints);
         }
     }

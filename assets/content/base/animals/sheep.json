@@ -2,7 +2,7 @@
   "code": "sheep",
   "health": 10,
   "size": [0.85, 1.1],
-  "speed": {"walk": 1.4, "run": 7.5},
+  "speed": {"walk": 1.4, "run": 5.3},
   "sight": 10,
   "herd": [3, 6],
   "spacing": 5,

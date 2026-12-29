@@ -15,7 +15,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::{
     BedNotice, Craft, HoldUse, InventoryRequest, LineRequest, MiningTarget,
-    Pat, PlaceBlock, PlayerPose, Rise, SetDown, Stab, WriteSign,
+    Pat, PlaceBlock, PlayerPose, Posture, Rise, SetDown, Stab, WriteSign,
 };
 
 use crate::{
@@ -352,13 +352,14 @@ impl BedSearch<'_> {
             };
             let center = half.0.as_dvec3() + DVec3::new(0.5, 0., 0.5);
             let feet = center.with_y(top);
-            let blocked = PlayerPose::bounds_at(feet).intersects(|at, out| {
-                for &(pos, cell) in &column {
-                    if pos == at {
-                        blocks.collision_boxes(cell, pos, out);
+            let blocked =
+                Posture::Standing.bounds(feet).intersects(|at, out| {
+                    for &(pos, cell) in &column {
+                        if pos == at {
+                            blocks.collision_boxes(cell, pos, out);
+                        }
                     }
-                }
-            });
+                });
             if !blocked {
                 return Ok(feet);
             }

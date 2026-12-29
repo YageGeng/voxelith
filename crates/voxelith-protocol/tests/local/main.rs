@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 30);
+    assert_eq!(hello.protocol_version, 31);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -556,7 +556,7 @@ fn player_geometry_uses_feet() {
         .yaw(0.)
         .pitch(0.)
         .build();
-    let bounds = PlayerPose::bounds_at(pose.position);
+    let bounds = pose.bounds();
     assert!(bounds.min.abs_diff_eq(DVec3::new(0.7, 2., 2.7), 1e-6));
     assert!(bounds.max.abs_diff_eq(DVec3::new(1.3, 3.8, 3.3), 1e-6));
     assert!(pose.eye().abs_diff_eq(DVec3::new(1., 3.62, 3.), 1e-6));

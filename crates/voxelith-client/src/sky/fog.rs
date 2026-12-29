@@ -203,6 +203,7 @@ mod tests {
                 .init_resource::<RenderOrigin>()
                 .init_resource::<Perspective>()
                 .add_systems(OnEnter(ClientState::Playing), WorldCamera::spawn)
+                .init_resource::<crate::Paused>()
                 .add_systems(Update, WorldCamera::follow)
                 // These fixtures supply a fixed sample and run the real presentation chain.
                 .add_plugins(SkyViewPlugin);

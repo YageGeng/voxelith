@@ -7,7 +7,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::{
     AnimalAct, AnimalCare, Carrying, Hold, HoldUse, Hurt, LedBy, Pat,
-    PlayerPose, Stab,
+    PlayerPose, Posture, Stab,
 };
 
 use voxelith_server::WorldClock;
@@ -132,6 +132,34 @@ fn ropes_lead_animals() {
             panic!("expected one herd");
         };
         assert_eq!(herd.animals.len(), 1);
+    }
+}
+
+/// Every kind that follows a rope keeps up with whoever walks away without a stop.
+#[test]
+fn animals_on_a_rope_keep_up_with_a_walk() {
+    for species in ["sheep", "goat", "cow", "pig"] {
+        let place = DVec3::new(-40., 0., -2.5);
+        let code = format!("base:{species}");
+        let herds = [(code.as_str(), &[place][..])];
+        let mut h = Harness::meadow_with(NOON, 1, &herds, |own| {
+            own.generation = Individual::LED;
+        });
+        h.in_hand(0, "base:rope", 1);
+        h.follow(0, 2, 2., 0.6);
+        h.hold_at(0, 25, 2., 0.6);
+        let mut farthest = 0_f64;
+        // Twenty seconds without a stop.
+        for _ in 0..400 {
+            h.pose(0).position.x += PlayerPose::WALK_SPEED / 20.;
+            h.pump(1);
+            let away = h.animals()[0].at.distance(h.pose(0).position);
+            farthest = farthest.max(away);
+        }
+        println!("{species}: at most {farthest:.2} blocks behind");
+        h.pump(20);
+        assert!(h.cares()[0].1.led, "{species}: {farthest}");
+        assert!(farthest < 6., "{species}: {farthest}");
     }
 }
 
@@ -417,7 +445,7 @@ fn wild_mothers_kick() {
         // She does not run from a builder, and only survivors get hurt.
         h.follow(0, 30, 2., 0.6);
         h.player(0).mode = GameMode::Survival;
-        h.pose(0).sneaking = true;
+        h.pose(0).posture = Posture::Sneaking;
         h.follow(0, 20, 2., 0.6);
         let health = h.survival().vitals.health;
         let hurts = h.received::<Hurt>(0).iter();
@@ -674,7 +702,11 @@ fn shields_and_armor_stop_spears() {
         // The first player looks north at the other one.
         let turn = if behind { 0. } else { std::f32::consts::PI };
         h.face(1, place, turn);
-        h.pose(1).sneaking = low;
+        h.pose(1).posture = if low {
+            Posture::Sneaking
+        } else {
+            Posture::Standing
+        };
         h.face(0, place + DVec3::Z * 2., 0.);
         h.pump(12);
         h.send(0, Stab);

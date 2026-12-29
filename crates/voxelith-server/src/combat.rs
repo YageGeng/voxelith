@@ -69,7 +69,7 @@ impl Combat {
                 *id != attacker && state.vitals.dead.is_none()
             })
             .filter_map(|(id, pose, ..)| {
-                let body = PlayerPose::bounds_at(pose.position);
+                let body = pose.bounds();
                 Some((line.distance(&body)?, id))
             })
             .min_by(|(a, _), (b, _)| a.total_cmp(b))

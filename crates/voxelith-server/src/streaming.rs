@@ -154,7 +154,7 @@ impl Interest {
             let chunk = BlockPos::from(pose.position).chunk();
             // Both sides wall off a gap, so only a body that is in there already is stuck.
             // Nobody gets into one, and so nobody is saved where the next session would refuse.
-            if requests.traps(&PlayerPose::bounds_at(pose.position)) {
+            if requests.traps(&pose.bounds()) {
                 tracing::error!(
                     "disconnecting {client}: a damaged chunk around {}",
                     pose.position

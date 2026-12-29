@@ -2,8 +2,8 @@
 use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::Season;
 use voxelith_core::{
-    BlockId, BlockPos, Care, DamageCause, Feat, GameMode, HeldSlot::Hotbar,
-    Hive, HiveStage,
+    BlockId, BlockPos, CHUNK_LAYERS, Care, ChunkPos, DamageCause, Feat,
+    GameMode, HeldSlot::Hotbar, Hive, HiveStage,
 };
 use voxelith_protocol::{AnimalAct, AnimalCare, PlayerPose, Respawn};
 use voxelith_server::{ChunkMap, WorldClock};
@@ -240,7 +240,7 @@ fn a_bear_follows_nobody_far() {
     let start = h.animals()[0].at;
     // Run south as fast as any player can.
     let step = PlayerPose::SPRINT_SPEED / 20.;
-    for _ in 0..120 {
+    for _ in 0..160 {
         h.pose(0).position.z += step;
         h.pump(1);
     }
@@ -254,6 +254,108 @@ fn a_bear_follows_nobody_far() {
     h.hunter(0, false);
     h.pump(400);
     assert_eq!(h.bites("base:bear"), 0);
+}
+
+impl Harness {
+    /// Continue the flat land of the meadow to the south, for whoever runs far.
+    fn long_meadow(&self) {
+        let center = BlockPos::from(self.spawn).chunk().0;
+        for y in 0..CHUNK_LAYERS {
+            let like = ChunkPos(center.with_y(y) + IVec3::Z * 2).origin();
+            let layer = self.layer(like).clone();
+            for (x, z) in (-2..=2).flat_map(|x| (3..=11).map(move |z| (x, z))) {
+                let pos = ChunkPos(IVec3::new(center.x + x, y, center.z + z));
+                self.save.write_chunk(pos, &layer, &self.content);
+            }
+        }
+    }
+
+    /// Go south in a straight line at this speed, until a hunter bites or gives up. Returns the
+    /// nearest that it has been on the way, and how long that took.
+    ///
+    /// After fifteen seconds the way bends into a wide circle, because the hunters are gone
+    /// as soon as their home is no longer in memory.
+    fn escape(&mut self, speed: f64) -> (f64, f64) {
+        let mut nearest = f64::INFINITY;
+        let mut tick = 0_i32;
+        loop {
+            tick += 1;
+            assert!(tick <= 1000, "it never gives up");
+            let bend = f64::from((tick - 300).max(0)) * speed / 20. / 35.;
+            let way = DVec3::new(-bend.sin(), 0., bend.cos());
+            self.pose(0).position += way * speed / 20.;
+            self.pump(1);
+            // Land loads in real time.
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            let me = self.pose(0).position;
+            let gaps = self.animals().into_iter().map(|it| it.at.distance(me));
+            nearest = gaps.fold(nearest, f64::min);
+            let acts: Vec<_> = self.animals().iter().map(|it| it.act).collect();
+            let hunts = acts
+                .iter()
+                .any(|act| matches!(act, AnimalAct::Stalk | AnimalAct::Attack));
+            if !hunts || self.hits_of_all() > 0 {
+                return (nearest, f64::from(tick) / 20.);
+            }
+        }
+    }
+
+    /// Count all bites of the hunters.
+    fn hits_of_all(&self) -> usize {
+        self.bites("base:bear") + self.bites("base:wolf")
+    }
+}
+
+/// Whoever sprints in a straight line gets away from a bear that charges and from wolves that
+/// have begun to bite. Whoever only walks does not.
+#[test]
+fn only_a_sprint_outruns_hunters() {
+    // Wolves circle for six seconds at first.
+    for (species, hour, from, wait) in
+        [("base:bear", NOON, 6.9, 0), ("base:wolf", 70., 10., 125)]
+    {
+        for (speed, escapes) in [
+            (PlayerPose::SPRINT_SPEED, true),
+            (PlayerPose::WALK_SPEED, false),
+        ] {
+            let places = [DVec3::new(0., 0., -from)];
+            let herds = [(species, &places[..])];
+            let mut h = Harness::meadow_with(hour, 1, &herds, |own| {
+                own.born = -1e5;
+                own.yaw = std::f32::consts::PI;
+            });
+            h.long_meadow();
+            // Whoever has just been loaded needs the time of one bite first.
+            h.pump(100);
+            h.hunter(0, false);
+            for _ in 0..400 {
+                let hunter = h.animals()[0].clone();
+                if hunter.act == AnimalAct::Stalk {
+                    break;
+                }
+                h.face_from(hunter.at, from, 0.5);
+                h.pump(1);
+            }
+            h.pump(wait);
+            assert_eq!(h.hits_of_all(), 0);
+            let start = h.animals()[0].at.distance(h.pose(0).position);
+            let (nearest, seconds) = h.escape(speed);
+            let bites = h.hits_of_all();
+            println!(
+                "{species} at {speed}: from {start:.2} to {nearest:.2} blocks, \
+                 {bites} bites, over after {seconds:.1} s"
+            );
+            assert_eq!(bites == 0, escapes, "{species} {speed}");
+            assert!(!escapes || nearest > 4., "{species}: {nearest}");
+            // Out of its range the bear turns back, and wolves run out of patience.
+            let range = if species == "base:bear" {
+                5. ..8.
+            } else {
+                38. ..41.
+            };
+            assert!(!escapes || range.contains(&seconds), "{seconds}");
+        }
+    }
 }
 
 /// In winter a bear sleeps on while somebody walks by, and wakes up when somebody steps

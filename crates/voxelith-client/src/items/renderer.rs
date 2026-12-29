@@ -296,14 +296,11 @@ mod tests {
     /// and also where a low window lifts both arms.
     #[test]
     fn lines_start_at_the_tip_of_the_rod() {
-        use crate::{
-            Settings, WorldCamera, avatar::AvatarSkin, cord::Cords,
-            view::Perspective,
-        };
+        use crate::{Settings, WorldCamera, cord::Cords, view::Perspective};
         use bevy::{camera::RenderTargetInfo, ecs::system::RunSystemOnce};
         let mut session = Harness::bundled(None);
         session.equip("base:fishing-rod");
-        session.0.insert_resource(AvatarSkin::default()).update();
+        session.0.insert_resource(Harness::skin()).update();
         let content = &session.0.world().resource::<ClientContent>().0;
         let rod = content.items.id("base:fishing-rod").unwrap();
         // The middle of the upper edge of its topmost card, in the units of its mesh.

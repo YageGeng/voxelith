@@ -3,7 +3,7 @@ use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
     Aabb, BlockId, BlockPos, CHUNK_SIZE, Face, Facing, GameMode, HeldSlot,
 };
-use voxelith_protocol::{BlockChanged, ItemPosition, PlayerPose};
+use voxelith_protocol::{BlockChanged, ItemPosition, Posture};
 use voxelith_server::DropSpawn;
 
 use super::harness::Harness;
@@ -150,7 +150,7 @@ fn new_arms_need_room() {
     let feet = fence.0.as_dvec3() + DVec3::new(0.5, 0., 0.055);
     h.face(1, feet, 0.);
     let reaches = |h: &Harness| {
-        PlayerPose::bounds_at(feet).intersects(|at, out| {
+        Posture::Standing.bounds(feet).intersects(|at, out| {
             h.content.blocks.collision_boxes(h.cell(at), at, out);
         })
     };

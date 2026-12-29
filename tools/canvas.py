@@ -363,17 +363,8 @@ def stratified_points(rng: random.Random, grid_n: int) -> list[tuple[float, floa
     return pts
 
 
-SKIN_SIZE = 128
+SKIN_SIZE = 256
 SKIN_SCALE = 2
-# Standard 64-unit humanoid unwrap doubled to 128x128: (W, H, D), inner origin, outer origin.
-SKIN_PARTS = {
-    "head": ((8, 8, 8), (0, 0), (32, 0)),
-    "body": ((8, 12, 4), (16, 16), (16, 32)),
-    "right_arm": ((4, 12, 4), (40, 16), (40, 32)),
-    "left_arm": ((4, 12, 4), (32, 48), (48, 48)),
-    "right_leg": ((4, 12, 4), (0, 16), (0, 32)),
-    "left_leg": ((4, 12, 4), (16, 48), (0, 48)),
-}
 
 
 def box_faces(u: int, v: int, w: int, h: int, d: int) -> dict[str, Rect]:
@@ -391,7 +382,10 @@ def box_faces(u: int, v: int, w: int, h: int, d: int) -> dict[str, Rect]:
 # Face rectangles are constant across every brush pass on a skin.
 @cache
 def skin_face(part: str, face: str, *, outer: bool) -> Rect:
-    """Find one face of a body part, or of the layer around it, on a skin sheet."""
-    size, inner_origin, outer_origin = SKIN_PARTS[part]
-    x, y, w, h = box_faces(*(outer_origin if outer else inner_origin), *size)[face]
+    """Find one face of a body part, of the layer around it or of a solid piece on a skin sheet."""
+    # Imported lazily because figure.py pulls in animals.rig which depends on canvas.Grid.
+    from figure import PLACES
+
+    size, (u, v) = PLACES[part, outer]
+    x, y, w, h = box_faces(u, v, *size)[face]
     return x * SKIN_SCALE, y * SKIN_SCALE, w * SKIN_SCALE, h * SKIN_SCALE

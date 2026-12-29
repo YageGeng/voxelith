@@ -1,0 +1,9 @@
+{
+  "layer": 30,
+  "when": {"guard": true},
+  "tracks": {
+    "upper_arm_r": {"rotation": [[0, [12, 54.1, 50.4]]]},
+    "forearm_r": {"rotation": [[0, [90.4, 0, 0]]]},
+    "hand_r": {"rotation": [[0, [-71.5, -35.1, -17.4]]]}
+  }
+}

@@ -2,7 +2,7 @@
   "code": "chicken",
   "health": 4,
   "size": [0.45, 0.6],
-  "speed": {"walk": 1.2, "run": 4.8},
+  "speed": {"walk": 1.2, "run": 4.5},
   "sight": 10,
   "herd": [3, 5],
   "spacing": 4,

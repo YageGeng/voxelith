@@ -10,10 +10,9 @@ use image::RgbaImage;
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 use voxelith_core::{Gait, Sex};
-use voxelith_mesh::ChunkMeshData;
 use voxelith_protocol::{AnimalAct, AnimalLook};
 
-use crate::skin_box::SkinBox;
+use crate::skeleton::{PartFile, Skeleton, Track};
 
 /// The movements that every species has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -99,32 +98,8 @@ struct ModelFile {
     #[serde(default)]
     young_texture: Option<String>,
     young_scale: f32,
-    parts: Vec<PartFile>,
+    parts: Vec<PartFile<Only>>,
     clips: HashMap<Clip, ClipFile>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PartFile {
-    name: String,
-    #[serde(default)]
-    parent: Option<String>,
-    pivot: Vec3,
-    #[serde(default)]
-    rotation: Vec3,
-    boxes: Vec<BoxFile>,
-    #[serde(default)]
-    only: Option<Only>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BoxFile {
-    from: Vec3,
-    size: UVec3,
-    uv: UVec2,
-    #[serde(default)]
-    inflate: f32,
 }
 
 #[derive(Deserialize)]
@@ -137,31 +112,6 @@ struct ClipFile {
     #[serde(rename = "loop")]
     looped: bool,
     tracks: HashMap<String, Track>,
-}
-
-/// How one part leaves its rest pose during one clip, at moments from zero to one.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Track {
-    #[serde(default)]
-    rotation: Vec<(f32, Vec3)>,
-    #[serde(default)]
-    position: Vec<(f32, Vec3)>,
-}
-
-impl Track {
-    /// Blend the two frames around a moment. The outermost ones last to the ends.
-    fn at(frames: &[(f32, Vec3)], moment: f32) -> Vec3 {
-        let next = frames.partition_point(|(time, _)| *time <= moment);
-        let before = next.checked_sub(1).and_then(|i| frames.get(i));
-        match (before, frames.get(next)) {
-            (Some((start, a)), Some((end, b))) => {
-                a.lerp(*b, (moment - start) / (end - start))
-            },
-            (Some((_, only)), None) | (None, Some((_, only))) => *only,
-            (None, None) => Vec3::ZERO,
-        }
-    }
 }
 
 /// What moves a clip forward.
@@ -179,32 +129,17 @@ struct Movement {
     tracks: Vec<Track>,
 }
 
-/// One rigid part around its own joint.
-#[derive(TypedBuilder)]
-pub(super) struct Part {
-    /// The place of its parent among the parts, always before its own.
-    #[builder(default)]
-    pub(super) parent: Option<usize>,
-    pivot: Vec3,
-    /// The angles at rest, which every clip adds to, and the same as a rotation.
-    rotation: Vec3,
-    rest: Quat,
-    #[builder(default)]
-    only: Option<Only>,
-    /// Heads of young animals keep their size, which makes them look young.
-    pub(super) head: bool,
-    boxes: Vec<(SkinBox, Vec3, Vec3)>,
-}
-
 /// Everything about the looks of one species except for its handles on the GPU.
 #[derive(TypedBuilder)]
 pub(super) struct AnimalModel {
-    pub(super) parts: Vec<Part>,
+    pub(super) skeleton: Skeleton,
+    /// Which animals have each part, in the order of the parts.
+    only: Vec<Option<Only>>,
+    /// Heads of young animals keep their size, which makes them look young.
+    pub(super) head: usize,
     /// The movements in the order of [`Clip::ALL`].
     clips: Vec<Movement>,
     young_scale: f32,
-    /// The sides of the square sheets.
-    sheet: f32,
 }
 
 impl AnimalModel {
@@ -270,82 +205,26 @@ impl AnimalModel {
         if !(file.young_scale > 0. && file.young_scale <= 1.) {
             return Err("young_scale: must lie between 0 and 1".into());
         }
-        let mut places = HashMap::new();
-        let mut parts = Vec::with_capacity(file.parts.len());
-        for part in &file.parts {
-            let at =
-                |field: &str| format!("parts.{}.{field}", part.name.as_str());
-            // A parent has to come first, which also rules out circles.
-            let parent = part.parent.as_ref().map(|name| {
-                places.get(name).copied().ok_or_else(|| {
-                    format!("{}: no earlier part {name}", at("parent"))
-                })
-            });
-            let boxes = part.boxes.iter().enumerate().map(|(i, it)| {
-                if it.size.min_element() == 0 {
-                    return Err(format!(
-                        "{}: is flat",
-                        at(&format!("boxes[{i}].size"))
-                    ));
-                }
-                // The numbers of a broken file can be too large to add up.
-                let skin = SkinBox {
-                    origin: it.uv,
-                    size: it.size,
-                };
-                let end = skin.end();
-                if end.max_element() > sheet.into() {
-                    return Err(format!(
-                        "{}: ends at {end} on a sheet of {sheet}",
-                        at(&format!("boxes[{i}].uv"))
-                    ));
-                }
-                let half = it.size.as_vec3() / 2.;
-                Ok((
-                    skin,
-                    (it.from + half) * Self::UNIT,
-                    (half + it.inflate) * Self::UNIT,
-                ))
-            });
-            parts.push(
-                Part::builder()
-                    .parent(parent.transpose()?)
-                    .pivot(part.pivot)
-                    .rotation(part.rotation)
-                    .rest(Self::turn(part.rotation))
-                    .only(part.only)
-                    .head(part.name == Self::HEAD)
-                    .boxes(boxes.collect::<Result<_, _>>()?)
-                    .build(),
-            );
-            if places.insert(part.name.clone(), places.len()).is_some() {
-                return Err(format!("{}: appears twice", at("name")));
-            }
-        }
-        if !places.contains_key(Self::HEAD) {
-            return Err(format!("parts: no part {}", Self::HEAD));
-        }
+        let skeleton = Skeleton::link(&file.parts, Self::UNIT, sheet)?;
+        let head = skeleton
+            .place(Self::HEAD)
+            .ok_or_else(|| format!("parts: no part {}", Self::HEAD))?;
         let clips = Clip::ALL.into_iter().map(|clip| {
             let clip_file = file
                 .clips
                 .remove(&clip)
                 .ok_or_else(|| format!("clips: {clip:?} missing"))?;
             clip_file
-                .link(&places)
+                .link(&skeleton)
                 .map_err(|reason| format!("clips.{clip:?}.{reason}"))
         });
         Ok(Self::builder()
             .clips(clips.collect::<Result<_, String>>()?)
-            .parts(parts)
+            .skeleton(skeleton)
+            .only(file.parts.iter().map(|part| part.only).collect())
+            .head(head)
             .young_scale(file.young_scale)
-            .sheet(sheet as f32)
             .build())
-    }
-
-    /// Turn a joint by the angles of the file.
-    fn turn(degrees: Vec3) -> Quat {
-        let [x, y, z] = degrees.to_array().map(f32::to_radians);
-        Quat::from_euler(EulerRot::YXZ, y, x, z)
     }
 
     /// Scale the whole body with its age.
@@ -355,12 +234,12 @@ impl AnimalModel {
 
     /// Tell which parts this very animal has. A part never appears without its parent.
     pub(super) fn worn(&self, look: &AnimalLook) -> Vec<bool> {
-        let mut worn: Vec<bool> = Vec::with_capacity(self.parts.len());
-        for part in &self.parts {
+        let mut worn: Vec<bool> = Vec::with_capacity(self.only.len());
+        for (part, only) in self.skeleton.parts.iter().zip(&self.only) {
             let carried = part
                 .parent
                 .is_none_or(|i| worn.get(i).copied().unwrap_or_default());
-            worn.push(carried && part.only.is_none_or(|it| it.fits(look)));
+            worn.push(carried && only.is_none_or(|it| it.fits(look)));
         }
         worn
     }
@@ -396,49 +275,34 @@ impl AnimalModel {
         phase: f32,
         grown: bool,
     ) -> Transform {
-        let Some(part) = self.parts.get(index) else {
+        let Some(part) = self.skeleton.parts.get(index) else {
             return Transform::IDENTITY;
         };
-        let track = self.clips.get(clip as usize);
-        let track = track.and_then(|motion| motion.tracks.get(index));
-        let (shift, rotation) =
-            track.map_or((Vec3::ZERO, part.rest), |track| {
-                // The file adds up angles, not rotations. Most parts of most clips turn nowhere.
-                let turned = !track.rotation.is_empty();
-                let angles =
-                    || part.rotation + Track::at(&track.rotation, phase);
-                (
-                    Track::at(&track.position, phase),
-                    if turned {
-                        Self::turn(angles())
-                    } else {
-                        part.rest
-                    },
-                )
-            });
-        let scale = if part.head {
+        let clip = self.clips.get(clip as usize);
+        let track = clip.and_then(|motion| motion.tracks.get(index));
+        let (shift, turn) = track.map_or((Vec3::ZERO, part.rest), |track| {
+            // Most parts of most clips turn nowhere.
+            let turn = if track.rotation.is_empty() {
+                part.rest
+            } else {
+                part.turned(Track::at(&track.rotation, phase))
+            };
+            (Track::at(&track.position, phase), turn)
+        });
+        let scale = if index == self.head {
             self.scale(grown).recip()
         } else {
             1.
         };
-        Transform::from_translation((part.pivot + shift) * Self::UNIT)
-            .with_rotation(rotation)
+        self.skeleton
+            .joint(part, shift, turn)
             .with_scale(Vec3::splat(scale))
-    }
-
-    /// Build the boxes of one part around its joint. Their light comes with each animal.
-    pub(super) fn mesh(&self, part: &Part) -> ChunkMeshData {
-        let mut data = ChunkMeshData::default();
-        for (skin, center, half) in &part.boxes {
-            skin.append(&mut data, (*center, *half), self.sheet, [0; 2]);
-        }
-        data
     }
 }
 
 impl ClipFile {
     /// Check the frames and sort the tracks like the parts.
-    fn link(self, places: &HashMap<String, usize>) -> Result<Movement, String> {
+    fn link(self, skeleton: &Skeleton) -> Result<Movement, String> {
         let pace = match (self.seconds, self.stride) {
             (Some(length), None) => Pace::Seconds(length),
             (None, Some(length)) => Pace::Stride(length),
@@ -448,18 +312,10 @@ impl ClipFile {
         if !(length > 0. && length.is_finite()) {
             return Err("seconds or stride: must be positive".into());
         }
-        let mut tracks = vec![Track::default(); places.len()];
+        let mut tracks = vec![Track::default(); skeleton.parts.len()];
         for (name, track) in self.tracks {
-            for frames in [&track.rotation, &track.position] {
-                if !frames.is_sorted_by(|(a, _), (b, _)| a < b)
-                    || frames.iter().any(|(it, _)| !(0. ..=1.).contains(it))
-                {
-                    return Err(format!(
-                        "tracks.{name}: moments must rise from 0 to 1"
-                    ));
-                }
-            }
-            let place = places.get(&name).and_then(|&i| tracks.get_mut(i));
+            track.check(&name)?;
+            let place = skeleton.place(&name).and_then(|i| tracks.get_mut(i));
             *place.ok_or_else(|| format!("tracks.{name}: unknown part"))? =
                 track;
         }
@@ -555,12 +411,12 @@ mod tests {
             let worn = model.worn(&look);
             let mut places: Vec<Mat4> = Vec::new();
             let mut low = f32::MAX;
-            for (i, part) in model.parts.iter().enumerate() {
+            for (i, part) in model.skeleton.parts.iter().enumerate() {
                 let joint = model.pose(i, Clip::Idle, 0., true).to_matrix();
                 let place = part.parent.map_or(joint, |up| places[up] * joint);
                 places.push(place);
                 if worn[i] {
-                    let corners = model.mesh(part).positions;
+                    let corners = model.skeleton.mesh(part).positions;
                     low = corners.iter().fold(low, |low, &corner| {
                         low.min(place.transform_point3(corner.into()).y)
                     });

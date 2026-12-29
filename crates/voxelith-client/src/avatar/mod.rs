@@ -1,18 +1,20 @@
-//! Drive the traveller from a plain per-frame pose sample.
-// Render camera-local arms separately from the six body joints.
+//! Drive the traveller from a plain per-frame sample of what the player does.
+// Render camera-local arms separately from the joints of the body.
 mod hands;
 mod held;
+mod motion;
 mod pose;
-mod rig;
+mod traveler;
 mod wardrobe;
 
 use bevy::{ecs::system::SystemParam, math::DVec3, mesh::MeshTag, prelude::*};
 use voxelith_core::{BlockPos, HeldSlot, Inventory, ItemId};
+use voxelith_protocol::Posture;
 
 use crate::{
-    ClientLight, ClientSet, ClientState, Motion,
+    ClientLight, ClientSet, ClientState, Motion, Paused,
     interaction::{HandActions, Swing},
-    items::{ItemLook, ItemRenderer},
+    items::ItemRenderer,
     render::{RenderOrigin, Terrain},
     ui::Shown,
     view::{CameraView, WorldCamera},
@@ -22,8 +24,7 @@ use hands::{Arm, Trail, ViewArms};
 // Terrain installation owns the buffer shared by the traveller and the world.
 pub(crate) use held::{Hand, HeldLight};
 use pose::{AvatarInput, Gait};
-pub(crate) use pose::{Grasp, HandInput};
-pub(crate) use rig::AvatarPart;
+pub(crate) use pose::{Grasp, HandInput, Tackling};
 pub(crate) use wardrobe::{AvatarSkin, Wardrobe};
 
 /// Share one side across input, rig joints, mirrored meshes and hand animation.
@@ -81,6 +82,15 @@ impl Side {
         }
     }
 
+    /// Name the part of the traveller on this side.
+    fn part(self, name: &str) -> String {
+        let end = match self {
+            Self::Right => "r",
+            Self::Left => "l",
+        };
+        format!("{name}_{end}")
+    }
+
     /// Select a value or a mutable reference in the same order as Side::ALL.
     pub(crate) fn select<T>(self, [right, left]: [T; 2]) -> T {
         match self {
@@ -136,6 +146,33 @@ pub(crate) struct LocalAvatar {
 #[derive(Component)]
 pub(crate) struct Avatar {
     gait: Gait,
+    /// The entity of every joint, in the order of the skeleton.
+    joints: Vec<Entity>,
+    /// The arms before the eye, which are thicker than those of the body.
+    sleeves: [Mesh3d; 2],
+}
+
+/// One rigid part of the traveller.
+#[derive(Component)]
+pub(crate) struct Joint;
+
+/// The time that hands and joints go by.
+#[derive(SystemParam)]
+struct Clock<'w> {
+    time: Res<'w, Time>,
+    paused: Res<'w, Paused>,
+}
+
+impl Clock<'_> {
+    /// Tell how long the last frame was. A pause holds every action where it is, as it holds
+    /// the world.
+    fn seconds(&self) -> f32 {
+        if self.paused.0 {
+            0.
+        } else {
+            self.time.delta_secs()
+        }
+    }
 }
 
 /// Whatever lights the body and the hands and shows what they hold.
@@ -151,9 +188,9 @@ impl LocalAvatar {
     fn sample(
         local: Single<'_, '_, (&mut Self, &mut AvatarInput, &mut Visibility)>,
         motion: Res<'_, Motion>,
-        (fixed, time): (Res<'_, Time<Fixed>>, Res<'_, Time>),
+        (fixed, clock): (Res<'_, Time<Fixed>>, Clock<'_>),
         camera: Single<'_, '_, (&CameraView, &Projection)>,
-        vitals: Res<'_, LocalVitals>,
+        (vitals, skin): (Res<'_, LocalVitals>, Res<'_, AvatarSkin>),
         mut actions: HandActions<'_, '_>,
     ) {
         let (mut local, mut input, mut visible) = local.into_inner();
@@ -165,21 +202,31 @@ impl LocalAvatar {
             .pitch(pose.pitch)
             .grounded(motion.grounded)
             .flying(motion.is_flying())
-            .sneaking(motion.is_sneaking())
-            .hands(actions.sample(&mut local.swing, time.delta_secs()))
+            .posture(motion.pose.posture)
+            .wet(motion.is_wet())
+            .climbing(motion.is_climbing())
+            .hands(actions.sample(&mut local.swing, clock.seconds()))
             .build();
         input.set_if_neq(sample);
         // First person has zero separation. A wall can also leave so little room
         // that the near face of the head fills the entire vertical field of view.
         let (view, projection) = camera.into_inner();
-        let radius = AvatarPart::Head.half_size(true).y;
-        let gap = view.position.distance(pose.position) as f32 - radius;
+        let radius = skin.wardrobe.traveler.head;
+        let gap = view.away as f32 - radius;
         let fits = gap > 0.
             && matches!(projection, Projection::Perspective(lens)
             if gap * (0.5 * lens.fov).tan() > radius);
         visible.set_if_neq(Visibility::shown(fits && vitals.dead().is_none()));
     }
 }
+
+/// Where every part of a body is and how bright.
+type Joints<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Transform, &'static mut MeshTag),
+    (With<Joint>, Without<Avatar>),
+>;
 
 /// Root pose, stable joints and local ownership for one traveller.
 type Avatars<'w, 's> = Query<
@@ -190,21 +237,25 @@ type Avatars<'w, 's> = Query<
         &'static AvatarInput,
         &'static Visibility,
         &'static mut Transform,
-        &'static Children,
         Has<LocalAvatar>,
     ),
 >;
 
 impl Avatar {
     // Align the movable source with the cell sampled for baked body and sleeve light.
-    const CHEST: DVec3 = DVec3::new(0., 1.2, 0.);
+    const CHEST: f64 = 1.2;
 
-    /// Name the cell whose light falls on a body that stands here.
-    pub(crate) fn chest(feet: DVec3) -> BlockPos {
-        BlockPos::from(feet + Self::CHEST)
+    /// Find the middle of a body with its feet here, which light falls on and comes from. The
+    /// roof of a low gap is no place for that.
+    pub(crate) fn chest(feet: DVec3, posture: Posture) -> DVec3 {
+        let height = match posture {
+            Posture::Swimming => posture.eye_height(),
+            _ => Self::CHEST,
+        };
+        feet + DVec3::Y * height
     }
 
-    /// Keep the six pivots stable so attached objects inherit their joint's rotation.
+    /// Keep all joints stable so attached objects inherit their rotation.
     fn spawn(
         mut commands: Commands<'_, '_>,
         skin: Res<'_, AvatarSkin>,
@@ -216,97 +267,101 @@ impl Avatar {
             .yaw(motion.pose.yaw)
             .grounded(motion.grounded)
             .build();
-        commands
-            .spawn((
-                DespawnOnExit(crate::AppState::Session),
-                LocalAvatar::default(),
-                Self {
-                    gait: Gait::from(&input),
-                },
-                input,
+        let traveler = &skin.wardrobe.traveler;
+        let root = commands.spawn_empty().id();
+        let mut joints: Vec<Entity> = Vec::new();
+        for part in &traveler.skeleton.parts {
+            // Every parent comes before its parts.
+            let above = part.parent.and_then(|i| joints.get(i).copied());
+            let mesh = Terrain::mesh(traveler.skeleton.mesh(part));
+            let joint = commands.spawn((
+                Joint,
+                ChildOf(above.unwrap_or(root)),
                 Transform::default(),
-                Visibility::Hidden,
-            ))
-            .with_children(|root| {
-                for part in AvatarPart::ALL {
-                    root.spawn((
-                        part,
-                        Transform::from_translation(part.pivot()),
-                        Mesh3d(meshes.add(Terrain::mesh(part.mesh()))),
-                        MeshTag::default(),
-                        MeshMaterial3d(skin.body.clone()),
-                    ));
-                }
-            });
+                Mesh3d(meshes.add(mesh)),
+                MeshTag::default(),
+                MeshMaterial3d(skin.body.clone()),
+            ));
+            joints.push(joint.id());
+        }
+        let sleeves = Side::ALL.map(|side| {
+            Mesh3d(meshes.add(Terrain::mesh(traveler.sleeve(side))))
+        });
+        commands.entity(root).insert((
+            DespawnOnExit(crate::AppState::Session),
+            LocalAvatar::default(),
+            Self {
+                gait: Gait::from(&input),
+                joints,
+                sleeves,
+            },
+            input,
+            Transform::default(),
+            Visibility::Hidden,
+        ));
     }
 
     /// Apply joint rotations every visible frame, and light the body by its tags.
     fn animate(
-        time: Res<'_, Time>,
-        origin: Res<'_, RenderOrigin>,
+        clock: Clock<'_>,
+        (origin, skin): (Res<'_, RenderOrigin>, Res<'_, AvatarSkin>),
         mut visuals: AvatarItems<'_, '_>,
         mut hands: ViewArms<'_, '_>,
         mut avatars: Avatars<'_, '_>,
-        mut parts: Query<
-            '_,
-            '_,
-            (&AvatarPart, &mut Transform, &mut MeshTag),
-            Without<Self>,
-        >,
+        mut parts: Joints<'_, '_>,
     ) {
-        for (mut avatar, input, visible, mut transform, children, local) in
-            &mut avatars
-        {
+        let traveler = &skin.wardrobe.traveler;
+        let dt = clock.seconds();
+        for (mut avatar, input, visible, mut transform, local) in &mut avatars {
             // Keep stride continuity through perspective switches.
-            let pose = avatar.gait.advance(input, time.delta_secs());
+            let bearing = avatar.gait.advance(input, traveler, dt);
+            if *visible == Visibility::Hidden {
+                avatar.gait.playback.hide();
+            }
             // Do not sample lighting for a dead traveller or a hidden body at a wall.
             if *visible == Visibility::Hidden && (!local || hands.is_empty()) {
                 continue;
             }
-            let level = visuals.light.sample(Self::chest(input.position));
+            let level = visuals.light.sample(BlockPos::from(Self::chest(
+                input.position,
+                input.posture,
+            )));
             if *visible == Visibility::Hidden {
-                visuals.animate_hands(
-                    &mut hands,
-                    input,
-                    &pose,
-                    level,
-                    time.delta_secs(),
-                );
+                let bob = bearing.bob;
+                visuals.animate_hands(&mut hands, input, bob, level, dt);
                 continue;
             }
             transform.set_if_neq(
                 Transform::from_translation(origin.relative(input.position))
-                    .with_rotation(Quat::from_rotation_y(pose.body_yaw)),
+                    .with_rotation(Quat::from_rotation_y(bearing.body_yaw)),
             );
-            for child in children.iter() {
-                let Ok((part, mut joint, mut light)) = parts.get_mut(child)
-                else {
+            let pose = avatar.gait.playback.pose(
+                &traveler.motions,
+                &traveler.skeleton,
+                bearing.look,
+            );
+            for (&entity, place) in avatar.joints.iter().zip(pose) {
+                let Ok((mut joint, mut light)) = parts.get_mut(entity) else {
                     continue;
                 };
-                let rotation = match *part {
-                    AvatarPart::Head => pose.head,
-                    AvatarPart::Body => Quat::IDENTITY,
-                    AvatarPart::Leg(side) => side.select(pose.legs),
-                    AvatarPart::Arm(side) => {
-                        // Held meshes inherit the same side and joint rotation as the sleeve.
-                        visuals.items.display(
-                            child,
-                            // The arms of the body are too short for a full draw.
-                            side.select(input.hands)
-                                .item
-                                .map(ItemLook::at_arms_length),
-                            level,
-                            Some(Hand {
-                                side,
-                                first_person: false,
-                            }),
-                        );
-                        side.select(pose.arms)
-                    },
-                };
-                // Breathing changes only the arms; keep other idle transform ticks clean.
-                joint.set_if_neq(part.bend(pose.crouch, rotation));
+                joint.set_if_neq(place);
                 light.set_if_neq(MeshTag::new(level.into()));
+            }
+            for side in Side::ALL {
+                let hand = side.select(traveler.hands);
+                let Some(&hand) = avatar.joints.get(hand) else {
+                    continue;
+                };
+                // Held meshes inherit the turns of all joints of the arm.
+                visuals.items.display(
+                    hand,
+                    side.select(input.hands).item,
+                    level,
+                    Some(Hand {
+                        side,
+                        first_person: false,
+                    }),
+                );
             }
         }
     }
@@ -321,27 +376,31 @@ mod tests {
     use voxelith_core::{BlockPos, DamageCause, HeldSlot, Vitals};
     use voxelith_protocol::PlaceBlock;
 
-    /// Keep exactly six stable joints through view changes and hide the root on death.
+    impl Harness {
+        /// Find a joint of the only traveller by the name of its part.
+        pub(super) fn joint(&mut self, name: &str) -> Entity {
+            let world = self.0.world_mut();
+            let traveler = &world.resource::<AvatarSkin>().wardrobe.traveler;
+            let place = traveler.skeleton.place(name).unwrap();
+            world.query::<&Avatar>().single(world).unwrap().joints[place]
+        }
+    }
+
+    /// Keep every joint through view changes and hide the root on death.
     #[test]
     fn avatar_follows_view_and_death() {
         let Harness(mut app, _peer) = Harness::new();
-        app.insert_resource(AvatarSkin::default());
+        app.insert_resource(Harness::skin());
         app.update();
         let world = app.world_mut();
-        let (root, children, visible) = world
-            .query_filtered::<(Entity, &Children, &Visibility), With<Avatar>>()
+        let (root, avatar, visible) = world
+            .query::<(Entity, &Avatar, &Visibility)>()
             .single(world)
             .unwrap();
         assert_eq!(*visible, Visibility::Hidden);
-        assert_eq!(children.len(), 6);
-        let parts = children.to_vec();
-        for child in &parts {
-            let part = world.get::<AvatarPart>(*child).unwrap();
-            assert_eq!(
-                world.get::<Transform>(*child).unwrap().translation,
-                part.pivot()
-            );
-        }
+        let joints = avatar.joints.clone();
+        let parts = Harness::wardrobe().traveler.skeleton.parts.len();
+        assert_eq!(joints.len(), parts);
         for view in [Perspective::Back, Perspective::Front] {
             app.insert_resource(view);
             app.update();
@@ -349,7 +408,10 @@ mod tests {
                 app.world().get::<Visibility>(root),
                 Some(&Visibility::Inherited)
             );
-            assert_eq!(app.world().get::<Children>(root).unwrap()[..], parts);
+            let world = app.world();
+            assert_eq!(world.get::<Avatar>(root).unwrap().joints, joints);
+            // Everything hangs from the hips, and those from the root.
+            assert_eq!(world.get::<Children>(root).unwrap()[..], joints[..1]);
         }
         let mut dead = Vitals::fresh();
         dead.dead = Some(DamageCause::Fall);
@@ -369,7 +431,7 @@ mod tests {
         let mut session = Harness::bundled(None);
         session
             .0
-            .insert_resource(AvatarSkin::default())
+            .insert_resource(Harness::skin())
             .insert_resource(Perspective::Back);
         session.block(ChunkPos(IVec3::ZERO), BlockId::AIR);
         session.light(IVec2::ZERO);
@@ -385,11 +447,12 @@ mod tests {
             .id("base:torch")
             .unwrap();
         let original = world
-            .query_filtered::<(Entity, &Mesh3d), With<AvatarPart>>()
+            .query_filtered::<(Entity, &Mesh3d), With<Joint>>()
             .iter(world)
             .map(|(e, m)| (e, m.clone()))
             .collect::<Vec<_>>();
-        assert_eq!(original.len(), 6);
+        let parts = Harness::wardrobe().traveler.skeleton.parts.len();
+        assert_eq!(original.len(), parts);
         for block in [torch, BlockId::AIR] {
             session.0.world_mut().write_message(TerrainEvent::Edit(
                 BlockChanged {
@@ -409,18 +472,27 @@ mod tests {
         }
     }
 
+    /// The light of a flat body is that of the gap it lies in, and not that of its roof.
+    #[test]
+    fn flat_bodies_take_the_light_beside_them() {
+        let feet = DVec3::new(0.5, 4., 0.5);
+        let cells = [Posture::Standing, Posture::Sneaking, Posture::Swimming]
+            .map(|it| BlockPos::from(Avatar::chest(feet, it)).0.y);
+        assert_eq!(cells, [5, 5, 4]);
+    }
+
     /// At a wall the view must stay usable even when the head would fill the screen.
     #[test]
     fn close_camera_clears_the_head_without_changing_perspective() {
         use voxelith_core::{BlockId, ChunkPos};
         let mut session = Harness::new();
-        session.0.insert_resource(AvatarSkin::default());
+        session.0.insert_resource(Harness::skin());
         session.block(ChunkPos(IVec3::ZERO), BlockId(1));
         session.0.update();
-        // The fixture rock occupies Z = 5..6. Test both sides at gaps of 0.65 and 1.5.
+        // The fixture rock occupies Z = 5..6. Test both sides at gaps of 0.4 and 1.5.
         for (view, near, far) in [
-            (Perspective::Back, 4.35, 3.5),
-            (Perspective::Front, 6.65, 7.5),
+            (Perspective::Back, 4.6, 3.5),
+            (Perspective::Front, 6.4, 7.5),
         ] {
             session.0.insert_resource(view);
             for (z, hidden) in [(near, true), (far, false)] {
@@ -446,7 +518,7 @@ mod tests {
     #[test]
     fn placement_swings_once() {
         let Harness(mut app, _peer) = Harness::new();
-        app.insert_resource(AvatarSkin::default());
+        app.insert_resource(Harness::skin());
         app.update();
         app.world_mut().write_message(PlaceBlock {
             pos: BlockPos(IVec3::ZERO),
