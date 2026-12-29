@@ -21,6 +21,10 @@ pub enum Step {
         /// The tool that yields other things instead.
         unless: Option<ToolKind>,
     },
+    /// Break a vessel that somebody has left behind, which may hold this.
+    Loot {
+        chance: f32,
+    },
     /// Pick the fruit of a bush in these local months.
     Pick {
         months: RangeInclusive<u32>,
@@ -54,6 +58,12 @@ pub enum Step {
     Fish(FishSize),
     /// Bring this up instead of a fish now and then.
     Junk {
+        chance: f32,
+    },
+    /// Fill an empty pan with something to wash.
+    Load,
+    /// Wash a full pan in shallow water, where one stretch brings this up so often.
+    Pan {
         chance: f32,
     },
     /// Boil down whatever is in the pot until only this is left.
@@ -143,8 +153,10 @@ impl From<&Content> for Ways {
         ways.burn(content);
         ways.grow(content);
         ways.hunt(content);
+        ways.wash(content);
         ways.change(content);
         ways.mine(content);
+        ways.loot(content);
         ways.index(content);
         ways
     }
@@ -542,6 +554,29 @@ impl Ways {
         }
     }
 
+    /// Follow what goes into a pan, and what the water leaves of it.
+    fn wash(&mut self, content: &Content) {
+        let one = |item| Some(Ingredient::Item(item).into());
+        for (id, def) in content.items.iter() {
+            let loads = def.pan.iter().flat_map(|pan| &pan.loads);
+            self.all.extend(loads.map(|&(raw, full)| {
+                Way::builder()
+                    .step(Step::Load)
+                    .inputs(vec![one(id), one(raw)])
+                    .output((full, 1..=1))
+                    .build()
+            }));
+            let finds = def.panful.iter().flat_map(|load| &load.finds);
+            self.all.extend(finds.map(|&(item, chance)| {
+                Way::builder()
+                    .step(Step::Pan { chance })
+                    .inputs(vec![one(id)])
+                    .output((item, 1..=1))
+                    .build()
+            }));
+        }
+    }
+
     /// Collect what each kind of tool makes of blocks in the world.
     fn change(&mut self, content: &Content) {
         let mut made: BTreeMap<_, Vec<BlockId>> = BTreeMap::new();
@@ -623,6 +658,23 @@ impl Ways {
             }
         }
         self.drop_echoes(content, start);
+    }
+
+    /// Take over what lies in the vessels, one way for each kind of vessel.
+    fn loot(&mut self, content: &Content) {
+        for (id, def) in content.blocks.iter() {
+            let Some(loot) = &def.mining.loot else {
+                continue;
+            };
+            let entries = loot.entries.iter().zip(loot.chances());
+            self.all.extend(entries.map(|(entry, chance)| {
+                Way::builder()
+                    .step(Step::Loot { chance })
+                    .blocks(vec![id])
+                    .output((entry.item, entry.count.clone()))
+                    .build()
+            }));
+        }
     }
 
     /// Forget that a placed item gives itself back, if anything else gives it as well.

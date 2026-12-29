@@ -116,6 +116,9 @@ pub struct Settings {
     /// Show short hints during the first days.
     #[builder(default = true)]
     pub hints: bool,
+    /// Show the small map in the corner, in worlds that have one.
+    #[builder(default = true)]
+    pub minimap: bool,
     /// Hints that the player no longer needs in any world.
     #[builder(default)]
     pub learned: BTreeSet<String>,

@@ -1,0 +1,28 @@
+{
+  "code": "broken-chest",
+  "hardness": 1.0,
+  "tool": "axe",
+  "tier": 0,
+  "support": "below",
+  "no_item": true,
+  "drops": [
+    {"item": "planks", "count": [1, 2], "chance": 1.0},
+    {"item": "stick", "count": [1, 2], "chance": 0.5}
+  ],
+  "solid": true,
+  "state": {"facing": true},
+  "shape": {"boxes": [
+    {"box": [1, 0, 1, 15, 2, 15], "texture": "block/charred"},
+    [1, 2, 1, 3, 9, 15],
+    [13, 2, 1, 15, 9, 10],
+    [13, 2, 10, 15, 6, 15],
+    [3, 2, 1, 13, 10, 3],
+    [3, 2, 13, 10, 9, 15],
+    [10, 2, 13, 13, 5, 15],
+    [2, 10, 1, 14, 11, 5],
+    [2, 8, 5, 11, 9, 9],
+    [3, 5, 9, 9, 6, 13],
+    {"box": [7, 7, 15, 9, 9, 16], "texture": "block/andesite"}
+  ]},
+  "textures": {"all": "block/old_wood"}
+}

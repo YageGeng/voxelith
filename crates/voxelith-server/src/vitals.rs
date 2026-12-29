@@ -10,11 +10,11 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     Blow, Content, DamageCause, Exposure, FallTracker, Feat, GameMode, Hearth,
-    ShapeBox, Shield, Vitals, VitalsInput,
+    ShapeBox, Shield, UseAction, Vitals, VitalsInput,
 };
 use voxelith_protocol::{
     BodyWarmth, Carrying, Correction, Hurt, Noise, PlayerPose, Posture,
-    ReplicatedVitals, Respawn,
+    ReplicatedVitals, Respawn, WorkStopped,
 };
 
 use crate::{
@@ -90,6 +90,8 @@ pub(crate) struct DamageEffects<'w, 's> {
     hurts: MessageWriter<'w, ToClients<Hurt>>,
     drops: MessageWriter<'w, DropSpawn>,
     reports: Reports<'w>,
+    holds: Query<'w, 's, &'static HeldUse>,
+    stops: MessageWriter<'w, ToClients<WorkStopped>>,
 }
 
 impl DamageEffects<'_, '_> {
@@ -102,6 +104,14 @@ impl DamageEffects<'_, '_> {
         inventory: &mut PlayerInventory,
         state: &mut PlayerVitals,
     ) {
+        // Nobody keeps a pan level through a blow. What is in there stays in there.
+        if state.pending_hits.iter().any(DamageCause::is_blow)
+            && let Ok(hold) = self.holds.get(player)
+            && matches!(hold.action, UseAction::Pan { .. })
+        {
+            self.stops.write(hold.stopped(client.into(), false));
+            self.commands.entity(player).remove::<HeldUse>();
+        }
         for cause in state.pending_hits.drain(..) {
             self.hurts.write(ToClients {
                 targets: SendTargets::Single(client.into()),
@@ -139,6 +149,13 @@ impl DamageEffects<'_, '_> {
 impl PlayerVitals {
     /// How often to look at the weather, the walls and the fires around a player.
     const SAMPLE: Duration = Duration::from_millis(500);
+
+    /// Take some satiety for hard work. An empty stomach has nothing left to give.
+    pub(crate) fn toil(&mut self, satiety: f32) {
+        let before = self.vitals.satiety;
+        self.vitals.satiety = (before - satiety).max(0.);
+        self.burnt += f64::from(before) - f64::from(self.vitals.satiety);
+    }
 
     /// Apply a validated landing now. Its feedback follows in [`Self::settle`].
     pub(crate) fn track_fall(

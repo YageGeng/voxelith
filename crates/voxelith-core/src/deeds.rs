@@ -55,6 +55,10 @@ pub enum Feat {
     Resow,
     /// Ate well enough of three groups of food at once.
     Balance,
+    /// Washed something in a pan.
+    Pan,
+    /// Put a waypoint on the map.
+    Mark,
 }
 
 /// Everything that a player has done for the first time in survival mode.

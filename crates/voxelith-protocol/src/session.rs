@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, GameTime};
-use voxelith_core::GameMode;
+use voxelith_core::{GameMode, MapRule};
 
 use crate::PlayerPose;
 
@@ -52,6 +52,9 @@ pub struct Welcome {
     pub calendar: CalendarConfig,
     pub time: GameTime,
     pub climate_seed: u64,
+    /// The client hides whatever this world keeps from its players.
+    #[builder(default)]
+    pub map: MapRule,
 }
 
 #[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]

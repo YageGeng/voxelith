@@ -310,6 +310,8 @@ pub enum Noise {
     LineCast,
     FishBite,
     FishLanded,
+    /// Gravel and water go round in a pan.
+    Panning,
 }
 
 impl Noise {

@@ -267,6 +267,7 @@ impl ClientInventory {
             // Check each corrected prediction, not the pre-replay snapshot or just
             // the last reply in a frame. A later refill cannot restart a stopped bite.
             active.follow_shot(player);
+            active.follow_pan(&player.inventory, &content.0.items);
             active.check_hand(&player.inventory);
         }
     }

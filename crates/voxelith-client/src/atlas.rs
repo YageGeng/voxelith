@@ -14,6 +14,7 @@ use image::{
     DynamicImage, Rgba, RgbaImage,
     imageops::{self, FilterType},
 };
+use typed_builder::TypedBuilder;
 use voxelith_core::{BlockRegistry, Content, RenderLayer, TextureRef};
 use voxelith_mesh::{ChunkMeshData, MeshBlock, UvRect};
 
@@ -35,10 +36,12 @@ pub struct AtlasLayout {
     translucent: Sheet,
 }
 
-#[derive(Debug)]
+#[derive(Debug, TypedBuilder)]
 struct Sheet {
     // The slot of each picture, or of the first frame of a strip.
     tiles: BTreeMap<PathBuf, u32>,
+    /// The mean color of each picture in the space of the display.
+    means: BTreeMap<PathBuf, [u8; 3]>,
     grid: TileGrid,
     /// The texels that pass the alpha mask, row by row at full resolution.
     opaque: Box<[bool]>,
@@ -285,6 +288,7 @@ impl Sources {
         let columns = total.div_ceil(rows).max(1).next_power_of_two();
         let mut heights = vec![0u32; columns as usize];
         let mut tiles = BTreeMap::new();
+        let mut means = BTreeMap::new();
         let mut frames = Vec::with_capacity(total as usize);
         let mut used_rows = 1;
         for (path, pixels, count) in decoded {
@@ -296,6 +300,8 @@ impl Sources {
             let index = *height * columns + column as u32;
             *height += u32::from(count);
             used_rows = used_rows.max(*height);
+            let Rgba([red, green, blue, _]) = pixels.backing();
+            means.insert(path.clone(), [red, green, blue]);
             tiles.insert(path, index);
             // Bring all artwork to one size before building isolated mips.
             for (row, tile) in (0..).zip(pixels.frames(tile_size)) {
@@ -311,11 +317,12 @@ impl Sources {
         let (image, opaque) = grid.pack(frames);
         Ok((
             image,
-            Sheet {
-                tiles,
-                grid,
-                opaque,
-            },
+            Sheet::builder()
+                .tiles(tiles)
+                .means(means)
+                .grid(grid)
+                .opaque(opaque)
+                .build(),
         ))
     }
 }
@@ -402,6 +409,15 @@ impl AtlasLayout {
     pub(crate) fn find(&self, path: &Path) -> Option<UvRect> {
         let sheet = self.sheet(RenderLayer::Opaque);
         sheet.tiles.get(path).map(|&tile| sheet.rect(tile))
+    }
+
+    /// Tell what a picture looks like from far away.
+    pub(crate) fn mean(
+        &self,
+        layer: RenderLayer,
+        path: &Path,
+    ) -> Option<[u8; 3]> {
+        self.sheet(layer).means.get(path).copied()
     }
 
     /// Give the pictures of an item a body around their opaque texels.

@@ -478,6 +478,11 @@ impl Terrain<'_> {
         &self.registry.0
     }
 
+    /// Tell how many times as much as usual a pan brings up in this world.
+    pub(crate) fn riches(&self) -> f32 {
+        self.rules.panning.factor()
+    }
+
     /// Lend the same definitions to whoever changes something else at the same time.
     pub(crate) fn shared(&self) -> &Arc<Content> {
         &self.registry.0

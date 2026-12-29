@@ -3,6 +3,7 @@ mod aquatic;
 mod beds;
 mod landforms;
 mod layers;
+mod ruins;
 mod spawn;
 mod strata;
 mod trees;
@@ -19,6 +20,7 @@ use layers::Grounds;
 pub(crate) use layers::{
     BlockLayers, Deposit, LayerBlock, LayerGate, MineralOutcrop, Shells,
 };
+pub(crate) use ruins::{Part, Plan, Ruins};
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, Error},
@@ -77,16 +79,20 @@ pub struct WorldGenConfig {
     pub(crate) seabed: SeaBed,
     pub(crate) spawn: SpawnRules,
     pub(crate) trees: Trees,
+    // Packs without old buildings do without the file.
+    #[builder(default)]
+    pub(crate) ruins: Option<Ruins>,
     // The final placement pass uses the same resolved IDs as trees and scatter.
     pub(crate) vegetation: Vegetation,
 }
 
 impl WorldGenConfig {
     /// The only files that anybody reads.
-    const FILES: [&str; 5] = [
+    const FILES: [&str; 6] = [
         "blocklayers.json",
         "landforms.json",
         "rockstrata.json",
+        "ruins.json",
         "trees.json",
         "vegetation.json",
     ];
@@ -157,6 +163,7 @@ impl WorldGenConfig {
             .spawn(spawn)
             .landforms(forms)
             .trees(trees)
+            .ruins(file("ruins.json").ruins()?)
             .vegetation(file("vegetation.json").vegetation()?)
             .build())
     }

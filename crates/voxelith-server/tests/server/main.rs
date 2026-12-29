@@ -21,6 +21,8 @@ mod chest;
 // Build pots out of clay, and get every piece of it back.
 mod clay;
 mod edits;
+// Wash gravel in a pond, and be disturbed in every way.
+mod panning;
 mod pause;
 // Exercise seasonal publication, streaming and persistence over the real transport.
 mod environment;
@@ -58,6 +60,8 @@ mod items;
 mod kiln;
 // Shape blanks over the same ordered channels as the game.
 mod knapping;
+// Draw the land, mark places and find both again.
+mod map;
 mod movement;
 mod persistence;
 // Grind, press, ferment and bake, and feed the soil with what is left.
@@ -81,6 +85,7 @@ mod streaming;
 mod tools;
 // Exercise plant support and paired edits through the local transport.
 mod vegetation;
+mod vessels;
 // Send each client only what is around its player.
 mod views;
 // Exercise survival over the real local transport.

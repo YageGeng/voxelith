@@ -1,7 +1,7 @@
 //! Draw one page into the right column.
 use bevy::{prelude::*, text::LineHeight, ui_widgets::Button};
 use typed_builder::TypedBuilder;
-use voxelith_core::{Deeds, GuideText, Ingredient, ItemId, Page, Way};
+use voxelith_core::{Deeds, Feat, GuideText, Ingredient, ItemId, Page, Way};
 
 use super::{GoalIcons, Link, Skin, book::Book, scribe::Scribe};
 use crate::{
@@ -20,6 +20,8 @@ pub(super) struct Sheet<'a> {
     goals: &'a GoalIcons,
     font: &'a UiFont,
     deeds: &'a Deeds,
+    /// Whether this world has a map to set waypoints on.
+    mapped: bool,
 }
 
 impl Sheet<'_> {
@@ -111,6 +113,10 @@ impl Sheet<'_> {
                 })
                 .with_children(|list| {
                     for (goal, text) in guide.goals.iter().zip(&text.goals) {
+                        // Nobody could ever reach this one.
+                        if goal.feat == Some(Feat::Mark) && !self.mapped {
+                            continue;
+                        }
                         self.goal(list, goal.is_met(self.deeds), text);
                     }
                 });

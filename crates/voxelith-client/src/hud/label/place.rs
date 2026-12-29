@@ -49,9 +49,10 @@ impl Label<'_> {
         };
         let at = |pos: BlockPos| {
             let [x, y, z] = pos.0.to_array();
-            ("at", format!("({x}, {y}, {z})"))
+            let place = self.places.then(|| format!("({x}, {y}, {z})"));
+            ("at", place.unwrap_or_default())
         };
-        parts.extend(match keeping.place {
+        let flaw = match keeping.place {
             Place::Elsewhere => None,
             Place::Cellar => Some(locale.text("cellar.yes").to_owned()),
             Place::Draft(gap) => {
@@ -80,7 +81,9 @@ impl Label<'_> {
                 ];
                 Some(locale.format("cellar.wall", &args))
             },
-        });
+        };
+        // Without the place its gap at the end is left.
+        parts.extend(flaw.map(|flaw| flaw.trim_end().to_owned()));
         parts.push(keeping.rate.words(locale));
         Some(parts)
     }
@@ -113,13 +116,14 @@ mod tests {
     use std::sync::Arc;
 
     use bevy::prelude::*;
-    use voxelith_core::Meadow;
+    use voxelith_core::{MapRule, Meadow};
 
     use super::*;
     use crate::{
         ClientContent,
         hud::selection::{SelectionPanel, SelectionText},
         interaction::Aim,
+        map::Chart,
         rooms::Keeping,
     };
 
@@ -206,6 +210,44 @@ mod tests {
                 } else {
                     assert!(words.contains(en), "{words}");
                 }
+            }
+        }
+    }
+
+    /// A world without coordinates still tells what is wrong with a cellar, but not where.
+    #[test]
+    fn plain_worlds_hide_the_place_of_a_flaw() {
+        let mut app = SelectionPanel::selection_app();
+        app.insert_resource(Chart::from(MapRule::Plain));
+        app.update();
+        let blocks = &app.world().resource::<ClientContent>().0.blocks;
+        let [block, planks] = ["storage-vessel", "planks"]
+            .map(|code| blocks.id(&format!("base:{code}")).unwrap());
+        let pos = BlockPos(IVec3::new(-3, 60, 12));
+        for (place, zh, en) in [
+            (Place::Draft(pos), "不是地窖：漏风", "Not a cellar: gap"),
+            (
+                Place::Sunlight(pos),
+                "不是地窖：有阳光",
+                "Not a cellar: sunlight",
+            ),
+            (
+                Place::Wall(Face::Up, planks, pos),
+                "不是地窖：屋顶是木板",
+                "Not a cellar: Planks above",
+            ),
+        ] {
+            app.insert_resource(Aim::Container { pos, block });
+            let rate = 0.5.into();
+            app.insert_resource(Insight::Keeping(Keeping { rate, place }));
+            for (language, expected) in [("zh_cn", zh), ("en_us", en)] {
+                let world = app.world_mut();
+                let mut settings = world.resource_mut::<crate::Settings>();
+                settings.language = language.into();
+                app.update();
+                let words = SelectionPanel::shown(&mut app);
+                let parts: Vec<_> = words.split(" · ").collect();
+                assert_eq!(parts[1], expected);
             }
         }
     }

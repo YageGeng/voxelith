@@ -227,6 +227,7 @@ impl Arm {
                 Self::between(rest, raised, (aimed * 3.).min(1.))
             },
             Some(Grasp::Guard) => self.shift(-0.42, 0.3, 0.08) * rest,
+            Some(Grasp::Pan(seconds)) => self.swirl(rest, seconds),
             None if self.item.is_none() => self.bare(input.swing, lower),
             None => self.strike(input.swing, rest),
         };
@@ -249,6 +250,24 @@ impl Arm {
         let raised = place.translation - turn * grip.translation;
         let raised = Transform::from_translation(raised).with_rotation(turn);
         Self::between(rest, raised, (seconds / Grasp::RAISE).min(1.))
+    }
+
+    /// Hold a pan level before the eye with both hands, and let the water go round in it.
+    fn swirl(&self, rest: Transform, seconds: f32) -> Transform {
+        /// Seconds for one round, and how far it leads in blocks.
+        const ROUND: f32 = 1.25;
+        const REACH: f32 = 0.05;
+        /// Degrees that show the owner what is in there, from the front.
+        const SHOWN: f32 = 16.;
+        let (side, ahead) = (seconds * TAU / ROUND).sin_cos();
+        let place =
+            self.shift(-0.56 + REACH * side, 0.04, -0.12 - REACH * ahead);
+        // The rim dips towards wherever the water is.
+        let middle = place
+            * rest
+            * self.turn(SHOWN - 4. * ahead, 0., -4. * side)
+            * self.turn(0., -45., 0.);
+        Self::between(rest, middle, (seconds / Grasp::RAISE).min(1.))
     }
 
     /// Go a share of the way from one pose to another one.

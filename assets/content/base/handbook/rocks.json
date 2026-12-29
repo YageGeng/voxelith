@@ -1,0 +1,6 @@
+{
+  "code": "rocks",
+  "order": 62,
+  "icon": "stone",
+  "about": ["sandstone", "limestone", "slate", "granite", "andesite", "basalt", "stone"]
+}

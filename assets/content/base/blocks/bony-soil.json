@@ -1,0 +1,10 @@
+{
+  "code": "bony-soil",
+  "hardness": 1.0,
+  "tool": "shovel",
+  "tier": 0,
+  "solid": true,
+  "ground": "barren",
+  "cellar_wall": true,
+  "textures": {"all": "block/bony_soil", "up": "block/bony_soil_top"}
+}

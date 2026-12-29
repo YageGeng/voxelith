@@ -33,6 +33,7 @@ use crate::{
     i18n::{Lang, Locale, LocalizedText, Words},
     input::{Action, Input, Keymap},
     interaction::Pointer,
+    map::Chart,
     session::SessionResources,
     ui::{Displayed, Embedded, ItemIcons, ScrollTrack, Style, UiFont, palette},
 };
@@ -270,6 +271,7 @@ struct Library<'w> {
     locale: Locale<'w>,
     lang: Res<'w, Lang>,
     achieved: Res<'w, Achieved>,
+    chart: Option<Res<'w, Chart>>,
 }
 
 impl Reader {
@@ -433,6 +435,7 @@ impl Reader {
             .goals(&library.goals)
             .font(&library.font)
             .deeds(&library.achieved.0)
+            .mapped(Chart::exists(library.chart))
             .build();
         commands
             .entity(entity)
@@ -557,7 +560,7 @@ mod tests {
     use std::sync::Arc;
     use voxelith_core::{
         BlockId, BlockPos, BlockRegistry, ChunkPos, ChunkStorage, Feat,
-        GameMode, ItemId, SlotRef,
+        GameMode, ItemId, MapRule, SlotRef,
     };
     use voxelith_protocol::Pause;
     use voxelith_server::{ServerConfig, ServerHandle, WorldRules};
@@ -995,6 +998,28 @@ mod tests {
         tell(&mut desk, &tools, &[Feat::Fire, Feat::Roof]);
         assert_eq!(done(&mut desk), 4);
         assert_eq!(desk.page(), Some("base:first-day"));
+    }
+
+    /// Nobody can set a waypoint in a world without a map, so no goal asks for one there.
+    #[test]
+    fn goals_need_a_map_only_where_there_is_one() {
+        for (rule, boxes) in [(MapRule::Full, 4), (MapRule::Off, 3)] {
+            let mut desk = Desk::new();
+            desk.0.0.insert_resource(Chart::from(rule));
+            desk.tap(KeyCode::KeyH);
+            let world = desk.0.0.world_mut();
+            let guides = &world.resource::<ClientContent>().0.handbook.guides;
+            let copper =
+                |it: &voxelith_core::Guide| it.code == "base:finding-copper";
+            let index = guides.iter().position(copper).unwrap();
+            world.resource_mut::<Reader>().visit(Page::Guide(index));
+            desk.0.0.update();
+            let world = desk.0.0.world_mut();
+            let open = world.resource::<GoalIcons>().open.id();
+            let mut icons = world.query::<&ImageNode>();
+            let icons = icons.iter(world).filter(|it| it.image.id() == open);
+            assert_eq!(icons.count(), boxes, "{rule:?}");
+        }
     }
 
     /// The record of an earlier session arrives with the welcome, before anything is drawn.

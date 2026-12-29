@@ -2,6 +2,7 @@
 
 mod animals;
 mod local;
+mod map;
 mod player;
 mod session;
 mod terrain;
@@ -19,13 +20,13 @@ pub use local::{
     LocalServerPlugin,
     LocalTransport,
 };
+pub use map::*;
 pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 30 compares the rules of the content packs before a player gets in, and names the
-/// layers whose save is damaged.
-pub const PROTOCOL_VERSION: u32 = 31;
+/// Version 32 keeps the map of a player on the server, together with the waypoints on it.
+pub const PROTOCOL_VERSION: u32 = 32;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -54,6 +55,10 @@ impl Plugin for ProtocolPlugin {
             .add_client_message::<Pat>(Channel::Ordered)
             // A line that is thrown and pulled in within one tick must not stay out.
             .add_client_message::<LineRequest>(Channel::Ordered)
+            // A newer picture of a column must not lose against an older one.
+            .add_client_message::<Survey>(Channel::Ordered)
+            .add_client_message::<SheetRequest>(Channel::Ordered)
+            .add_client_message::<WaypointRequest>(Channel::Ordered)
             // Survival requests and private feedback share the registration order.
             .add_client_message::<Respawn>(Channel::Ordered)
             .add_client_message::<Rise>(Channel::Ordered)
@@ -75,6 +80,8 @@ impl Plugin for ProtocolPlugin {
             .add_server_message::<TimeSync>(Channel::Ordered)
             .add_server_message::<TerrainEvent>(Channel::Ordered)
             .add_server_message::<Correction>(Channel::Ordered)
+            .add_server_message::<SheetData>(Channel::Ordered)
+            .add_server_message::<WaypointList>(Channel::Ordered)
             // A sound that comes too late is worth nothing.
             .add_server_message::<AnimalCall>(Channel::Unreliable)
             .add_server_message::<WorldNoise>(Channel::Unreliable)

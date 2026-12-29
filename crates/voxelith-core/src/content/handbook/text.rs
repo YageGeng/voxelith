@@ -6,9 +6,9 @@ use typed_builder::TypedBuilder;
 use super::{Guide, Larder, Quotable};
 use crate::{
     Angling, BlockDef, BowDef, Call, CellarFlaw, Content, ContentError,
-    Exposure, Farm, FoodDef, Garment, Hive, Ingredient, ItemDef, Night,
-    Nutrition, Pen, RecipeInput, Room, SignText, StoreKind, Territory,
-    Translations, UseAction, Vitals, WeaponDef,
+    Exposure, Farm, FoodDef, Garment, Hive, Ingredient, ItemDef, MapTile,
+    Night, Nutrition, Pen, RecipeInput, Room, SignText, StoreKind, Territory,
+    Translations, UseAction, Vitals, Waypoints, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -73,6 +73,20 @@ pub struct GuideWriter<'a> {
 }
 
 impl GuideWriter<'_> {
+    /// Write down a chance in percent, with as few digits as tell it apart from never and
+    /// from always.
+    pub fn chance(chance: f32) -> String {
+        let percent = chance * 100.;
+        let close = |text: &String| {
+            let shown: f32 = text.parse().unwrap_or_default();
+            (shown - percent).abs() <= percent * 0.02
+                && (shown < 100. || chance >= 1.)
+        };
+        let short = (0..4).map(|digits| format!("{percent:.digits$}"));
+        let short = short.into_iter().find(close);
+        short.unwrap_or_else(|| percent.to_string())
+    }
+
     /// Marks a paragraph as a heading.
     const HEADING: &str = "# ";
 
@@ -301,6 +315,9 @@ impl GuideWriter<'_> {
             ("fish", field) => Angling::rule(field),
             ("territory", field) => Territory::rule(field),
             ("sign", field) => SignText::rule(field),
+            ("map", field) => {
+                MapTile::rule(field).or_else(|| Waypoints::rule(field))
+            },
             _ => None,
         };
         // Things can share their name with a rule, such as the sign.
@@ -402,12 +419,19 @@ impl GuideWriter<'_> {
                 if field == "layers" {
                     return Some(stables.stock(block?)?.most.to_string());
                 }
-                // How likely a break gives at least the first of something.
+                // How likely a break gives at least the first of something, or how often a
+                // pan brings it up.
                 if let Some(given) = field.strip_prefix("chance.") {
-                    let item = items.id(&Self::code(pack, given))?;
-                    let mut drops = blocks.def(block?)?.mining.drops.iter();
-                    let chance = drops.find(|it| it.item == item)?.chance;
-                    return Some(BlockDef::percent(chance).to_string());
+                    let given = items.id(&Self::code(pack, given))?;
+                    let load = item
+                        .and_then(|it| items.def(it)?.panful.as_ref())
+                        .and_then(|load| load.chance(given));
+                    let dropped = || {
+                        let mut drops = blocks.def(block?)?.mining.drops.iter();
+                        Some(drops.find(|it| it.item == given)?.chance)
+                    };
+                    let chance = load.or_else(dropped)?;
+                    return Some(Self::chance(chance));
                 }
                 // An empty hand takes out what is ready, and a break can give something else.
                 if let Some(taken) = field.strip_prefix("take.") {

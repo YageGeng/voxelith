@@ -155,8 +155,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        ChunkMap, WorldSave, deeds::Record, save::SaveQueue, session::Session,
-        sleep::RespawnBed, tests::Harness, world::Registry,
+        ChunkMap, Marks, WorldSave, deeds::Record, save::SaveQueue,
+        session::Session, sleep::RespawnBed, tests::Harness, world::Registry,
     };
 
     /// The server can stop right after the tick of a deadly stab. What the victim had is then
@@ -201,6 +201,7 @@ mod tests {
                 ReplicatedVitals::from(&vitals),
                 PlayerVitals::from(vitals),
                 RespawnBed(None),
+                Marks(default()),
                 Record::builder().born(0.).build(),
             ));
             let player = player.id();

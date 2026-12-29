@@ -11,6 +11,7 @@ use crate::{
     climate::{ClimateView, WeatherSample},
     i18n::Locale,
     input::{Action, Input},
+    map::Chart,
     player::Motion,
     rooms::RoomView,
     ui::{UiFont, palette},
@@ -76,6 +77,7 @@ pub(super) struct DebugPosition<'w> {
     motion: Res<'w, Motion>,
     chunks: Res<'w, ClientChunks>,
     bounds: Res<'w, WorldBounds>,
+    chart: Res<'w, Chart>,
 }
 
 impl DebugText {
@@ -135,6 +137,7 @@ impl DebugText {
             motion,
             chunks,
             bounds,
+            chart,
         } = position;
         let fps = diagnostics
             .get(&FrameTimeDiagnosticsPlugin::FPS)
@@ -155,7 +158,11 @@ impl DebugText {
             &locale,
         );
         let mut label = locale.format(
-            "debug.status",
+            if chart.tells_places() {
+                "debug.status"
+            } else {
+                "debug.status_plain"
+            },
             &[
                 ("fps", format!("{fps:.0}")),
                 ("x", format!("{x:.2}")),
@@ -171,7 +178,7 @@ impl DebugText {
         label.push('\n');
         label.push_str(&weather);
         label.push('\n');
-        label.push_str(&rooms.line(&locale));
+        label.push_str(&rooms.line(&locale, chart.tells_places()));
         if text.0 != label {
             text.0 = label;
         }

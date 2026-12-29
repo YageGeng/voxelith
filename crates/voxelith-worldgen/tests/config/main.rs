@@ -697,3 +697,145 @@ fn stray_worldgen_files_are_named() {
     assert!(message.contains("worldgen/trees:"), "{message}");
     fs::remove_dir_all(fixture.root).unwrap();
 }
+
+/// A pack may do without ruins, but every mistake in their drawings has its place.
+#[test]
+fn invalid_ruins_name_the_field() {
+    let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
+    let registry = Fixture::bundled_blocks();
+    let fixture = Fixture { root, registry }.editable("ruins").unwrap();
+    let file = fixture.root.join("base/worldgen/ruins.json");
+    let good = json!({
+        "spacing": 64, "chance": 1, "bricks": 0.5, "decay": 0.2,
+        "rocks": {"base:granite": "base:weathered-bricks-granite"},
+        "vessels": [
+            {"block": "base:cracked-vessel-ore", "weight": 1},
+            {"block": "base:cracked-vessel-arctic", "weight": 1, "max_temp": 0}
+        ],
+        "legend": {
+            "#": "masonry", "w": "water", "v": "vessel",
+            "g": {"block": "base:bony-soil"}, "s": {"block": "base:skeleton"},
+            "d": {"block": "base:door"}, "l": {"block": "base:water-fresh"}
+        },
+        "plans": [
+            {"code": "a", "weight": 1, "buried": 1,
+             "layers": [["g#."], ["sv#"], ["..#"]]},
+            {"code": "b", "weight": 1, "layers": [["#."], ["v."]]}
+        ]
+    });
+    let load = |rules: &serde_json::Value| {
+        fs::write(&file, rules.to_string()).unwrap();
+        WorldGenConfig::load(&fixture.root, &fixture.registry)
+    };
+    load(&good).unwrap();
+    let wide = "#".repeat(33);
+    for (path, value, expected) in [
+        ("/spacing", json!(2), "spacing must be at least 3"),
+        ("/chance", json!(1.1), "chance: expected a share"),
+        ("/bricks", json!(-0.1), "bricks: expected a share"),
+        ("/decay", json!(2), "decay: expected a share"),
+        ("/rocks", json!({}), "rocks must not be empty"),
+        (
+            "/rocks/base:granite",
+            json!("base:x"),
+            "rocks[base:granite]",
+        ),
+        (
+            "/rocks/base:granite",
+            json!("base:skeleton"),
+            "base:skeleton is no full solid block",
+        ),
+        ("/vessels/0/block", json!("base:x"), "vessels[0].block"),
+        ("/vessels/0/block", json!("base:vine"), "vessels[0].block"),
+        ("/vessels/0/weight", json!(0), "vessels[0].weight"),
+        ("/vessels/1/weight", json!(1e39), "vessels[1].weight"),
+        // Nothing would be left for a warm place.
+        (
+            "/vessels/0",
+            json!({"block": "base:cracked-vessel-ore",
+            "weight": 1, "max_temp": 5}),
+            "one for every climate",
+        ),
+        ("/legend", json!({".": "rock"}), "legend must leave"),
+        ("/legend", json!({"##": "rock"}), "legend"),
+        ("/legend", json!({"#": "wood"}), "legend.#"),
+        ("/plans", json!([]), "plans must not be empty"),
+        ("/plans/0/code", json!(" "), "plans[0].code"),
+        ("/plans/1/code", json!("a"), "plans[1].code"),
+        ("/plans/0/weight", json!(-1), "plans[0].weight"),
+        ("/plans/0/buried", json!(3), "plans[0].buried"),
+        ("/plans/0/layers", json!([]), "plans[0].layers"),
+        ("/plans/0/layers", json!([[]]), "plans[0].layers"),
+        ("/plans/0/layers", json!([[wide]]), "plans[0].layers"),
+        ("/plans/0/layers/1", json!(["#"]), "plans[0].layers"),
+        (
+            "/plans/0/layers/1",
+            json!(["###", "###"]),
+            "plans[0].layers",
+        ),
+        (
+            "/plans/0/layers/1/0",
+            json!(".?#"),
+            "plans[0].layers[1][0][1]",
+        ),
+        // Neither the ground nor the air can hold just anything.
+        (
+            "/plans/0/layers/0/0",
+            json!(".v."),
+            "plans[0].layers[0][0][1]",
+        ),
+        (
+            "/plans/0/layers/0/0",
+            json!(".s."),
+            "plans[0].layers[0][0][1]",
+        ),
+        (
+            "/plans/0/layers/0/0",
+            json!(".w."),
+            "plans[0].layers[1][0][1]",
+        ),
+        (
+            "/plans/0/layers/1/0",
+            json!(".w."),
+            "plans[0].layers[1][0][1]",
+        ),
+        (
+            "/plans/0/layers/1/0",
+            json!(".l."),
+            "plans[0].layers[1][0][1]",
+        ),
+        (
+            "/plans/0/layers/1/0",
+            json!(".d."),
+            "plans[0].layers[1][0][1]",
+        ),
+        (
+            "/plans/0/layers/2/0",
+            json!("v.."),
+            "plans[0].layers[2][0][0]",
+        ),
+        (
+            "/plans/1/layers/1/0",
+            json!(".v"),
+            "plans[1].layers[1][0][1]",
+        ),
+        ("/plans/0/extra", json!(1), "extra"),
+    ] {
+        let mut rules = good.clone();
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        match rules.pointer_mut(parent).unwrap() {
+            serde_json::Value::Array(list) => {
+                list[key.parse::<usize>().unwrap()] = value;
+            },
+            fields => fields[key] = value,
+        }
+        let message = load(&rules).unwrap_err().to_string();
+        assert!(
+            message.contains("ruins.json") && message.contains(expected),
+            "{path}: expected {expected}, got {message}"
+        );
+    }
+    fs::remove_file(&file).unwrap();
+    WorldGenConfig::load(&fixture.root, &fixture.registry).unwrap();
+    fs::remove_dir_all(fixture.root).unwrap();
+}

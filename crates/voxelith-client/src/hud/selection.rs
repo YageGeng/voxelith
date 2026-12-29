@@ -12,6 +12,7 @@ use crate::{
     fishing::OwnLine,
     i18n::ItemNames,
     interaction::Aim,
+    map::Chart,
     ui::{Slot, UiFont, palette},
 };
 
@@ -22,6 +23,7 @@ type News<'w> = (
     Res<'w, Arms>,
     Res<'w, Notice>,
     Res<'w, OwnLine>,
+    Res<'w, Chart>,
 );
 
 /// Marker and visibility timer for the bottom block-name label.
@@ -115,7 +117,7 @@ impl SelectionPanel {
     pub(super) fn update(
         time: Res<'_, Time>,
         player: Res<'_, ClientInventory>,
-        (aim, insight, arms, notice, line): News<'_>,
+        (aim, insight, arms, notice, line, chart): News<'_>,
         names: ItemNames<'_>,
         mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
         panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
@@ -154,6 +156,7 @@ impl SelectionPanel {
             .locale(locale)
             .player(&player)
             .insight(*insight)
+            .places(chart.tells_places())
             .build();
         let label = notice
             .map(|key| vec![locale.text(key).to_owned()])
@@ -184,7 +187,7 @@ mod tests {
     use super::*;
     use crate::{ClientContent, ClientState, tests::Harness};
     use std::time::Duration;
-    use voxelith_core::ItemStack;
+    use voxelith_core::{ItemStack, MapRule};
 
     /// A long label breaks between its parts, and leaves each of them in one piece.
     #[test]
@@ -250,6 +253,7 @@ mod tests {
             .init_resource::<OwnLine>()
             .init_resource::<Insight>()
             .init_resource::<Notice>()
+            .insert_resource(Chart::from(MapRule::Full))
             .init_resource::<crate::interaction::UseProgress>()
             .insert_resource(player)
             .insert_resource(ClientContent(content))

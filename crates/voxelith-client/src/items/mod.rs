@@ -49,7 +49,7 @@ pub(crate) struct ItemVisuals {
 pub(crate) struct ItemLook {
     pub(crate) item: ItemId,
     /// Zero for the item at rest, and then one for each of its models from slack to full, or
-    /// the float of a rod.
+    /// the float of a rod, or a pan in both hands.
     stage: usize,
 }
 
@@ -65,6 +65,14 @@ impl ItemLook {
     pub(crate) fn float(rod: ItemId) -> Self {
         Self {
             item: rod,
+            stage: 1,
+        }
+    }
+
+    /// Pick a pan that both hands hold.
+    pub(crate) fn panning(pan: ItemId) -> Self {
+        Self {
+            item: pan,
             stage: 1,
         }
     }
@@ -160,10 +168,13 @@ impl ItemVisuals {
             let mut frame = Frame::new(&model, depth.is_some());
             // A drawn bow stays in the same hand, so it only needs its other models. They
             // share one frame, which keeps the bow from shrinking while its limbs bend.
-            let drawn: Vec<_> = def
-                .gear()
-                .map_or(&[][..], Gear::drawn)
+            let drawn = def.gear().map_or(&[][..], Gear::drawn);
+            // Both hands only hold the same pan in another way.
+            let pan = def.pan.is_some() || def.panful.is_some();
+            let washed = def.model.as_deref().filter(|_| pan);
+            let drawn: Vec<_> = drawn
                 .iter()
+                .chain(washed)
                 .map(|stage| {
                     let mut mesh =
                         ChunkMeshes::of_item(stage, |path| atlas.uv(path));
@@ -176,7 +187,7 @@ impl ItemVisuals {
             for (stage, (model, shape)) in looks.enumerate() {
                 let mut shape = ItemShape::new(def, model, shape, frame);
                 if stage > 0 {
-                    shape.grip = Grip::Drawn;
+                    shape.grip = if pan { Grip::Pan } else { Grip::Drawn };
                 }
                 shapes.insert(ItemLook { item, stage }, shape);
             }

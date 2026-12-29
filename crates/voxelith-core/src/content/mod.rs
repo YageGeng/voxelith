@@ -56,8 +56,8 @@ pub use handbook::{
 pub use items::{
     Angling, Armor, Bait, BowDef, DropEntry, FishSize, FoodCategory, FoodDef,
     FoodKind, Garment, GarmentSlot, Gear, Heat, ItemDef, ItemGrip, ItemId,
-    ItemRegistry, Junk, MealVessel, PlainFood, Shield, Shot, Sickness, TagId,
-    ToolDef, ToolKind, WeaponDef,
+    ItemRegistry, Junk, Loot, LootEntry, MealVessel, Pan, Panful, PlainFood,
+    Shield, Shot, Sickness, TagId, ToolDef, ToolKind, WeaponDef,
 };
 pub use lang::Translations;
 pub use meals::{MealBook, MealRecipe, MixError};
@@ -169,6 +169,7 @@ impl Content {
         let items = ItemRegistry::load(&packs, &blocks, &links)?;
         for (def, links) in blocks.defs.iter_mut().skip(1).zip(&links) {
             def.mining.drops = links.drops(def, &items)?;
+            def.mining.loot = links.loot(&items)?;
             if let Some(container) = &mut def.container {
                 container.sections = links.sections(&items)?;
             }

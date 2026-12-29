@@ -390,12 +390,14 @@ impl<'a> Survey<'a> {
 
     /// Compare the finished land around a place with the needs of the first day.
     ///
-    /// Returns nothing if nobody can stand there.
+    /// Returns nothing if nobody can stand there, or if it lies in a ruin.
     pub(super) fn provisions(&mut self, ground: IVec3) -> Option<Provisions> {
         let center = ground.xz();
         let own = [center.div_euclid(IVec2::splat(CHUNK_SIZE))].into_iter();
         Self::study(self.world, &mut self.supplies, own, Supplies::of);
-        if !matches!(self.floor(center), Floor::Dry(y) if y == ground.y + 1) {
+        if !matches!(self.floor(center), Floor::Dry(y) if y == ground.y + 1)
+            || self.world.is_ruin(center)
+        {
             return None;
         }
         let near = Self::around(center, Self::RADIUS);

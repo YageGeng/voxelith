@@ -13,14 +13,15 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, Fauna, SavedItem,
+    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, Fauna, MapSheet,
+    MapTile, SavedItem,
 };
 use voxelith_protocol::{PlayerName, PlayerPose, Posture};
 
 use super::{Journal, Metadata, PlayerSave, WorldSave};
 use crate::{
-    ChunkMap, ItemBody, PlayerInventory, PlayerVitals, ServerError, WorldClock,
-    WorldRules,
+    ChunkMap, ItemBody, Marks, PlayerInventory, PlayerVitals, ServerError,
+    WorldClock, WorldRules,
     deeds::Record,
     items::{ItemSnapshots, LiveItem},
     rooms::ServerRooms,
@@ -41,6 +42,7 @@ pub(crate) type SavedPlayer<'a> = (
     &'a PlayerVitals,
     &'a RespawnBed,
     &'a Record,
+    &'a Marks,
     Option<&'a ModeOverride>,
     Option<&'a Arms>,
 );
@@ -54,6 +56,9 @@ struct Snapshots {
     chunks: HashMap<ChunkPos, Arc<Chunk>>,
     players: HashMap<PathBuf, PlayerSave>,
     fauna: HashMap<IVec2, Arc<Fauna>>,
+    // Only what the players have drawn since their files were written. The writer adds it to
+    // the rest, so that nobody has to keep whole maps in memory.
+    maps: HashMap<PathBuf, Arc<MapSheet>>,
     // All drops outside of the layers in memory. Without them, only the backpack that they
     // came from would reach the disk.
     strays: Option<Vec<SavedItem>>,
@@ -66,12 +71,16 @@ impl Snapshots {
             && self.chunks.is_empty()
             && self.players.is_empty()
             && self.fauna.is_empty()
+            && self.maps.is_empty()
             && self.strays.is_none()
     }
 
     /// Replace every file of this instant, or leave a journal that will.
+    ///
+    /// Nobody loses a world over a map. A sheet that nobody can read right now leaves the
+    /// batch, so that it stays in the queue for the next one.
     fn write(
-        &self,
+        &mut self,
         save: &WorldSave,
         rules: WorldRules,
         registry: &Content,
@@ -90,6 +99,12 @@ impl Snapshots {
             let bytes = fauna.to_saved_bytes(registry);
             push(&save.fauna_path(column), bytes);
         }
+        self.maps.retain(|path, newer| {
+            save.merge_sheet(path, newer)
+                .map(|sheet| push(path, sheet.to_saved_bytes()))
+                .inspect_err(|e| tracing::error!("cannot save a map: {e}"))
+                .is_ok()
+        });
         for (path, player) in &self.players {
             let bytes = serde_json::to_vec(player)
                 .map_err(|e| ServerError::at(path, e))?;
@@ -109,10 +124,11 @@ impl Snapshots {
             .write(&save.dir)
             .inspect(|()| {
                 tracing::info!(
-                    "save finished (chunks={}, players={}, herds={})",
+                    "save finished (chunks={}, players={}, herds={}, maps={})",
                     self.chunks.len(),
                     self.players.len(),
-                    self.fauna.len()
+                    self.fauna.len(),
+                    self.maps.len()
                 );
             })
             .inspect_err(|e| tracing::error!("save batch failed: {e}"))
@@ -219,6 +235,46 @@ impl SaveQueue {
         self.latest.fauna.get(&column).map(Arc::clone)
     }
 
+    /// Hold a column of the map of a player until the next capture.
+    pub(crate) fn chart(
+        &mut self,
+        name: &str,
+        column: IVec2,
+        tile: MapTile,
+    ) -> Result<(), ServerError> {
+        let path = self.save.sheet_path(name, MapSheet::of(column))?;
+        // A batch on its way to the disk keeps the sheet as it was.
+        let sheet = self.latest.maps.entry(path).or_default();
+        Arc::make_mut(sheet).insert(column, tile);
+        Ok(())
+    }
+
+    /// Let a worker read a sheet, with everything that still waits for the disk.
+    ///
+    /// The file only ever gains columns, so whatever is not in it by now is in memory.
+    pub(crate) fn sheet(
+        &self,
+        name: &str,
+        pos: IVec2,
+    ) -> Result<Task<MapSheet>, ServerError> {
+        let path = self.save.sheet_path(name, pos)?;
+        let newer = self.latest.maps.get(&path).map(Arc::clone);
+        Ok(IoTaskPool::get().spawn(async move {
+            // The next save of this sheet puts a damaged file aside.
+            let mut sheet = WorldSave::load_sheet(&path)
+                .inspect_err(|err| {
+                    tracing::error!("cannot show a part of a map: {err}");
+                })
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if let Some(newer) = newer {
+                sheet.overlay(&newer);
+            }
+            sheet
+        }))
+    }
+
     /// Reconnect from memory while a departure or autosave is outstanding.
     pub fn resume(
         &self,
@@ -233,9 +289,7 @@ impl SaveQueue {
     /// Keep only the newest save of each file, however often its player comes and goes.
     pub fn player(
         &mut self,
-        (name, pose, player, state, bed, record, overridden, arms): SavedPlayer<
-            '_,
-        >,
+        (name, pose, player, state, bed, record, marks, overridden, arms): SavedPlayer<'_>,
         time: GameTime,
     ) -> Result<(), ServerError> {
         // Freeze death and the post-penalty inventory at the same boundary.
@@ -254,6 +308,7 @@ impl SaveQueue {
             .vitals(state.vitals.clone())
             .bed(bed.0)
             .deeds(record.deeds.clone())
+            .waypoints(marks.0.clone())
             .born(record.born)
             .winter(record.winter)
             .carried(arms.and_then(|it| it.to_saved(&self.registry)))
@@ -366,6 +421,13 @@ impl SaveQueue {
                 self.latest.fauna.remove(&column);
             }
         }
+        for (path, sheet) in saved.maps {
+            // Equal pixels can still be newer than those of a batch in between.
+            let latest = self.latest.maps.get(&path);
+            if latest.is_some_and(|latest| Arc::ptr_eq(latest, &sheet)) {
+                self.latest.maps.remove(&path);
+            }
+        }
         if let Some(strays) = saved.strays {
             self.latest.strays.take_if(|latest| *latest == strays);
             self.strays = strays;
@@ -397,6 +459,7 @@ impl SaveQueue {
         // The worker owns its header inputs until the journal is durable.
         let rules = queue.rules.clone();
         let registry = Arc::clone(&queue.registry);
+        let mut batch = batch;
         queue.writer = Some(IoTaskPool::get().spawn(async move {
             // The writer logs failures. Everything stays queued until the next
             // capture instead of retrying a broken disk every tick.
@@ -485,23 +548,30 @@ impl SaveQueue {
         // Closing a paused or never-admitted session is still a final save.
         queue.latest.time = Some(clock.time());
         queue.batch = None;
-        let batch = queue.latest.clone();
+        let mut result = queue.write_latest();
         // Nothing can retry after this, so outlast a short disk problem.
-        let write =
-            || batch.write(&queue.save, queue.rules.clone(), &queue.registry);
-        let mut result = write();
         for attempt in 1..Self::FLUSH_ATTEMPTS {
             if result.is_ok() {
                 break;
             }
             tracing::warn!("retrying the final save (attempt {})", attempt + 1);
             thread::sleep(Self::RETRY_DELAY);
-            result = write();
-        }
-        if result.is_ok() {
-            queue.confirm(batch);
+            result = queue.write_latest();
         }
         captured.and(result)
+    }
+
+    /// Write everything that is not on the disk yet, and tell about each part that is still
+    /// not there.
+    fn write_latest(&mut self) -> Result<(), ServerError> {
+        let mut batch = self.latest.clone();
+        batch.write(&self.save, self.rules.clone(), &self.registry)?;
+        self.confirm(batch);
+        if self.latest.maps.is_empty() {
+            return Ok(());
+        }
+        let reason = "a part of a map could not be saved";
+        Err(ServerError::World(reason.into()))
     }
 }
 
@@ -511,7 +581,7 @@ mod tests {
 
     use crate::{DropSpawn, ItemBody, fire::Fires, tests::Harness};
     use bevy::{ecs::system::RunSystemOnce, math::DVec3};
-    use voxelith_core::ItemStack;
+    use voxelith_core::{COLUMN_CELLS, ItemStack};
 
     use super::*;
 
@@ -576,6 +646,26 @@ mod tests {
         assert!(!world.resource::<ChunkMap>().0[&pos].dirty);
         world.run_system_once(SaveQueue::update).unwrap();
         assert_eq!(h.finish_write(pos).get(cell), BlockId(2));
+    }
+
+    /// A sheet that looks like an older batch can still be newer than the one in between.
+    #[test]
+    fn a_sheet_that_turns_back_stays_queued() {
+        let mut h = Harness::new("turning-sheet");
+        let mut queue = h.app.world_mut().resource_mut::<SaveQueue>();
+        let mut draw = |color: u16| {
+            let tile = Box::new([color; COLUMN_CELLS]).into();
+            queue.chart("player", IVec2::ZERO, tile).unwrap();
+            queue.latest.clone()
+        };
+        let [first, second, _] = [5, 6, 5].map(&mut draw);
+        queue.confirm(first);
+        assert_eq!(queue.latest.maps.len(), 1);
+        queue.confirm(second);
+        let last = queue.latest.clone();
+        assert_eq!(last.maps.len(), 1);
+        queue.confirm(last);
+        assert!(queue.latest.maps.is_empty());
     }
 
     /// A clean chunk needs no further write after the captured version reaches disk.

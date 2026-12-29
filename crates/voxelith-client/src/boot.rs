@@ -24,6 +24,7 @@ use crate::{
     i18n::Lang,
     interaction::Cracks,
     items::ItemVisuals,
+    map::Chart,
     player::Motion,
     render::{IconAtlas, MeshQueue, Terrain},
     sky::Environment,
@@ -298,6 +299,7 @@ impl Handshake {
         // Publish both time and weather before the first gameplay update.
         commands.insert_resource(ClientClock::from(welcome));
         commands.insert_resource(ClientClimate::from(welcome));
+        commands.insert_resource(Chart::from(welcome.map));
         // Public replicas carry names, so retain the local identity past the handshake.
         commands.insert_resource(crate::vitals::LocalVitals {
             name: self.0.player_name.clone(),

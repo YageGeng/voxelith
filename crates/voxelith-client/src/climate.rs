@@ -296,6 +296,11 @@ impl ClientClimate {
         Some(grid.rainfall_at(x, z))
     }
 
+    /// Tell whether the climate of a column has arrived.
+    pub fn knows(&self, column: IVec2) -> bool {
+        self.columns.contains_key(&column)
+    }
+
     /// Read the annual means that decide where a plant can live.
     pub fn annual_at(&self, pos: BlockPos) -> Option<(f32, f32)> {
         let column = self.columns.get(&pos.column())?;

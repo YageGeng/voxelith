@@ -377,7 +377,7 @@ mod tests {
     use voxelith_core::{HeldSlot, InventoryAction, ItemStack, SignText};
     use voxelith_protocol::{
         CraftAction, Hello, Hold, Interact, Pause, PlayerMove, ProtocolPlugin,
-        Respawn, ViewDistance,
+        Respawn, SheetRequest, Survey, ViewDistance, WaypointRequest,
     };
 
     use super::*;
@@ -471,7 +471,13 @@ mod tests {
                 rod,
                 bait: None,
             };
+            let tile = Box::new([0; voxelith_core::COLUMN_CELLS]).into();
+            let column = IVec2::ZERO;
+            const MAP: &str = "nobody gets up to look at a map";
             vec![
+                Self::new(h, Survey { column, tile }, Some(MAP)),
+                Self::new(h, SheetRequest(column), Some(MAP)),
+                Self::new(h, WaypointRequest::Remove(0), Some(MAP)),
                 Self::new(h, hello, Some("nobody has a body before it")),
                 Self::new(h, ViewDistance(8), Some("only the screen changes")),
                 Self::new(h, Pause(true), Some("the night stops as well")),

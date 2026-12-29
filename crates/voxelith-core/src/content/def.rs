@@ -9,8 +9,8 @@ use typed_builder::TypedBuilder;
 
 use super::{
     Berry, BlockModel, BlockRegistry, BlockTint, Climate, ColormapId,
-    ContentError, Crop, DropEntry, ItemDef, ItemGrip, ItemId, Particles,
-    Quotable, TagId, TextureRef, ToolKind, pack::PackFile,
+    ContentError, Crop, DropEntry, ItemDef, ItemGrip, ItemId, Loot, LootEntry,
+    Particles, Quotable, TagId, TextureRef, ToolKind, pack::PackFile,
 };
 use crate::{BlockId, BlockPos, BlockShape, Face, Facing, Fertility, Work};
 
@@ -318,6 +318,9 @@ pub struct BlockMining {
     // Drops wait for the items, which have IDs only after the blocks.
     #[builder(default)]
     pub drops: Vec<DropEntry>,
+    /// What somebody has left inside, which only comes out when the block breaks.
+    #[builder(default)]
+    pub loot: Option<Loot>,
 }
 
 /// Everything about a block that only matters to the eye.
@@ -617,10 +620,12 @@ impl BlockSupport {
 }
 
 impl BlockMining {
-    /// Translate the drops. Local packs may have rewards that a server does not know.
+    /// Translate the drops and the loot. Local packs may have rewards that a server does not
+    /// know.
     fn remap(&mut self, ids: &Remap<'_>) {
         let Self {
             drops,
+            loot,
             hardness: _,
             tool: _,
             tier: _,
@@ -636,6 +641,21 @@ impl BlockMining {
             } = entry;
             (ids.item)(*item).map(|id| *item = id).is_some()
         });
+        if let Some(Loot { entries, draws: _ }) = loot {
+            let known = entries.iter().filter_map(|entry| {
+                let LootEntry {
+                    item,
+                    count,
+                    weight,
+                } = entry;
+                Some(LootEntry {
+                    item: (ids.item)(*item)?,
+                    count: count.clone(),
+                    weight: *weight,
+                })
+            });
+            *entries = known.collect();
+        }
     }
 }
 

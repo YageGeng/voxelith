@@ -1,0 +1,12 @@
+{
+  "code": "gold-nugget",
+  "texture": "item/gold_nugget",
+  "display_size": 0.24,
+  "model": {"boxes": [
+    [6, 0, 6, 10, 3, 10],
+    [5, 0, 6, 6, 2, 9],
+    [10, 1, 7, 11, 3, 10],
+    [7, 3, 6, 10, 4, 9]
+  ]},
+  "textures": {"all": "item3d/gold_nugget"}
+}

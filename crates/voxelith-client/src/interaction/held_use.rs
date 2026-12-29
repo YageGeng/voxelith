@@ -1,15 +1,19 @@
-//! Bind a sustained bite, ignition, throw or batch of work to its original press, item and hand.
+//! Bind a sustained bite, ignition, throw, batch of work or stretch with a pan to its original
+//! press, item and hand.
 use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{
     BowDef, Gear, HeldSlot, Inventory, ItemRegistry, ItemStack, UseAction,
 };
-use voxelith_protocol::{Hold, HoldUse};
+use voxelith_protocol::{Hold, HoldUse, PlayerPose};
 use voxelith_server::ServerPlugin;
 
 use super::Interaction;
-use crate::{ClientContent, ClientInventory, avatar::Side, input::Key};
+use crate::{
+    ClientContent, ClientInventory, avatar::Side, chunks::TerrainQuery,
+    input::Key,
+};
 
 /// One press of a use key, bound to the hand and the stack it started with.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,17 +29,8 @@ impl From<UsePress> for Hold {
     fn from(press: UsePress) -> Self {
         Self {
             slot: press.slot,
-            target: match press.action {
-                // The server looks for the arrow and the animal itself.
-                UseAction::Eat(_)
-                | UseAction::Throw(_)
-                | UseAction::Draw(_)
-                | UseAction::Butcher(_)
-                | UseAction::Tether(_)
-                | UseAction::Milk(_) => None,
-                UseAction::Ignite { pos, .. }
-                | UseAction::Process { pos, .. } => Some(pos),
-            },
+            // The server looks for the arrow and the animal itself.
+            target: press.action.target(),
         }
     }
 }
@@ -132,6 +127,25 @@ impl ActiveUse<'_> {
         }
     }
 
+    /// Go on with the pan after the news of what the last stretch has made of it. Only the
+    /// server washes and fills it. If the player has another one in the hand by then, the
+    /// server also tells that the work is over.
+    pub(crate) fn follow_pan(
+        &mut self,
+        inventory: &Inventory,
+        items: &ItemRegistry,
+    ) {
+        if let UseProgress::Waiting(press) | UseProgress::Running(press, _) =
+            &mut *self.progress
+            && let UseAction::Pan { pan, .. } = &mut press.action
+            && let Some(held) = inventory.held(press.slot)
+            && let Some((empty, _)) = items.pan(held.item)
+            && items.pan(pan.item).is_some_and(|(own, _)| own == empty)
+        {
+            *pan = *held;
+        }
+    }
+
     /// Preserve an intermediate change even when the hotbar coalesces multiple wheel events.
     pub(crate) fn check_selection(&mut self, selected: u8) {
         if let Some(press) = self.progress.press()
@@ -155,10 +169,10 @@ impl UseProgress {
         }
     }
 
-    /// Tell whether this hand has put its item away to pull a string.
+    /// Tell whether this hand has put its item away to pull a string or to hold a pan.
     pub(crate) fn hides(&self, side: Side) -> bool {
         matches!(self, Self::Running(press, _)
-            if matches!(press.action, UseAction::Draw(_))
+            if matches!(press.action, UseAction::Draw(_) | UseAction::Pan { .. })
                 && side == Side::from(press.slot).other())
     }
 
@@ -245,6 +259,20 @@ impl Interaction<'_, '_> {
             .is_none_or(|vitals| vitals.can_eat(self.player.mode))
     }
 
+    /// Tell whether nothing keeps the player from washing a pan any longer: a stand in shallow
+    /// water, and no step since the beginning. All other actions pass.
+    pub(super) fn keeps_still(
+        &self,
+        pose: &PlayerPose,
+        terrain: &TerrainQuery<'_>,
+    ) -> bool {
+        let press = self.pressed.active.progress.press();
+        let pans =
+            press.is_some_and(|it| matches!(it.action, UseAction::Pan { .. }));
+        let still = *self.pressed.place == Some(pose.position);
+        !pans || still && terrain.can_pan(pose)
+    }
+
     /// Stop at this end or on invalid input, and cycle the ring only for repeated bites and
     /// batches.
     pub(super) fn hold(&mut self, end: Option<HoldUse>) {
@@ -269,8 +297,9 @@ impl Interaction<'_, '_> {
         let valid = match press.action {
             UseAction::Eat(_) => self.can_eat(),
             UseAction::Throw(_) => true,
-            // The last arrow can be on its way when the string is already back in the hand.
-            action @ UseAction::Draw(_) => {
+            // The last arrow can be on its way when the string is already back in the hand, and
+            // an empty pan waits for the server to fill it.
+            action @ (UseAction::Draw(_) | UseAction::Pan { .. }) => {
                 let items = &self.target.content.0.items;
                 self.player.inventory.feeds(action, items)
             },
@@ -325,9 +354,9 @@ impl Interaction<'_, '_> {
             let duration = press.action.duration().as_secs_f32();
             // Ignition is a single action even if the server response is delayed.
             let elapsed = match press.action {
-                UseAction::Eat(_) | UseAction::Process { .. } => {
-                    next % duration
-                },
+                UseAction::Eat(_)
+                | UseAction::Process { .. }
+                | UseAction::Pan { .. } => next % duration,
                 UseAction::Ignite { .. }
                 | UseAction::Throw(_)
                 | UseAction::Draw(_)
@@ -359,7 +388,7 @@ mod tests {
         BlockPos, Face, FireState, FoodDef, GameMode, HeldSlot::Hotbar, ItemId,
         RayHit, Vitals,
     };
-    use voxelith_protocol::{InventoryRequest, InventorySnapshot};
+    use voxelith_protocol::{InventoryRequest, InventorySnapshot, WorkStopped};
 
     impl UseProgress {
         /// Draw a new bow in the main hand.
@@ -901,6 +930,172 @@ mod tests {
             let shot = world.resource::<ClientInventory>().shot;
             assert_eq!(shot, shoots.then_some((Hotbar(0), bow)), "{held}");
         }
+    }
+
+    impl Harness {
+        /// Stand in shallow water with a pan and something to put into it.
+        fn wading() -> Self {
+            use voxelith_core::{CellState, ChunkPos, LocalIndex};
+            use voxelith_protocol::{BlockBatch, TerrainEvent};
+            let mut session = Self::click_scene();
+            Self::capture(&mut session.0);
+            let world = session.0.world_mut();
+            world.resource_mut::<crate::Motion>().pose = PlayerPose::builder()
+                .position(bevy::math::DVec3::new(9.5, 3., 11.5))
+                .yaw(0.)
+                .pitch(0.)
+                .build();
+            let content = &world.resource::<ClientContent>().0;
+            let changes =
+                [(2, "granite"), (3, "water-fresh")].map(|(y, it)| {
+                    let block =
+                        content.blocks.id(&format!("base:{it}")).unwrap();
+                    (LocalIndex::new(9, y, 11), CellState::from(block))
+                });
+            let chunk = ChunkPos(IVec3::ZERO);
+            let changes = changes.into();
+            world.write_message(TerrainEvent::Batch(BlockBatch {
+                chunk,
+                changes,
+            }));
+            session.0.update();
+            let hands = [("wooden-pan", 1), ("gravel", 2)];
+            let [pan, gravel] =
+                hands.map(|(code, count)| session.some(code, count));
+            session.hear(pan, gravel);
+            session
+        }
+
+        /// Make some new items.
+        fn some(&self, code: &str, count: u16) -> Option<ItemStack> {
+            let content = &self.0.world().resource::<ClientContent>().0;
+            let item = content.items.id(&format!("base:{code}")).unwrap();
+            ItemStack::fresh(item, count, content)
+        }
+
+        /// Pass one frame with a pointer, which the headless client lacks.
+        fn point(&mut self) {
+            self.0.update();
+            let world = self.0.world_mut();
+            world.run_system_cached(Pointer::interact).unwrap();
+        }
+
+        /// Let go of the right button and press it again. Tell which pan is at work then.
+        fn click_pan(&mut self) -> Option<ItemStack> {
+            use bevy::input::ButtonState::{Pressed, Released};
+            for state in [Released, Pressed] {
+                Input::right(&mut self.0, state);
+                self.point();
+            }
+            self.washing()
+        }
+
+        /// Read which pan the hands are busy with.
+        fn washing(&self) -> Option<ItemStack> {
+            match self.0.world().resource::<UseProgress>().press()?.action {
+                UseAction::Pan { pan, .. } => Some(pan),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// Hear from the server what the hands hold by now.
+        fn hear(&mut self, main: Option<ItemStack>, other: Option<ItemStack>) {
+            let world = self.0.world_mut();
+            let player = world.resource::<ClientInventory>();
+            let mut inventory = player.inventory.clone();
+            inventory.hotbar[0] = main;
+            inventory.offhand = other;
+            let snapshot = InventorySnapshot::builder()
+                .ack(0)
+                .inventory(inventory)
+                .mode(GameMode::Survival)
+                .build();
+            world.write_message(snapshot);
+            self.point();
+        }
+    }
+
+    /// One press goes on while the pan loses stretch after stretch, gets empty and is filled
+    /// again. It ends when there is nothing left to wash.
+    #[test]
+    fn washing_follows_the_pan() {
+        let mut session = Harness::wading();
+        let empty = session.some("wooden-pan", 1);
+        assert_eq!(session.click_pan(), empty);
+        let worn = |stack: Option<ItemStack>, left| {
+            stack.map(|stack| ItemStack {
+                durability: Some(left),
+                ..stack
+            })
+        };
+        let gravel = session.some("wooden-pan-gravel", 1);
+        let sand = session.some("wooden-pan-sand", 1);
+        let rest = session.some("gravel", 1);
+        // Several stretches can pass between two frames.
+        for pan in [gravel, worn(gravel, 7), worn(gravel, 1), sand] {
+            session.hear(pan, rest);
+            assert_eq!(session.washing(), pan);
+        }
+        session.hear(empty, None);
+        assert_eq!(session.washing(), None);
+        // Nothing can start without anything to wash, and the player hears why.
+        assert_eq!(session.click_pan(), None);
+        let notice = session.0.world().resource::<crate::hud::Notice>();
+        assert_eq!(notice.key(), Some("pan.empty"));
+    }
+
+    /// A step, another item in the hand and word from the server end the washing.
+    #[test]
+    fn washing_ends_with_a_step_or_another_item() {
+        let mut session = Harness::wading();
+        let gravel = session.some("gravel", 2);
+        let full = session.some("wooden-pan-gravel", 1);
+        let place = |session: &mut Harness, x: f64, y: f64| {
+            let world = session.0.world_mut();
+            let mut motion = world.resource_mut::<crate::Motion>();
+            motion.pose.position = bevy::math::DVec3::new(x, y, 11.5);
+            session.point();
+        };
+        session.hear(full, gravel);
+        for (x, y) in [(9.5001, 3.), (9.5, 3.001)] {
+            assert_eq!(session.click_pan(), full);
+            place(&mut session, x, y);
+            assert_eq!(session.washing(), None, "{x} {y}");
+            place(&mut session, 9.5, 3.);
+        }
+        for other in ["stone", "wooden-pan-gravel"] {
+            assert_eq!(session.click_pan(), full);
+            let other = session.some(other, 1);
+            let mut player =
+                session.0.world_mut().resource_mut::<ClientInventory>();
+            player.inventory.hotbar[0] = other.map(|other| ItemStack {
+                durability: other.durability.map(|left| left - 1),
+                ..other
+            });
+            session.point();
+            assert_eq!(session.washing(), None);
+            session.hear(full, gravel);
+        }
+        assert_eq!(session.click_pan(), full);
+        session.0.world_mut().write_message(WorkStopped {
+            hold: Hold {
+                slot: Hotbar(0),
+                target: None,
+            },
+            crowded: false,
+        });
+        session.point();
+        assert_eq!(session.washing(), None);
+        // On dry land nobody puts the gravel down by mistake.
+        place(&mut session, 9.5, 6.);
+        session.point();
+        assert_eq!(session.click_pan(), None);
+        let world = session.0.world();
+        let notice = world.resource::<crate::hud::Notice>();
+        assert_eq!(notice.key(), Some("pan.dry"));
+        let placed =
+            world.resource::<Messages<voxelith_protocol::PlaceBlock>>();
+        assert!(placed.is_empty());
     }
 
     /// A knife that moves on to another carcass starts from the beginning.

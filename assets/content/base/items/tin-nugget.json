@@ -1,0 +1,11 @@
+{
+  "code": "tin-nugget",
+  "texture": "item/tin_nugget",
+  "display_size": 0.24,
+  "model": {"boxes": [
+    [5, 0, 6, 11, 2, 10],
+    [6, 2, 7, 10, 3, 10],
+    [7, 0, 5, 10, 2, 6]
+  ]},
+  "textures": {"all": "item3d/tin_nugget"}
+}

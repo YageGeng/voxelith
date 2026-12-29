@@ -16,7 +16,9 @@ use voxelith_core::{
     ChunkCells, LocalIndex, WORLD_HEIGHT,
 };
 
-use crate::{Generator, region::RegionMaps, trees::TreeRoot};
+use crate::{
+    Generator, RockStrata, Stratum, region::RegionMaps, trees::TreeRoot,
+};
 use beds::SeaRock;
 pub(crate) use cells::{ColumnCells, SurfaceSite};
 use density::Profile;
@@ -110,6 +112,17 @@ impl ColumnTerrain {
             gaps,
             sites: OnceLock::new(),
         }
+    }
+
+    /// List the holes of one vertical line, from the lowest upwards.
+    fn gaps_at(&self, index: usize) -> &[Gap] {
+        let from = |index| {
+            self.gaps
+                .partition_point(|gap| usize::from(gap.index) < index)
+        };
+        self.gaps
+            .get(from(index)..from(index + 1))
+            .unwrap_or_default()
     }
 
     /// Tell whether a cell below the surface is one of the holes in the ground.
@@ -257,6 +270,52 @@ impl<'a> ColumnPass<'a> {
         ColumnTerrain::new(surfaces, gaps)
     }
 
+    /// Fill one vertical line with rock, soil and water, before anybody carves a pool. The
+    /// cells above the returned height keep what they had.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "heights come from the fixed density array"
+    )]
+    fn fill_line(
+        &self,
+        terrain: &ColumnTerrain,
+        strata: &RockStrata<(&Stratum, [f32; 4])>,
+        index: usize,
+        line: &mut [BlockId; ColumnTerrain::HEIGHT],
+    ) -> usize {
+        let rules = self.world.rules();
+        let surface = terrain.surfaces.get(index).expect("horizontal cell");
+        let top = (surface.y + 1).cast_unsigned() as usize;
+        let end = top.max(voxelith_core::SEA_LEVEL as usize);
+        let line = &mut line[..end];
+        line[..top].fill(rules.strata.base_rock);
+        line[top..].fill(BlockId::AIR);
+        for gap in terrain.gaps_at(index) {
+            line[usize::from(gap.start)..usize::from(gap.end)]
+                .fill(BlockId::AIR);
+        }
+        let p = self.position(index);
+        strata.apply(p - self.origin, surface.y, line);
+        rules.cover(surface, p, line);
+        rules.layers.flood(surface, line);
+        end
+    }
+
+    /// Find the first block of a kind from this height down, below the carved pools.
+    pub(crate) fn dig(
+        &self,
+        index: usize,
+        from: i32,
+        wanted: impl Fn(&BlockId) -> bool,
+    ) -> Option<BlockId> {
+        let terrain = self.world.column(self.origin / CHUNK_SIZE);
+        let strata = self.world.rules().strata.sample(self.origin);
+        let mut line = [BlockId::AIR; ColumnTerrain::HEIGHT];
+        self.fill_line(&terrain, &strata, index, &mut line);
+        let below = line.into_iter().take((from + 1).cast_unsigned() as usize);
+        below.rev().find(wanted)
+    }
+
     /// Stage one Z row of vertical profiles so each layer receives contiguous writes.
     #[expect(
         clippy::indexing_slicing,
@@ -270,37 +329,14 @@ impl<'a> ColumnPass<'a> {
         let mut cells =
             Vec::with_capacity(COLUMN_CELLS * ColumnTerrain::HEIGHT);
         let mut lines = [[BlockId::AIR; ColumnTerrain::HEIGHT]; WIDTH];
-        let mut gaps = terrain.gaps.iter().peekable();
-        let (rows, _) = terrain.surfaces.as_chunks::<WIDTH>();
-        for (z, row) in rows.iter().enumerate() {
-            let start = z * WIDTH;
+        for start in (0..COLUMN_CELLS).step_by(WIDTH) {
             let mut ends = [0; WIDTH];
-            for (x, surface) in row.iter().enumerate() {
-                let index = start + x;
-                let top = (surface.y + 1).cast_unsigned() as usize;
-                let end = top.max(voxelith_core::SEA_LEVEL as usize);
-                let line = &mut lines[x][..end];
-                line[..top].fill(rules.strata.base_rock);
-                line[top..].fill(BlockId::AIR);
-                // Consume gaps in index order even for clipped lines.
-                while let Some(gap) =
-                    gaps.next_if(|g| usize::from(g.index) == index)
-                {
-                    line[usize::from(gap.start)..usize::from(gap.end)]
-                        .fill(BlockId::AIR);
+            for (x, line) in lines.iter_mut().enumerate() {
+                let p = self.position(start + x);
+                let pos = BlockPos(IVec3::new(p.x, 0, p.y));
+                if rules.border.contains_block(pos) {
+                    ends[x] = self.fill_line(terrain, &strata, start + x, line);
                 }
-                let local = IVec2::new(x as i32, z as i32);
-                let p = self.origin + local;
-                if !rules
-                    .border
-                    .contains_block(BlockPos(IVec3::new(p.x, 0, p.y)))
-                {
-                    continue;
-                }
-                strata.apply(local, surface.y, line);
-                rules.cover(surface, p, line);
-                rules.layers.flood(surface, line);
-                ends[x] = end;
             }
             // Pad short and clipped lines only to the tallest in-bounds write.
             let height = ends.iter().copied().max().unwrap_or(0);
@@ -330,6 +366,8 @@ impl<'a> ColumnPass<'a> {
         self.fill_pools(sites, &mut cells);
         // Resolve tree overlaps before packing, while all layers are directly writable.
         self.plant(&mut cells);
+        // Walls keep clear of the trees, and nothing smaller gets into the walls.
+        self.build_ruins(&sites.surfaces, &mut cells);
         // Recheck real air after flooding and tree overhangs have been resolved.
         self.scatter(&sites.surfaces, &mut cells);
         self.plant_water(&sites.surfaces, &mut cells);

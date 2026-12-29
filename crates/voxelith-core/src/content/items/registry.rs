@@ -2,7 +2,7 @@
 use std::{collections::HashMap, iter, sync::Arc};
 
 use super::{
-    FoodCategory, ItemDef, ItemId, TagId,
+    FoodCategory, ItemDef, ItemId, Pan, TagId,
     file::{ItemFile, ItemLoader},
 };
 use crate::{
@@ -104,6 +104,13 @@ impl ItemRegistry {
     /// Resolve one-based IDs without allocating a dummy air definition.
     pub fn def(&self, id: ItemId) -> Option<&ItemDef> {
         self.defs.get(usize::from(id.0.checked_sub(1)?))
+    }
+
+    /// Find the pan that an item is, by its empty form, whatever is in it.
+    pub fn pan(&self, item: ItemId) -> Option<(ItemId, &Pan)> {
+        let load = self.def(item)?.panful.as_ref();
+        let empty = load.map_or(item, |load| load.leaves);
+        Some((empty, self.def(empty)?.pan.as_ref()?))
     }
 
     /// Look up a fully qualified item code.

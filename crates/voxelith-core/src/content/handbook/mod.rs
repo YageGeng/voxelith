@@ -77,7 +77,7 @@ pub struct Goal {
     pub code: String,
     /// The player must have had something out of every group.
     groups: Vec<BTreeSet<String>>,
-    feat: Option<Feat>,
+    pub feat: Option<Feat>,
 }
 
 impl Goal {

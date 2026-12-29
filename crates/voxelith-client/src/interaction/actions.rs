@@ -1,5 +1,6 @@
 //! Sample one-shot strokes and sustained hand actions for the avatar.
 use bevy::{ecs::system::SystemParam, prelude::*};
+use typed_builder::TypedBuilder;
 use voxelith_core::{
     Gear, HeldSlot, InventoryAction, ItemStack, ToolKind, UseAction, Work,
 };
@@ -42,13 +43,16 @@ pub(crate) struct HandActions<'w, 's> {
 }
 
 /// Each hand keeps its own one-shot clock on the session's avatar.
-#[derive(Default)]
+#[derive(Default, TypedBuilder)]
+#[builder(field_defaults(default))]
 pub(crate) struct Swing {
     remaining: [f32; 2],
     /// The weapon has left the hand, although its hold goes on until the server says so.
     thrown: bool,
     /// Whether the last request about a line was a cast, the seconds since then and the rod.
     line: Option<(bool, f32, Rod)>,
+    /// The seconds since the hands took a pan, however many stretches that has been.
+    pan: f32,
 }
 
 /// A fishing rod in its place.
@@ -139,9 +143,13 @@ impl HandActions<'_, '_> {
             swing.start(press.slot.into());
         }
         swing.thrown = thrown.is_some();
+        let pans = using.is_some_and(|(press, _)| {
+            matches!(press.action, UseAction::Pan { .. })
+        });
+        swing.pan = if pans { swing.pan + dt } else { 0. };
         let mut hands = self.rest(swing);
         if let Some((press, elapsed)) = using {
-            self.pose(&mut hands, press, elapsed, swing.thrown);
+            self.pose(&mut hands, press, elapsed, swing);
         }
         hands
     }
@@ -241,7 +249,7 @@ impl HandActions<'_, '_> {
         hands: &mut [HandInput; 2],
         press: UsePress,
         elapsed: f32,
-        thrown: bool,
+        swing: &Swing,
     ) {
         let items = &self.content.0.items;
         let side = Side::from(press.slot);
@@ -255,7 +263,7 @@ impl HandActions<'_, '_> {
                 hand.swing = (elapsed / Swing::STROKE).fract();
             },
             // The hand is empty for the rest of the hold.
-            UseAction::Throw(_) if !thrown => {
+            UseAction::Throw(_) if !swing.thrown => {
                 hand.grasp = Some(Grasp::Throw(share));
             },
             UseAction::Draw(stack) => {
@@ -273,6 +281,13 @@ impl HandActions<'_, '_> {
                 // The free hand puts away whatever it held.
                 *side.other().select(hands.each_mut()) =
                     HandInput::builder().grasp(Some(grasp(true))).build();
+            },
+            UseAction::Pan { pan, .. } => {
+                hand.item = Some(ItemLook::panning(pan.item));
+                hand.grasp = Some(Grasp::Pan(swing.pan));
+                // The free hand puts away whatever it held, and takes the rim.
+                *side.other().select(hands.each_mut()) =
+                    HandInput::builder().build();
             },
             _ => {},
         }
@@ -521,6 +536,43 @@ mod tests {
             rod.durability = rod.durability.map(|left| left - 1);
             assert_eq!(line(world, 0.1), Some(expected), "{sent:?}");
         }
+    }
+
+    /// Both hands take the pan, and go round without a pause from one stretch to the next.
+    #[test]
+    fn a_pan_takes_both_hands() {
+        let mut session = Harness::click_scene();
+        session.equip("base:wooden-pan-sand");
+        let world = session.0.world_mut();
+        let mut state = SystemState::<HandActions<'_, '_>>::new(world);
+        let mut player = world.resource_mut::<ClientInventory>();
+        let pan = player.inventory.hotbar[0].unwrap();
+        player.inventory.offhand = Some(pan);
+        let stretch = std::time::Duration::from_secs(1);
+        let press = UsePress {
+            slot: Hotbar(0),
+            action: UseAction::Pan { pan, stretch },
+            key: MouseButton::Right.into(),
+        };
+        let mut swing = Swing::default();
+        for (elapsed, seconds) in [(0.4, 0.4), (0.8, 0.8), (0.2, 1.2)] {
+            world.insert_resource(UseProgress::Running(press, elapsed));
+            let mut actions = state.get_mut(world).unwrap();
+            let [right, left] = actions.sample(&mut swing, 0.4);
+            let Some(Grasp::Pan(washed)) = right.grasp else {
+                panic!("{right:?}");
+            };
+            assert!((washed - seconds).abs() < 1e-6, "{washed}");
+            assert_eq!(right.item, Some(ItemLook::panning(pan.item)));
+            assert_eq!(left, HandInput::default());
+        }
+        world.insert_resource(UseProgress::Idle);
+        let mut actions = state.get_mut(world).unwrap();
+        let hands = actions.sample(&mut swing, 0.4);
+        assert_eq!(swing.pan, 0.);
+        assert!(hands.iter().all(|it| it.grasp.is_none()));
+        let look = Some(ItemLook::from(pan.item));
+        assert_eq!(hands.map(|it| it.item), [look; 2]);
     }
 
     /// Dabs come faster than the arm moves, so they must not hold it at the start of a stroke.

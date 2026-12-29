@@ -251,7 +251,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 47);
+        assert_eq!(texts.len(), 52);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -277,6 +277,8 @@ fn shipped_guides_are_filled_in() {
     // The first page is the one that opens without a target.
     let [first, camp] = [&zh[0], &zh[1]];
     assert_eq!([first, camp].map(|text| text.goals.len()), [5, 5]);
+    assert!(find(&zh, "淘洗").contains("每段 3.75 秒，用掉 1 点饱食度"));
+    assert!(find(&en, "Panning").contains("Gold Nugget 0.1%"));
     assert!(find(&zh, &camp.title).contains("找铜矿还没有开放"));
     assert!(find(&zh, "草料和冬天").contains("一只羊要 54 份"));
     assert!(find(&zh, "繁殖和驯化").contains("牛 14 天"));
@@ -498,6 +500,8 @@ fn any_block_leads_to_its_page() {
         ("reed-cut", "guide base:baskets"),
         ("cactus", "guide base:misc"),
         ("dead-bush", "guide base:food"),
+        ("cracked-vessel-ore", "guide base:ruins"),
+        ("skeleton-west", "guide base:ruins"),
         // Otherwise it is worth what it drops, also when the drop is in the other half.
         ("fire-pit-lit", "base:fire-pit"),
         ("grass-double-upper", "base:dry-grass"),
@@ -533,6 +537,41 @@ fn impossible_junk_has_no_page() {
     }
 }
 
+/// Every nugget leads back to the ground that it is washed out of. Old vessels hold some of
+/// them as well.
+#[test]
+fn panning_is_explained_step_by_step() {
+    let base = Base::load();
+    let ways = Ways::from(&base.content);
+    let one = |code| Ingredient::Item(base.item(code));
+    let from = |code: &str| -> Vec<_> {
+        let ways = ways.sources(base.item(code));
+        let washed = ways.filter(|way| !matches!(way.step, Step::Loot { .. }));
+        washed
+            .map(|way| {
+                let inputs = way.inputs.iter().flatten().map(|it| it.item);
+                (way.step.clone(), inputs.collect::<Vec<_>>())
+            })
+            .collect()
+    };
+    let river = ["wooden-pan-gravel", "wooden-pan-sand"];
+    for (code, chance) in [("copper-nugget", 0.1), ("gold-nugget", 0.001)] {
+        let washed = river.map(|pan| (Step::Pan { chance }, vec![one(pan)]));
+        assert_eq!(from(code), washed, "{code}");
+    }
+    let pan = base.content.items.def(base.item("wooden-pan")).unwrap();
+    let loads = pan.pan.as_ref().unwrap().loads.iter();
+    let sand = loads.filter(|it| it.1 == base.item("wooden-pan-sand"));
+    let sand: Vec<_> = sand
+        .map(|&(raw, _)| {
+            let inputs = vec![one("wooden-pan"), Ingredient::Item(raw)];
+            (Step::Load, inputs)
+        })
+        .collect();
+    assert!(sand.len() >= 2);
+    assert_eq!(from("wooden-pan-sand"), sand);
+}
+
 /// The ways repeat what the packs say about mining, crafting, firing and growing.
 #[test]
 fn ways_follow_the_rules() {
@@ -541,9 +580,12 @@ fn ways_follow_the_rules() {
     let sources = |code| ways.sources(base.item(code)).collect::<Vec<_>>();
     let uses = |code| ways.uses(base.item(code)).collect::<Vec<_>>();
     // Grass that gives one and grass that gives two, both only to a knife, bales, and crops
-    // that died, for which a hand is enough.
-    let grass = sources("dry-grass");
-    assert_eq!(grass.len(), 4);
+    // that died, for which a hand is enough. An old vessel may hold some as well.
+    let mut grass = sources("dry-grass");
+    assert_eq!(grass.len(), 5);
+    let vessel = grass.pop().unwrap();
+    assert!(matches!(vessel.step, Step::Loot { .. }));
+    assert_eq!(vessel.output, Some((base.item("dry-grass"), 4..=8)));
     let knife = Ingredient::Tool(ToolKind::Knife);
     let dead = base.content.blocks.id("base:crop-dead").unwrap();
     for way in grass
@@ -714,6 +756,13 @@ fn sources_keep_their_word() {
                         })
                     })
                 },
+                Step::Loot { chance } => {
+                    let loot = block(&way.blocks[0]).mining.loot.as_ref();
+                    let mut all = loot.expect(code).entries.iter();
+                    *chance > 0.
+                        && *chance <= 1.
+                        && all.any(|it| it.item == id && it.count == *count)
+                },
                 Step::Pick { months } => way.blocks.iter().all(|ripe| {
                     let berry = block(ripe).berry().expect(code);
                     berry.ripe == *ripe
@@ -763,6 +812,19 @@ fn sources_keep_their_word() {
                     };
                     rod.junk.items.iter().any(|&(it, _)| it == id)
                         && (0. ..=rod.junk.chance).contains(chance)
+                },
+                Step::Load => {
+                    let Some(Ingredient::Item(raw)) =
+                        inputs.get(1).map(|input| input.item)
+                    else {
+                        panic!("{code}: {way:?}");
+                    };
+                    let pan = input().pan.as_ref().expect(code);
+                    pan.filled(raw) == Some(id)
+                },
+                Step::Pan { chance } => {
+                    let load = input().panful.as_ref().expect(code);
+                    load.chance(id) == Some(*chance)
                 },
                 Step::Milk(animal) | Step::Lay(animal) => {
                     let def = content.animals.def(*animal).expect(code);
@@ -969,6 +1031,8 @@ fn goals_follow_the_deeds() {
         (Feat::Meal, "meal"),
         (Feat::Cellar, "cellar"),
         (Feat::Dress, "dress"),
+        (Feat::Pan, "wash"),
+        (Feat::Mark, "mark"),
     ] {
         deeds.feats = [feat].into();
         assert_eq!(met(&deeds), [goal]);
@@ -1042,5 +1106,21 @@ fn guides_follow_the_file_of_the_fires() {
                 "{field} in {locale}"
             );
         }
+    }
+}
+
+/// No chance looks like never or like always unless it is.
+#[test]
+fn chances_are_told_apart_from_certainty() {
+    for (chance, text) in [
+        (1., "100"),
+        (0.9999, "99.99"),
+        (0.995, "99.5"),
+        (0.6147, "61"),
+        (0.1, "10"),
+        (0.002, "0.2"),
+        (0.0001, "0.01"),
+    ] {
+        assert_eq!(GuideWriter::chance(chance), text);
     }
 }

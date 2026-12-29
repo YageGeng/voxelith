@@ -6,8 +6,8 @@ use typed_builder::TypedBuilder;
 use super::{Block, PartnerFile, PartnerSide, RegrowthFile, SupportFile};
 use crate::{
     BlockDef, BlockId, BlockRegistry, BlockShape, BlockSupport, Container,
-    ContentError, DropEntry, Face, Furniture, ItemRegistry, Partner, Regrowth,
-    TagId, content::pack::PackFile,
+    ContentError, DropEntry, Face, Furniture, ItemRegistry, Loot, LootEntry,
+    Partner, Regrowth, TagId, content::pack::PackFile,
 };
 
 /// A block file whose references to other blocks and items wait until all of them have IDs.
@@ -361,5 +361,57 @@ impl BlockLinks<'_> {
                     .build())
             })
             .collect()
+    }
+
+    /// Resolve what somebody has left inside.
+    pub(in crate::content) fn loot(
+        &self,
+        items: &ItemRegistry,
+    ) -> Result<Option<Loot>, ContentError> {
+        let Some(loot) = &self.block.loot else {
+            return Ok(None);
+        };
+        let file = &self.file;
+        let count = loot.entries.len();
+        if !(1..=Loot::MOST_ENTRIES).contains(&count) {
+            return Err(file.invalid("loot.entries", "expected 1 to 16"));
+        }
+        // Nothing comes out twice, so there has to be something left for every draw.
+        let [least, most] = loot.draws;
+        if least == 0
+            || least > most
+            || most > Loot::MOST_DRAWS
+            || usize::from(most) > count
+        {
+            return Err(file.invalid(
+                "loot.draws",
+                "expected 1 <= min <= max, at most 4 and one entry for each",
+            ));
+        }
+        let entries = loot.entries.iter().enumerate().map(|(index, entry)| {
+            let key = |field| format!("loot.entries[{index}].{field}");
+            let [min, max] = entry.count;
+            if min == 0 || min > max {
+                return Err(
+                    file.invalid(key("count"), "expected 1 <= min <= max")
+                );
+            }
+            if entry.weight == 0 {
+                return Err(
+                    file.invalid(key("weight"), "expected a positive weight")
+                );
+            }
+            Ok(LootEntry {
+                item: file.product(&key("item"), &entry.item, items)?,
+                count: min..=max,
+                weight: entry.weight,
+            })
+        });
+        let entries = entries.collect::<Result<Box<[_]>, _>>()?;
+        file.check_unique("loot.entries", entries.iter().map(|it| it.item))?;
+        Ok(Some(Loot {
+            draws: least..=most,
+            entries,
+        }))
     }
 }

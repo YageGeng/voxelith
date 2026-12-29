@@ -84,7 +84,7 @@ impl Record {
     }
 
     /// Take down a feat unless the player has done it before.
-    fn accomplish(&mut self, feat: Feat) {
+    pub(crate) fn accomplish(&mut self, feat: Feat) {
         if self.deeds.feats.insert(feat) {
             self.fresh.push(First::Feat(feat));
         }

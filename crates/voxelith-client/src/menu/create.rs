@@ -1,6 +1,7 @@
 use super::{
     Field, Form, MenuAction, MenuScreen, SessionRequest, SliderKind, Toggle,
-    Worlds, widgets::Controls,
+    Worlds,
+    widgets::{Controls, Pick},
 };
 use crate::{i18n::Locale, ui::Style};
 use bevy::prelude::*;
@@ -33,6 +34,8 @@ impl MenuScreen {
                     controls.toggle(panel, kind);
                 }
                 controls.seasons(panel);
+                controls.picks(panel, "create.map", &Pick::MAPS);
+                controls.picks(panel, "create.panning", &Pick::YIELDS);
                 for kind in [SliderKind::Day, SliderKind::Month] {
                     controls.slider(panel, kind);
                 }
@@ -99,11 +102,7 @@ impl Form<'_, '_> {
         }
         let checked =
             |kind| self.toggles.iter().any(|(t, on)| *t == kind && on);
-        let mut seasons = self.seasons.iter();
-        let season = seasons
-            .find(|(_, style)| **style == Style::Selected)
-            .map(|(pick, _)| pick.0);
-        let creation = WorldRules::builder()
+        let mut creation = WorldRules::builder()
             .name(name)
             .seed(Self::seed(&self.text(Field::Seed)))
             .game_mode(if checked(Toggle::Creative) {
@@ -118,8 +117,16 @@ impl Form<'_, '_> {
             })
             .pvp(checked(Toggle::Pvp))
             .calendar(calendar)
-            .start_season(season.unwrap_or_default())
             .build();
+        for (pick, style) in &self.picks {
+            if *style == Style::Selected {
+                match *pick {
+                    Pick::Season(season) => creation.start_season = season,
+                    Pick::Map(rule) => creation.map = rule,
+                    Pick::Panning(rule) => creation.panning = rule,
+                }
+            }
+        }
         SessionRequest {
             dir,
             creation: Some(creation),

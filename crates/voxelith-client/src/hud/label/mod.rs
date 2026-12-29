@@ -19,6 +19,8 @@ pub(super) struct Label<'a> {
     locale: &'a Locale<'a>,
     player: &'a ClientInventory,
     insight: Insight,
+    /// Whether this world lets a label tell where something is.
+    places: bool,
 }
 
 impl Label<'_> {

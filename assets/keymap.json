@@ -31,7 +31,13 @@
     }
   },
   {
-    "context": "handbook && !typing",
+    "context": "(world || map) && !typing",
+    "bindings": {
+      "m": "open_map"
+    }
+  },
+  {
+    "context": "(handbook || map) && !typing",
     "bindings": {
       "e": "back"
     }
@@ -52,6 +58,7 @@
       "mouse_right": "use",
       "shift-mouse_right": "use_item",
       "b": "place_basket",
+      "n": "toggle_minimap",
       "wheel_up": "hotbar_previous",
       "wheel_down": "hotbar_next",
       "e": "toggle_inventory"

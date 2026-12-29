@@ -34,6 +34,8 @@ mod kilns;
 mod loader;
 // Whatever is left to chance starts from the seed of the world.
 mod luck;
+// Players see their map during a pause as well.
+mod map;
 mod mining;
 mod movement;
 // Notes on play for balancing, which the simulation never reads.
@@ -84,11 +86,12 @@ use loader::ColumnLoader;
 // mode, and advance age or velocity without exposing the simulation systems.
 pub use inventory::{DropSpawn, PlayerInventory};
 pub use items::ItemBody;
+use map::{Cartographer, Marks};
 use mining::Mining;
 use movement::Movement;
 use playlog::Playlog;
 // The death policy belongs to the server simulation.
-pub use rules::{DeathPenalty, WorldRules};
+pub use rules::{DeathPenalty, PanYield, WorldRules};
 pub use save::{
     Catalog, OpenWorld, PlayerSave, WorldEntry, WorldSave, WorldSummary,
 };
@@ -213,6 +216,9 @@ impl ServerPlugin {
             // Streaming remains live while paused. Publication uses the frozen clock.
             ColumnLoader::poll,
             Interest::plan.pipe(ChunkMap::unload),
+            (Cartographer::survey, Cartographer::look_up, Marks::edit)
+                .chain()
+                .run_if(Cartographer::is_allowed),
             (
                 // Clients replay changes in this order, so edits follow the season.
                 environment::Environment::hourly,
@@ -288,6 +294,8 @@ impl ServerPlugin {
             fire::Fires::publish,
             views::Locale::follow,
             Interest::send,
+            (Cartographer::deliver, Marks::publish)
+                .run_if(Cartographer::is_allowed),
         )
             .chain()
     }
@@ -305,7 +313,9 @@ impl ServerPlugin {
             ),
             // Finish outstanding writes even while paused.
             save::SaveQueue::update,
-            WorldClock::suspend.run_if(WorldClock::suspending),
+            (HeldUse::rest, WorldClock::suspend)
+                .chain()
+                .run_if(WorldClock::suspending),
         )
             .chain()
     }

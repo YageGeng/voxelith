@@ -47,6 +47,10 @@ pub(crate) enum Action {
     ToggleInventory,
     /// Look up what the crosshair or the pointer is on. It also closes the handbook.
     OpenHandbook,
+    /// Look at the whole map. It also closes the map.
+    OpenMap,
+    /// Show the small map in the corner, or hide it.
+    ToggleMinimap,
     /// Take, put down or split over the cells of a drag.
     SlotPrimary,
     /// Take half or put down single items.

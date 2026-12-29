@@ -772,6 +772,8 @@ fn a_carcass_is_not_whole_again_after_a_save() {
     assert_eq!(h.animals().len(), 2);
     h.pump(38);
     h.saved();
+    // The pause has ended the work.
+    h.send(0, HoldUse::Start(hold));
     // The last cut falls between two counts of the herds.
     for left in [1, 0] {
         for _ in 0..60 {

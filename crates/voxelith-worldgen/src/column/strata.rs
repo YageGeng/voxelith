@@ -28,7 +28,7 @@ impl RockStrata {
 
 impl RockStrata<(Stratum, Field2)> {
     /// Share exact boundary samples with adjacent columns for long-wavelength beds.
-    pub(super) fn sample(
+    pub(crate) fn sample(
         &self,
         origin: IVec2,
     ) -> RockStrata<(&Stratum, [f32; 4])> {
@@ -58,7 +58,7 @@ impl RockStrata<(&Stratum, [f32; 4])> {
     const MIN_THICKNESS: f32 = 2.;
 
     /// Spend group budgets in pack order, keeping independent directional cursors.
-    pub(super) fn apply(&self, pos: IVec2, surface: i32, line: &mut [BlockId]) {
+    pub(crate) fn apply(&self, pos: IVec2, surface: i32, line: &mut [BlockId]) {
         let mut top = (surface + 1).cast_unsigned() as usize;
         let mut bottom = 1usize;
         let mut used = [0usize; 3];

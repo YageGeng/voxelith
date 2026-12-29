@@ -23,6 +23,8 @@ pub(crate) enum Grip {
     Rod,
     /// By the bar on its back.
     Shield,
+    /// Level between both hands, by the rim.
+    Pan,
 }
 
 /// The geometry of an item with everything that places it in a hand or in the world.
@@ -129,7 +131,7 @@ impl ItemShape {
         };
         let anchor = match grip {
             // Scaling a palm item must leave its bottom in contact with the hand.
-            Grip::Palm => frame.base,
+            Grip::Palm | Grip::Pan => frame.base,
             Grip::Handle | Grip::Rod => Self::shaft(shape, 3, |part| {
                 // Prefer the longest vertical piece at the grip.
                 part.max[1] - part.min[1]
@@ -396,6 +398,9 @@ mod tests {
                     "big-fish" => 0.8,
                     seeds if seeds.ends_with("-seeds") => 0.28,
                     "wooden-shield" => 0.85,
+                    pan if pan.starts_with("wooden-pan") => 0.5,
+                    nugget if nugget.ends_with("-nugget") => 0.24,
+                    "quartz-shard" | "flint" => 0.28,
                     _ if def.block.is_some() => 0.3,
                     _ => 0.45,
                 },

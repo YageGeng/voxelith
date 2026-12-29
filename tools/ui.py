@@ -13,6 +13,8 @@ from canvas import (
     blend_rgb,
     encode,
     picture,
+    shift,
+    wrapped_lattice,
 )
 from common import Output
 
@@ -779,10 +781,303 @@ def basket_slot_icon(_: random.Random) -> Grid:
     return rows
 
 
+# Map waypoint icons (16x16), player heading arrow and tileable old-paper parchment.
+MAP_OUTLINE: RGB = (22, 20, 18)
+
+MAP_ICONS: dict[str, Icon] = {
+    # Home: cozy pitched-roof cottage with warm amber doorway.
+    "home": (
+        [
+            "................",
+            ".......oo.......",
+            "......oRRo......",
+            ".....oRrrRo.....",
+            "....oRrrrrRo....",
+            "...oRrrRRrrRo...",
+            "..oRrrRRRRrrRo..",
+            ".ooRrrrrrrrrRoo.",
+            "..ooWWCCCCWWoo..",
+            "...oWCCCCCCWo...",
+            "...oWCdDDdCWo...",
+            "...oWCDDDDCWo...",
+            "...oWCDdDDCWo...",
+            "...oWCDDDDCWo...",
+            "...oooooooooo...",
+            "................",
+        ],
+        {
+            "o": MAP_OUTLINE,
+            "R": (176, 86, 62),
+            "r": (134, 58, 42),
+            "W": (228, 212, 178),
+            "C": (204, 184, 148),
+            "D": (122, 82, 48),
+            "d": (86, 56, 32),
+        },
+    ),
+    # Camp: warm campfire flame over crossed timber logs.
+    "camp": (
+        [
+            "................",
+            ".......oo.......",
+            "......oFOo......",
+            ".....oFYYo......",
+            ".....oFYYYo.....",
+            "....oFFYYYYo....",
+            "....oFYYYYYo....",
+            "....oFOYYYFo....",
+            "....oFFOOFFo....",
+            ".....oFrrFo.....",
+            "..ooo.oooo.ooo..",
+            ".oBbbboooobbbBo.",
+            "..oBbbBbbbBbBo..",
+            "...ooBbbbbBoo...",
+            ".....oooooo.....",
+            "................",
+        ],
+        {
+            "o": MAP_OUTLINE,
+            "Y": (248, 224, 118),
+            "O": (236, 156, 54),
+            "F": (208, 92, 40),
+            "r": (146, 52, 28),
+            "B": (142, 96, 56),
+            "b": (96, 62, 36),
+        },
+    ),
+    # Cave: weathered grey stone arch framing a pitch-dark cavern.
+    "cave": (
+        [
+            "................",
+            ".....oooooo.....",
+            "...ooSSSSSSoo...",
+            "..oSSssSSssSSo..",
+            ".oSSssSSSSssSSo.",
+            ".oSsSssssssSsSo.",
+            ".oSssoooooossSo.",
+            "oSSsoDDDDDDosSSo",
+            "oSSsoDDddDDosSSo",
+            "oSssoDddddDosSSo",
+            "oSssoDddddDosssO",
+            "oSssoDddddDossso",
+            "oSssoDddddDossso",
+            ".ooo.oooooo.ooo.",
+            "................",
+            "................",
+        ],
+        {
+            "o": MAP_OUTLINE,
+            "S": (176, 178, 180),
+            "s": (124, 126, 130),
+            "O": (148, 150, 154),
+            "D": (54, 52, 56),
+            "d": (32, 30, 34),
+        },
+    ),
+    # Ore: faceted dark stone chunk gleaming with copper-orange nuggets and verdigris.
+    "ore": (
+        [
+            "................",
+            "......oooo......",
+            "....ooSSSSoo....",
+            "...oSSsCCsSSo...",
+            "..oSsSCccCSsSo..",
+            "..oSsCCccVssSo..",
+            ".oSSssCvvCssSSo.",
+            ".oSssSsssSssCCo.",
+            ".oSssCCsSsSCccCo",
+            "..osCccCSssCCco.",
+            "..osCccCsSSssso.",
+            "...oSssSSsssso..",
+            "....ooooooooo...",
+            "................",
+            "................",
+            "................",
+        ],
+        {
+            "o": MAP_OUTLINE,
+            "S": (148, 152, 158),
+            "s": (98, 102, 108),
+            "C": (228, 144, 84),
+            "c": (172, 92, 48),
+            "V": (132, 194, 166),
+            "v": (86, 148, 122),
+        },
+    ),
+    # Prospect: slender diagonal prospecting pick distinct from the blocky ore rock.
+    "prospect": (
+        [
+            "................",
+            "....ooooooo.....",
+            "...oIIIIIIioo...",
+            "...oIiiiiiIIio..",
+            "....ooooiBIIio..",
+            ".......ooBBIio..",
+            "......oWWoBIo...",
+            ".....oWwo.ooo...",
+            "....oWwo........",
+            "...oWwo.........",
+            "..oWwo..........",
+            ".oWwo...........",
+            ".oWo............",
+            "..oo............",
+            "................",
+            "................",
+        ],
+        {
+            "o": MAP_OUTLINE,
+            "I": (212, 222, 232),
+            "i": (132, 146, 162),
+            "B": (222, 186, 102),
+            "W": (176, 124, 72),
+            "w": (122, 82, 46),
+        },
+    ),
+    # Ruin: broken stone archway with a missing corner block and moss tuft.
+    "ruin": (
+        [
+            "................",
+            "..ooooooooo.....",
+            "..oSSSSsSSoo....",
+            "..oSssSSssSGo...",
+            "..oSssGGooGGoo..",
+            "..oSsso...ooSSo.",
+            "..oSSso...oSsSo.",
+            "..oSsso...oSsSo.",
+            "..oSSso...oSSSo.",
+            "..oSsso...oSsSo.",
+            "..oSSso...oSSSo.",
+            ".oSSSSoo.ooSSSSo",
+            ".oSssSso.osSssSo",
+            ".ooooooo.ooooooo",
+            "................",
+            "................",
+        ],
+        {
+            "o": MAP_OUTLINE,
+            "S": (196, 190, 174),
+            "s": (138, 134, 122),
+            "G": (118, 146, 82),
+        },
+    ),
+    # Trader: warm striped awning stall / coin pouch beacon that reads cleanly at 16x16.
+    "trader": (
+        [
+            "................",
+            ".....oooooo.....",
+            "....oGGGGGGoo...",
+            "...oGgYggYggo...",
+            "....oGGGGGGoo...",
+            ".....oRrrRo.....",
+            "....oGYYYYGo....",
+            "...oGYYyyYYGo...",
+            "..oGYYyYYyYYGo..",
+            "..oGYYyYYyYYGo..",
+            "..oGYYYyyYYYGo..",
+            "..oGYYYYYYYYGo..",
+            "...oGGGGGGGGo...",
+            "....oooooooo....",
+            "................",
+            "................",
+        ],
+        {
+            "o": MAP_OUTLINE,
+            "Y": (244, 212, 104),
+            "y": (192, 146, 48),
+            "G": (212, 172, 72),
+            "g": (152, 114, 42),
+            "R": (176, 84, 62),
+            "r": (122, 54, 40),
+        },
+    ),
+    # Danger: crimson warning diamond with crisp ivory exclamation mark.
+    "danger": (
+        [
+            "................",
+            ".......oo.......",
+            "......oRRoo.....",
+            ".....oRRrRRo....",
+            "....oRRIIRrRo...",
+            "...oRRRIIRRrRo..",
+            "..oRRRRIIRRRrRo.",
+            ".oRRRRRIIRRRRrRo",
+            ".oRRRRRIIRRRRrRo",
+            "..oRRRRrrRRRRro.",
+            "...oRRRIIRRRro..",
+            "....oRRIIRRro...",
+            ".....oRRrRro....",
+            "......oRRro.....",
+            ".......oo.......",
+            "................",
+        ],
+        {
+            "o": MAP_OUTLINE,
+            "R": (196, 68, 56),
+            "r": (142, 42, 36),
+            "I": (246, 236, 208),
+        },
+    ),
+    # Player heading arrow pointing straight up (-Y), cleanly symmetric notch.
+    "arrow": (
+        [
+            "................",
+            ".......oo.......",
+            "......oWWo......",
+            "......oWYo......",
+            ".....oWWYYo.....",
+            ".....oWWYYo.....",
+            "....oWWWYYYo....",
+            "....oWWWYYYo....",
+            "...oWWWWYYYYo...",
+            "...oWWWWYYYYo...",
+            "..oWWWWWYYYYYo..",
+            "..oWWWoWWoYYYo..",
+            "..oWWo.oo.oYYo..",
+            "...oo......oo...",
+            "................",
+            "................",
+        ],
+        {
+            "o": MAP_OUTLINE,
+            "W": (250, 244, 224),
+            "Y": (222, 198, 134),
+        },
+    ),
+}
+
+MAP_PAPER_SIZE = 64
+MAP_PAPER_BASE: RGB = (218, 207, 182)
+MAP_PAPER_WARM: RGB = (210, 198, 171)
+MAP_PAPER_FIBER: RGB = (206, 194, 168)
+
+
+def map_paper(rng: random.Random) -> Grid:
+    """Paint a very subtle, seamless 64x64 old-paper background for unexplored map tiles."""
+    field = wrapped_lattice(rng, MAP_PAPER_SIZE, ((32, 0.9), (16, 0.55), (8, 0.25)))
+    rows = blank_canvas(MAP_PAPER_SIZE, MAP_PAPER_SIZE)
+    for y in range(MAP_PAPER_SIZE):
+        for x in range(MAP_PAPER_SIZE):
+            t = max(0.0, min(1.0, 0.5 + field[y][x] * 0.22))
+            col = blend_rgb(MAP_PAPER_WARM, MAP_PAPER_BASE, t)
+            rows[y][x] = (*shift(col, rng.randint(-1, 1)), OPAQUE)
+    # Ultra-soft organic parchment fibers blended closely with base tone so tiling stays invisible.
+    for _ in range(28):
+        sx, sy = rng.randrange(MAP_PAPER_SIZE), rng.randrange(MAP_PAPER_SIZE)
+        dx, dy = rng.choice(((1, 0), (0, 1), (1, 1), (1, -1)))
+        for step in range(rng.randint(2, 3)):
+            px = (sx + dx * step) % MAP_PAPER_SIZE
+            py = (sy + dy * step) % MAP_PAPER_SIZE
+            rows[py][px] = (*shift(MAP_PAPER_FIBER, rng.randint(-2, 2)), OPAQUE)
+    return rows
+
+
 def build(out: Output) -> None:
     """Collect the pictures of the interface."""
     for name, (pattern, palette) in (WARMTH_ICONS | PANEL_ICONS).items():
         out.add(f"ui/{name}.png", encode(picture(pattern, palette)))
+    for name, (pattern, palette) in MAP_ICONS.items():
+        out.add(f"ui/map/{name}.png", encode(picture(pattern, palette)))
+    out.paint("ui/map", "map_ui", {"paper": map_paper})
     for name, pattern in SLOT_ICONS.items():
         out.add(f"ui/{name}.png", encode(picture(pattern, {"#": (255, 255, 255)})))
     out.paint("ui", "warm_ui", {"frost": frost})

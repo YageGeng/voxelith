@@ -1,0 +1,11 @@
+{
+  "variants": ["sandstone", "limestone", "slate", "basalt", "andesite", "granite"],
+  "code": "weathered-bricks-{variant}",
+  "tags": ["weathered-bricks"],
+  "hardness": 4.0,
+  "tool": "pickaxe",
+  "tier": 1,
+  "solid": true,
+  "cellar_wall": true,
+  "textures": {"all": "block/weathered_bricks_{variant}"}
+}

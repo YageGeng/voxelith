@@ -1,0 +1,29 @@
+{
+  "code": "wooden-pan",
+  "texture": "item/wooden_pan",
+  "display_size": 0.5,
+  "model": {"boxes": [
+    {"box": [4, 0, 2, 12, 1, 14], "texture": "item3d/wooden_pan_inside"},
+    {"box": [2, 0, 4, 14, 1, 12], "texture": "item3d/wooden_pan_inside"},
+    {"box": [3, 0, 3, 13, 1, 13], "texture": "item3d/wooden_pan_inside"},
+    [4, 1, 2, 12, 3, 3],
+    [4, 1, 13, 12, 3, 14],
+    [2, 1, 4, 3, 3, 12],
+    [13, 1, 4, 14, 3, 12],
+    [3, 1, 3, 4, 3, 4],
+    [12, 1, 3, 13, 3, 4],
+    [3, 1, 12, 4, 3, 13],
+    [12, 1, 12, 13, 3, 13]
+  ]},
+  "textures": {"all": "item3d/wooden_pan"},
+  "pan": {
+    "seconds": 3.75,
+    "satiety": 1,
+    "loads": {
+      "sand": "wooden-pan-sand",
+      "sand-red": "wooden-pan-sand",
+      "gravel": "wooden-pan-gravel",
+      "bony-soil": "wooden-pan-bones"
+    }
+  }
+}

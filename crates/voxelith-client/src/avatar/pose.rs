@@ -42,6 +42,8 @@ pub(crate) enum Grasp {
     Carry,
     /// Hold a shield before the body.
     Guard,
+    /// Swirl a pan with both hands, for so many seconds by now.
+    Pan(f32),
 }
 
 impl Grasp {
@@ -71,6 +73,8 @@ impl HandInput {
             (Some(Grasp::Throw(aimed)), _) => Some((Signal::Throw, aimed)),
             (Some(Grasp::Carry), _) => Some((Signal::Carry, 1.)),
             (Some(Grasp::Guard), _) => Some((Signal::Guard, 1.)),
+            // One motion moves both arms here as well.
+            (Some(Grasp::Pan(_)), _) => Some((Signal::Pan, 1.)),
             (None, Some(Tackling::Cast(share))) => Some((Signal::Cast, share)),
             (None, Some(Tackling::Wait)) => Some((Signal::Angling, 1.)),
             (None, Some(Tackling::Reel(share))) => Some((Signal::Reel, share)),

@@ -1,5 +1,5 @@
-//! Server-timed holds bind each bite, ignition, throw or batch of work to the original hand
-//! and target.
+//! Server-timed holds bind each bite, ignition, throw, batch of work or stretch with a pan to
+//! the original hand and target.
 use std::time::Duration;
 
 use bevy::{
@@ -16,7 +16,7 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockPos, BowDef, Content, Feat, GameMode, Gear, HeldSlot, Inventory,
-    ItemDef, ItemId, ItemStack, UseAction,
+    ItemDef, ItemId, ItemStack, Panful, UseAction,
 };
 use voxelith_protocol::{
     Carrying, Hold, HoldUse, Noise, PlayerPose, WorkStopped,
@@ -38,7 +38,7 @@ use crate::{
 #[derive(Component, TypedBuilder)]
 pub(crate) struct HeldUse {
     slot: HeldSlot,
-    action: UseAction,
+    pub(crate) action: UseAction,
     #[builder(default)]
     elapsed: Duration,
     /// The button is up, which is when a bow shoots.
@@ -47,6 +47,10 @@ pub(crate) struct HeldUse {
     /// The animal that a hand works on. Another one takes the whole time again.
     #[builder(default)]
     animal: Option<Entity>,
+    /// Whether the feet have moved since, even if they are back by now. Nobody washes a pan
+    /// on the way.
+    #[builder(default)]
+    moved: bool,
 }
 
 /// What a player did to held actions since the last tick, with every start and end in order.
@@ -130,6 +134,55 @@ impl PlayerInventory {
             },
         };
         Some(HeldUse::builder().slot(slot).action(action).build())
+    }
+}
+
+impl PlayerInventory {
+    /// Tell whether the pan in the hand has something in it, and fill an empty one first.
+    fn load_pan(&mut self, hold: &mut HeldUse, content: &Content) -> bool {
+        // Another item in the hand is no business of this hold.
+        if !hold.still_held(&self.inventory) {
+            return false;
+        }
+        let UseAction::Pan { pan, .. } = &mut hold.action else {
+            return false;
+        };
+        let def = content.items.def(pan.item);
+        if def.is_some_and(|def| def.panful.is_some()) {
+            return true;
+        }
+        let pays = self.mode == GameMode::Survival;
+        let Some(full) = self.inventory.fill_pan(hold.slot, pays, content)
+        else {
+            return false;
+        };
+        *pan = full;
+        self.queue_snapshot();
+        true
+    }
+
+    /// Wash one stretch of what is in the pan, and list what comes to light in a world that is
+    /// so many times as rich as usual. Creative players never get to the end of it.
+    fn wash_pan(
+        &mut self,
+        hold: &mut HeldUse,
+        (content, riches): (&Content, f32),
+        rng: &mut fastrand::Rng,
+    ) -> Vec<ItemId> {
+        let UseAction::Pan { pan, .. } = &mut hold.action else {
+            return Vec::new();
+        };
+        let load = content.items.def(pan.item);
+        let load = load.and_then(|def| def.panful.as_ref());
+        let wash = |load: &Panful| load.wash(riches, rng).collect();
+        let finds = load.map(wash).unwrap_or_default();
+        if self.mode == GameMode::Survival
+            && let Some(rest) = self.inventory.rinse_pan(hold.slot, content)
+        {
+            *pan = rest;
+            self.queue_snapshot();
+        }
+        finds
     }
 }
 
@@ -248,6 +301,9 @@ impl Handling<'_, '_> {
 }
 
 impl HeldUse {
+    /// The water begins to splash this long after the beginning of a stretch.
+    const SPLASH: Duration = Duration::from_millis(200);
+
     /// Install all timed actions in the order of one tick.
     pub(crate) fn resolve() -> ScheduleConfigs<ScheduleSystem> {
         (
@@ -257,6 +313,7 @@ impl HeldUse {
             Self::process,
             Self::shoot,
             Self::handle,
+            Self::pan,
         )
             .chain()
     }
@@ -281,7 +338,40 @@ impl HeldUse {
         }
     }
 
-    /// Start over with the next bite or batch while the button is still down.
+    /// Tell a client that this has ended, which it cannot always foresee.
+    pub(crate) fn stopped(
+        &self,
+        client: ClientId,
+        crowded: bool,
+    ) -> ToClients<WorkStopped> {
+        ToClients {
+            targets: SendTargets::Single(client),
+            message: WorkStopped {
+                hold: Hold {
+                    slot: self.slot,
+                    target: self.action.target(),
+                },
+                crowded,
+            },
+        }
+    }
+
+    /// Take note of a step.
+    pub(crate) fn step(&mut self) {
+        self.moved = true;
+    }
+
+    /// Let go of everything before a pause. No release would reach anybody in there.
+    pub(crate) fn rest(
+        mut commands: Commands<'_, '_>,
+        holds: Query<'_, '_, Entity, With<Self>>,
+    ) {
+        for player in &holds {
+            commands.entity(player).remove::<Self>();
+        }
+    }
+
+    /// Start over with the next bite, batch or stretch while the button is still down.
     fn go_on(&mut self) {
         self.elapsed = Duration::ZERO;
     }
@@ -441,16 +531,8 @@ impl HeldUse {
             // The client cannot always tell, such as when new material arrives just after
             // the last batch, and would go on until the button is up.
             if let Some(client) = peers.client(id) {
-                stops.write(ToClients {
-                    targets: SendTargets::Single(client),
-                    message: WorkStopped {
-                        hold: Hold {
-                            slot,
-                            target: Some(pos),
-                        },
-                        crowded: obstacle == Some(Edits::CROWDED),
-                    },
-                });
+                let crowded = obstacle == Some(Edits::CROWDED);
+                stops.write(action.stopped(client, crowded));
             }
         }
     }
@@ -554,6 +636,78 @@ impl HeldUse {
                 }
             }
             commands.entity(id).remove::<Self>();
+        }
+    }
+
+    /// Wash one stretch after the other in shallow water, and one load after the other, for as
+    /// long as the bags have something for the pan.
+    pub(crate) fn pan(
+        (mut commands, mut voices): (Commands<'_, '_>, Voices<'_, '_>),
+        (time, world): (Res<'_, Time<Fixed>>, Terrain<'_>),
+        mut players: Query<'_, '_, Handler<'_>>,
+        (peers, mut stops): (
+            Peers<'_, '_>,
+            MessageWriter<'_, ToClients<WorkStopped>>,
+        ),
+        (mut reports, mut drops): (Reports<'_>, MessageWriter<'_, DropSpawn>),
+        mut rng: Local<'_, Luck>,
+    ) {
+        let content = world.content();
+        for (id, pose, mut hold, mut player, mut state, _) in &mut players {
+            if !matches!(hold.action, UseAction::Pan { .. }) {
+                continue;
+            }
+            let steady = !hold.moved
+                && pose.stands_in_water(
+                    |at| world.is_fluid(at),
+                    |at, out| world.collision_boxes(at, out),
+                );
+            let ready = state.vitals.dead.is_none()
+                && steady
+                && player.load_pan(&mut hold, content);
+            match hold.progress(&player.inventory, ready, &time) {
+                Progress::Waiting => {
+                    // Nobody makes any noise by clicks alone.
+                    if hold.elapsed == Self::SPLASH {
+                        voices.noise(Noise::Panning, pose.position);
+                    }
+                    continue;
+                },
+                Progress::Done => {
+                    if player.mode == GameMode::Survival
+                        && let UseAction::Pan { pan, .. } = hold.action
+                        && let Some((_, pan)) = content.items.pan(pan.item)
+                    {
+                        state.toil(pan.satiety);
+                    }
+                    let ground = (content, world.riches());
+                    for item in player.wash_pan(&mut hold, ground, &mut rng) {
+                        tracing::debug!("{id} washed out {item:?}");
+                        if let Some(rest) = player.give(item, content) {
+                            let drop = DropSpawn::at_feet(pose, rest);
+                            reports.overflow(&mut drops, id, drop);
+                        }
+                    }
+                    reports.did(id, Feat::Pan);
+                    if player.load_pan(&mut hold, content) {
+                        hold.go_on();
+                        continue;
+                    }
+                },
+                Progress::Broken => {
+                    let reason = if steady {
+                        "nothing to wash"
+                    } else {
+                        "no firm stand in shallow water"
+                    };
+                    let place = BlockPos::from(pose.position);
+                    reports.refuse(id, "pan", Some(place), reason);
+                },
+            }
+            commands.entity(id).remove::<Self>();
+            if let Some(client) = peers.client(id) {
+                stops.write(hold.stopped(client, false));
+            }
         }
     }
 

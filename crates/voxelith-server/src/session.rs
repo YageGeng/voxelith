@@ -14,6 +14,7 @@ use crate::{
     budget::Budget,
     deeds::Record,
     environment::Environment,
+    map::{Cartographer, Marks},
     movement::Allowance,
     save::{ModeOverride, SaveQueue, SavedPlayer},
     sleep::RespawnBed,
@@ -25,7 +26,7 @@ use crate::{
 
 /// Resolve input from a transport entity to its replicated player.
 #[derive(Component)]
-#[require(Budget)]
+#[require(Budget, Cartographer)]
 pub(crate) struct Session {
     pub player: Entity,
     pub allowance: Allowance,
@@ -170,6 +171,7 @@ impl Admission<'_> {
             ReplicatedVitals::from(&vitals),
             PlayerVitals::from(vitals),
             RespawnBed(saved.bed),
+            Marks(saved.waypoints),
             Record::builder()
                 .deeds(saved.deeds)
                 .born(saved.born)
@@ -205,6 +207,7 @@ impl Admission<'_> {
             .view_radius(view_radius)
             // Use the reopened world's limit, even if the new-world default changed.
             .border(self.rules.border)
+            .map(self.rules.map)
             .build()
     }
 }

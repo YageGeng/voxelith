@@ -23,7 +23,7 @@ use crate::{
     input::{Action, Input},
     ui::{Style, UiFont},
 };
-use widgets::{Field, LanguagePick, SeasonPick, SliderKind, Toggle};
+use widgets::{Field, LanguagePick, Pick, SliderKind, Toggle};
 use worlds::Worlds;
 
 pub struct MenuPlugin;
@@ -60,7 +60,7 @@ impl Plugin for MenuPlugin {
             .add_observer(SliderKind::change)
             .add_observer(Toggle::change)
             .add_observer(LanguagePick::change)
-            .add_observer(SeasonPick::change)
+            .add_observer(Pick::change)
             .add_systems(
                 Update,
                 (
@@ -149,12 +149,7 @@ struct Form<'w, 's> {
     toggles: Query<'w, 's, (&'static Toggle, Has<Checked>)>,
     sliders: Query<'w, 's, (&'static SliderKind, &'static SliderValue)>,
     // The actions restyle their own buttons while the form is read.
-    seasons: Query<
-        'w,
-        's,
-        (&'static SeasonPick, &'static Style),
-        Without<MenuAction>,
-    >,
+    picks: Query<'w, 's, (&'static Pick, &'static Style), Without<MenuAction>>,
     /// A blank name falls back to the default in the current language.
     locale: Locale<'w>,
 }
@@ -290,9 +285,9 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
     use voxelith_climate::StartSeason;
-    use voxelith_core::GameMode;
+    use voxelith_core::{GameMode, MapRule};
     use voxelith_protocol::{Hello, LocalTransport, PROTOCOL_VERSION, Pause};
-    use voxelith_server::{DeathPenalty, WorldRules};
+    use voxelith_server::{DeathPenalty, PanYield, WorldRules};
 
     struct Menus(App, TempDir);
 
@@ -368,7 +363,12 @@ mod tests {
 
         /// Click on one of the seasons.
         fn pick(&mut self, start: StartSeason) {
-            let entity = self.find(SeasonPick(start));
+            self.choose(Pick::Season(start));
+        }
+
+        /// Click on one answer to a question about a new world.
+        fn choose(&mut self, pick: Pick) {
+            let entity = self.find(pick);
             self.0.world_mut().trigger(Activate { entity });
             self.0.update();
         }
@@ -553,6 +553,7 @@ mod tests {
             assert_eq!(c.game_mode, GameMode::Survival);
             assert_eq!(c.death_penalty, DeathPenalty::Drop);
             assert!(c.pvp);
+            assert_eq!((c.map, c.panning), default());
         }
     }
 
@@ -750,6 +751,10 @@ mod tests {
         ui.change(SliderKind::Day, 120.0_f32, true);
         ui.change(SliderKind::Month, 3.0_f32, true);
         ui.pick(StartSeason::Spring);
+        // Each answer leaves the other questions alone.
+        ui.choose(Pick::Map(MapRule::Off));
+        ui.choose(Pick::Map(MapRule::Plain));
+        ui.choose(Pick::Panning(PanYield::Rich));
         let request = ui.create();
         assert_eq!(request.dir, ui.1.path().join("saves/春_天"));
         let c = request.creation.unwrap();
@@ -760,6 +765,7 @@ mod tests {
         assert_eq!(c.calendar.days_per_month, 3);
         assert_eq!(c.calendar.minutes_per_day as i32, 120);
         assert_eq!(c.start_season, StartSeason::Spring);
+        assert_eq!((c.map, c.panning), (MapRule::Plain, PanYield::Rich));
         assert!(matches!(
             *ui.0.world().resource::<NextState<AppState>>(),
             NextState::Pending(AppState::Session)
@@ -790,11 +796,14 @@ mod tests {
                 }
                 let start = start.unwrap_or_default();
                 let world = ui.0.world_mut();
-                let mut picks = world.query::<(&SeasonPick, &Style)>();
+                let mut picks = world.query::<(&Pick, &Style)>();
                 let chosen: Vec<_> = picks
                     .iter(world)
                     .filter(|(_, style)| **style == Style::Selected)
-                    .map(|(pick, _)| pick.0)
+                    .filter_map(|(pick, _)| match pick {
+                        Pick::Season(start) => Some(*start),
+                        _ => None,
+                    })
                     .collect();
                 assert_eq!(chosen, [start]);
                 let lang = &world.resource::<crate::i18n::Lang>().0;
@@ -802,7 +811,7 @@ mod tests {
                 // A button may shorten the name of the month.
                 let month = text(&format!("month.{}", start.month()));
                 assert!(month.starts_with(name));
-                assert!(text(SeasonPick(start).label()).contains(name));
+                assert!(text(Pick::Season(start).label()).contains(name));
                 let mut notes =
                     world.query_filtered::<&Text, With<widgets::SeasonNote>>();
                 let note = &notes.single(world).unwrap().0;

@@ -651,7 +651,7 @@ struct LootTerms {
 impl BlockDrops<'_, '_> {
     const HALF_SPREAD: f32 = 0.5;
 
-    /// Roll the table of one block.
+    /// Roll the table of one block, and empty it if it holds any loot.
     #[expect(clippy::cast_sign_loss, reason = "a share is never negative")]
     fn roll(
         &mut self,
@@ -676,6 +676,11 @@ impl BlockDrops<'_, '_> {
             if stack.count > 0 {
                 self.toss(pos, stack, terms.scatter);
             }
+        }
+        let loot = def.and_then(|def| def.mining.loot.as_ref());
+        let found = loot.map(|loot| loot.draw(&mut self.rng, content));
+        for stack in found.into_iter().flatten() {
+            self.toss(pos, stack, terms.scatter);
         }
     }
 

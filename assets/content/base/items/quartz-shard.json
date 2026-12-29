@@ -1,0 +1,13 @@
+{
+  "code": "quartz-shard",
+  "texture": "item/quartz_shard",
+  "display_size": 0.28,
+  "model": {"boxes": [
+    [6, 0, 6, 10, 3, 10],
+    [7, 3, 7, 9, 7, 9],
+    [8, 7, 7, 9, 9, 8],
+    [5, 0, 7, 6, 4, 9],
+    [10, 0, 6, 11, 5, 8]
+  ]},
+  "textures": {"all": "item3d/quartz_shard"}
+}

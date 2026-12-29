@@ -16,7 +16,8 @@ use crate::{
 /// The one effect of a new right click, decided before anything is sent.
 enum RightClick {
     Interact(Interact),
-    // Ignition, eating, butchering and aiming continue until the button or the stack changes.
+    // Ignition, eating, butchering, aiming and washing continue until the button or the stack
+    // changes.
     Hold(HeldSlot, UseAction),
     // Resolve the adjacent cell only after committing to a hand.
     Place {
@@ -101,6 +102,7 @@ impl Interaction<'_, '_> {
         let plain = using != Action::UseItem;
         // An animal hides the block and the water behind it, also where no arm reaches it.
         let hidden = matches!(*self.target.aim, Aim::Animal { .. });
+        let land = glance;
         let glance = (!hidden).then_some(glance);
         self.reel()
             .or_else(|| self.tend())
@@ -111,6 +113,7 @@ impl Interaction<'_, '_> {
                         .or_else(|| self.scoop(slot, glance))
                         .or_else(|| self.put_down(slot, glance))
                         .or_else(|| self.angle(slot, glance))
+                        .or_else(|| self.wash(slot, land))
                         .or_else(|| self.use_anywhere(slot))
                 })
             })
@@ -427,6 +430,38 @@ impl Interaction<'_, '_> {
         }
     }
 
+    /// Wash the pan in the main hand, wherever the player looks. The other hand only takes
+    /// part with what goes into the pan.
+    fn wash(&self, slot: HeldSlot, land: &Glance<'_, '_>) -> Verdict {
+        let content = &self.target.content.0;
+        let inventory = &self.player.inventory;
+        let main = inventory.main_hand();
+        let pan = inventory.held(main).filter(|_| slot == main);
+        let action =
+            pan.and_then(|pan| UseAction::bare(pan, self.can_eat(), content));
+        let Some(action @ UseAction::Pan { pan, .. }) = action else {
+            return Verdict::Pass;
+        };
+        if land.terrain.can_pan(land.pose) {
+            return if inventory.feeds(action, &content.items) {
+                Verdict::Act(RightClick::Hold(slot, action))
+            } else {
+                Verdict::Stop(Some("pan.empty"))
+            };
+        }
+        // A torch in the other hand still goes onto the wall, but nobody who misses the water
+        // means to put the sand down.
+        let other = inventory.offhand.filter(|other| {
+            let pan = content.items.pan(pan.item);
+            pan.is_none_or(|(_, pan)| pan.filled(other.item).is_none())
+        });
+        if other.is_some() {
+            Verdict::Pass
+        } else {
+            Verdict::Stop(Some("pan.dry"))
+        }
+    }
+
     /// Eat, throw or shoot, which needs no block.
     fn use_anywhere(&self, slot: HeldSlot) -> Verdict {
         let content = &self.target.content.0;
@@ -434,8 +469,11 @@ impl Interaction<'_, '_> {
         let action = inventory
             .held(slot)
             .and_then(|stack| UseAction::bare(stack, self.can_eat(), content))
-            // Any animal in reach has had its turn.
-            .filter(|action| !action.needs_animal());
+            // Any animal in reach has had its turn, and so has a pan in the main hand.
+            .filter(|action| {
+                !action.needs_animal()
+                    && !matches!(action, UseAction::Pan { .. })
+            });
         match action {
             None => Verdict::Pass,
             Some(action) if inventory.feeds(action, &content.items) => {
@@ -501,6 +539,7 @@ impl Interaction<'_, '_> {
             RightClick::Hold(slot, action) => {
                 // A tap released within this frame cannot become a click with the other hand.
                 if let Some(key) = held {
+                    *self.pressed.place = Some(pose.position);
                     *self.pressed.active.progress =
                         UseProgress::Waiting(UsePress { slot, action, key });
                     self.pressed.active.start_when_ready(&self.player);

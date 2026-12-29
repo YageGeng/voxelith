@@ -19,8 +19,8 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, StartSeason};
-use voxelith_core::{GameMode, Translations};
-use voxelith_server::{DeathPenalty, WorldRules};
+use voxelith_core::{GameMode, MapRule, Translations};
+use voxelith_server::{DeathPenalty, PanYield, WorldRules};
 
 /// Read initial values and typography once per page, independently of widget layout.
 #[derive(SystemParam)]
@@ -38,9 +38,13 @@ pub(super) enum Field {
 #[derive(Component, PartialEq)]
 pub(super) struct LanguagePick;
 
-/// One of the seasons in which a new world can begin. The chosen one looks selected.
-#[derive(Component, Clone, Copy, PartialEq)]
-pub(super) struct SeasonPick(pub(super) StartSeason);
+/// One answer to a question about a new world. The chosen one of each kind looks selected.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub(super) enum Pick {
+    Season(StartSeason),
+    Map(MapRule),
+    Panning(PanYield),
+}
 
 /// Tells what the chosen season has to offer.
 #[derive(Component)]
@@ -349,8 +353,31 @@ impl Controls<'_> {
 
     /// Put the seasons side by side, with a line about the chosen one below them.
     pub(super) fn seasons(&self, parent: &mut ChildSpawnerCommands<'_>) {
-        self.font.row(parent, "create.season", |row| {
-            for pick in SeasonPick::ALL {
+        self.picks(parent, "create.season", &Pick::SEASONS);
+        parent.spawn((
+            SeasonNote,
+            Pick::note(StartSeason::default()),
+            self.font.at(UiFont::DETAIL),
+            TextColor(palette::MUTED),
+            Node {
+                // Line up with the buttons, behind the column of the labels and close below.
+                margin: UiRect::left(px(153)).with_top(px(-6)),
+                flex_shrink: 0.,
+                ..default()
+            },
+        ));
+    }
+
+    /// Put all answers to one question side by side. The first of a kind that is usual for a
+    /// new world is chosen.
+    pub(super) fn picks(
+        &self,
+        parent: &mut ChildSpawnerCommands<'_>,
+        label: &'static str,
+        picks: &[Pick],
+    ) {
+        self.font.row(parent, label, |row| {
+            for &pick in picks {
                 let node = Node {
                     height: px(34),
                     flex_grow: 1.,
@@ -367,21 +394,9 @@ impl Controls<'_> {
                         Pickable::IGNORE,
                     ));
                 })
-                .insert(pick.style(StartSeason::default()));
+                .insert(pick.style(pick.usual()));
             }
         });
-        parent.spawn((
-            SeasonNote,
-            SeasonPick(StartSeason::default()).note(),
-            self.font.at(UiFont::DETAIL),
-            TextColor(palette::MUTED),
-            Node {
-                // Line up with the buttons, behind the column of the labels and close below.
-                margin: UiRect::left(px(153)).with_top(px(-6)),
-                flex_shrink: 0.,
-                ..default()
-            },
-        ));
     }
 
     /// Show the current language under its own name, whichever language that is.
@@ -480,30 +495,57 @@ impl Controls<'_> {
     }
 }
 
-impl SeasonPick {
-    const ALL: [Self; 2] =
-        [Self(StartSeason::LateSummer), Self(StartSeason::Spring)];
+impl Pick {
+    const SEASONS: [Self; 2] = [
+        Self::Season(StartSeason::LateSummer),
+        Self::Season(StartSeason::Spring),
+    ];
+    pub(super) const MAPS: [Self; 3] = [
+        Self::Map(MapRule::Full),
+        Self::Map(MapRule::Plain),
+        Self::Map(MapRule::Off),
+    ];
+    pub(super) const YIELDS: [Self; 3] = [
+        Self::Panning(PanYield::Scarce),
+        Self::Panning(PanYield::Standard),
+        Self::Panning(PanYield::Rich),
+    ];
 
-    /// Name the season with its first day.
+    /// Name the answer, a season with its first day.
     pub(super) fn label(self) -> &'static str {
-        match self.0 {
-            StartSeason::LateSummer => "create.late_summer",
-            StartSeason::Spring => "create.spring",
+        match self {
+            Self::Season(StartSeason::LateSummer) => "create.late_summer",
+            Self::Season(StartSeason::Spring) => "create.spring",
+            Self::Map(MapRule::Full) => "create.map_full",
+            Self::Map(MapRule::Plain) => "create.map_plain",
+            Self::Map(MapRule::Off) => "create.map_off",
+            Self::Panning(PanYield::Scarce) => "create.panning_scarce",
+            Self::Panning(PanYield::Standard) => "create.panning_standard",
+            Self::Panning(PanYield::Rich) => "create.panning_rich",
+        }
+    }
+
+    /// Find the answer to the same question that the server takes for granted.
+    fn usual(self) -> Self {
+        match self {
+            Self::Season(_) => Self::Season(default()),
+            Self::Map(_) => Self::Map(default()),
+            Self::Panning(_) => Self::Panning(default()),
         }
     }
 
     /// Say what is ripe and how long the winter takes to come.
-    fn note(self) -> LocalizedText {
-        LocalizedText::from(match self.0 {
+    fn note(season: StartSeason) -> LocalizedText {
+        LocalizedText::from(match season {
             StartSeason::LateSummer => "create.late_summer_note",
             StartSeason::Spring => "create.spring_note",
         })
-        .with("winter", self.0.months_to_winter().to_string())
+        .with("winter", season.months_to_winter().to_string())
     }
 
-    /// Set the chosen season apart from the others.
-    fn style(self, chosen: StartSeason) -> Style {
-        if self.0 == chosen {
+    /// Set the chosen answer apart from the others.
+    fn style(self, chosen: Self) -> Style {
+        if self == chosen {
             Style::Selected
         } else {
             Style::Normal
@@ -520,11 +562,16 @@ impl SeasonPick {
         let Ok((&chosen, _)) = picks.get(event.entity) else {
             return;
         };
+        // The answers to other questions stay as they are.
         for (pick, mut style) in &mut picks {
-            style.set_if_neq(pick.style(chosen.0));
+            if pick.usual() == chosen.usual() {
+                style.set_if_neq(pick.style(chosen));
+            }
         }
-        for note in &notes {
-            commands.entity(note).insert(chosen.note());
+        if let Self::Season(season) = chosen {
+            for note in &notes {
+                commands.entity(note).insert(Self::note(season));
+            }
         }
     }
 }

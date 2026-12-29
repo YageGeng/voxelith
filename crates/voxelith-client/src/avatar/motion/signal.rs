@@ -38,13 +38,20 @@ pub(in crate::avatar) enum Signal {
     Cast,
     Reel,
     Angling,
+    /// Swirls a pan.
+    Pan,
 }
 
 impl Signal {
-    const COUNT: usize = Self::Angling as usize + 1;
+    const COUNT: usize = Self::Pan as usize + 1;
     /// What a hand does or does not, without anything in between.
-    const HAND_FLAGS: [Self; 4] =
-        [Self::Hold, Self::Carry, Self::Guard, Self::Angling];
+    const HAND_FLAGS: [Self; 5] = [
+        Self::Hold,
+        Self::Carry,
+        Self::Guard,
+        Self::Angling,
+        Self::Pan,
+    ];
 
     /// Tell whether each hand has its own.
     pub(super) fn of_hand(self) -> bool {

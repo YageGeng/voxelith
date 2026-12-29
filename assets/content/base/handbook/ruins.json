@@ -1,0 +1,13 @@
+{
+  "code": "ruins",
+  "order": 122,
+  "icon": "weathered-bricks-limestone",
+  "about": [
+    "cracked-vessel-seeds", "cracked-vessel-grain", "cracked-vessel-forage",
+    "cracked-vessel-ore", "cracked-vessel-tools", "cracked-vessel-farming",
+    "cracked-vessel-arctic", "weathered-bricks-sandstone", "weathered-bricks-limestone",
+    "weathered-bricks-slate", "weathered-bricks-basalt", "weathered-bricks-andesite",
+    "weathered-bricks-granite", "bony-soil", "skeleton", "broken-chest", "torch-stand",
+    "copper-nugget", "tin-nugget", "quartz-shard", "flint"
+  ]
+}

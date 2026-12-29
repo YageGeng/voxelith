@@ -311,6 +311,37 @@ mod tests {
         }
     }
 
+    /// Nobody begins between old walls, also where there is room to stand.
+    #[test]
+    fn worlds_never_begin_in_a_ruin() {
+        let mut pack = Bundled::load();
+        let world = pack.world(1);
+        pack.config.ruins = None;
+        let bare = pack.world(1);
+        let mut kept = 0;
+        for p in (0..9).flat_map(Generator::ring).map(|cell| cell * 32) {
+            let near = crate::trees::IRect {
+                min: p,
+                max: p + 31,
+            };
+            let Some(ruin) = world.ruins_near(near).next() else {
+                continue;
+            };
+            let corner = ruin.area.min;
+            assert!(world.is_ruin(corner) && !bare.is_ruin(corner));
+            let y = world.surface_height(corner.x, corner.y);
+            let ground = corner.extend(y).xzy();
+            assert!(Survey::new(&world).provisions(ground).is_none());
+            kept += u32::from(Survey::new(&bare).provisions(ground).is_some());
+        }
+        assert!(kept > 0);
+        for seed in 0..4 {
+            let world = Bundled::load().world(seed);
+            let spawn = world.spawn_point().floor().as_ivec3();
+            assert!(!world.is_ruin(spawn.xz()), "{seed}");
+        }
+    }
+
     /// Where something is missing for good, the search still takes what comes closest.
     #[test]
     fn spawn_falls_back_to_the_most_provisions() {
@@ -384,7 +415,9 @@ mod tests {
         (cold.temperature, cold.rainfall, cold.forest) = (-10., 0., 0.);
         // The terrain is flat, so only the search itself takes its time.
         let border = 512;
-        let config = Bundled::load().config;
+        let mut config = Bundled::load().config;
+        // Nobody could begin in the ruin that stands at the origin.
+        config.ruins = None;
         let world = Generator::new(1, border, config);
         let edge = border / CHUNK_SIZE + 6;
         for column in (-edge..edge)

@@ -148,6 +148,12 @@ fn a_hand_goes_on_with_one_thing() {
     ] {
         assert_eq!(bare(code, true), Some(action(stack(code))), "{code}");
     }
+    let stretch = std::time::Duration::from_millis(3750);
+    for code in ["wooden-pan", "wooden-pan-bones"] {
+        let pan = stack(code);
+        let wash = Some(UseAction::Pan { pan, stretch });
+        assert_eq!(bare(code, true), wash);
+    }
     let pos = BlockPos(IVec3::ZERO);
     let at = |block: &str, code| {
         let block = content.blocks.id(&format!("base:{block}")).unwrap();

@@ -13,6 +13,8 @@ mod grown;
 mod growth;
 mod outcrop;
 mod region;
+// Old buildings stand between the trees, and everything smaller grows around them.
+mod ruins;
 // Loose items and forage keep priority over decorative ground cover.
 mod scatter;
 mod seed;
@@ -30,8 +32,8 @@ use cache::LruCache;
 use column::{ColumnPass, ColumnSites, ColumnTerrain, PoolFields};
 use config::{
     Bed, BlockLayers, Deposit, GenDirection, Growth, Landform, LayerBlock,
-    LayerGate, RockGroup, RockStrata, SeaBed, SpawnRules, Stratum, TreeSpecies,
-    Trees, Vegetation,
+    LayerGate, RockGroup, RockStrata, Ruins, SeaBed, SpawnRules, Stratum,
+    TreeSpecies, Trees, Vegetation,
 };
 pub use config::{WorldGenConfig, WorldGenError};
 // Both surface extraction and server edits use the negotiated environment IDs.
@@ -88,6 +90,8 @@ struct ColumnRules {
     lakebed: Bed<NoisePatch>,
     seabed: SeaBed<NoisePatch>,
     trees: Trees,
+    #[builder(default)]
+    ruins: Option<Ruins>,
     // Each plant retains its fields and calibrated thresholds for every column.
     vegetation: Vegetation<FlowerPatch, AquaticPatch>,
     density: [Field3; Landform::OCTAVES],
@@ -131,6 +135,7 @@ impl Generator {
             .lakebed(config.lakebed.seeded(seed, WorldSeed::BED_PATCH))
             .seabed(config.seabed.seeded(seed))
             .trees(config.trees)
+            .ruins(config.ruins)
             .vegetation(config.vegetation.seeded(seed))
             .build();
         Self::builder()

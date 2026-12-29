@@ -21,6 +21,8 @@ mod herd;
 mod inventory;
 // Judge the same kiln on the server and in the hints of a client.
 mod kiln;
+// Draw, send and save the same picture of the land.
+mod map;
 // Agree on the hours for beds and roofs.
 mod night;
 mod pen;
@@ -55,13 +57,14 @@ pub use content::{
     FoodCategory, FoodDef, FoodKind, Furniture, Gait, Garment, GarmentSlot,
     Gear, Goal, Guide, GuideText, GuideWriter, Habit, Habitat, Handbook, Heat,
     Husbandry, Ingredient, ItemDef, ItemDisplay, ItemGrip, ItemId, ItemModel,
-    ItemRegistry, Junk, Laying, MealBook, MealRecipe, MealVessel, Milk,
-    MixError, ModelCard, MotionBook, Page, Paragraph, ParticleColor, Particles,
-    Partner, PatternBook, PlainFood, Predator, Process, ProcessBook, ProcessId,
-    Prowl, Recipe, RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer,
-    SeasonTint, Shield, Shot, Sickness, StableBook, Step, StoreKind, TagId,
-    Territory, TextureRef, TintSample, ToolDef, ToolKind, Translations, Trap,
-    TrapBook, WaterUse, Way, Ways, WeaponDef, WildCrop, WindMode, Yield,
+    ItemRegistry, Junk, Laying, Loot, LootEntry, MealBook, MealRecipe,
+    MealVessel, Milk, MixError, ModelCard, MotionBook, Page, Pan, Panful,
+    Paragraph, ParticleColor, Particles, Partner, PatternBook, PlainFood,
+    Predator, Process, ProcessBook, ProcessId, Prowl, Recipe, RecipeBook,
+    RecipeInput, RecipeShape, Regrowth, RenderLayer, SeasonTint, Shield, Shot,
+    Sickness, StableBook, Step, StoreKind, TagId, Territory, TextureRef,
+    TintSample, ToolDef, ToolKind, Translations, Trap, TrapBook, WaterUse, Way,
+    Ways, WeaponDef, WildCrop, WindMode, Yield,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -89,6 +92,10 @@ pub use inventory::{
     SavedStack, SlotRef, UseAction, Wear,
 };
 pub use kiln::{Kiln, KilnAction, KilnStage, KilnStep};
+pub use map::{
+    MapRule, MapSheet, MapTile, Waypoint, WaypointError, WaypointIcon,
+    WaypointName, Waypoints,
+};
 pub use night::Night;
 pub use pen::{Neighbour, Outcome, Pen, Spell, Store};
 // Export the bounded ray alongside its hit so callers can reuse a query.

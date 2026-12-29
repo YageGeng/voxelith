@@ -27,6 +27,22 @@ pub enum DamageCause {
     Bees,
 }
 
+impl DamageCause {
+    /// Tell whether it knocks a body about. Hunger, cold and a bad stomach only wear it down.
+    pub fn is_blow(&self) -> bool {
+        match self {
+            Self::Fall
+            | Self::Drowning
+            | Self::Fire
+            | Self::Spear
+            | Self::Bite(_)
+            | Self::Kick
+            | Self::Bees => true,
+            Self::Starvation | Self::Cold | Self::Poison => false,
+        }
+    }
+}
+
 /// What the surroundings and the clothes do to the warmth of a body.
 #[derive(Debug, Clone, Copy, Default, PartialEq, TypedBuilder)]
 pub struct Exposure {

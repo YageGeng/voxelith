@@ -104,6 +104,11 @@ pub enum UseAction {
         process: ProcessId,
         duration: Duration,
     },
+    /// Wash what is in this pan, and fill it again and again from the bags.
+    Pan {
+        pan: ItemStack,
+        stretch: Duration,
+    },
 }
 
 impl Quotable for UseAction {
@@ -153,6 +158,13 @@ impl UseAction {
         if hungry && def.edible().is_some() {
             return Some(Self::Eat(stack.item));
         }
+        if let Some((_, pan)) = content.items.pan(stack.item) {
+            let stretch = pan.stretch;
+            return Some(Self::Pan {
+                pan: *stack,
+                stretch,
+            });
+        }
         match stack.usable_gear(&content.items)? {
             Gear::Spear(_) => Some(Self::Throw(*stack)),
             Gear::Bow { .. } => Some(Self::Draw(*stack)),
@@ -200,6 +212,20 @@ impl UseAction {
         }
     }
 
+    /// Name the block that it is about, if there is one.
+    pub fn target(self) -> Option<BlockPos> {
+        match self {
+            Self::Ignite { pos, .. } | Self::Process { pos, .. } => Some(pos),
+            Self::Eat(_)
+            | Self::Throw(_)
+            | Self::Draw(_)
+            | Self::Butcher(_)
+            | Self::Tether(_)
+            | Self::Milk(_)
+            | Self::Pan { .. } => None,
+        }
+    }
+
     /// Tell whether it needs an animal in sight, dead or alive.
     pub fn needs_animal(self) -> bool {
         matches!(self, Self::Butcher(_) | Self::Tether(_) | Self::Milk(_))
@@ -217,6 +243,7 @@ impl UseAction {
             Self::Tether(_) => Self::TETHERING,
             Self::Milk(_) => Self::MILKING,
             Self::Process { duration, .. } => duration,
+            Self::Pan { stretch, .. } => stretch,
         }
     }
 }
@@ -508,6 +535,13 @@ impl SavedStack {
             .items
             .def(item)
             .expect("saved code resolved to a registered item");
+        // Nothing is left in a pan that has been washed out.
+        let washed = def.panful.as_ref().filter(|_| self.durability == Some(0));
+        if let Some(pan) = washed {
+            return Some(
+                ItemStack::builder().item(pan.leaves).count(1).build(),
+            );
+        }
         let is_meal = def.food.as_ref().is_some_and(FoodDef::is_meal);
         if is_meal && self.meal.is_none() {
             tracing::warn!(
@@ -921,6 +955,10 @@ impl Inventory {
                 | UseAction::Draw(tool)
                 | UseAction::Butcher(tool)
                 | UseAction::Tether(tool) => *stack == tool,
+                // The other hand holds on to the rim.
+                UseAction::Pan { pan, .. } => {
+                    slot == self.main_hand() && *stack == pan
+                },
             })
     }
 
@@ -944,21 +982,67 @@ impl Inventory {
         }
     }
 
-    /// Tell whether an action has the arrow that it needs. Only a drawn bow needs one.
+    /// Tell whether the hands and the bags have what an action uses up. That is an arrow for
+    /// a bow, and something to wash for an empty pan.
     pub fn feeds(&self, action: UseAction, items: &ItemRegistry) -> bool {
-        let UseAction::Draw(bow) = action else {
-            return true;
-        };
-        let Some(Gear::Bow { bow, .. }) = bow.usable_gear(items) else {
-            return false;
-        };
-        self.hotbar
+        let mut carried = self
+            .hotbar
             .iter()
             .chain([&self.offhand])
             .chain(&self.backpack)
             .chain(&self.bag)
-            .flatten()
-            .any(|stack| bow.fits(stack, items))
+            .flatten();
+        match action {
+            UseAction::Draw(bow) => match bow.usable_gear(items) {
+                Some(Gear::Bow { bow, .. }) => {
+                    carried.any(|stack| bow.fits(stack, items))
+                },
+                _ => false,
+            },
+            UseAction::Pan { pan, .. } => {
+                let empty = items.def(pan.item).and_then(|it| it.pan.as_ref());
+                empty.is_none_or(|pan| {
+                    carried.any(|stack| pan.filled(stack.item).is_some())
+                })
+            },
+            _ => true,
+        }
+    }
+
+    /// Fill the empty pan in this hand and return it. The other hand gives first, and then
+    /// the bags. Whoever does not pay keeps what went in.
+    pub fn fill_pan(
+        &mut self,
+        slot: HeldSlot,
+        pays: bool,
+        content: &Content,
+    ) -> Slot {
+        let empty = self.held(slot)?.item;
+        let pan = content.items.def(empty)?.pan.as_ref()?;
+        let (full, cell) = [&mut self.offhand]
+            .into_iter()
+            .chain(&mut self.hotbar)
+            .chain(&mut self.backpack)
+            .chain(&mut self.bag)
+            .find_map(|cell| Some((pan.filled(cell.as_ref()?.item)?, cell)))?;
+        let full = ItemStack::fresh(full, 1, content)?;
+        if pays {
+            ItemStack::take(cell, 1);
+        }
+        *self.held_cell_mut(slot)? = Some(full);
+        Some(full)
+    }
+
+    /// Wash away one stretch of what is in the pan in this hand, and return what it holds
+    /// from now on. The last one leaves the empty pan.
+    pub fn rinse_pan(&mut self, slot: HeldSlot, content: &Content) -> Slot {
+        let cell = self.held_cell_mut(slot)?;
+        let stack = cell.as_mut()?;
+        let load = content.items.def(stack.item)?.panful.as_ref()?;
+        if stack.damage() {
+            *cell = ItemStack::fresh(load.leaves, 1, content);
+        }
+        *cell
     }
 
     /// Take one arrow, first out of the hands and then out of the bags.

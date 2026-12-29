@@ -248,9 +248,9 @@ impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
     ///
-    /// In version 27, the files of chunks and animals end with a checksum, and drops that lie
-    /// outside of the loaded land have a file of their own.
-    pub const SAVE_FORMAT: u32 = 27;
+    /// In version 28, a world has rules for the map and for panning, players have waypoints,
+    /// and the sheets of their maps lie in a folder of their own.
+    pub const SAVE_FORMAT: u32 = 28;
 
     /// Every hour that a world can reach. Beyond that they get too coarse to count them one
     /// by one, and nobody could replay the time since a much earlier one.

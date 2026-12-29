@@ -410,6 +410,40 @@ def tree_fall() -> np.ndarray:
     return y
 
 
+def panning() -> np.ndarray:
+    """Synthesize gravel and water that go round in a wooden pan three times."""
+    rng = np.random.default_rng(505)
+    # As long as three rounds of the motion.
+    dur = 3.75
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    # Each round swells and dies down, and the next one follows without a silence.
+    swell = 0.18 + 0.82 * np.sin(np.pi * t / 1.25) ** 2
+    slosh = biquad_bandpass(rng.standard_normal(n).astype(np.float32), 520.0, q=0.8)
+    spray = biquad_bandpass(rng.standard_normal(n).astype(np.float32), 2300.0, q=0.7)
+    y = swell * (0.85 * slosh + 0.22 * spray * swell)
+    # Pebbles rasp over the wood while the water is fastest.
+    for t0 in rng.uniform(0.05, dur - 0.1, 138):
+        i0 = int(t0 * SR)
+        s = t[: int(0.03 * SR)]
+        tick = biquad_bandpass(
+            rng.standard_normal(len(s)).astype(np.float32),
+            rng.uniform(1700, 4200),
+            q=3.0,
+        )
+        y[i0 : i0 + len(s)] += (
+            rng.uniform(0.15, 0.55) * swell[i0] * tick * np.exp(-s * 160.0)
+        )
+    # Single drops fall back from the rim, each one a short rising note.
+    for t0 in rng.uniform(0.2, dur - 0.2, 9):
+        i0 = int(t0 * SR)
+        s = t[: int(0.07 * SR)]
+        freq = rng.uniform(620, 1150) * (1.0 + 5.0 * s)
+        drop = np.sin(2.0 * np.pi * np.cumsum(freq) / SR) * np.exp(-s * 55.0)
+        y[i0 : i0 + len(s)] += rng.uniform(0.08, 0.2) * drop
+    return y
+
+
 # Every sound, with the length of its fade-out in milliseconds
 SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "rabbit-alarm": (rabbit_alarm, 40.0),
@@ -428,6 +462,7 @@ SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "arrow-hit": (arrow_hit, 40.0),
     "trap-shut": (trap_shut, 40.0),
     "tree-fall": (tree_fall, 240.0),
+    "panning": (panning, 240.0),
 }
 
 

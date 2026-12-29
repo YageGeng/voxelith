@@ -181,7 +181,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 27,
+            "format_version": 28,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 1518.0,
             "rules": {
@@ -192,7 +192,9 @@ fn new_world_metadata_records_current_format() {
                 "seed": 0,
                 "border": voxelith_core::WorldBorder::DEFAULT_RADIUS,
                 "calendar": {"minutes_per_day": 48.0, "days_per_month": 9},
-                "start_season": "late-summer"
+                "start_season": "late-summer",
+                "map": "full",
+                "panning": "standard"
             }
         })
     );
@@ -229,7 +231,7 @@ fn incompatible_world_files_remain_untouched() {
     save.wait_for_writer();
     // A complete header alone cannot guarantee that all chunk tables are present.
     fs::write(save.chunk_path(ChunkPos(IVec3::ZERO)), b"old chunk").unwrap();
-    assert_eq!(Chunk::SAVE_FORMAT, 27);
+    assert_eq!(Chunk::SAVE_FORMAT, 28);
     let dir = &save.0.world_dir;
     let files = || -> BTreeMap<_, _> {
         let dirs = [dir.clone(), dir.join("chunks"), dir.join("players")];
@@ -309,7 +311,7 @@ fn saved_calendar_controls_clock_and_welcome() {
             "name": "custom", "seed": 0, "border": voxelith_core::WorldBorder::DEFAULT_RADIUS,
             "game_mode": "survival", "death_penalty": "drop", "pvp": true,
             "calendar": calendar,
-            "start_season": "spring"
+            "start_season": "spring", "map": "full", "panning": "standard"
         }
     });
     save.write_metadata(&metadata);
@@ -486,7 +488,7 @@ fn missing_world_header_is_open_only() {
     save.files().unwrap();
     let dir = &save.0.world_dir;
     fs::remove_file(dir.join("world.json")).unwrap();
-    for empty in ["players", "wildlife"] {
+    for empty in ["maps", "players", "wildlife"] {
         fs::remove_dir(dir.join(empty)).unwrap();
     }
     // A failed open must not even leave a new lock file behind.
@@ -812,7 +814,7 @@ fn links_out_of_the_world_are_refused() {
 
     let outside = TestWorld::new();
     let outside = &outside.0.world_dir;
-    for name in ["chunks", "players", "wildlife"] {
+    for name in ["chunks", "maps", "players", "wildlife"] {
         // A new world would adopt what lies there already.
         let fresh = TestWorld::new();
         symlink(outside, fresh.0.world_dir.join(name)).unwrap();

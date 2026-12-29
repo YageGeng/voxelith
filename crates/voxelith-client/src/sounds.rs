@@ -152,6 +152,7 @@ impl Sounds {
             Noise::LineCast => "line-cast",
             Noise::FishBite => "fish-bite",
             Noise::FishLanded => "fish-landed",
+            Noise::Panning => "panning",
         }
     }
 
@@ -400,6 +401,7 @@ mod tests {
             Noise::LineCast,
             Noise::FishBite,
             Noise::FishLanded,
+            Noise::Panning,
         ];
         let names = noises
             .map(Sounds::file)

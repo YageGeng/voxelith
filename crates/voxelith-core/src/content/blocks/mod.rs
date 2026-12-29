@@ -18,7 +18,7 @@ use super::{
     berries::BerryFile,
     colormap::Colormaps,
     def::{ContainerFile, Ground},
-    items::DropFile,
+    items::{DropFile, LootFile},
     model::Textures,
     pack::{PackFile, PackLoader},
     patterns::PatternLinks,
@@ -36,6 +36,8 @@ pub(super) struct Block {
     tier: u8,
     // Keep omission distinct from an explicit empty drop table.
     drops: Option<Vec<DropFile>>,
+    // What comes out of a container that nobody can open.
+    loot: Option<LootFile>,
     pub(super) code: String,
     // Only a missing list denotes a plain block. Explicit null is malformed.
     #[serde(default, deserialize_with = "PackFile::present")]

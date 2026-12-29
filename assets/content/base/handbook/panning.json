@@ -1,0 +1,9 @@
+{
+  "code": "panning",
+  "order": 35,
+  "icon": "wooden-pan",
+  "about": [
+    "wooden-pan", "wooden-pan-sand", "wooden-pan-gravel", "wooden-pan-bones", "sand", "sand-red",
+    "gravel", "bony-soil", "copper-nugget", "tin-nugget", "gold-nugget", "quartz-shard", "flint"
+  ]
+}

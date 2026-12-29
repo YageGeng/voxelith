@@ -37,7 +37,8 @@ impl Entry {
 
 impl Journal {
     const FILE: &str = "journal.bin";
-    pub(super) const DIRS: [&str; 3] = ["chunks", "players", "wildlife"];
+    pub(super) const DIRS: [&str; 4] =
+        ["chunks", "maps", "players", "wildlife"];
     /// The files beside them.
     const FILES: [&str; 2] = ["world.json", WorldSave::STRAYS];
 

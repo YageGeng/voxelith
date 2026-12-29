@@ -1,0 +1,12 @@
+{
+  "code": "flint",
+  "texture": "item/flint",
+  "display_size": 0.28,
+  "model": {"boxes": [
+    [6, 0, 4, 11, 3, 8],
+    [6, 0, 8, 10, 2, 10],
+    [7, 0, 10, 9, 2, 12],
+    [7, 3, 5, 10, 4, 7]
+  ]},
+  "textures": {"all": "item3d/flint"}
+}

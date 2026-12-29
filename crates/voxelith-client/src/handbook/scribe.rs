@@ -3,8 +3,8 @@ use std::{collections::BTreeSet, fmt::Display, ops::RangeInclusive};
 
 use voxelith_core::{
     AnimalId, BlockDef, BlockId, Content, FishSize, FoodCategory, FoodDef,
-    Furniture, Gear, Hearth, Ingredient, ItemDef, ItemId, Nutrient, Step,
-    ToolKind, Way, Work,
+    Furniture, Gear, GuideWriter, Hearth, Ingredient, ItemDef, ItemId,
+    Nutrient, Step, ToolKind, Way, Work,
 };
 
 use crate::i18n::Words;
@@ -158,6 +158,9 @@ impl<'a> Scribe<'a> {
                 },
                 None => self.words.format("handbook.mine", &[blocks()]),
             },
+            Step::Loot { .. } => {
+                self.words.format("handbook.loot", &[blocks()])
+            },
             Step::Pick { .. } => {
                 self.words.format("handbook.pick", &[blocks()])
             },
@@ -212,6 +215,8 @@ impl<'a> Scribe<'a> {
             Step::Rot => plain("handbook.rot"),
             Step::Fish(_) => plain("handbook.fish"),
             Step::Junk { .. } => plain("handbook.junk"),
+            Step::Load => plain("handbook.load_pan"),
+            Step::Pan { .. } => plain("handbook.pan"),
             Step::Milk(animal) => {
                 self.words.format("handbook.milk", &[self.animal(*animal)])
             },
@@ -243,9 +248,7 @@ impl<'a> Scribe<'a> {
                 unless,
             } => {
                 if *chance < 1. {
-                    let percent = format!("{:.0}", chance * 100.);
-                    let args = [("percent", percent)];
-                    details.push(self.words.format("handbook.chance", &args));
+                    details.push(self.chance(*chance));
                 } else if output.is_some_and(|count| *count != (1..=1)) {
                     details.extend(count("handbook.count"));
                 }
@@ -258,6 +261,10 @@ impl<'a> Scribe<'a> {
                     }
                 }
                 details.extend(self.regrowth(&way.blocks));
+            },
+            Step::Loot { chance } => {
+                details.push(self.chance(*chance));
+                details.extend(count("handbook.count"));
             },
             Step::Pick { .. } => {
                 details.extend(count("handbook.count"));
@@ -312,10 +319,8 @@ impl<'a> Scribe<'a> {
                 details.extend(count("handbook.butcher_count"));
             },
             Step::Fish(size) => details.extend(self.baits(way, *size)),
-            Step::Junk { chance } => {
-                let percent = format!("{:.2}", chance * 100.);
-                let args = [("percent", percent)];
-                details.push(self.words.format("handbook.chance", &args));
+            Step::Junk { chance } | Step::Pan { chance } => {
+                details.push(self.chance(*chance));
             },
             _ => {},
         }
@@ -328,6 +333,13 @@ impl<'a> Scribe<'a> {
             details.push(self.words.format("handbook.also", &names));
         }
         details
+    }
+
+    /// Write down a chance as the guides do.
+    fn chance(&self, chance: f32) -> String {
+        let percent = GuideWriter::chance(chance);
+        self.words
+            .format("handbook.chance", &[("percent", percent)])
     }
 
     /// List everything on a hook that a fish of this size likes, also nothing at all.
@@ -533,11 +545,21 @@ impl<'a> Scribe<'a> {
                 "handbook.protects"
             } else if def.placed().is_some() {
                 "handbook.places"
+            } else if self.is_washed_out(id) {
+                "handbook.keeps"
             } else {
                 "handbook.useless"
             }
         });
         self.words.text(key).to_owned()
+    }
+
+    /// Tell whether this comes out of some pan.
+    fn is_washed_out(&self, id: ItemId) -> bool {
+        self.content.items.iter().any(|(_, it)| {
+            let load = it.panful.as_ref();
+            load.is_some_and(|load| load.chance(id).is_some())
+        })
     }
 
     /// Tell whether some bow shoots this.
@@ -651,7 +673,7 @@ mod tests {
             ("minnow", "用得上的饵：面团、谷粒、空钩"),
             ("raw-fish", "用得上的饵：面团、谷粒、小鱼、生肉、空钩"),
             ("big-fish", "用得上的饵：面团、小鱼、生肉"),
-            ("bone", "几率 0.50%"),
+            ("bone", "几率 0.5%"),
         ] {
             let id = content.items.id(&format!("base:{code}")).unwrap();
             let details: Vec<_> = ways

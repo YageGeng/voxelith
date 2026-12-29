@@ -1,0 +1,12 @@
+{
+  "code": "finding-copper",
+  "order": 35,
+  "icon": "copper-nugget",
+  "about": ["copper-nugget"],
+  "goals": [
+    {"code": "mark", "feat": "mark"},
+    {"code": "wash", "feat": "pan"},
+    {"code": "copper", "obtain": ["copper-nugget"]},
+    {"code": "ruin", "obtain": [{"tag": "weathered-bricks"}]}
+  ]
+}

@@ -10,6 +10,7 @@ mod targeting;
 
 use bevy::{
     ecs::system::SystemParam,
+    math::DVec3,
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
@@ -80,6 +81,7 @@ impl Plugin for InteractionPlugin {
                 Pointer::cancel.run_if(in_state(ClientState::Playing)),
             )
             .add_systems(OnEnter(crate::MenuScreen::Handbook), Pointer::cancel)
+            .add_systems(OnEnter(crate::MenuScreen::Map), Pointer::cancel)
             .add_systems(
                 Update,
                 (
@@ -122,6 +124,8 @@ struct Pressed<'w, 's> {
     fellings: MessageReader<'w, 's, FellingTime>,
     /// The animal that a hand works on.
     animal: Local<'s, Option<Entity>>,
+    /// Where the player stood when the last hold began.
+    place: Local<'s, Option<DVec3>>,
     sowing: Local<'s, Option<Sowing>>,
     strokes: Local<'s, Strokes>,
 }
@@ -335,8 +339,9 @@ impl Interaction<'_, '_> {
         let released = owner.is_some_and(|key| {
             !input.key_down(key) || input.just_released(key)
         });
+        let still = self.keeps_still(pose, terrain);
         // Keys that another window has taken away shoot nothing.
-        self.hold(if captured && !input.lost_keys() {
+        self.hold(if captured && still && !input.lost_keys() {
             released.then_some(HoldUse::Release)
         } else {
             Some(HoldUse::Cancel)

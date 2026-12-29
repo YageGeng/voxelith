@@ -14,7 +14,8 @@ use voxelith_protocol::{
 };
 
 use crate::{
-    PlayerInventory, PlayerVitals, WorldClock, session::Session, world::Terrain,
+    PlayerInventory, PlayerVitals, WorldClock, held_use::HeldUse,
+    session::Session, world::Terrain,
 };
 
 /// How far a player may still go. Every moment adds to it up to a limit, however many
@@ -408,6 +409,16 @@ pub(crate) struct Movement<'w, 's> {
     corrections: MessageWriter<'w, ToClients<Correction>>,
 }
 
+/// Everything of a player that a step changes or asks for.
+type Walker<'a> = (
+    &'a mut PlayerPose,
+    &'a PlayerInventory,
+    &'a mut PlayerVitals,
+    &'a mut Gait,
+    Has<Carrying>,
+    Option<&'a mut HeldUse>,
+);
+
 impl Movement<'_, '_> {
     /// Count elapsed time even on rejection. For a single step each sample gets at least one
     /// tick, but only the allowance decides how far many of them lead.
@@ -419,17 +430,7 @@ impl Movement<'_, '_> {
         world: Terrain<'_>,
         (time, clock): (Res<'_, Time<Fixed>>, Res<'_, WorldClock>),
         mut sessions: Query<'_, '_, &mut Session>,
-        mut players: Query<
-            '_,
-            '_,
-            (
-                &mut PlayerPose,
-                &PlayerInventory,
-                &mut PlayerVitals,
-                &mut Gait,
-                Has<Carrying>,
-            ),
-        >,
+        mut players: Query<'_, '_, Walker<'_>>,
     ) {
         // Pausing must not accumulate a movement allowance or age fall damage.
         let now = clock.elapsed;
@@ -448,7 +449,7 @@ impl Movement<'_, '_> {
             let Ok(mut session) = sessions.get_mut(client) else {
                 continue;
             };
-            let Ok((mut pose, inventory, mut state, mut gait, carries)) =
+            let Ok((mut pose, inventory, mut state, mut gait, carries, hold)) =
                 players.get_mut(session.player)
             else {
                 continue;
@@ -500,6 +501,11 @@ impl Movement<'_, '_> {
             let previous = pose.position;
             *pose = next;
             let way = next.position - previous;
+            if way != DVec3::ZERO
+                && let Some(mut hold) = hold
+            {
+                hold.step();
+            }
             let distance = way.xz().length();
             let rise = (next.position.y - previous.y).max(0.);
             session.allowance.spend(DVec2::new(distance, rise), speed);
@@ -512,18 +518,11 @@ impl Movement<'_, '_> {
             // Probe the same partial collision boxes used to validate the move. Grabbing
             // a scaffold ends a fall like the ground, so it saves nobody from the damage.
             let grounded = next.is_held(|pos| world.is_climbable(pos))
-                || next
-                    .hull()
-                    .sweep(
-                        DVec3::NEG_Y * PlayerPose::GROUND_PROBE,
-                        |cell, out| world.collision_boxes(cell, out),
-                    )
-                    .1
-                    .y;
+                || next.is_grounded(|at, out| world.collision_boxes(at, out));
             // Update death immediately so later samples cannot move a dead player.
             state.track_fall(next.position.y, grounded, wet, now.as_secs_f64());
         }
-        for (pose, _, _, mut gait, _) in &mut players {
+        for (pose, _, _, mut gait, ..) in &mut players {
             gait.follow(&pose, now);
         }
     }

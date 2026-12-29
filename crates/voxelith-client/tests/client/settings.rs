@@ -135,6 +135,7 @@ fn each_field_is_read_on_its_own() {
         .volume(0.35)
         .language("zh_cn")
         .hints(false)
+        .minimap(false)
         .learned(["hint.knap".into()].into())
         .build();
     let changed = serde_json::to_value(changed).unwrap();

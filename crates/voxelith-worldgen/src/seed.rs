@@ -118,6 +118,17 @@ impl WorldSeed {
     /// Decide whether wild bees live in a tree.
     pub(crate) const NEST: u32 = 1 << 27;
 
+    /// Decide whether a square has a ruin, pick its plan, turn it and move it around.
+    pub(crate) const RUIN: u32 = 1 << 28;
+    pub(crate) const RUIN_PLAN: u32 = Self::RUIN + 1;
+    pub(crate) const RUIN_TURN: u32 = Self::RUIN_PLAN + 1;
+    pub(crate) const RUIN_JITTER: [u32; 2] =
+        [Self::RUIN_PLAN + 2, Self::RUIN_PLAN + 3];
+    /// Choose the material, the vessel or the direction in one cell of a ruin.
+    pub(crate) const RUIN_PART: u32 = Self::RUIN_PLAN + 4;
+    /// Take the blocks off the top of a wall, one channel for each of them.
+    pub(crate) const RUIN_DECAY: u32 = Self::RUIN_PLAN + 5;
+
     /// Draw a block ID or index in pack order, retaining the last for rounding ties.
     pub(crate) fn weighted_pick<T>(
         unit: f64,

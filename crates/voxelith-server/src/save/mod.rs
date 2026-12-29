@@ -28,7 +28,8 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
     BlockPos, BlockRegistry, Chunk, ChunkPos, Content, Deeds, Fauna, GameMode,
-    Herd, Plight, SavedInventory, SavedItem, Vitals, WorldBorder,
+    Herd, MapSheet, Plight, SavedInventory, SavedItem, Vitals, Waypoints,
+    WorldBorder,
 };
 use voxelith_protocol::PlayerPose;
 use voxelith_worldgen::{Generator, WorldGenConfig};
@@ -50,6 +51,9 @@ pub struct PlayerSave {
     /// What the handbook ticks off, for good.
     #[builder(default)]
     pub deeds: Deeds,
+    /// The marks on the map. The picture below them has files of its own.
+    #[builder(default)]
+    pub waypoints: Waypoints,
     /// The hour in which the present life began, for whoever wants to live through a winter.
     pub born: f64,
     /// The hour in which the last winter began that this player has seen.
@@ -113,6 +117,9 @@ impl PlayerSave {
             |bed: BlockPos| bed.in_world() && border.contains_block(bed);
         if !self.bed.is_none_or(place) {
             return Err("the bed is outside of the world");
+        }
+        if !self.waypoints.is_valid(border) {
+            return Err("impossible waypoints");
         }
         let hours = [self.born, self.last_spoil_hour as f64];
         let mut hours = hours.into_iter().chain(self.winter);
@@ -516,6 +523,50 @@ impl WorldSave {
     fn player_path(&self, name: &str) -> Result<PathBuf, ServerError> {
         let name = Self::file_name(name)?;
         Ok(self.dir.join("players").join(format!("{name}.json")))
+    }
+
+    /// Locate one sheet of the map of a player. No name has a dot in it.
+    fn sheet_path(
+        &self,
+        name: &str,
+        IVec2 { x, y: z }: IVec2,
+    ) -> Result<PathBuf, ServerError> {
+        let name = Self::file_name(name)?;
+        Ok(self.dir.join("maps").join(format!("{name}.{x}.{z}.bin")))
+    }
+
+    /// Read one sheet of a map, which is empty where the player has never been.
+    ///
+    /// Returns nothing if the file is damaged, and an error if nobody can read it right now.
+    fn load_sheet(path: &Path) -> Result<Option<MapSheet>, ServerError> {
+        let Some(bytes) = Self::read(path)? else {
+            return Ok(Some(MapSheet::default()));
+        };
+        let sheet = MapSheet::from_saved_bytes(&bytes);
+        Ok(sheet
+            .inspect_err(|err| {
+                tracing::error!("damaged {}: {err}", path.display());
+            })
+            .ok())
+    }
+
+    /// Add what a player has seen to the file of a sheet. A damaged file makes room, and the
+    /// player draws that sheet anew.
+    fn merge_sheet(
+        &self,
+        path: &Path,
+        newer: &MapSheet,
+    ) -> Result<MapSheet, ServerError> {
+        let mut sheet = if let Some(sheet) = Self::load_sheet(path)? {
+            sheet
+        } else {
+            // Somebody can have replaced a directory since the world was opened.
+            Self::check_dirs(&self.dir)?;
+            Self::put_aside(path)?;
+            MapSheet::default()
+        };
+        sheet.overlay(newer);
+        Ok(sheet)
     }
 
     /// Locate the notes on a player, which are no part of the save format.

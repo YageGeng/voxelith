@@ -180,8 +180,9 @@ impl RoomView<'_> {
         (survey, leak.map(Leak::side))
     }
 
-    /// Describe the space in one line of the debug panel.
-    pub(crate) fn line(&mut self, locale: &Locale<'_>) -> String {
+    /// Describe the space in one line of the debug panel. Not every world lets it tell a
+    /// place.
+    pub(crate) fn line(&mut self, locale: &Locale<'_>, places: bool) -> String {
         let (survey, leak) = self.survey();
         match &survey.space {
             Space::Filled => locale.text("debug.room.filled").to_owned(),
@@ -192,7 +193,11 @@ impl RoomView<'_> {
                 let [x, y, z] = gap.to_array().map(|at| at.to_string());
                 let limit = Room::CELLAR.to_string();
                 locale.format(
-                    "debug.room.drafty",
+                    if places {
+                        "debug.room.drafty"
+                    } else {
+                        "debug.room.drafty_plain"
+                    },
                     &[("limit", limit), ("x", x), ("y", y), ("z", z)],
                 )
             },
@@ -535,9 +540,15 @@ mod tests {
 
         /// Read the line of the debug panel.
         fn line(&mut self) -> String {
+            self.told(true)
+        }
+
+        /// Read the line of a world that may keep the places for itself.
+        fn told(&mut self, places: bool) -> String {
             let world = self.0.0.world_mut();
-            let read =
-                |mut view: RoomView<'_>, locale: Locale<'_>| view.line(&locale);
+            let read = move |mut view: RoomView<'_>, locale: Locale<'_>| {
+                view.line(&locale, places)
+            };
             world.run_system_once(read).unwrap()
         }
 
@@ -573,6 +584,7 @@ mod tests {
                 .line()
                 .starts_with("房间: 漏风 (超过 32 格) · 漏点 -18 ")
         );
+        assert_eq!(visit.told(false), "房间: 漏风 (超过 32 格)");
         let world = visit.0.0.world_mut();
         world.resource_mut::<Motion>().pose.position.x -= 5.;
         assert_eq!(visit.line(), "房间: 没有空气");

@@ -202,8 +202,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        ChunkMap, ColumnLoader, Edits, HeldUse, Interest, Mining, Movement,
-        PlayerInventory, Playlog, ServerPlugin,
+        Cartographer, ChunkMap, ColumnLoader, Edits, HeldUse, Interest, Marks,
+        Mining, Movement, PlayerInventory, Playlog, ServerPlugin,
         budget::Budget,
         combat::Combat,
         deeds::Record,
@@ -289,6 +289,7 @@ mod tests {
                 Self::new(HeldUse::process, HANDS),
                 Self::new(HeldUse::shoot, HANDS),
                 Self::new(HeldUse::handle, HANDS),
+                Self::new(HeldUse::pan, HANDS),
                 Self::new(
                     Fishery::fish,
                     "answers requests. Nobody lies down with a line out",
@@ -386,12 +387,21 @@ mod tests {
                     Interest::send,
                     "sends new columns as they are after the last step",
                 ),
+                Self::new(Cartographer::survey, REQUEST),
+                Self::new(Cartographer::look_up, REQUEST),
+                Self::new(Marks::edit, REQUEST),
+                Self::new(Cartographer::deliver, "waits for the disk"),
+                Self::new(Marks::publish, NEWS),
                 Self::new(
                     SaveQueue::autosave,
                     "saves the whole state once per minute of real time",
                 ),
                 Self::new(Playlog::save, "goes along with the autosave"),
                 Self::new(SaveQueue::update, "waits for the disk"),
+                Self::new(
+                    HeldUse::rest,
+                    "lets go before a pause, which skips nothing",
+                ),
                 Self::new(
                     WorldClock::suspend,
                     "ends the last tick before a pause, which skips nothing",

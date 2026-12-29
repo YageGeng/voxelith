@@ -5,12 +5,13 @@ use serde::Deserialize;
 
 use super::{
     Angling, Bait, BowDef, FoodDef, FoodKind, Garment, Gear, Heat, ItemDef,
-    ItemGrip, ItemId, ItemRegistry, Junk, MealVessel, ToolDef, ToolKind,
-    WeaponDef,
+    ItemGrip, ItemId, ItemRegistry, Junk, MealVessel, Pan, Panful, ToolDef,
+    ToolKind, WeaponDef,
     angling::AnglingFile,
     food::{FoodFile, VesselFile},
     garment::GarmentFile,
     gear::{BowFile, LookFile, Shield, ToolFile},
+    panning::{PanFile, PanfulFile},
 };
 use crate::{
     BlockRegistry, Fertilizer, Pot,
@@ -61,6 +62,8 @@ pub(super) struct ItemFile {
     fertilizer: Option<Fertilizer>,
     bait: Option<Bait>,
     holds: Option<VesselFile>,
+    pan: Option<PanFile>,
+    panful: Option<PanfulFile>,
     places: Option<String>,
 }
 
@@ -130,6 +133,63 @@ impl ItemFile {
                 "expected finite nonnegative values that fit on farmland",
             ),
             (self.bait.is_none_or(|it| it.is_valid()), "bait", Self::BAIT),
+        ])?;
+        self.check_pan(file, max_stack)
+    }
+
+    /// Check whatever a pan is, empty or full.
+    fn check_pan(
+        &self,
+        file: &PackFile<'_>,
+        max_stack: u16,
+    ) -> Result<(), ContentError> {
+        let (pan, panful) = (self.pan.as_ref(), self.panful.as_ref());
+        // Both the wear and the hand belong to the washing alone.
+        let single =
+            max_stack == 1 && self.tool.is_none() && self.garment.is_none();
+        file.check([
+            (
+                pan.is_none() && panful.is_none() || self.model.is_some(),
+                "model",
+                "expected a body for a pan in both hands",
+            ),
+            (
+                pan.is_none() || single && panful.is_none(),
+                "pan",
+                "expected nothing but an empty pan, which does not stack",
+            ),
+            (
+                pan.is_none_or(|it| (0.1..=600.).contains(&it.seconds)),
+                "pan.seconds",
+                "expected 0.1 to 600 seconds",
+            ),
+            (
+                pan.is_none_or(|it| (0. ..=1000.).contains(&it.satiety)),
+                "pan.satiety",
+                "expected 0 to 1000",
+            ),
+            (
+                pan.is_none_or(|it| !it.loads.is_empty()),
+                "pan.loads",
+                "expected something to wash",
+            ),
+            (
+                panful.is_none() || single,
+                "panful",
+                "expected no tool and no garment, and no stack of them",
+            ),
+            (
+                panful.is_none_or(|it| it.stretches > 0),
+                "panful.stretches",
+                "expected at least one",
+            ),
+            (
+                panful.is_none_or(|it| {
+                    it.finds.values().all(|&it| 0. < it && it <= 1.)
+                }),
+                "panful.finds",
+                "expected chances above 0 and up to 1",
+            ),
         ])
     }
 }
@@ -148,7 +208,10 @@ impl ItemLoader<'_> {
         mut raw: ItemFile,
     ) -> Result<ItemDef, ContentError> {
         // Only an omitted limit may inherit the tool default.
-        let single = raw.tool.is_some() || raw.garment.is_some();
+        let single = raw.tool.is_some()
+            || raw.garment.is_some()
+            || raw.pan.is_some()
+            || raw.panful.is_some();
         let max_stack = raw.max_stack.unwrap_or(if single { 1 } else { 64 });
         raw.check(self.file, max_stack)?;
         let tool = self.tool(&mut raw)?;
@@ -170,6 +233,8 @@ impl ItemLoader<'_> {
             let meal = file.item("holds.meal", &meal, items)?;
             Ok::<_, ContentError>(MealVessel { meal, portions })
         });
+        let pan = raw.pan.map(|pan| self.pan(pan)).transpose()?;
+        let panful = raw.panful.map(|load| self.panful(load)).transpose()?;
         let places = raw.places.as_ref();
         let places = places.map(|it| file.block("places", it, self.blocks));
         Ok(ItemDef::builder()
@@ -193,8 +258,43 @@ impl ItemLoader<'_> {
             .fertilizer(raw.fertilizer)
             .bait(raw.bait)
             .holds(holds.transpose()?)
+            .pan(pan)
+            .panful(panful)
             .places(places.transpose()?)
             .build())
+    }
+
+    /// Resolve what an empty pan can be filled with.
+    fn pan(&self, raw: PanFile) -> Result<Pan, ContentError> {
+        let loads = raw.loads.iter().map(|(name, full)| {
+            let key = format!("pan.loads.{name}");
+            let item = self.file.item(key.clone(), name, self.items)?;
+            Ok((item, self.file.item(key, full, self.items)?))
+        });
+        let loads = loads.collect::<Result<Box<[_]>, ContentError>>()?;
+        self.file
+            .check_unique("pan.loads", loads.iter().map(|it| it.0))?;
+        Ok(Pan {
+            stretch: Duration::from_secs_f32(raw.seconds),
+            satiety: raw.satiety,
+            loads,
+        })
+    }
+
+    /// Resolve what a full pan has in it.
+    fn panful(&self, raw: PanfulFile) -> Result<Panful, ContentError> {
+        let finds = raw.finds.iter().map(|(name, &chance)| {
+            let key = format!("panful.finds.{name}");
+            Ok((self.file.item(key, name, self.items)?, chance))
+        });
+        let finds = finds.collect::<Result<Box<[_]>, ContentError>>()?;
+        self.file
+            .check_unique("panful.finds", finds.iter().map(|it| it.0))?;
+        Ok(Panful {
+            stretches: raw.stretches,
+            leaves: self.file.item("panful.leaves", &raw.leaves, self.items)?,
+            finds,
+        })
     }
 
     /// Join a tool with what only its kind has. Nothing may be left over in the end.
@@ -447,6 +547,29 @@ impl ItemDef {
             }
             for &(item, _) in &rod.junk.items {
                 file.check_product("angling.junk.items", item, items)?;
+            }
+        }
+        if let Some(pan) = &self.pan {
+            // The same pan has to come back in the end, and it cannot fill itself.
+            let returns = pan.loads.iter().all(|&(raw, full)| {
+                let load = items.def(full).and_then(|it| it.panful.as_ref());
+                raw != id && load.is_some_and(|load| load.leaves == id)
+            });
+            file.check([(
+                returns,
+                "pan.loads",
+                "expected other items and full pans that leave this one",
+            )])?;
+        }
+        if let Some(load) = &self.panful {
+            let empty = items.def(load.leaves);
+            file.check([(
+                empty.is_some_and(|it| it.pan.is_some()),
+                "panful.leaves",
+                "expected an empty pan",
+            )])?;
+            for &(item, _) in &load.finds {
+                file.check_product("panful.finds", item, items)?;
             }
         }
         let Heat {

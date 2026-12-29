@@ -1,0 +1,93 @@
+{
+  "variants": {
+    "seeds": {"loot": {"draws": [2, 3], "entries": [
+      {"item": "grain-seeds", "count": [2, 5], "weight": 10},
+      {"item": "carrot-seeds", "count": [2, 5], "weight": 10},
+      {"item": "flax-seeds", "count": [2, 5], "weight": 10},
+      {"item": "soybean", "count": [2, 5], "weight": 8},
+      {"item": "corn-seeds", "count": [2, 4], "weight": 8},
+      {"item": "beet-seeds", "count": [2, 4], "weight": 8},
+      {"item": "potato", "count": [1, 3], "weight": 6},
+      {"item": "pumpkin-seeds", "count": [1, 3], "weight": 6},
+      {"item": "sunflower-seeds", "count": [1, 3], "weight": 6}
+    ]}},
+    "grain": {"loot": {"draws": [1, 2], "entries": [
+      {"item": "grain", "count": [4, 10], "weight": 10},
+      {"item": "flour", "count": [2, 6], "weight": 6},
+      {"item": "corn", "count": [3, 6], "weight": 6},
+      {"item": "soybean", "count": [3, 8], "weight": 6},
+      {"item": "grain-ears", "count": [3, 6], "weight": 4}
+    ]}},
+    "forage": {"loot": {"draws": [2, 3], "entries": [
+      {"item": "flax-fiber", "count": [2, 6], "weight": 8},
+      {"item": "dry-grass", "count": [4, 8], "weight": 8},
+      {"item": "reed", "count": [3, 8], "weight": 8},
+      {"item": "stick", "count": [4, 8], "weight": 8},
+      {"item": "feather", "count": [2, 6], "weight": 6},
+      {"item": "clay", "count": [4, 8], "weight": 6},
+      {"item": "beeswax", "count": [1, 3], "weight": 5},
+      {"item": "cattail-root", "count": [2, 4], "weight": 5},
+      {"item": "rope", "count": [1, 1], "weight": 5},
+      {"item": "honeycomb", "count": [1, 2], "weight": 3}
+    ]}},
+    "ore": {"loot": {"draws": [1, 2], "entries": [
+      {"item": "copper-nugget", "count": [2, 5], "weight": 20},
+      {"item": "flint", "count": [1, 3], "weight": 8},
+      {"item": "quartz-shard", "count": [1, 3], "weight": 8},
+      {"item": "salt", "count": [2, 5], "weight": 6},
+      {"item": "tin-nugget", "count": [1, 1], "weight": 1}
+    ]}},
+    "tools": {"loot": {"draws": [1, 2], "entries": [
+      {"item": "stone-knife", "count": [1, 1], "weight": 8},
+      {"item": "arrow", "count": [3, 8], "weight": 8},
+      {"item": "stone-axe", "count": [1, 1], "weight": 6},
+      {"item": "stone-pickaxe", "count": [1, 1], "weight": 6},
+      {"item": "stone-shovel", "count": [1, 1], "weight": 6},
+      {"item": "stone-spear", "count": [1, 1], "weight": 6},
+      {"item": "stone-hammer", "count": [1, 1], "weight": 5},
+      {"item": "rope", "count": [1, 1], "weight": 5},
+      {"item": "bow-drill", "count": [1, 1], "weight": 4},
+      {"item": "simple-bow", "count": [1, 1], "weight": 3}
+    ]}},
+    "farming": {"loot": {"draws": [1, 2], "entries": [
+      {"item": "stone-hoe", "count": [1, 1], "weight": 8},
+      {"item": "compost", "count": [2, 5], "weight": 8},
+      {"item": "bone-meal", "count": [3, 6], "weight": 8},
+      {"item": "ash", "count": [2, 6], "weight": 6},
+      {"item": "straw", "count": [4, 8], "weight": 6},
+      {"item": "salt", "count": [1, 3], "weight": 4}
+    ]}},
+    "arctic": {"loot": {"draws": [1, 2], "entries": [
+      {"item": "salted-meat", "count": [2, 4], "weight": 8},
+      {"item": "salted-fish", "count": [2, 4], "weight": 8},
+      {"item": "fat", "count": [2, 4], "weight": 8},
+      {"item": "raw-hide", "count": [1, 3], "weight": 8},
+      {"item": "bone", "count": [2, 5], "weight": 6},
+      {"item": "antler", "count": [1, 2], "weight": 5},
+      {"item": "fishing-rod", "count": [1, 1], "weight": 3},
+      {"item": "hide-coat", "count": [1, 1], "weight": 2}
+    ]}}
+  },
+  "code": "cracked-vessel-{variant}",
+  "hardness": 0.0,
+  "support": "below",
+  "no_item": true,
+  "solid": true,
+  "shape": {"boxes": [
+    [5, 0, 5, 11, 2, 11],
+    [4, 2, 4, 12, 4, 12],
+    [4, 4, 3, 12, 9, 13],
+    [3, 4, 4, 13, 9, 12],
+    [2, 6, 7, 3, 8, 9],
+    [13, 6, 7, 14, 7, 9],
+    [4, 9, 4, 12, 10, 12],
+    [5, 10, 4, 11, 12, 5],
+    [4, 10, 5, 5, 12, 11],
+    [5, 10, 11, 9, 12, 12],
+    [9, 10, 11, 11, 11, 12],
+    [11, 10, 5, 12, 12, 9],
+    [11, 10, 9, 12, 11, 11],
+    {"box": [5, 10, 5, 11, 11, 11], "texture": "block/seal_{variant}"}
+  ]},
+  "textures": {"all": "block/cracked_vessel", "up": "block/cracked_vessel_top", "down": "block/cracked_vessel_top"}
+}

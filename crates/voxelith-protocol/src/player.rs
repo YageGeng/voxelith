@@ -147,6 +147,27 @@ impl PlayerPose {
     /// Nobody runs with an animal in both arms, on foot or in flight.
     pub const LADEN: f64 = Self::WALK_SPEED / Self::SPRINT_SPEED;
 
+    /// Tell whether something solid is right below the feet.
+    pub fn is_grounded(
+        &self,
+        boxes: impl Fn(BlockPos, &mut Vec<Aabb>),
+    ) -> bool {
+        let below = DVec3::NEG_Y * Self::GROUND_PROBE;
+        self.hull().sweep(below, boxes).1.y
+    }
+
+    /// Tell whether somebody stands upright on the ground with the feet in water, as it takes
+    /// to wash a pan. Clients predict by the same rule.
+    pub fn stands_in_water(
+        &self,
+        is_fluid: impl Fn(BlockPos) -> bool,
+        boxes: impl Fn(BlockPos, &mut Vec<Aabb>),
+    ) -> bool {
+        self.posture == Posture::Standing
+            && is_fluid(BlockPos::from(self.position))
+            && self.is_grounded(boxes)
+    }
+
     /// Fill the room that the body takes where it is, as it is.
     pub fn hull(&self) -> Hull {
         self.posture.hull(self.position)
@@ -339,7 +360,7 @@ pub struct FellingTime {
     pub seconds: f32,
 }
 
-/// Tell one player that the server has ended their work at a station.
+/// Tell one player that the server has ended their work at a station or with a pan.
 #[derive(
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]

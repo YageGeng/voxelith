@@ -19,9 +19,11 @@ mod lang;
 // What one file claims about the blocks and items of another one.
 mod links;
 mod looks;
+mod loot;
 mod meals;
 mod models;
 mod packs;
+mod panning;
 mod particles;
 mod plants;
 mod processing;

@@ -63,6 +63,12 @@ impl Tooltip {
             lines.push(words.garment(garment, Some(left)));
         }
         lines.extend(words.shield(def));
+        if def.panful.is_some()
+            && let Some(left) = stack.durability
+        {
+            let args = [("count", left.to_string())];
+            lines.push(locale.format("pan.left", &args));
+        }
         // Nothing else in the game tells that this can be laid down and shaped.
         if let Some(work) = content.0.becomes_blank(def) {
             lines.push(

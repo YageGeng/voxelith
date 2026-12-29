@@ -173,6 +173,12 @@ impl Hand {
         angles: Vec3::new(0., 90., 0.),
     };
 
+    /// The rim lies in the fist, and the rest of the pan reaches to the other hand.
+    const THIRD_PAN: Placement = Placement {
+        offset: Vec3::new(-0.28, 0., 0.062),
+        angles: Vec3::new(-90., 0., 0.),
+    };
+
     /// Find the point that the world camera shows where a hand shows this one.
     ///
     /// Both lie in the space of the camera and at the same depth.
@@ -192,7 +198,7 @@ impl Hand {
         (size, height): (Vec3, f32),
     ) -> Transform {
         let place = match (self.first_person, grip) {
-            (true, Grip::Palm) => Self::FIRST_PALM,
+            (true, Grip::Palm | Grip::Pan) => Self::FIRST_PALM,
             (true, Grip::Handle) => Self::FIRST_HANDLE,
             (true, Grip::Rod) => Self::FIRST_ROD,
             (true, Grip::Bow | Grip::Drawn) => Self::FIRST_BOW,
@@ -203,11 +209,12 @@ impl Hand {
             (false, Grip::Bow) => Self::THIRD_BOW,
             (false, Grip::Drawn) => Self::THIRD_DRAWN,
             (false, Grip::Shield) => Self::THIRD_SHIELD,
+            (false, Grip::Pan) => Self::THIRD_PAN,
         };
         let mut place = place.at(self.side);
         if !self.first_person {
             place.translation += Self::FIST;
-        } else if grip == Grip::Palm {
+        } else if matches!(grip, Grip::Palm | Grip::Pan) {
             place.translation.y -= Self::SINK * height;
         }
         let anchor = anchor * self.side.mirror() * size;

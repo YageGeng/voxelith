@@ -1,0 +1,35 @@
+{
+  "code": "wooden-pan-sand",
+  "texture": "item/wooden_pan_sand",
+  "display_size": 0.5,
+  "model": {"boxes": [
+    {"box": [4, 0, 2, 12, 1, 14], "texture": "item3d/wooden_pan_inside"},
+    {"box": [2, 0, 4, 14, 1, 12], "texture": "item3d/wooden_pan_inside"},
+    {"box": [3, 0, 3, 13, 1, 13], "texture": "item3d/wooden_pan_inside"},
+    [4, 1, 2, 12, 3, 3],
+    [4, 1, 13, 12, 3, 14],
+    [2, 1, 4, 3, 3, 12],
+    [13, 1, 4, 14, 3, 12],
+    [3, 1, 3, 4, 3, 4],
+    [12, 1, 3, 13, 3, 4],
+    [3, 1, 12, 4, 3, 13],
+    [12, 1, 12, 13, 3, 13],
+    {"box": [3, 1, 4, 13, 2, 12], "texture": "block/sand"},
+    {"box": [4, 1, 3, 12, 2, 13], "texture": "block/sand"},
+    {"box": [6, 2, 5, 10, 3, 11], "texture": "block/sand"},
+    {"box": [5, 2, 6, 11, 3, 10], "texture": "block/sand"}
+  ]},
+  "textures": {"all": "item3d/wooden_pan"},
+  "panful": {
+    "stretches": 8,
+    "leaves": "wooden-pan",
+    "finds": {
+      "copper-nugget": 0.1,
+      "stone": 0.12,
+      "flint": 0.06,
+      "quartz-shard": 0.05,
+      "tin-nugget": 0.002,
+      "gold-nugget": 0.001
+    }
+  }
+}

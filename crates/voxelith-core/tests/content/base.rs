@@ -371,6 +371,9 @@ fn only_rooted_blocks_need_support() {
                 "base:dung",
                 "base:skep",
                 "base:straw-dummy",
+                "base:cracked-vessel-",
+                "base:skeleton",
+                "base:broken-chest",
             ]
             .iter()
             .any(|prefix| code.starts_with(prefix));

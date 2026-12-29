@@ -221,7 +221,10 @@ impl Harness {
         Inbox::<WorkStopped>::install(&mut app);
         Inbox::<FellingTime>::install(&mut app);
         Inbox::<LineLanded>::install(&mut app);
+        Inbox::<WorldNoise>::install(&mut app);
         Inbox::<Progress>::install(&mut app);
+        Inbox::<SheetData>::install(&mut app);
+        Inbox::<WaypointList>::install(&mut app);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             ServerPlugin::TICK,
         ));

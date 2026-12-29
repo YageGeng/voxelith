@@ -30,6 +30,7 @@ from blocks import (
     hives,
     litter,
     pens,
+    ruins,
     signs,
     soil,
     terrain,
@@ -51,7 +52,7 @@ from flora.crops import (
     soybean,
     sunflower,
 )
-from items import food, gear, models, produce, tools
+from items import food, gear, models, panning, produce, tools
 from references import References
 
 # Every module that draws assets, by the name that the command line takes
@@ -62,8 +63,8 @@ MODULES: dict[str, Callable[[Output], None]] = {
         *(trees, plants, berries, bolete, cactus, reeds, water, sea, reef),
         *(beet, carrot, corn, flax, grain, potato, pumpkin, soybean, sunflower),
         *(walls, colored, doors, signs, furniture, baskets, pottery),
-        *(granary, vessels, workbenches, pens, traps, hives),
-        *(produce, food, tools, gear, models),
+        *(granary, vessels, workbenches, pens, traps, hives, ruins),
+        *(produce, food, tools, gear, models, panning),
         *(rabbit, chicken, pig, deer, wolf, sheep, goat, cow, bear),
         *(figure, skin, garments, sky, ui, soundgen),
     )

@@ -15,6 +15,33 @@ pub(crate) struct IRect {
     pub max: IVec2,
 }
 
+impl IRect {
+    /// Tell whether a place lies inside or on the edge.
+    pub(crate) fn contains(self, p: IVec2) -> bool {
+        p.clamp(self.min, self.max) == p
+    }
+
+    /// Tell whether both have a cell in common.
+    pub(crate) fn touches(self, other: Self) -> bool {
+        self.min.cmple(other.max).all() && other.min.cmple(self.max).all()
+    }
+
+    /// List the places in the column that begins here, with their vertical lines.
+    pub(crate) fn cells_in(
+        self,
+        origin: IVec2,
+    ) -> impl Iterator<Item = (IVec2, usize)> {
+        let min = self.min.max(origin);
+        let max = self.max.min(origin + CHUNK_SIZE - 1);
+        (min.y..=max.y).flat_map(move |z| {
+            (min.x..=max.x).map(move |x| {
+                let pos = BlockPos(IVec3::new(x, 0, z));
+                (IVec2::new(x, z), pos.local().column())
+            })
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct TreeRoot {
     /// The lowest log, one cell above the dry ground or submerged bed.

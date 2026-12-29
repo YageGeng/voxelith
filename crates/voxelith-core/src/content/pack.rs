@@ -1,6 +1,6 @@
 //! Find the files of content packs and name the place of every error in them.
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -444,6 +444,20 @@ impl PackFile<'_> {
         items
             .id(&code)
             .ok_or_else(|| self.invalid(key, format!("unknown item {code}")))
+    }
+
+    /// Refuse a list that names one item twice. The code with the pack in front is the same
+    /// item as the short one.
+    pub(super) fn check_unique(
+        &self,
+        key: &str,
+        items: impl IntoIterator<Item = ItemId>,
+    ) -> Result<(), ContentError> {
+        let mut seen = HashSet::new();
+        if items.into_iter().all(|item| seen.insert(item)) {
+            return Ok(());
+        }
+        Err(self.invalid(key, "names the same item twice"))
     }
 
     /// Find an item that comes about without a pot.

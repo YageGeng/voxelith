@@ -12,12 +12,12 @@ use bevy::{
 };
 use bevy_replicon::prelude::ClientState as ConnectionState;
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, CELL_COUNT, CellState, ChunkCells, ChunkPos,
-    ChunkStorage, Colormap, LocalIndex, ShapeBox, VoxelFace,
+    Aabb, BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CellState, ChunkCells,
+    ChunkPos, ChunkStorage, Colormap, LocalIndex, ShapeBox, VoxelFace,
 };
 use voxelith_protocol::{
-    ChunkData, FarmView, LocalClient, PlantTended, SignChanged, TerrainEvent,
-    ViewDistance, ViewDistanceConfirmed,
+    ChunkData, FarmView, LocalClient, PlantTended, PlayerPose, SignChanged,
+    TerrainEvent, ViewDistance, ViewDistanceConfirmed,
 };
 
 use crate::{
@@ -299,6 +299,16 @@ impl TerrainQuery<'_> {
         })
     }
 
+    /// Tell whether somebody could wash a pan right here, by the rule of the server.
+    pub(crate) fn can_pan(&self, pose: &PlayerPose) -> bool {
+        pose.stands_in_water(
+            |at| self.fluid(at),
+            |at, out| {
+                self.collision_boxes(at, out);
+            },
+        )
+    }
+
     /// Tell whether a body can climb in this cell.
     pub(crate) fn climbable(&self, pos: BlockPos) -> bool {
         self.chunks.snapshot(pos.chunk()).is_some_and(|cells| {
@@ -415,6 +425,20 @@ impl ClientChunks {
     /// Nobody knows what a damaged layer holds.
     pub fn snapshot(&self, pos: ChunkPos) -> Option<&ChunkCells> {
         self.0.get(&pos).filter(|_| !self.1.contains(&pos))
+    }
+
+    /// Borrow a whole column from the lowest layer upwards, once all of it has arrived.
+    /// Nobody knows what a damaged layer holds.
+    pub(crate) fn column(
+        &self,
+        column: IVec2,
+    ) -> Option<[&ChunkCells; CHUNK_LAYERS as usize]> {
+        let mut layers = ChunkPos::column_layers(column);
+        let stack = std::array::from_fn(|_| self.snapshot(layers.next()?));
+        stack
+            .iter()
+            .all(Option::is_some)
+            .then(|| stack.map(|layer| layer.expect("checked above")))
     }
 
     /// Recognize a loaded layer of nothing but air.

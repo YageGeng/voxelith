@@ -29,6 +29,8 @@ mod interaction;
 mod inventory;
 mod items;
 mod light;
+// The player draws the land around and marks places on it.
+mod map;
 // Keep the window menus separate from in-game HUD lifetimes.
 mod menu;
 mod player;
@@ -189,7 +191,11 @@ impl Plugin for GameplayPlugin {
                 rooms::RoomPlugin,
             ),
             // Install inventory input in the same schedule as the HUD.
-            (ui::InventoryPlugin, handbook::HandbookPlugin),
+            (
+                ui::InventoryPlugin,
+                handbook::HandbookPlugin,
+                map::MapPlugin,
+            ),
         ));
     }
 }

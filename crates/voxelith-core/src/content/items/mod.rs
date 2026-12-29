@@ -5,6 +5,8 @@ mod file;
 mod food;
 mod garment;
 mod gear;
+mod loot;
+mod panning;
 mod registry;
 
 use std::path::PathBuf;
@@ -18,6 +20,9 @@ pub use food::{
 pub use garment::{Armor, Garment, GarmentSlot};
 pub use gear::{BowDef, Gear, Shield, Shot, ToolDef, ToolKind, WeaponDef};
 use glam::Vec3;
+pub(super) use loot::LootFile;
+pub use loot::{Loot, LootEntry};
+pub use panning::{Pan, Panful};
 pub use registry::ItemRegistry;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
@@ -91,6 +96,12 @@ pub struct ItemDef {
     /// What this empty vessel becomes when a pot fills it.
     #[builder(default)]
     pub holds: Option<MealVessel>,
+    /// What this empty pan washes.
+    #[builder(default)]
+    pub pan: Option<Pan>,
+    /// What this full pan has in it.
+    #[builder(default)]
+    pub panful: Option<Panful>,
     #[builder(default, setter(strip_option))]
     pub block: Option<BlockId>,
     /// The block that a right click lays down, while the item keeps its own look.
@@ -111,7 +122,9 @@ impl Quotable for ItemDef {
                 .or_else(|| self.tool.quote(field))
                 .or_else(|| self.garment.quote(field))
                 .or_else(|| self.fertilizer.quote(field))
-                .or_else(|| self.bait.quote(field)),
+                .or_else(|| self.bait.quote(field))
+                .or_else(|| self.pan.quote(field))
+                .or_else(|| self.panful.quote(field)),
         }
     }
 }
@@ -120,10 +133,12 @@ impl ItemDef {
     /// Something with this share of its life left is about to break.
     const LOW: f32 = 0.15;
 
-    /// Tell how long a new one lasts, in uses of a tool or in the life of a garment.
+    /// Tell how long a new one lasts, in uses of a tool, in the life of a garment or in the
+    /// stretches that wash a pan clean.
     pub fn durability(&self) -> Option<u16> {
         let tool = self.tool.as_ref().map(|tool| tool.durability);
         tool.or_else(|| self.garment.as_ref().map(|garment| garment.life))
+            .or_else(|| self.panful.as_ref().map(|load| load.stretches))
     }
 
     /// Tell whether the owner should soon make another one.
@@ -169,6 +184,8 @@ impl ItemDef {
                     boils_into,
                 },
             holds,
+            pan,
+            panful,
             block,
             places,
             code: _,
@@ -201,6 +218,12 @@ impl ItemDef {
         }
         if let Some(MealVessel { meal, portions: _ }) = holds {
             *meal = product(*meal)?;
+        }
+        if let Some(pan) = pan {
+            pan.remap(&product)?;
+        }
+        if let Some(load) = panful {
+            load.remap(&product)?;
         }
         for into in [cooks_into, bakes_into, boils_into] {
             *into = into.map(&product).transpose()?;

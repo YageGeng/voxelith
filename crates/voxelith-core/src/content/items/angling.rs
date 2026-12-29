@@ -146,7 +146,7 @@ impl Angling {
     pub const APPROACH: Duration = Duration::from_secs(15);
 
     /// Pick one of these things by its share. Whatever has none never comes up.
-    fn pick<T>(
+    pub(super) fn pick<T>(
         shares: impl IntoIterator<Item = (T, u16)>,
         rng: &mut Rng,
     ) -> Option<T> {

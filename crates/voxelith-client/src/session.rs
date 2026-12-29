@@ -11,6 +11,7 @@ use crate::{
     boot::{AssetError, ClientAssets, Handshake},
     input::{Action, Input},
     interaction::Pointer,
+    map::MarkEditor,
     vitals::LocalVitals,
 };
 
@@ -87,6 +88,8 @@ pub enum MenuScreen {
     Rename,
     /// Pauses a world of one's own, like the pause page.
     Handbook,
+    /// Pauses the world as well.
+    Map,
     None,
 }
 
@@ -144,12 +147,19 @@ impl Plugin for SessionPlugin {
             .add_systems(OnEnter(AppState::Session), HostedWorld::enter)
             .add_systems(OnExit(AppState::Session), HostedWorld::teardown)
             .add_systems(OnEnter(ClientState::Failed), Failure::show)
-            .add_systems(PreUpdate, MenuScreen::navigate.after(Input::update))
+            .add_systems(
+                PreUpdate,
+                MenuScreen::navigate
+                    .after(Input::update)
+                    // The same key closes the window over the map first.
+                    .run_if(not(any_with_component::<MarkEditor>)),
+            )
             .add_systems(
                 OnEnter(MenuScreen::Pause),
                 Paused::pause.run_if(in_state(ClientState::Playing)),
             )
             .add_systems(OnEnter(MenuScreen::Handbook), Paused::pause)
+            .add_systems(OnEnter(MenuScreen::Map), Paused::pause)
             .add_systems(
                 OnEnter(MenuScreen::None),
                 Paused::resume.run_if(in_state(ClientState::Playing)),
@@ -379,7 +389,7 @@ impl MenuScreen {
             },
             // The start ends in its own time, and the folder stays locked until then.
             Self::Connecting => Some(Self::Saving),
-            Self::Pause | Self::Handbook => Some(Self::None),
+            Self::Pause | Self::Handbook | Self::Map => Some(Self::None),
             Self::Settings if client == Some(ClientState::Playing) => {
                 Some(Self::Pause)
             },
@@ -404,9 +414,12 @@ impl MenuScreen {
     ) {
         // Loss of focus also pauses while the inventory owns the keys.
         let unfocused = **context.current == Self::None && !window.focused;
-        // The key that opens the handbook closes it as well.
-        let done = **context.current == Self::Handbook
-            && input.just_pressed(Action::OpenHandbook);
+        // The key that opens a page of the game closes it as well.
+        let done = match **context.current {
+            Self::Handbook => input.just_pressed(Action::OpenHandbook),
+            Self::Map => input.just_pressed(Action::OpenMap),
+            _ => false,
+        };
         if unfocused || done || input.just_pressed(Action::Back) {
             nav.go_back(&context);
         }

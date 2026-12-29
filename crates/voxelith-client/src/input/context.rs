@@ -10,7 +10,7 @@ use voxelith_core::GameMode;
 
 use crate::{
     ClientInventory, ClientState, InventoryScreen, MenuScreen, Motion, Paused,
-    vitals::LocalVitals,
+    map::MarkEditor, vitals::LocalVitals,
 };
 
 /// One state of the game that a binding can require or exclude.
@@ -29,6 +29,8 @@ pub(crate) enum Fact {
     Menu,
     /// That page is the handbook.
     Handbook,
+    /// That page is the map, with nothing over it that takes letters.
+    Map,
     /// The open container is a chest.
     Chest,
     /// The pointer is over an inventory cell.
@@ -167,6 +169,8 @@ pub(crate) struct Situation<'w, 's> {
     player: Option<Res<'w, ClientInventory>>,
     editors: Query<'w, 's, &'static EditableText>,
     focus: Option<Res<'w, InputFocus>>,
+    /// The window over the map keeps every key for itself.
+    marks: Query<'w, 's, (), With<MarkEditor>>,
 }
 
 impl From<Situation<'_, '_>> for Facts {
@@ -183,7 +187,8 @@ impl From<Situation<'_, '_>> for Facts {
                 .as_ref()
                 .is_some_and(|page| ***page != MenuScreen::None)
         };
-        let handbook = now.page.is_some_and(|p| **p == MenuScreen::Handbook);
+        let page = now.page.map_or(MenuScreen::None, |page| **page);
+        let map = page == MenuScreen::Map && now.marks.is_empty();
         let focused = now.focus.and_then(|focus| focus.get());
         let dead = now.vitals.is_some_and(|v| v.dead().is_some());
         let live = playing && !menu && !dead;
@@ -196,7 +201,8 @@ impl From<Situation<'_, '_>> for Facts {
             (Fact::Inventory, live && screen.is_open() && !sign),
             (Fact::Sign, live && sign),
             (Fact::Menu, menu),
-            (Fact::Handbook, handbook),
+            (Fact::Handbook, page == MenuScreen::Handbook),
+            (Fact::Map, map),
             (
                 Fact::Chest,
                 matches!(screen, InventoryScreen::Chest | InventoryScreen::Pot),

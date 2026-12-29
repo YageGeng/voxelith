@@ -61,6 +61,10 @@ impl FromWorld for UiFont {
         let families = Self::FAMILIES.join(", ");
         let available =
             world.get_resource_mut::<FontCx>().is_some_and(|mut fonts| {
+                // Bevy forgets the file of a font that no new text has used for a while. Without
+                // this it reads another copy, although older texts still hold the first one,
+                // and every copy leaves its own glyph textures behind for good.
+                fonts.source_cache.make_shared();
                 Self::FAMILIES
                     .iter()
                     .copied()
@@ -315,5 +319,27 @@ mod tests {
             assert_eq!(status.color(), expected);
             assert!((status.remaining - (120 - hours) as f32).abs() < 0.001);
         }
+    }
+
+    /// The numbers on a map change every few frames. The font behind them must stay the same one
+    /// for as long as any text uses it, or each change would leave new glyph textures behind.
+    #[test]
+    fn a_font_in_use_is_never_read_again() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(&file, "any bytes will do").unwrap();
+        let source = fontique::SourceInfo::new(
+            fontique::SourceId::new(),
+            fontique::SourceKind::Path(file.path().into()),
+        );
+        let mut world = World::new();
+        world.init_resource::<FontCx>();
+        world.init_resource::<UiFont>();
+        let mut fonts = world.resource_mut::<FontCx>();
+        let used = fonts.source_cache.get(&source).unwrap();
+        for _ in 0..3 {
+            fonts.source_cache.prune(0, false);
+        }
+        let again = fonts.source_cache.get(&source).unwrap();
+        assert_eq!(used.id(), again.id());
     }
 }
