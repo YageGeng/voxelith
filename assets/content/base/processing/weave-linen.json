@@ -1,0 +1,14 @@
+{
+  "station": "loom",
+  "input": {
+    "item": "linen-thread",
+    "count": 4
+  },
+  "outputs": [
+    {
+      "item": "linen-cloth",
+      "count": 1
+    }
+  ],
+  "seconds": 6
+}

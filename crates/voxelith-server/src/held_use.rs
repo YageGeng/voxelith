@@ -30,7 +30,7 @@ use crate::{
     playlog::News,
     reports::Reports,
     session::Peers,
-    wildlife::{Beasts, Milking, Voices},
+    wildlife::{Beasts, Handout, Voices},
     world::{Registry, Terrain},
 };
 
@@ -286,7 +286,8 @@ impl Handling<'_, '_> {
         }
     }
 
-    /// Milk an animal into the vessel in the hand, or get a kick.
+    /// Milk an animal into the vessel in the hand, or get a kick. Tell whether it gave
+    /// something.
     fn milk(
         &mut self,
         animal: Entity,
@@ -296,23 +297,59 @@ impl Handling<'_, '_> {
             '_,
             Handler<'static>,
         >,
-    ) {
+    ) -> bool {
         let content = self.world.content();
         match self.beasts.milk(animal, id, vessel) {
-            Some(Milking::Milk(milk)) => {
+            Some(Handout::Gift(milk)) => {
                 tracing::debug!("{id} got {milk:?} from {animal}");
                 if let Some(rest) = player.fill(hold.slot, milk, content) {
                     let drop = DropSpawn::at_feet(pose, rest);
                     let Beasts { reports, drops, .. } = &mut self.beasts;
                     reports.overflow(drops, id, drop);
                 }
+                return true;
             },
-            Some(Milking::Kick(assault)) => {
+            Some(Handout::Kick(assault)) => {
                 let body = (pose, gait.is_low());
                 state.take(&assault, body, &mut player, content);
             },
             None => {},
         }
+        false
+    }
+
+    /// Shear an animal with the shears in the hand, or get a kick. Tell whether it gave
+    /// something.
+    fn shear(
+        &mut self,
+        animal: Entity,
+        (id, pose, hold, mut player, mut state, gait): QueryItem<
+            '_,
+            '_,
+            Handler<'static>,
+        >,
+    ) -> bool {
+        let content = self.world.content();
+        match self.beasts.shear(animal, id) {
+            Ok(Handout::Gift(wool)) => {
+                player.wear(hold.slot, content);
+                if let Some(rest) = player.inventory.insert(wool, content) {
+                    let drop = DropSpawn::at_feet(pose, rest);
+                    let Beasts { reports, drops, .. } = &mut self.beasts;
+                    reports.overflow(drops, id, drop);
+                }
+                player.queue_snapshot();
+                return true;
+            },
+            Ok(Handout::Kick(assault)) => {
+                let body = (pose, gait.is_low());
+                state.take(&assault, body, &mut player, content);
+            },
+            Err(reason) => {
+                self.beasts.reports.refuse(id, "shear", None, reason);
+            },
+        }
+        false
     }
 }
 
@@ -655,6 +692,10 @@ impl HeldUse {
         time: Res<'_, Time<Fixed>>,
         mut handling: Handling<'_, '_>,
         mut players: Query<'_, '_, Handler<'_>>,
+        (peers, mut stops): (
+            Peers<'_, '_>,
+            MessageWriter<'_, ToClients<WorkStopped>>,
+        ),
     ) {
         for mut handler in &mut players {
             let (id, pose, hold, player, state, _) = &mut handler;
@@ -669,11 +710,23 @@ impl HeldUse {
                 hold.animal = animal;
                 hold.go_on();
             }
-            let allowed = animal.is_some() && state.vitals.dead.is_none();
+            // Nobody gets ahead by holding on while there is nothing to take yet.
+            let willing = !matches!(action, UseAction::Shear(_))
+                || animal.is_none_or(|it| {
+                    let bags = &player.inventory;
+                    handling.beasts.can_shear(it, id, bags)
+                });
+            let allowed =
+                animal.is_some() && willing && state.vitals.dead.is_none();
             let progress = hold.progress(&player.inventory, allowed, &time);
             if progress == Progress::Waiting {
                 continue;
             }
+            let stopped = |client| hold.stopped(client, false);
+            let stopped = peers.client(id).map(stopped);
+            // Neither a kick nor a refusal shows in what the client knows of the animal, nor
+            // that a restless one has got out of sight here.
+            let mut fair = progress == Progress::Done;
             if progress == Progress::Done
                 && let Some(animal) = animal
             {
@@ -685,13 +738,19 @@ impl HeldUse {
                         handling.tether((id, slot), animal, (pose, player));
                     },
                     UseAction::Milk(vessel) => {
-                        handling.milk(animal, vessel, handler);
+                        fair = handling.milk(animal, vessel, handler);
+                    },
+                    UseAction::Shear(_) => {
+                        fair = handling.shear(animal, handler);
                     },
                     UseAction::Hang(bell) => {
                         handling.hang((id, slot), animal, bell, player);
                     },
                     _ => {},
                 }
+            }
+            if !fair {
+                stops.write_batch(stopped);
             }
             commands.entity(id).remove::<Self>();
         }

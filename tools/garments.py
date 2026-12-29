@@ -61,6 +61,11 @@ CORD = Material.of((52, 38, 26), (104, 78, 48), (140, 110, 72), linen)
 HIDE = Material.of((70, 44, 30), (142, 98, 66), (172, 126, 88), hide)
 FUR = Material.of((88, 80, 78), (164, 156, 148), (206, 198, 188), fur)
 WOOD = Material.of((50, 36, 28), (126, 96, 66), (164, 132, 94), leather)
+# Warm heavy fulled sheep wool with plain dark brown-charcoal trim for winter garments.
+WOOL = Material.of((158, 140, 112), (222, 204, 172), (242, 230, 202), twill)
+WOOL_TRIM = Material.of((66, 52, 42), (104, 80, 62), (136, 108, 84), twill)
+WOOL_PATCH = Material.of((116, 94, 72), (156, 130, 102), (186, 160, 128), twill)
+WOOL_BELT = Material.of((54, 40, 30), (92, 68, 50), (126, 94, 68), leather)
 
 # The last rows of a long coat on half of the front and the back, and on the sides. It is never
 # shorter than the coat of the traveler, and opens where the legs part.
@@ -89,6 +94,14 @@ class Coat:
     # The caps of the parts, which only show in the gaps of a bent arm
     lining: Material
     hem: Mapping[str, Sequence[int]] = LONG_HEM
+
+    def beside_neckline(self, spot: Spot) -> bool:
+        """Tell the border around the neckline."""
+        near = (spot.x - 1, spot.y), (spot.x + 1, spot.y), (spot.x, spot.y - 1)
+        return any(
+            y >= 0 and in_neckline(Spot(spot.side, x, y, 0, spot.width))
+            for x, y in near
+        )
 
     def body(self, spot: Spot, light: float) -> RGB:
         """Paint a texel of the trunk, from the collar to the hem."""
@@ -214,14 +227,6 @@ class FlaxShirt(Coat):
         if spot.y in (31, 32):
             return self.stitched(spot, spot.y - 31, light)
         return FLAX.at(spot, light)
-
-    def beside_neckline(self, spot: Spot) -> bool:
-        """Tell the border around the neckline."""
-        near = (spot.x - 1, spot.y), (spot.x + 1, spot.y), (spot.x, spot.y - 1)
-        return any(
-            y >= 0 and in_neckline(Spot(spot.side, x, y, 0, spot.width))
-            for x, y in near
-        )
 
     def sleeve(self, spot: Spot, light: float) -> RGB:
         """Gather a wide sleeve into a stitched cuff."""
@@ -396,6 +401,71 @@ class WoodenArmor:
         return sheet.rows
 
 
+class WoolCoat(Coat):
+    """A thick winter coat of warm cream wool cloth with dark trim, buttons and a buckled belt."""
+
+    lining = WOOL
+    BUTTONS = (6, 10, 14)
+    SHOULDER_SEAM = 5
+
+    def body(self, spot: Spot, light: float) -> RGB:
+        """Tailor heavy warm wool panels bordered in dark trim with wooden buttons."""
+        if spot.side == "north" and self.beside_neckline(spot):
+            return WOOL_TRIM.at(spot, light + 0.4)
+        if spot.y == 0 and spot.side == "south":
+            return WOOL_TRIM.at(spot, light)
+        if spot.side == "north" and spot.x in (6, 7, 8, 9) and spot.y < BELT.start:
+            if spot.x == 7 and spot.y in self.BUTTONS:
+                return WOOD.tone(light + 0.9)
+            if spot.x == 7:
+                return WOOL_TRIM.at(spot, light + 0.2)
+            if spot.x == 8:
+                return WOOL.at(spot, light - 1.3)
+        if spot.y >= 31:
+            return WOOL_TRIM.at(spot, light)
+        if spot.y == self.SHOULDER_SEAM or (spot.across and spot.x == 4):
+            light -= 0.7
+        return WOOL.at(spot, light)
+
+    def sleeve(self, spot: Spot, light: float) -> RGB:
+        """Finish thick winter sleeves with deep dark folded cuffs."""
+        if spot.y >= WRIST - 3:
+            return WOOL_TRIM.at(spot, light + (0.6 if spot.y == WRIST - 3 else -0.4))
+        if spot.y == self.SHOULDER_SEAM - 1:
+            light -= 0.8
+        return WOOL.at(spot, light)
+
+    def belt(self, spot: Spot, light: float) -> RGB:
+        """Cinch the thick wool coat with a dark leather belt and brass buckle."""
+        if spot.side == "north" and spot.half == 7:
+            return BRASS.tone(light)
+        return WOOL_BELT.at(spot, light)
+
+    def edge(self, spot: Spot, light: float) -> RGB:
+        """Bind the skirt hem with heavy dark wool trim."""
+        return WOOL_TRIM.at(spot, light - 0.5)
+
+
+class WoolTrousers(Trousers):
+    """Warm heavy wool winter trousers with warm taupe reinforced knees and dark cuffs."""
+
+    lining = WOOL
+    KNEE = range(9, 17)
+
+    def leg(self, spot: Spot, light: float) -> RGB:
+        """Paint warm wool legs with subtle seam trim, cloth knee patches and cuffs."""
+        if spot.side == "east" and spot.x == 4:
+            light -= 1.0
+        if spot.side == "north" and spot.y in self.KNEE and 1 <= spot.x <= 6:
+            border = spot.y in (self.KNEE.start, self.KNEE[-1]) or spot.x in (1, 6)
+            return WOOL_PATCH.at(spot, light + (-0.9 if border else 0.5))
+        if spot.y >= TROUSER_END - 2:
+            return WOOL_TRIM.at(
+                spot, light + (0.5 if spot.y == TROUSER_END - 2 else -0.7)
+            )
+        return WOOL.at(spot, light)
+
+
 def build(out: Output) -> None:
     """Collect the clothes and the armor."""
     for name, rows in {
@@ -404,6 +474,8 @@ def build(out: Output) -> None:
         "reed_coat": ReedCoat().sew(),
         "reed_leggings": ReedLeggings().sew(),
         "hide_coat": HideCoat().sew(),
+        "wool_coat": WoolCoat().sew(),
+        "wool_trousers": WoolTrousers().sew(),
         "wooden_armor": WoodenArmor().carve(),
     }.items():
         out.picture(f"entity/{name}", rows)

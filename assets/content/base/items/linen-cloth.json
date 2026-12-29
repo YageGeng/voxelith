@@ -1,0 +1,14 @@
+{
+  "code": "linen-cloth",
+  "texture": "item/linen_cloth",
+  "model": {
+    "boxes": [
+      [2, 0, 3, 14, 1, 13],
+      [2, 1, 4, 13, 2, 13],
+      [3, 2, 3, 14, 3, 11]
+    ]
+  },
+  "textures": {
+    "all": "item3d/linen_cloth"
+  }
+}

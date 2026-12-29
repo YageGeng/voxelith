@@ -8,8 +8,8 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use voxelith_climate::{Latitude, Season};
 use voxelith_core::{
-    AnimalDef, BlockDef, BlockPos, Call, GameMode, HeldSlot, Individual, Night,
-    Plight, Spell, ToolKind,
+    AnimalDef, BlockDef, BlockPos, Call, GameMode, Individual, Night, Plight,
+    Spell,
 };
 use voxelith_protocol::{
     AnimalCare, AnimalLook, AnimalPose, AnimalTraits, LedBy, PlayerName,
@@ -138,14 +138,7 @@ impl Herds<'_, '_> {
         wildlife.hunters.clear();
         wildlife.hunters.extend(players.iter().map(
             |(who, pose, inventory, state, gait)| {
-                let held = &inventory.inventory;
-                let rope = [held.main_hand(), HeldSlot::Offhand]
-                    .into_iter()
-                    .filter_map(|hand| held.held(hand))
-                    .any(|stack| {
-                        let tool = stack.usable_tool(&registry.0.items);
-                        tool == Some(ToolKind::Rope)
-                    });
+                let rope = inventory.inventory.holds_rope(&registry.0.items);
                 Hunter::builder()
                     .rope(rope && state.vitals.dead.is_none())
                     .who(who)
@@ -604,13 +597,13 @@ impl Herds<'_, '_> {
         own: Individual,
         def: &AnimalDef,
     ) -> Entity {
-        let grown = own.is_grown(def, self.clock.time().total_hours);
         let hour = self.clock.time().total_hours;
+        let look = AnimalLook::new(def, &own, hour);
         let animal = Animal::builder()
             .own(own)
             .body(Body::builder().face(own.yaw).build())
             .pack(pack)
-            .grown(grown)
+            .grown(look.grown)
             .act(own.plight.into())
             // It can have bitten somebody right before it fell asleep or left the memory.
             .bite_ready(
@@ -622,7 +615,7 @@ impl Herds<'_, '_> {
             .build();
         let bundle = (
             Replicated,
-            animal.look(def),
+            look,
             AnimalTraits::from(&own),
             AnimalPose {
                 position: own.pos,
@@ -676,9 +669,8 @@ impl Herds<'_, '_> {
             pack.cubs |= !grown && animal.own.is_alive();
             let look = self.looks.get_mut(member);
             if let Ok((mut look, care, led)) = look {
-                if animal.grown != grown {
-                    look.grown = grown;
-                }
+                let fresh = AnimalLook::new(def, &animal.own, time.total_hours);
+                look.set_if_neq(fresh);
                 let now = animal.care(def, time.total_hours);
                 if let Some((mut care, now)) = care.zip(now) {
                     care.set_if_neq(now);

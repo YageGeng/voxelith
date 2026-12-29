@@ -364,8 +364,10 @@ fn milk_leaves_its_bowl() {
 fn clothes_wear_thin_and_get_mended() {
     let pack = Pack::load();
     for (code, material, hours) in [
-        ("flax-shirt", "flax-fiber", 480),
-        ("flax-trousers", "flax-fiber", 480),
+        ("flax-shirt", "linen-cloth", 480),
+        ("flax-trousers", "linen-cloth", 480),
+        ("wool-coat", "wool-cloth", 600),
+        ("wool-trousers", "wool-cloth", 600),
         ("reed-coat", "reed", 240),
         ("reed-leggings", "reed", 240),
     ] {

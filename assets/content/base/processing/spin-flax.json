@@ -1,0 +1,14 @@
+{
+  "station": "spinning-wheel",
+  "input": {
+    "item": "flax-fiber",
+    "count": 1
+  },
+  "outputs": [
+    {
+      "item": "linen-thread",
+      "count": 2
+    }
+  ],
+  "seconds": 3
+}

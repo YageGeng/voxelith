@@ -1,5 +1,13 @@
 {
-  "shape": ["FFF", "F F", "F F"],
-  "keys": {"F": "flax-fiber"},
-  "output": {"item": "flax-trousers", "count": 1}
+  "shape": [
+    "C C",
+    "C C"
+  ],
+  "keys": {
+    "C": "linen-cloth"
+  },
+  "output": {
+    "item": "flax-trousers",
+    "count": 1
+  }
 }

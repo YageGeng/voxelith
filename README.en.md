@@ -151,7 +151,7 @@ Rabbits eat crops that they can reach. A fence keeps them out. Animals ignore yo
 
 ## Raising animals
 
-Sheep, goats, cattle, pigs, rabbits, and chickens breed in a pen and give eggs and milk. Fence in some ground with at least 4 blocks for each of them, and add a trough. Without fresh water beside the pen, add a water trough as well.
+Sheep, goats, cattle, pigs, rabbits, and chickens breed in a pen and give eggs, milk, and wool. Fence in some ground with at least 4 blocks for each of them, and add a trough. Without fresh water beside the pen, add a water trough as well.
 
 P is any planks, S a stick, G dry grass or straw, and F a flax fiber. A trough and 4 clay make a water trough.
 
@@ -166,7 +166,7 @@ P S P    G G G      F
 
 **Feed them.** Hold right-click on a trough with 8 dry grass or straw, or with 2 pieces of grain, roots, or oil cake, to add one of up to 8 layers. A layer has 8 portions. Chickens and pigs only eat grain and roots. A day takes 1 portion for a chicken or a rabbit, 2 for a sheep or a goat, 3 for a pig, and 4 for cattle, and young ones eat half. Except from December to February, grazing animals only need half of that with 8 blocks of grass for each. Pots of water fill a water trough, and so does rain.
 
-Nobody starves to death. But hungry animals lose up to half of their weight and give no eggs, no milk, and no young. In the 27 days of winter, 10 chickens, 4 pigs, and 4 sheep need 810 portions, dry grass for the sheep and grain for the others. They empty the troughs layer by layer, so store at least 224 dry grass and 168 grain. Below −5 °C they also need a roof with room for all of them. Dig up their dung for manure, which adds 15 nitrogen and 15 potassium to farmland or goes into a compost bin.
+Nobody starves to death. But hungry animals lose up to half of their weight and give no eggs, no milk, and no young, and their wool stops growing. In the 27 days of winter, 10 chickens, 4 pigs, and 4 sheep need 810 portions, dry grass for the sheep and grain for the others. They empty the troughs layer by layer, so store at least 224 dry grass and 168 grain. Below −5 °C they also need a roof with room for all of them. Dig up their dung for manure, which adds 15 nitrogen and 15 potassium to farmland or goes into a compost bin.
 
 **Young ones** come by themselves if a grown male and a grown female have enough to eat and drink. They are one generation above their mother.
 
@@ -181,9 +181,11 @@ Nobody starves to death. But hungry animals lose up to half of their weight and 
 
 Hens lay into the nest box, and an empty hand takes out one egg at a time. With 3 eggs in the nest and a rooster in the pen, a hen sits down to hatch them. To milk an animal, hold right-click on it with empty bowls for 2 seconds. You keep the bowl after drinking.
 
-**Each generation is tamer.** The first ones run from you and kick when you milk them. From generation 1 on you can stroke them with both hands empty. From generation 3 on they never kick and fall at one blow, from generation 5 on you can lift the young with a basket on your back, and generation 10 runs from nobody. Aim at an animal to see its generation, its weight, and what it lacks.
+**Shear them.** Hold right-click on a grown sheep with copper shears for 3 seconds to get 2 to 4 wool. It does not run from a rope in your off-hand. It has to be yours: born in a pen, or on your rope. Then it is bald, and the wool of an average sheep is back after 9 days. Aim at it to see how many are left. With more stars for milk and wool you get more of it, and sooner, after 4 and a half days at best. Nothing grows while a sheep is hungry, thirsty, freezing, or ill. Milk and young do not suffer. See [Spinning and weaving](#spinning-and-weaving).
 
-**Choose the parents.** Below the name of an animal you see its traits with one to five stars each: eggs or milk, growth, temper, hardiness, and resistance. The young get the average of both parents and a little luck. Keep the male and the female with the most stars, and after three generations hens lay about a fifth more eggs. Parents and children, and children of the same two parents, are close relatives. Their young are a tenth worse in everything and fall ill twice as often, and the panel says so.
+**Each generation is tamer.** The first ones run from you and kick when you milk or shear them. From generation 1 on you can stroke them with both hands empty. From generation 3 on they never kick and fall at one blow, from generation 5 on you can lift the young with a basket on your back, and generation 10 runs from nobody. Aim at an animal to see its generation, its weight, and what it lacks.
+
+**Choose the parents.** Below the name of an animal you see its traits with one to five stars each: eggs, milk, and wool, growth, temper, hardiness, and resistance. The young get the average of both parents and a little luck. Keep the male and the female with the most stars, and after three generations hens lay about a fifth more eggs. Parents and children, and children of the same two parents, are close relatives. Their young are a tenth worse in everything and fall ill twice as often, and the panel says so.
 
 **Illness** comes with less than 4 blocks for each animal, with dung on an eighth of the ground, and from ill animals in the same pen. Ill animals give nothing and get thinner, but never die of it. Dig up the dung, make room, and feed them well, and they recover in 3 days.
 
@@ -379,7 +381,7 @@ A pickaxe, a hammer, and a prospecting pick take about 7 charcoal, less than one
 
 ## Forging
 
-A tool with a forged head lasts 50 percent longer and works 10 percent faster than a cast one. Saws, chisels, spears, sickles, and horseshoes can only be forged.
+A tool with a forged head lasts 50 percent longer and works 10 percent faster than a cast one. Saws, chisels, spears, sickles, shears, and horseshoes can only be forged.
 
 1. Heat an ingot in the forge. With tongs in your off-hand, right-click a **copper anvil** with it and choose a shape.
 2. Strike the metal with a copper hammer. Green frames are missing, and purple ones are too much.
@@ -390,7 +392,7 @@ An ingot makes one piece, or 4 horseshoes. You can choose another shape until th
 
 ## Copper tools and weapons
 
-Put the head on top of a stick, as with stone.
+Put the head on top of a stick, as with stone. These are the uses of cast tools. Forged ones last half as long again.
 
 | Tool | Uses | Good for |
 | --- | --- | --- |
@@ -401,6 +403,7 @@ Put the head on top of a stick, as with stone.
 | Copper sickle | 400 | Right-click harvests ripe crops and left-click cuts grass, 3×3 blocks at a time |
 | Copper saw | 300 | 6 planks from a log instead of 4 |
 | Copper chisel | 300 | Turns an ingot or a workpiece into 20 bits, and a head into 14 |
+| Copper shears | 200 | Take the wool off sheep. They are always forged, which makes 300 uses. They need no handle and only half an ingot. The rest comes back as bits |
 | Copper sword | 350 | Stabs for 4 points every 0.5 seconds, within 3 blocks. Nobody throws it |
 | Copper spear | 350 | Stabs for 4.5 points, and hits for 7 when thrown |
 
@@ -567,11 +570,13 @@ Put clothes into the first two slots on the left of your backpack.
 
 | Clothes | Made of | Warmth | Wear out in |
 | --- | --- | --- | --- |
-| Flax shirt | 8 flax fibers | 2 °C | 480 game hours |
-| Flax trousers | 7 flax fibers | 1 °C | 480 game hours |
+| Flax shirt | 4 linen cloth | 2 °C | 480 game hours |
+| Flax trousers | 4 linen cloth | 1 °C | 480 game hours |
 | Reed coat | 12 reeds, 4 dry grass, 1 flax fiber | 3 °C | 240 game hours |
 | Reed leggings | 8 reeds, 4 dry grass, 1 flax fiber | 2 °C | 240 game hours |
 | Hide coat | 4 raw hides, 1 flax fiber | 5 °C | 360 game hours |
+| Wool coat | 4 wool cloth, 1 yarn | 7 °C | 600 game hours |
+| Wool trousers | 4 wool cloth, 1 yarn | 4 °C | 600 game hours |
 
 **Wooden armor and a shield** help against spears, arrows, wolves, and kicks, but not against falls, fire, cold, or hunger. Armor goes into the third slot. It takes 0.5 off every hit and then a fifth of the rest, lasts for 80 hits, and gets a quarter back with 2 planks. Press X to take a shield into the off-hand. It takes 1 point off each hit from the front, or 3 while you sneak, and lasts for 60. You cannot hold a torch at the same time.
 
@@ -582,7 +587,32 @@ armor         shield
 2P 2F 2P      .  2P .
 ```
 
-Clothes only wear while you have them on. Below half of their durability they get less warm. To mend them by a quarter, craft them together with 2 flax fibers, 3 reeds for the reed coat, 2 reeds for the leggings, or a raw hide for the hide coat.
+Clothes only wear while you have them on. Below half of their durability they get less warm. To mend them by a quarter, craft them together with a piece of the same cloth, 3 reeds for the reed coat, 2 reeds for the leggings, or a raw hide for the hide coat.
+
+## Spinning and weaving
+
+The spinning wheel and the loom are made of wood, so you can weave linen before you have any copper. Wool takes [copper shears](#raising-animals).
+
+```text
+wheel    loom     coat     trousers  shirt    trousers
+. S .    P S P    C . C    C Y C     L L L    L . L
+S F S    P F P    C Y C    C . C     . L .    L . L
+P P P    . S .
+```
+
+P is a plank, S a stick, F a flax fiber, C wool cloth, Y yarn, and L linen cloth.
+
+| In your hand | Aim at | You get | Time |
+| --- | --- | --- | --- |
+| 1 wool | Wheel | 2 yarn | 3 seconds |
+| 1 flax fiber | Wheel | 2 linen thread | 3 seconds |
+| 4 yarn | Loom | 1 wool cloth | 6 seconds |
+| 4 linen thread | Loom | 1 linen cloth | 6 seconds |
+
+Keep right-click down to go on. A coat and trousers take 17 wool, which three average sheep give in two rounds.
+
+- Three wool cloth in a row make a **blanket**. With a hay bed it becomes a **blanket bed**, which keeps you 8 °C warmer while you lie in it.
+- Two wool cloth in a row make four pieces of **carpet** for level ground.
 
 ## Weaving baskets and reed chests
 
@@ -762,7 +792,7 @@ Most fields stand at the top level of a block file. Those that only few blocks n
 | --- | --- |
 | `plant` | `cut_into`, `regrows`, `berry`, `picked_into`, `tips` |
 | `container` | `slots`, `spoilage`, `sections`, `carried` |
-| `state` | `facing`, `partner`, `toggles`, `connects`, `arms`, `ends`, `fills`, `furniture` |
+| `state` | `facing`, `partner`, `toggles`, `connects`, `arms`, `ends`, `fills`, `furniture`, `bedding` |
 | `craft` | `work`, `fires_into`, `worked`, `soil`, `fertility`, `anvil` |
 
 A block that changes by itself but is no plant has `becomes` at the top level, with the same fields as `plant.regrows`, like the [fermenting compost bin](assets/content/base/blocks/compost-bin-full.json).
@@ -824,6 +854,7 @@ Every look of a door or a fence is a block of its own. The loader makes them fro
 | `state.fills` | What a channel becomes with water in it, like the [water channel](assets/content/base/blocks/water-channel.json) |
 | `"porous": true` | Air and rain get through, so it is no roof and closes no room. If only one look of a block that opens is porous, rooms always go by the other one, so the open look of a door needs this |
 | `state.furniture` | With `"bed"`, players sleep here and return after death. The `partner` must be at the `front` and needs no `furniture` |
+| `state.bedding` | Optional, on the foot of a bed. How many degrees warmer it is to lie in it, as in the [blanket bed](assets/content/base/blocks/wool-bed.json) |
 | `insulation` | How well it keeps the warmth in, 0 to 1. F3 shows the mean of the room, but it has no effect yet |
 
 Only the look that faces north or joins nothing can have an item.
@@ -850,7 +881,7 @@ All fields but the last three belong to blocks, like [lean soil](assets/content/
 
 Text always appears in the same place: on the south side of the look that faces north, from X 1 to 15 and Y 6.5 to 14.5 in sixteenths of a block, right in front of Z = 9. The loader does not check this, so put the board of your own sign there.
 
-`tool.kind` also accepts `hoe`, `hammer`, `spear`, `sword`, `saw`, `chisel`, `sickle`, and `prospector`. A recipe can ask for a `tier` next to the `tool`. These kinds mine nothing, so a block cannot name them as its `tool`.
+`tool.kind` also accepts `hoe`, `hammer`, `spear`, `sword`, `saw`, `chisel`, `sickle`, `shears`, and `prospector`. A recipe can ask for a `tier` next to the `tool`. These kinds mine nothing, so a block cannot name them as its `tool`.
 
 ## Berries in content packs
 
@@ -956,7 +987,8 @@ The language files of the pack can tell more to whoever it kills, under `death.`
 | `gestation_days`, `litter`, `nursing_days` | How long it takes, how many there are, and how long she then looks after them |
 | `milk` | Optional. The empty `vessel`, the `filled` one, and the average `count` of a milking |
 | `laying` | Optional. The `item` and the average `hours` between two. Such a species hatches its young on a nest |
-| `kick` | Optional. The damage when a wild one kicks whoever milks it |
+| `wool` | Optional. The `item`, the `count` from the poorest in the wild and from the best, and the average `days` until it is back, as for [sheep](assets/content/base/animals/sheep.json) |
+| `kick` | Optional. The damage when a wild one kicks whoever milks or shears it |
 | `led` | Optional. `true` if it can be led on a rope |
 | `cub_seconds` | How many seconds a young one stays in somebody's arms |
 
@@ -1091,8 +1123,8 @@ On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--
 
 Every save goes to a journal first, so a crash never leaves half of one. Drops on land that is not loaded are in `drops.bin`. All of these files have checksums. Damaged files of animals, drops, and maps are kept under another name, and the world still opens. A damaged chunk appears as a gap that stops you and that nobody can edit, and its file stays as it is. You cannot enter while your body is inside of the gap, or with a position outside of the border.
 
-**Only saves in format 30 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, `start_season`, `map`, `panning`, and `ore`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. Files in `wildlife/` hold the animals of a column with their sex, age, generation, traits, weight, pregnancy, care, health, and place. Files in `maps/` hold the map of one player, 256 by 256 blocks in each. If you delete them, the land has to be explored again, but the waypoints stay, because they are in the player file. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
+**Only saves in format 31 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, `start_season`, `map`, `panning`, and `ore`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. Files in `wildlife/` hold the animals of a column with their sex, age, generation, traits, weight, pregnancy, care, health, and place. Files in `maps/` hold the map of one player, 256 by 256 blocks in each. If you delete them, the land has to be explored again, but the waypoints stay, because they are in the player file. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
 
 The server records farmland when a player changes something in its column, when a crop reaches a new stage, and every 12 game hours. After a crash it works out the hours since that record again.
 
-The client and built-in server must both use **protocol v34** and the same rules in their content packs. `Welcome` carries a fingerprint of the JSON files, except for translations, the handbook, the motions of the character, world generation, and the animal models that only the client reads, and a different one is refused. The order of the packs counts. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.cells.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear, washes a pan, and works at a quern or a press, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed. Animals are entities with `AnimalLook`, `AnimalPose`, and `AnimalAct`, those that people can keep also with `AnimalCare`, and each client hears only of those within 6 columns. The same goes for drops, fires, and other players. The server handles at most 64 actions and 256 moves of a client per tick, and refuses the rest. Too many actions bring the inventory again, and too many moves bring one correction of the position. `PlayerPose.posture` reports a crouch, `HoldUse` draws a bow, butchers, ties a rope, and milks, where `Release` means that the button went up and shoots while `Cancel` only ends the action, `Interact` picks an animal up, `SetDown` puts it down, and `Pat` strokes it. The server judges all of these by position and line of sight. `AnimalCall` tells nearby clients which sound comes from where. The client draws the map and the server keeps it: `Survey` hands in one column near the player, `SheetRequest` asks for a sheet that `SheetData` brings, `WaypointRequest` adds, changes, or removes a waypoint, and `WaypointList` sends all of them back. All of that goes on during a pause.
+The client and built-in server must both use **protocol v35** and the same rules in their content packs. `Welcome` carries a fingerprint of the JSON files, except for translations, the handbook, the motions of the character, world generation, and the animal models that only the client reads, and a different one is refused. The order of the packs counts. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.cells.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear, washes a pan, and works at a quern or a press, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed. Animals are entities with `AnimalLook`, `AnimalPose`, and `AnimalAct`, those that people can keep also with `AnimalCare`, and each client hears only of those within 6 columns. The same goes for drops, fires, and other players. The server handles at most 64 actions and 256 moves of a client per tick, and refuses the rest. Too many actions bring the inventory again, and too many moves bring one correction of the position. `PlayerPose.posture` reports a crouch, `HoldUse` draws a bow, butchers, ties a rope, and milks, where `Release` means that the button went up and shoots while `Cancel` only ends the action, `Interact` picks an animal up, `SetDown` puts it down, and `Pat` strokes it. The server judges all of these by position and line of sight. `AnimalCall` tells nearby clients which sound comes from where. The client draws the map and the server keeps it: `Survey` hands in one column near the player, `SheetRequest` asks for a sheet that `SheetData` brings, `WaypointRequest` adds, changes, or removes a waypoint, and `WaypointList` sends all of them back. All of that goes on during a pause.

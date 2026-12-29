@@ -30,15 +30,19 @@ pub(super) enum TraitPart {
 impl TraitPanel {
     const ROWS: usize = 5;
 
-    /// Name the traits of an animal with their stars. What it gives has the name of that, and
-    /// nobody hears of anything that it could only give with tools that do not exist yet.
+    /// Name the traits of an animal with their stars. What it gives has the name of that.
     fn rows(
         rules: Option<&Husbandry>,
         traits: &AnimalTraits,
     ) -> [Option<(&'static str, u8)>; Self::ROWS] {
         let output = rules.and_then(|rules| {
-            let eggs = rules.laying.map(|_| "trait.eggs");
-            eggs.or(rules.milk.map(|_| "trait.milk"))
+            Some(match (rules.laying, rules.milk, rules.wool) {
+                (Some(_), ..) => "trait.eggs",
+                (_, Some(_), Some(_)) => "trait.milk_wool",
+                (_, Some(_), None) => "trait.milk",
+                (_, None, Some(_)) => "trait.wool",
+                (None, None, None) => return None,
+            })
         });
         [
             output.map(|name| (name, traits.output)),
@@ -212,8 +216,8 @@ mod tests {
         }
     }
 
-    /// Hens show eggs, cows and sheep milk, and nobody hears of wool. All others show only
-    /// the traits that every animal has.
+    /// Hens show eggs, cows milk, and sheep wool as well. All others show only the traits that
+    /// every animal has.
     #[test]
     fn every_species_shows_what_it_is_good_for() {
         let mut app = SelectionPanel::selection_app();
@@ -229,7 +233,7 @@ mod tests {
             .resistance(2);
         for (code, output) in [
             ("chicken", Some("产蛋")),
-            ("sheep", Some("产奶")),
+            ("sheep", Some("奶和毛")),
             ("cow", Some("产奶")),
             ("pig", None),
             ("wolf", None),

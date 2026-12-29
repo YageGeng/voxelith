@@ -216,11 +216,11 @@ mod tests {
             let behind = if code == "granite" { 8.2 } else { 9.5 };
             let animals = [(behind, act, true), (10.5, AnimalAct::Dead, dead)];
             for (z, act, _) in animals.into_iter().filter(|it| it.2) {
-                let look = AnimalLook {
-                    species: "base:rabbit".into(),
-                    sex: Sex::Male,
-                    grown: true,
-                };
+                let look = AnimalLook::builder()
+                    .species("base:rabbit".into())
+                    .sex(Sex::Male)
+                    .grown(true)
+                    .build();
                 let position = DVec3::new(9.5, 4.4, z);
                 let pose = AnimalPose { position, yaw: 0. };
                 world.spawn((look, pose, act));

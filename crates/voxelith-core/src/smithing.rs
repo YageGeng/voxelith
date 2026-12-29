@@ -552,7 +552,7 @@ mod tests {
     fn every_shape_can_be_forged() {
         let content = Content::shipped();
         let shapes = content.smithing.all();
-        assert_eq!(shapes.len(), 13);
+        assert_eq!(shapes.len(), 14);
         let mut most = 0;
         for shape in shapes {
             let code = &content.items.def(shape.output).unwrap().code;

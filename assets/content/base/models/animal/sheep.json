@@ -83,7 +83,7 @@
         }
       ],
       "parent": "body",
-      "only": "adult"
+      "only": "woolly"
     },
     {
       "name": "tail",

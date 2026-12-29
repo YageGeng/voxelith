@@ -1,0 +1,30 @@
+{
+  "code": "wool-bed",
+  "state": {
+    "facing": true,
+    "partner": {
+      "block": "wool-bed-head",
+      "at": "front"
+    },
+    "furniture": "bed",
+    "bedding": 8
+  },
+  "hardness": 1.0,
+  "tool": "axe",
+  "support": "below",
+  "item_texture": "item/wool_bed",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      {"box": [1, 0, 0, 15, 2, 16], "texture": "block/hay_bed_frame"},
+      [1, 2, 0, 15, 4, 16],
+      {"box": [1, 4, 0, 15, 6, 15], "texture": "block/wool_blanket"},
+      {"box": [0, 2, 0, 1, 6, 15], "texture": "block/wool_blanket"},
+      {"box": [15, 2, 0, 16, 6, 15], "texture": "block/wool_blanket"},
+      {"box": [1, 3, 15, 15, 6, 16], "texture": "block/wool_blanket"}
+    ]
+  },
+  "textures": {
+    "all": "block/hay_bed_straw"
+  }
+}

@@ -962,3 +962,164 @@ fn lakes_are_dry_only_in_the_frost() {
         assert_eq!(eggs(frozen, step), 0);
     }
 }
+
+/// Wool grows back in nine days on an average sheep, and the best one has twice as much of it
+/// as the poorest in less than half of the time. Nobody notices a shearing but the wool.
+#[test]
+fn wool_grows_back_by_the_output() {
+    let mut farm = Farm::new(&[(StoreKind::Hay, 8); 40]);
+    let def = farm.def("sheep");
+    let wool = def.husbandry.as_ref().and_then(|it| it.wool);
+    let wool = wool.expect("wool");
+    assert_eq!((wool.count, wool.days), ([2, 4], 9.));
+    for (output, count, days) in [
+        // Nobody is poorer than the poorest in the wild.
+        (0., 2, 10.8),
+        (0.3, 2, 10.8),
+        (0.5, 3, 9.),
+        (0.7, 3, 7.2),
+        (0.85, 4, 5.85),
+        (1., 4, 4.5),
+    ] {
+        let mut flock = farm.flock(&def, 2);
+        for own in &mut flock {
+            own.traits.output = output;
+        }
+        let mut twins = flock.clone();
+        for own in &mut flock {
+            assert_eq!(own.wool_hours(&def, farm.now), Some(0.));
+            assert_eq!(own.shear(&def, farm.now), count, "{output}");
+            assert_eq!(own.shear(&def, farm.now), 0, "{output}");
+        }
+        let start = farm.now;
+        let (pen, rng) = (farm.pen.clone(), farm.rng.clone());
+        while !flock[0].has_wool(&def, farm.now) {
+            let left = flock[0].wool_hours(&def, farm.now).expect("a sheep");
+            let past = farm.now - start;
+            let expected = days * 24. - past;
+            assert!((f64::from(left) - expected).abs() < 0.01, "{left}");
+            farm.pass(&mut flock, &def, 1. / 24., 1.);
+        }
+        let past = farm.now - start;
+        assert!((0. ..1.).contains(&(past - days * 24.)), "{output}: {past}");
+        assert_eq!(flock[0].shear(&def, farm.now), count, "{output}");
+        // Milk, young and everything else go on as if nothing had happened.
+        (farm.pen, farm.rng, farm.now) = (pen, rng, start);
+        farm.pass(&mut twins, &def, past / 24., 1.);
+        assert_eq!(flock.len(), twins.len());
+        for (own, twin) in flock.iter().zip(&twins) {
+            let mut own = *own;
+            (own.care.bald, own.care.shorn) = (twin.care.bald, twin.care.shorn);
+            assert_eq!(own, *twin, "{output}");
+        }
+    }
+}
+
+/// No wool grows on a day without food or on an ill animal, but on one that looks after itself.
+#[test]
+fn wool_waits_for_good_days() {
+    let shorn = |stores: &[(StoreKind, u8)], ill: bool, kept: bool| {
+        let mut farm = Farm::new(stores);
+        farm.pen.kept = kept;
+        farm.winter = true;
+        let def = farm.def("sheep");
+        let mut flock = farm.flock(&def, 1);
+        flock[0].traits.output = 0.5;
+        assert_eq!(flock[0].shear(&def, farm.now), 3);
+        if ill {
+            // For longer than this test lasts.
+            flock[0].care.illness = 99.;
+        }
+        farm.pass(&mut flock, &def, 9., 6.);
+        (flock[0].wool_hours(&def, farm.now), flock[0], farm, def)
+    };
+    assert_eq!(shorn(&[(StoreKind::Hay, 8); 4], false, true).0, Some(0.));
+    assert_eq!(shorn(&[], false, true).0, Some(9. * 24.));
+    assert_eq!(shorn(&[], false, false).0, Some(0.));
+    // Three days until it is well on the open land, and none of them counts.
+    let mut farm = Farm::new(&[]);
+    farm.pen.kept = false;
+    let def = farm.def("sheep");
+    let mut flock = farm.flock(&def, 1);
+    flock[0].traits.output = 0.5;
+    flock[0].shear(&def, farm.now);
+    flock[0].care.illness = Pen::ILLNESS_DAYS;
+    farm.pass(&mut flock, &def, 9., 6.);
+    assert_eq!(flock[0].wool_hours(&def, farm.now), Some(3. * 24.));
+    let (left, own, farm, def) = shorn(&[(StoreKind::Hay, 8); 4], true, true);
+    assert_eq!(left, Some(9. * 24.));
+    // What an ill one has on it stays there until it is well.
+    let mut own = own;
+    own.care.bald = 0.;
+    assert!(!own.has_wool(&def, farm.now));
+    assert_eq!(own.shear(&def, farm.now), 0);
+}
+
+/// Wool is never long enough for a moment only to get shorter again. An hour counts once it is
+/// over, and only if it was a good one.
+#[test]
+fn wool_never_shrinks() {
+    for (hay, grows) in [(8, true), (0, false)] {
+        let mut farm = Farm::new(&[(StoreKind::Hay, hay)]);
+        farm.winter = true;
+        let def = farm.def("sheep");
+        let mut flock = farm.flock(&def, 1);
+        flock[0].care.bald = 0.5;
+        assert!(!flock[0].has_wool(&def, farm.now));
+        assert!(!flock[0].has_wool(&def, farm.now + 0.9));
+        assert_eq!(flock[0].shear(&def, farm.now + 0.9), 0);
+        farm.pass(&mut flock, &def, 1. / 24., 1.);
+        assert_eq!(flock[0].has_wool(&def, farm.now), grows, "{hay}");
+    }
+}
+
+/// Hours that somebody only counts after a shearing do nothing for the wool of the time after
+/// it.
+#[test]
+fn late_hours_do_not_grow_new_wool() {
+    let mut farm = Farm::new(&[(StoreKind::Hay, 8); 4]);
+    let def = farm.def("sheep");
+    let mut flock = farm.flock(&def, 1);
+    flock[0].traits.output = 0.5;
+    // Ten days have passed that nobody has settled yet.
+    let now = farm.now + 240.;
+    assert_eq!(flock[0].shear(&def, now), 3);
+    farm.pass(&mut flock, &def, 10., 6.);
+    assert_eq!(flock[0].wool_hours(&def, now), Some(9. * 24.));
+    farm.pass(&mut flock, &def, 1., 6.);
+    assert_eq!(flock[0].wool_hours(&def, farm.now), Some(8. * 24.));
+}
+
+/// Shears are of no use on lambs, on the dead and on other species. A shorn one stays bald
+/// once it is dead.
+#[test]
+fn only_grown_living_sheep_have_wool() {
+    let mut farm = Farm::new(&[]);
+    let def = farm.def("sheep");
+    let mut own = farm.flock(&def, 1)[0];
+    assert_eq!(own.shear(&def, farm.now), 3);
+    own.plight = Plight::Dead { since: farm.now };
+    for kept in [true, false] {
+        farm.pen.kept = kept;
+        let mut flock = vec![own];
+        farm.pass(&mut flock, &def, 1., 1.);
+        assert_eq!(flock[0].care.bald, own.care.bald, "{kept}");
+    }
+    let later = farm.now + 30. * 24.;
+    let left = own.wool_hours(&def, later).expect("a grown one");
+    assert!(left > 0., "{left}");
+    own.care.bald = 0.;
+    assert_eq!(own.shear(&def, later), 0);
+    (own.plight, own.born) = (Plight::Free, farm.now);
+    assert_eq!(own.wool_hours(&def, farm.now), None);
+    assert_eq!(own.shear(&def, farm.now), 0);
+    // It has its first wool as soon as it has grown up.
+    let grown = own.grown_at(&def);
+    assert_eq!(own.wool_hours(&def, grown), Some(0.));
+    for code in ["goat", "cow", "chicken"] {
+        let def = farm.def(code);
+        let mut own = farm.flock(&def, 1)[0];
+        assert_eq!(own.wool_hours(&def, farm.now), None, "{code}");
+        assert_eq!(own.shear(&def, farm.now), 0, "{code}");
+    }
+}

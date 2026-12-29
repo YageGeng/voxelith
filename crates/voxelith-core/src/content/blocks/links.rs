@@ -147,12 +147,14 @@ impl BlockLinks<'_> {
             block: other_id,
             side,
         });
+        let bedding = main.bedding();
         let other = other.state_mut();
         other.partner = Some(Partner {
             block: id,
             side: side.opposite(),
         });
         other.furniture = other.furniture.or(bed);
+        other.bedding = bedding;
         Ok(())
     }
 

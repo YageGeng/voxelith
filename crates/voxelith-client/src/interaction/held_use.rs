@@ -307,6 +307,7 @@ impl Interaction<'_, '_> {
             action @ (UseAction::Butcher(_)
             | UseAction::Tether(_)
             | UseAction::Milk(_)
+            | UseAction::Shear(_)
             | UseAction::Hang(_)) => {
                 let animal = self.target.aim.subject(action);
                 // Another one takes the whole time again, as for the server.
@@ -369,6 +370,7 @@ impl Interaction<'_, '_> {
                 | UseAction::Butcher(_)
                 | UseAction::Tether(_)
                 | UseAction::Milk(_)
+                | UseAction::Shear(_)
                 | UseAction::Hang(_) => next.min(duration),
             };
             *self.pressed.active.progress =
@@ -1115,11 +1117,11 @@ mod tests {
         let world = session.0.world_mut();
         // In front of the eye, one to the south and one a little to the east of it.
         let carcasses = [9.5, 11.].map(|x| {
-            let look = AnimalLook {
-                species: "base:rabbit".into(),
-                sex: Sex::Male,
-                grown: true,
-            };
+            let look = AnimalLook::builder()
+                .species("base:rabbit".into())
+                .sex(Sex::Male)
+                .grown(true)
+                .build();
             let position = bevy::math::DVec3::new(x, 4.4, 9.5);
             let pose = AnimalPose { position, yaw: 0. };
             world.spawn((look, pose, AnimalAct::Dead)).id()

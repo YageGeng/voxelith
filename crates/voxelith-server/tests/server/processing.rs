@@ -171,6 +171,76 @@ fn products_count_for_the_handbook() {
     }
 }
 
+/// Wool becomes yarn, cloth and a coat, and flax a shirt, with every step at its own station.
+#[test]
+fn fleece_and_flax_become_clothes() {
+    let (wool, yarn, linen) =
+        (Some("wool-cloth"), Some("wool-yarn"), Some("linen-cloth"));
+    let coat = [wool, None, wool, wool, yarn, wool];
+    let shirt = [linen, linen, linen, None, linen, None];
+    for (raw, thread, cloth, garment, shape) in [
+        ("wool", "wool-yarn", "wool-cloth", "wool-coat", coat),
+        (
+            "flax-fiber",
+            "linen-thread",
+            "linen-cloth",
+            "flax-shirt",
+            shirt,
+        ),
+    ] {
+        let (mut h, pos) = Harness::workshop("spinning-wheel-east", raw, 9);
+        let code = |name: &str| format!("base:{name}");
+        h.toil(pos, Hotbar(0), 27.);
+        assert_eq!(h.owned(0, &code(raw)), 0);
+        assert_eq!(h.owned(0, &code(thread)), 18);
+        // The wheel takes no yarn, and the loom no wool.
+        h.player(0).inventory = default();
+        h.in_hand(0, &code(thread), 18);
+        h.toil(pos, Hotbar(0), 4.);
+        assert_eq!(h.owned(0, &code(thread)), 18);
+        h.set(pos, h.id("base:loom-south").into());
+        h.toil(pos, Hotbar(0), 24.);
+        h.send(0, HoldUse::Release);
+        h.pump(2);
+        // Two are left, which are too few for another piece.
+        assert_eq!(h.owned(0, &code(cloth)), 4);
+        assert_eq!(h.owned(0, &code(thread)), 2);
+        // Four pieces and what is left of the yarn make the garment.
+        h.player(0).inventory = default();
+        let mut grid = [None; 9];
+        for (cell, name) in grid.iter_mut().zip(shape) {
+            *cell = name.map(|name| h.stack(&code(name), 1));
+        }
+        h.player(0).inventory.craft = grid;
+        let action = InventoryAction::Click {
+            slot: SlotRef::CraftOutput,
+            button: ClickButton::Left,
+            shift: true,
+        };
+        let (seq, chest) = (1, None);
+        h.send(0, InventoryRequest { seq, action, chest });
+        h.pump(2);
+        assert_eq!(h.owned(0, &code(garment)), 1);
+        assert_eq!(h.owned(0, &code(cloth)), 0);
+        assert!(h.deeds().items.contains(&code(garment)));
+    }
+}
+
+/// Whichever way somebody puts a wheel or a loom down, it works.
+#[test]
+fn stations_work_in_every_direction() {
+    for (station, input, count) in
+        [("spinning-wheel", "wool", 1), ("loom", "wool-yarn", 4)]
+    {
+        for look in ["", "-east", "-south", "-west"] {
+            let turned = format!("{station}{look}");
+            let (mut h, pos) = Harness::workshop(&turned, input, count);
+            h.toil(pos, Hotbar(0), 6.2);
+            assert_eq!(h.owned(0, &format!("base:{input}")), 0, "{turned}");
+        }
+    }
+}
+
 /// Only a pickaxe gets salt out of the rock, which counts as much as salt from the sea.
 #[test]
 fn rock_salt_takes_a_pickaxe() {

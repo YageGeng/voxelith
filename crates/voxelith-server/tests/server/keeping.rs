@@ -491,9 +491,9 @@ fn mended_clothes_did_not_break() {
     let mut h = Harness::yard(1);
     let mut shirt = h.stack("base:flax-shirt", 1);
     shirt.durability = Some(100);
-    let fibers = h.stack("base:flax-fiber", 2);
+    let cloth = h.stack("base:linen-cloth", 1);
     h.player(0).inventory.craft[..2]
-        .copy_from_slice(&[Some(shirt), Some(fibers)]);
+        .copy_from_slice(&[Some(shirt), Some(cloth)]);
     let action = InventoryAction::Click {
         slot: SlotRef::CraftOutput,
         button: ClickButton::Left,

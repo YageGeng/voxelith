@@ -523,6 +523,29 @@ def bell() -> np.ndarray:
     return y
 
 
+def shearing() -> np.ndarray:
+    """Synthesize three snips of shears, each with the hiss of wool that parts."""
+    rng = np.random.default_rng(607)
+    n = int(1.05 * SR)
+    y = np.zeros(n, dtype=np.float32)
+    for start, amp in ((0.0, 0.8), (0.33, 1.0), (0.68, 0.9)):
+        s = np.arange(int(0.3 * SR), dtype=np.float32) / SR
+        noise = rng.standard_normal(len(s)).astype(np.float32)
+        # The blades slide over each other for as long as they close.
+        slide = biquad_bandpass(noise, 5600.0, q=1.4) * np.clip(s / 0.1, 0.0, 1.0)
+        slide *= np.clip((0.15 - s) / 0.02, 0.0, 1.0)
+        wool = biquad_bandpass(noise, 1500.0, q=0.7) * np.exp(
+            -(((s - 0.1) / 0.05) ** 2)
+        )
+        # And they meet with a dull click.
+        after = np.clip(s - 0.15, 0.0, None)
+        click = np.exp(-after * 70.0) * (s >= 0.15)
+        click = click * np.sin(2.0 * np.pi * rng.uniform(2300.0, 2500.0) * after)
+        i0 = int(start * SR)
+        y[i0 : i0 + len(s)] += amp * (0.5 * slide + 0.45 * wool + 0.5 * click)
+    return y
+
+
 # Every sound, with the length of its fade-out in milliseconds
 SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "rabbit-alarm": (rabbit_alarm, 40.0),
@@ -545,6 +568,7 @@ SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "hammer": (hammer, 120.0),
     "bell": (bell, 240.0),
     "pouring": (pouring, 160.0),
+    "shearing": (shearing, 80.0),
 }
 
 

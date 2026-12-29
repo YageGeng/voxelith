@@ -76,6 +76,8 @@ pub(super) enum Only {
     Female,
     Young,
     Adult,
+    /// Grown, and with its wool.
+    Woolly,
 }
 
 impl Only {
@@ -86,6 +88,7 @@ impl Only {
             Self::Female => look.grown && look.sex == Sex::Female,
             Self::Young => !look.grown,
             Self::Adult => look.grown,
+            Self::Woolly => look.grown && !look.shorn,
         }
     }
 }
@@ -403,11 +406,11 @@ mod tests {
         assert!(content.animals.iter().count() >= 5);
         for (_, def) in content.animals.iter() {
             let (model, _) = AnimalModel::load(&def.model).unwrap();
-            let look = AnimalLook {
-                species: Arc::clone(&def.code),
-                sex: Sex::Male,
-                grown: true,
-            };
+            let look = AnimalLook::builder()
+                .species(Arc::clone(&def.code))
+                .sex(Sex::Male)
+                .grown(true)
+                .build();
             let worn = model.worn(&look);
             let mut places: Vec<Mat4> = Vec::new();
             let mut low = f32::MAX;
@@ -532,13 +535,29 @@ mod tests {
             (Sex::Female, true, false),
         ] {
             let species = "beast".into();
-            let look = AnimalLook {
-                species,
-                sex,
-                grown,
-            };
+            let look = AnimalLook::builder()
+                .species(species)
+                .sex(sex)
+                .grown(grown)
+                .build();
             assert_eq!(model.worn(&look), [true, true, horns, true]);
         }
+        // Shears take only the wool of a grown one, and lambs have none.
+        let content = crate::tests::Harness::pack();
+        let sheep = content.animals.id("base:sheep").expect("sheep");
+        let sheep = content.animals.def(sheep).expect("sheep");
+        let (sheep, _) = AnimalModel::load(&sheep.model).unwrap();
+        let parts = |grown, shorn| {
+            let look = AnimalLook::builder()
+                .species("base:sheep".into())
+                .sex(Sex::Female)
+                .grown(grown)
+                .shorn(shorn)
+                .build();
+            sheep.worn(&look).into_iter().filter(|it| *it).count()
+        };
+        assert_eq!(parts(true, false), parts(true, true) + 1);
+        assert_eq!(parts(false, false), parts(false, true));
         let [body, head] = [0, 1].map(|i| {
             model.scale(false) * model.pose(i, Clip::Idle, 0., false).scale.x
         });

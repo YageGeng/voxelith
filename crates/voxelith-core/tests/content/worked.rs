@@ -236,6 +236,7 @@ fn weapons_are_tools_that_mine_nothing() {
         "saw",
         "chisel",
         "sickle",
+        "shears",
         "prospector",
     ] {
         Fixtures::change(&dir, "blocks/rock", "tool", tool);

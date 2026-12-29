@@ -362,6 +362,9 @@ impl Round<'_> {
         own.care.crowded = self.crowd.around > self.pen.room();
         own.care.foul = self.pen.is_foul();
         let fine = healthy && !self.ail(own, spell) && fed;
+        if fine {
+            own.grow_wool(spell);
+        }
         if own.sex == Sex::Male || !own.is_grown(self.def, spell.now) {
             return Vec::new();
         }
@@ -579,6 +582,7 @@ impl Individual {
         self.pass(def, spell.now, spell.season);
         self.get_used(-Pen::HABIT, spell.hours);
         self.wait(whole.as_ref().unwrap_or(spell));
+        self.grow_wool(spell);
         // The open land is as good as any other place to get well.
         self.recover(spell);
         (self.care.crowded, self.care.foul) = (false, false);
@@ -614,6 +618,15 @@ impl Individual {
             pregnancy.due += spell.hours;
         }
         spell.hold(&mut self.care.ready);
+    }
+
+    /// Let the wool grow for some hours in which the animal has lacked nothing. None grows on
+    /// the ill and the dead.
+    fn grow_wool(&mut self, spell: &Spell) {
+        let healthy = self.plight == Plight::Free && !self.is_ill();
+        if let Some(spell) = spell.since(self.care.shorn).filter(|_| healthy) {
+            self.care.bald = (self.care.bald - spell.hours as f32).max(0.);
+        }
     }
 
     /// End a pregnancy, and return the young beside their mother.
@@ -674,6 +687,36 @@ impl Individual {
             && self.plight == Plight::Free
             && self.care.nursing > now
             && self.care.ready <= now
+    }
+
+    /// Tell whether somebody can shear it at this hour, who may lead it on a rope.
+    pub fn can_shear(&self, def: &AnimalDef, now: f64, led: bool) -> bool {
+        Self::is_owned(self.generation, led) && self.has_wool(def, now)
+    }
+
+    /// Tell whether shears get anything off it at this hour, whoever it belongs to.
+    pub fn has_wool(&self, def: &AnimalDef, now: f64) -> bool {
+        !self.is_ill()
+            && self.plight == Plight::Free
+            && self.wool_hours(def, now) == Some(0.)
+    }
+
+    /// Take the wool off, and tell how many pieces that makes. The next one grows sooner on an
+    /// animal that also gives more.
+    pub fn shear(&mut self, def: &AnimalDef, now: f64) -> u16 {
+        let wool = def.husbandry.as_ref().and_then(|it| it.wool);
+        let Some(wool) = wool.filter(|_| self.has_wool(def, now)) else {
+            return 0;
+        };
+        // Nothing has less wool than the poorest in the wild, whatever its parents were.
+        let output = self.traits.output.max(Traits::POOR);
+        self.care.bald = wool.days * 24. * Traits::relief(output);
+        self.care.shorn = now;
+        let [least, most] = wool.count.map(f32::from);
+        let share = (output - Traits::POOR) / (1. - Traits::POOR);
+        #[expect(clippy::cast_sign_loss, reason = "no count is negative")]
+        let count = (least + (most - least) * share).round() as u16;
+        count
     }
 
     /// Empty the udder, and tell how many vessels that fills.

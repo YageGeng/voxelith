@@ -107,6 +107,13 @@ impl Stirrings<'_, '_> {
     }
 }
 
+impl Sleep {
+    /// Name the bed that the player lies in.
+    pub(crate) fn bed(&self) -> Option<BlockPos> {
+        self.0.as_ref().map(|asleep| asleep.bed)
+    }
+}
+
 impl Asleep {
     /// The clock jumps only after the screen has turned black.
     const FALL_ASLEEP: Duration = BedNotice::FALL_ASLEEP;

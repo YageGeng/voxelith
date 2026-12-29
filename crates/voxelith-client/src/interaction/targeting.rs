@@ -202,6 +202,9 @@ impl Aim {
         let animal = self.sighted().filter(|it| it.dead == dead)?;
         let willing = match action {
             UseAction::Milk(_) => animal.care.is_some_and(|care| care.milk),
+            UseAction::Shear(_) => {
+                !animal.taken && animal.care.is_some_and(|care| care.shear)
+            },
             UseAction::Hang(_) => animal.care.is_some_and(|care| {
                 !care.bell && Individual::is_owned(care.generation, care.led)
             }),

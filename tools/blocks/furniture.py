@@ -23,6 +23,7 @@ from canvas import (
     shift,
 )
 from common import TEXTURES, Card, Output
+from items.textiles import STRIPE_DARK, WOOL_HIGH, WOOL_SHADE
 
 # Hay bed straw (soft warm bedding, slightly paler than thatch).
 BED_STRAW_PALETTE: tuple[RGB, ...] = (
@@ -101,6 +102,9 @@ BED_ICON_PALETTE: dict[str, RGB] = {
     "s": BED_STRAW_PALETTE[2],
     "S": BED_STRAW_PALETTE[0],
     "p": BED_STRAW_PALETTE[4],
+    "w": WOOL_HIGH,
+    "m": WOOL_SHADE,
+    "d": STRIPE_DARK,
     "b": BED_WOOD,
     "B": DOOR_DARK,
 }
@@ -114,6 +118,18 @@ BED_ICON_SPRITES: dict[str, Sprite] = {
             "pppSSsssssSSs ",
             "pSSssssSssSss ",
             "ssssSssssSsssS",
+            "bBBBBBBBBBBBBb",
+            "bB          Bb",
+        ],
+    ),
+    "wool_bed": (
+        1,
+        4,
+        [
+            " ppp          ",
+            "ppppwwdwwdwww ",
+            "pSSpwwdwwdwwwm",
+            "ssSmmmdmmdmmmm",
             "bBBBBBBBBBBBBb",
             "bB          Bb",
         ],

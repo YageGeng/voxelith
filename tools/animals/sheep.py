@@ -22,6 +22,7 @@ from animals.rig import (
     swing,
     turn,
 )
+from canvas import RGB, blend_rgb, shift
 from common import Output
 
 # Primitive Soay/mouflon: dark brown face/legs, shaggy cream-to-brown fleece coat.
@@ -62,10 +63,10 @@ FRONT_LEG = Leg(
     Box((-0.5, -4, -0.5), (1, 4, 1), "leg_lower", 0.1),
 )
 BACK_LEG = replace(FRONT_LEG, hip=(-2.1, -2.3, 3.6))
-# 0.85 blocks wide and 1.1 high
+# 0.85 blocks wide and 1.1 high when woolly; noticeably slimmer once shorn
 PARTS = [
-    Part("body", (0, 10, 0.5), [Box((-3, -2.5, -5), (6, 5, 10), "body")]),
-    # The inflated wool, which lambs do not have yet, and a ruff at the shoulders
+    Part("body", (0, 10, 0.5), [Box((-3, -2.5, -5), (6, 5, 10), "shorn_body")]),
+    # The inflated wool, which only woolly adults carry, and a ruff at the shoulders
     Part(
         "fleece",
         (0, 0, 0),
@@ -74,7 +75,7 @@ PARTS = [
             Box((-2.5, -1.6, -5), (5, 4, 3), "fleece", 0.62),
         ],
         "body",
-        only="adult",
+        only="woolly",
     ),
     Part(
         "tail",
@@ -93,7 +94,7 @@ PARTS = [
     Part(
         "neck",
         (0, 1.2, -4.4),
-        [Box((-1.5, -1.8, -1.7), (3, 6, 3), "neck")],
+        [Box((-1.5, -1.8, -1.7), (3, 6, 3), "shorn_neck")],
         "body",
         (-28, 0, 0),
     ),
@@ -178,9 +179,95 @@ CLIPS = {
 }
 
 
+class SheepCoatPainter(LivestockCoatPainter):
+    """Paint thick adult fleece and clean pale shorn stubble with visible clipper tracks."""
+
+    # Freshly shorn adult wool: noticeably paler and neater than the unshorn fleece.
+    SHORN_LIGHT: RGB = (222, 212, 192)
+    SHORN_MID: RGB = (216, 206, 186)
+    SHORN_GROOVE: RGB = (188, 174, 152)
+    SHORN_SKIN: RGB = (214, 186, 168)
+    SHORN_BELLY: RGB = (198, 186, 166)
+
+    def _sample_shorn_body(self, face: str, lx: int, ly: int, fw: int, fh: int) -> RGB:
+        """Sample crisp short shorn stubble with soft, organic clipper pass marks."""
+        t = ly / max(1, fh - 1)
+        if face == "down":
+            base = blend_rgb(
+                self.SHORN_BELLY, self.SHORN_GROOVE, 0.18 if (lx + ly) % 2 == 0 else 0.0
+            )
+            return shift(base, self.rng.randint(-4, 4))
+        if face == "up":
+            # Gentle front-to-back clipper swaths without harsh zebra striping.
+            swath = (lx // 1 + (1 if ly >= fh // 2 else 0)) % 2
+            base = (
+                blend_rgb(self.SHORN_LIGHT, self.SHORN_MID, 0.25)
+                if swath == 0
+                else blend_rgb(self.SHORN_MID, self.SHORN_GROOVE, 0.15)
+            )
+            if (lx * 5 + ly * 7) % 11 == 0:
+                base = blend_rgb(base, self.SHORN_SKIN, 0.20)
+            return shift(base, self.rng.randint(-3, 3))
+        if face in {"north", "south"}:
+            # Soft rounded strokes across the chest and rump.
+            swath = (ly + (1 if lx in (2, 3) else 0)) % 2
+            base = (
+                self.SHORN_LIGHT
+                if swath == 0
+                else blend_rgb(self.SHORN_MID, self.SHORN_GROOVE, 0.4)
+            )
+            base = blend_rgb(base, self.SHORN_BELLY, t * 0.28)
+            return shift(base, self.rng.randint(-3, 3))
+        # Side flanks: soft staggered horizontal shear tracks along the body length.
+        swath = ly % 2
+        if swath == 0:
+            base = blend_rgb(self.SHORN_LIGHT, self.SHORN_MID, 0.2 + t * 0.35)
+        else:
+            base = blend_rgb(self.SHORN_MID, self.SHORN_GROOVE, 0.42)
+            if (lx + ly * 2) % 4 == 0:
+                base = blend_rgb(base, self.SHORN_SKIN, 0.18)
+        # Subtle broken shear-lift marks break up strict horizontal bars.
+        if (lx * 3 + ly * 5) % 7 == 0:
+            base = blend_rgb(base, self.SHORN_LIGHT, 0.35)
+        if t > 0.72:
+            base = blend_rgb(base, self.SHORN_BELLY, 0.40)
+        return shift(base, self.rng.randint(-3, 3))
+
+    def _sample_shorn_neck(self, face: str, lx: int, ly: int, fw: int, fh: int) -> RGB:
+        """Blend clipped pale neck wool smoothly into the dark brown sheep head."""
+        t = ly / max(1, fh - 1)
+        if face == "up":
+            return shift(
+                blend_rgb(self.pal.mid, self.pal.dark, 0.3), self.rng.randint(-4, 4)
+            )
+        if face == "down":
+            return shift(self.SHORN_BELLY, self.rng.randint(-4, 4))
+        # Longer smooth gradient avoids a stark horizontal collar band below the head.
+        head_blend = max(0.0, (1.0 - t - 0.35) / 0.65)
+        wool = (
+            blend_rgb(self.SHORN_MID, self.SHORN_GROOVE, 0.35)
+            if ly % 2 == 1
+            else self.SHORN_LIGHT
+        )
+        base = blend_rgb(wool, self.pal.mid, (head_blend**1.35) * 0.90)
+        return shift(base, self.rng.randint(-3, 3))
+
+    def _sample_face_px(
+        self, style: str, face: str, lx: int, ly: int, fw: int, fh: int
+    ) -> RGB:
+        """Use shorn tracks on adults only so lambs keep their smooth young coat."""
+        if style == "shorn_body":
+            if self.pal is ADULT:
+                return self._sample_shorn_body(face, lx, ly, fw, fh)
+            return super()._sample_face_px("body", face, lx, ly, fw, fh)
+        if style == "shorn_neck":
+            if self.pal is ADULT:
+                return self._sample_shorn_neck(face, lx, ly, fw, fh)
+            return super()._sample_face_px("neck", face, lx, ly, fw, fh)
+        return super()._sample_face_px(style, face, lx, ly, fw, fh)
+
+
 def build(out: Output) -> None:
     """Collect the sheep."""
-    species = Species(
-        "sheep", 128, 0.62, PARTS, CLIPS, ADULT, YOUNG, LivestockCoatPainter
-    )
+    species = Species("sheep", 128, 0.62, PARTS, CLIPS, ADULT, YOUNG, SheepCoatPainter)
     out.animal(*species.animal())

@@ -863,3 +863,27 @@ fn a_pat_ends_the_night() {
     h.pump(2);
     assert_eq!(last(&h), Some(BedNotice::Risen));
 }
+
+/// A blanket keeps whoever lies under it warmer, and nobody else.
+#[test]
+fn a_blanket_warms_the_sleeper() {
+    let felt = |bed: &str| {
+        let mut h = Harness::winter_night();
+        let foot = h.near(2, 0, 1);
+        h.erect(foot, &format!("base:{bed}"));
+        let head = BlockPos(foot.0 - IVec3::Z);
+        h.erect(head, &format!("base:{bed}-head"));
+        h.pump(15);
+        let beside = h.survival().vitals.felt.expect("a weather");
+        // Either half has the same blanket.
+        h.lie_down(0, head);
+        assert_eq!(h.received::<BedNotice>(0).last(), Some(&BedNotice::Lying));
+        h.pump(1);
+        // It counts at once, or the next bite of the frost would get somebody up again.
+        let inside = h.survival().vitals.felt.expect("a weather");
+        inside - beside
+    };
+    let [hay, blanket] = ["hay-bed", "wool-bed"].map(felt);
+    assert!(hay.abs() < 0.5, "{hay}");
+    assert!((blanket - 8.).abs() < 0.5, "{blanket}");
+}

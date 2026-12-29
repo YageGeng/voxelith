@@ -469,11 +469,11 @@ mod tests {
 
         /// Replicate a rabbit some blocks east of the player.
         pub(super) fn rabbit(&mut self, east: f64, act: AnimalAct) -> Entity {
-            let look = AnimalLook {
-                species: "base:rabbit".into(),
-                sex: Sex::Male,
-                grown: true,
-            };
+            let look = AnimalLook::builder()
+                .species("base:rabbit".into())
+                .sex(Sex::Male)
+                .grown(true)
+                .build();
             let position = Self::pose().position + DVec3::X * east;
             let pose = AnimalPose { position, yaw: 0. };
             let animal = self.0.world_mut().spawn((look, pose, act)).id();
@@ -513,11 +513,11 @@ mod tests {
             .collect();
         for (species, height) in codes {
             for grown in [true, false] {
-                let look = AnimalLook {
-                    species: species.clone(),
-                    sex: Sex::Male,
-                    grown,
-                };
+                let look = AnimalLook::builder()
+                    .species(species.clone())
+                    .sex(Sex::Male)
+                    .grown(grown)
+                    .build();
                 let position = Harness::pose().position + DVec3::X * 4.;
                 let pose = AnimalPose { position, yaw: 0. };
                 let world = session.0.world_mut();
@@ -744,11 +744,11 @@ mod tests {
     #[test]
     fn late_components_still_make_a_body() {
         let mut session = Harness::zoo();
-        let look = AnimalLook {
-            species: "base:rabbit".into(),
-            sex: Sex::Male,
-            grown: true,
-        };
+        let look = AnimalLook::builder()
+            .species("base:rabbit".into())
+            .sex(Sex::Male)
+            .grown(true)
+            .build();
         let position = Harness::pose().position + DVec3::X * 4.;
         let animal = session.0.world_mut().spawn(look).id();
         session.0.update();
@@ -789,11 +789,11 @@ mod tests {
     #[test]
     fn arms_hold_and_lose_an_animal() {
         let mut session = Harness::zoo();
-        let look = AnimalLook {
-            species: "base:chicken".into(),
-            sex: Sex::Female,
-            grown: true,
-        };
+        let look = AnimalLook::builder()
+            .species("base:chicken".into())
+            .sex(Sex::Female)
+            .grown(true)
+            .build();
         let own = PlayerName("Player".into());
         let carrying = Carrying { look, seconds: 9 };
         let world = session.0.world_mut();

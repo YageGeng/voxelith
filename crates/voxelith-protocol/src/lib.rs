@@ -25,8 +25,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 34 lets players cast and forge metal.
-pub const PROTOCOL_VERSION: u32 = 34;
+/// Version 35 lets players shear sheep.
+pub const PROTOCOL_VERSION: u32 = 35;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

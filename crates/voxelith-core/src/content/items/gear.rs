@@ -35,6 +35,8 @@ pub enum ToolKind {
     Chisel,
     // Cuts like a knife, a square of plants at a time.
     Sickle,
+    // Takes the wool off animals.
+    Shears,
     // Tells what is in the rock, which nobody has taught it yet.
     Prospector,
     // Draws arrows out of the bag of its owner.
@@ -117,6 +119,7 @@ pub enum Gear {
     Saw,
     Chisel,
     Sickle,
+    Shears,
     Prospector,
     Spear(WeaponDef),
     Sword(SwordDef),
@@ -144,6 +147,7 @@ impl Gear {
             Self::Saw => ToolKind::Saw,
             Self::Chisel => ToolKind::Chisel,
             Self::Sickle => ToolKind::Sickle,
+            Self::Shears => ToolKind::Shears,
             Self::Prospector => ToolKind::Prospector,
             Self::Spear(_) => ToolKind::Spear,
             Self::Sword(_) => ToolKind::Sword,
@@ -171,6 +175,7 @@ impl Gear {
             | Self::Saw
             | Self::Chisel
             | Self::Sickle
+            | Self::Shears
             | Self::Prospector
             | Self::Spear(_)
             | Self::Sword(_)

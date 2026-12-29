@@ -27,6 +27,7 @@
     "nursing_days": 21,
     "grazes": true,
     "milk": {"vessel": "bowl", "filled": "milk-bowl", "count": 2},
+    "wool": {"item": "wool", "count": [2, 4], "days": 9},
     "kick": 1,
     "cub_seconds": 90
   },

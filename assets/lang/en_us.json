@@ -445,7 +445,7 @@
   "care.led": "On the rope",
   "trough.feed": "{count} portions of fodder left",
   "trough.water": "{count} portions of water left",
-  "death.kick": "Kicked to death. New animals do not like to be milked, so do not try it when your health is low",
+  "death.kick": "Kicked to death. New animals do not like to be milked or shorn, so do not try it when your health is low",
   "garment.armor": "Armor",
   "armor.tip": "Takes {flat} and then {share}% off every hit, {hours} hits left",
   "shield.tip": "In the off-hand, takes {lowered} off a hit from the front, or {raised} while you sneak",
@@ -560,5 +560,12 @@
   "handbook.crucible": "Holds {units} units of metal",
   "handbook.mould": "Can be filled {uses} times",
   "handbook.burns": "Fuel for a forge or a fire pit.",
-  "handbook.tongs": "Hold them in your off hand to pick up hot things."
+  "handbook.tongs": "Hold them in your off hand to pick up hot things.",
+  "care.wool": "Ready to be shorn",
+  "care.shorn": "Wool back in {days} days",
+  "trait.milk_wool": "Milk, wool",
+  "trait.wool": "Wool",
+  "handbook.shears": "Shears",
+  "handbook.shear": "Hold shears, aim at a grown animal ({animal}) that was born in a pen or is on your rope, and hold the right button to shear it",
+  "handbook.bedding": "Keeps you {bedding} °C warmer while you lie in it"
 }

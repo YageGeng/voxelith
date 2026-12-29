@@ -160,6 +160,9 @@ struct StateFile {
     fills: Option<String>,
     // The foot of a bed passes it on to the other half.
     furniture: Option<Furniture>,
+    // How many degrees warmer somebody is who lies in this bed.
+    #[serde(default)]
+    bedding: f32,
 }
 
 /// What players make out of a block, or inside it.
@@ -368,6 +371,7 @@ impl From<&StateFile> for BlockState {
             .facing(file.facing.then_some(Facing::North))
             .connects(file.connects.as_deref().map(Into::into))
             .furniture(file.furniture)
+            .bedding(file.bedding)
             .build()
     }
 }

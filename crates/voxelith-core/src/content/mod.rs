@@ -36,7 +36,7 @@ use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 pub use animals::{
     AnimalBook, AnimalDef, AnimalId, Call, Gait, Habit, Husbandry, Laying,
-    Milk, Predator, Prowl, Territory, Yield,
+    Milk, Predator, Prowl, Territory, Wool, Yield,
 };
 pub use berries::{Berry, Climate, Habitat};
 pub use card::{BlockModel, ModelCard};

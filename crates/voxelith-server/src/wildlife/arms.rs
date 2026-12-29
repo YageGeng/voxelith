@@ -199,11 +199,7 @@ impl Arms {
         // The pack can have changed since the last save.
         own.health = own.health.min(def.health);
         let carrying = Carrying {
-            look: AnimalLook {
-                species: Arc::clone(&def.code),
-                sex: own.sex,
-                grown: own.is_grown(def, hour),
-            },
+            look: AnimalLook::new(def, &own, hour),
             seconds: 1,
         };
         let arms = Self {

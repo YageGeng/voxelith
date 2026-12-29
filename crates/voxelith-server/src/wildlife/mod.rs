@@ -21,7 +21,7 @@ pub(crate) use arms::Arms;
 pub use arms::Carried;
 use arms::Stray;
 pub(crate) use fishing::Fishery;
-pub(crate) use handling::Milking;
+pub(crate) use handling::Handout;
 pub(crate) use herding::Herds;
 pub(crate) use hives::{HiveChanged, Hives, Stirred, Swarm};
 pub(crate) use hunt::Beasts;
@@ -32,7 +32,7 @@ pub(crate) use snapshot::HerdSnapshots;
 pub(crate) use traps::{Hands, Lifting, Traps};
 pub(crate) use voices::Voices;
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use bevy::{
     ecs::{schedule::ScheduleConfigs, system::ScheduleSystem},
@@ -46,7 +46,7 @@ use voxelith_core::{
     AnimalDef, AnimalId, BlockPos, Content, Fauna, Gear, Herd, Individual,
     ItemId, Plight,
 };
-use voxelith_protocol::{AnimalAct, AnimalLook, AnimalPose};
+use voxelith_protocol::{AnimalAct, AnimalPose};
 
 use crate::{WorldClock, luck::Luck, world::Registry};
 use body::{Body, Tread};
@@ -405,15 +405,6 @@ impl Animal {
     const WEAK: f32 = 0.4;
     /// How fast a weak animal still is.
     const LIMP: f32 = 0.6;
-
-    /// Tell clients what to draw.
-    fn look(&self, def: &AnimalDef) -> AnimalLook {
-        AnimalLook {
-            species: Arc::clone(&def.code),
-            sex: self.own.sex,
-            grown: self.grown,
-        }
-    }
 
     /// Tell whether it is hurt badly.
     fn is_weak(&self, def: &AnimalDef) -> bool {

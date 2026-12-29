@@ -82,7 +82,7 @@ pub use content::{
     SeasonTint, Shield, Shot, Sickness, SmithingBook, StableBook, Step,
     StoreKind, SwordDef, TagId, Territory, TextureRef, Thrust, TintSample,
     ToolDef, ToolKind, Translations, Trap, TrapBook, WaterUse, Way, Ways,
-    WeaponDef, WildCrop, WindMode, Yield,
+    WeaponDef, WildCrop, WindMode, Wool, Yield,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,

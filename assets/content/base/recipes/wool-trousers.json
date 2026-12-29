@@ -1,0 +1,14 @@
+{
+  "shape": [
+    "CYC",
+    "C C"
+  ],
+  "keys": {
+    "C": "wool-cloth",
+    "Y": "wool-yarn"
+  },
+  "output": {
+    "item": "wool-trousers",
+    "count": 1
+  }
+}

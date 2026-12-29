@@ -1,11 +1,11 @@
 //! Read what players make of things at a block, such as a quern or a compost bin.
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    Content, ContentError, ItemRegistry, RecipeInput,
+    BlockDef, Content, ContentError, ItemRegistry, RecipeInput,
     def::Remap,
     index::BlockIndex,
     pack::{Known, PackBook, PackFile},
@@ -26,6 +26,9 @@ pub struct ProcessId(u16);
 pub struct Process {
     pub id: ProcessId,
     pub station: BlockId,
+    /// The same station in every direction, if players can turn it.
+    #[builder(default)]
+    looks: Arc<[BlockId]>,
     #[builder(default)]
     pub input: Option<RecipeInput>,
     pub outputs: Vec<(ItemId, u16)>,
@@ -68,6 +71,11 @@ impl Process {
         self.input.is_none_or(|input| {
             held.is_some_and(|stack| stack.count >= input.count)
         })
+    }
+
+    /// Tell whether players do this at a block, whichever way it faces.
+    pub fn is_at(&self, block: BlockId) -> bool {
+        self.station == block || self.looks.contains(&block)
     }
 
     /// Name the work of a hand that feeds this kind of item to the station here.
@@ -126,6 +134,15 @@ impl Process {
                 return Err(file.invalid("station", reason));
             },
         };
+        let looks = |station| {
+            let state = blocks.def(station)?.state.as_ref()?;
+            Some(Arc::clone(&state.looks))
+        };
+        // The next block would face another way than the one before.
+        let turned = |&(station, becomes): &(_, Option<_>)| {
+            let facing = blocks.def(station).and_then(BlockDef::facing);
+            becomes.is_some() && facing.is_some()
+        };
         let turns = steps.iter().all(|(_, becomes)| becomes.is_some());
         let outputs = raw.outputs.iter().enumerate();
         let outputs = outputs
@@ -133,6 +150,11 @@ impl Process {
             .collect::<Result<Vec<_>, _>>()?;
         let seconds = raw.seconds.unwrap_or_default();
         file.check([
+            (
+                !steps.iter().any(turned),
+                "becomes",
+                "a station with a facing cannot turn into another block",
+            ),
             (
                 input.is_some() == raw.seconds.is_some(),
                 "seconds",
@@ -158,6 +180,7 @@ impl Process {
             Self::builder()
                 .id(id)
                 .station(station)
+                .looks(looks(station).unwrap_or_default())
                 .input(input)
                 .outputs(outputs.clone())
                 .becomes(becomes)
@@ -173,6 +196,7 @@ impl Process {
         let mut process = self.clone();
         let Self {
             station,
+            looks,
             input,
             outputs,
             becomes,
@@ -183,6 +207,7 @@ impl Process {
         for block in [station].into_iter().chain(becomes) {
             *block = (ids.block)(*block)?;
         }
+        *looks = looks.iter().filter_map(|&look| (ids.block)(look)).collect();
         if let Some(input) = input {
             *input = input.remapped(ids)?;
         }
@@ -194,7 +219,7 @@ impl Process {
 
     /// Tell whether the same hand at the same station could mean both.
     fn overlaps(&self, other: &Self, items: &ItemRegistry) -> bool {
-        self.station == other.station
+        self.is_at(other.station)
             && match (self.input, other.input) {
                 (Some(a), Some(b)) => a.item.overlaps(b.item, items),
                 (a, b) => a == b,
@@ -245,7 +270,12 @@ impl PackBook for ProcessBook {
 impl ProcessBook {
     /// Add a process to those of its station.
     fn push(&mut self, process: Process) {
-        self.index.add(process.station, self.processes.len());
+        let place = self.processes.len();
+        let turned = process.looks.iter().copied();
+        let turned = turned.filter(|&look| look != process.station);
+        for block in std::iter::once(process.station).chain(turned) {
+            self.index.add(block, place);
+        }
         self.processes.push(process);
     }
 
@@ -256,7 +286,7 @@ impl ProcessBook {
         let taken = |it: &Process| it.becomes.filter(|_| it.input.is_none());
         let next = |&block: &BlockId| self.at(block).find_map(taken);
         std::iter::successors(taken(process), next)
-            .any(|block| block == process.station)
+            .any(|block| process.is_at(block))
     }
 
     /// List every process.

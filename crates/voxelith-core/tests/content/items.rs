@@ -41,6 +41,7 @@ fn tool_items_require_stack_one() {
         ("base:copper-sword", ToolKind::Sword, 2, 1., 350),
         ("base:copper-saw", ToolKind::Saw, 2, 1., 300),
         ("base:copper-chisel", ToolKind::Chisel, 2, 1., 300),
+        ("base:copper-shears", ToolKind::Shears, 2, 1., 200),
         (
             "base:copper-prospecting-pick",
             ToolKind::Prospector,
@@ -387,7 +388,7 @@ fn bundled_item_models_and_grips() {
     let content = Fixtures::bundled();
     for (_, item) in content.items.iter() {
         let loose = [
-            "seeds", "grain", "straw", "fiber", "ears", "soybean", "flour",
+            "seeds", "grain", "straw", "fiber", "-ears", "soybean", "flour",
             "ash", ":compost", ":oil", ":pickles",
         ]
         .iter()

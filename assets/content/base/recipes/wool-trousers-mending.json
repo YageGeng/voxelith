@@ -1,0 +1,11 @@
+{
+  "ingredients": [
+    "wool-trousers",
+    "wool-cloth"
+  ],
+  "output": {
+    "item": "wool-trousers",
+    "count": 1
+  },
+  "carries": "wool-trousers"
+}

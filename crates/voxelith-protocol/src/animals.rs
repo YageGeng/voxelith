@@ -1,19 +1,37 @@
 //! What clients see and hear of animals, and what hunters ask for.
-use std::sync::Arc;
+use std::{num::NonZeroU16, sync::Arc};
 
 use bevy::{math::DVec3, prelude::*};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Call, HeldSlot, Individual, ItemId, ItemStack, Plenty, Plight, Sex, Traits,
+    AnimalDef, Call, HeldSlot, Individual, ItemId, ItemStack, Plenty, Plight,
+    Sex, Traits,
 };
 
 /// Which animal this is. The pack of the client knows what it looks like.
-#[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TypedBuilder,
+)]
 pub struct AnimalLook {
     pub species: Arc<str>,
     pub sex: Sex,
     pub grown: bool,
+    /// Somebody has taken its wool, and it has not grown back yet.
+    #[builder(default)]
+    pub shorn: bool,
+}
+
+impl AnimalLook {
+    /// Describe an animal as it looks at this hour.
+    pub fn new(def: &AnimalDef, own: &Individual, now: f64) -> Self {
+        Self::builder()
+            .species(Arc::clone(&def.code))
+            .sex(own.sex)
+            .grown(own.is_grown(def, now))
+            .shorn(own.wool_hours(def, now).is_some_and(|left| left > 0.))
+            .build()
+    }
 }
 
 /// How an animal fares that can live with people, for whoever looks at it.
@@ -43,6 +61,12 @@ pub struct AnimalCare {
     pub expecting: bool,
     /// Somebody can milk her now.
     pub milk: bool,
+    /// Somebody can shear it now.
+    #[builder(default)]
+    pub shear: bool,
+    /// The days until its wool has grown back, while it is short.
+    #[builder(default)]
+    pub bald_days: Option<NonZeroU16>,
     /// It hangs on a rope.
     #[builder(default)]
     pub led: bool,
@@ -72,7 +96,7 @@ pub struct AnimalCare {
     TypedBuilder,
 )]
 pub struct AnimalTraits {
-    /// Eggs or milk. An animal that gives neither has it all the same.
+    /// Eggs, milk and wool. An animal that gives neither has it all the same.
     pub output: u8,
     pub growth: u8,
     pub temper: u8,
@@ -308,6 +332,8 @@ pub enum Noise {
     TrapShut,
     /// Milk goes into a bowl.
     Milking,
+    /// Shears go through wool.
+    Shearing,
     /// A shield stops a blow.
     ShieldBlock,
     /// Bees come out of their hive, and nobody would call it a hum any more.

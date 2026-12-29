@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockPos, BlockRegistry, Exposure, Room, Rooms, Space, Span, Survey,
+    BlockDef, BlockPos, BlockRegistry, Exposure, Room, Rooms, Space, Span,
+    Survey,
 };
 use voxelith_protocol::PlayerPose;
 
@@ -101,6 +102,7 @@ impl Surroundings<'_> {
         &mut self,
         pose: &PlayerPose,
         player: &PlayerInventory,
+        bed: Option<BlockPos>,
     ) -> Option<Exposure> {
         let head = BlockPos::from(pose.eye());
         let feet = BlockPos::from(pose.position);
@@ -166,6 +168,8 @@ impl Surroundings<'_> {
             });
         }
         let air = weather.temperature;
+        let bed = bed.and_then(|at| blocks.def(self.chunks.block(at)?));
+        let blanket = bed.map_or(0., BlockDef::bedding);
         Some(
             Exposure::builder()
                 .air(if warm {
@@ -173,7 +177,7 @@ impl Surroundings<'_> {
                 } else {
                     air
                 })
-                .clothes(player.inventory.warmth(&self.registry.0))
+                .clothes(player.inventory.warmth(&self.registry.0) + blanket)
                 .fire(heat)
                 .soaking(soaking)
                 .build(),

@@ -328,11 +328,11 @@ mod tests {
         use voxelith_core::Sex;
         use voxelith_protocol::{AnimalLook, Carrying};
         let mut session = Harness::with_held_light();
-        let look = AnimalLook {
-            species: "base:rabbit".into(),
-            sex: Sex::Male,
-            grown: true,
-        };
+        let look = AnimalLook::builder()
+            .species("base:rabbit".into())
+            .sex(Sex::Male)
+            .grown(true)
+            .build();
         let load = Arms(Some(Carrying { look, seconds: 9 }));
         for (arms, drawing, expected) in [
             (load, false, 0.),

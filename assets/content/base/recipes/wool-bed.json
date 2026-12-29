@@ -1,0 +1,10 @@
+{
+  "ingredients": [
+    "hay-bed",
+    "wool-blanket"
+  ],
+  "output": {
+    "item": "wool-bed",
+    "count": 1
+  }
+}

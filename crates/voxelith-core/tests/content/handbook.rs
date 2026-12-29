@@ -251,7 +251,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 58);
+        assert_eq!(texts.len(), 59);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -269,8 +269,22 @@ fn shipped_guides_are_filled_in() {
     assert!(find(&zh, "密封陶罐").contains("腐烂速度是 0.1 倍"));
     assert!(find(&zh, "密封陶罐").contains("最慢到 0.05 倍"));
     assert!(find(&zh, "地窖").contains("每一边最多 32 格"));
-    // The way to mend a shirt takes less flax than a new one.
-    assert!(find(&zh, "冷和衣物").contains("上衣要 8 份亚麻纤维，保暖 2 °C"));
+    // The way to mend a shirt takes less cloth than a new one.
+    assert!(find(&zh, "冷和衣物").contains("上衣要 4 块亚麻布，保暖 2 °C"));
+    let textiles = find(&zh, "纺织");
+    for fact in [
+        "按住 [<use>] 3 秒。一次得 2–4 份羊毛",
+        "一般的羊 9 天长回来",
+        "1 份羊毛纺 2 个毛线，要 3 秒",
+        "4 个毛线织一块毛布",
+        "4 块毛布和 1 个毛线，保暖 7 °C",
+        "多保暖 8 °C",
+        "得 4 块",
+    ] {
+        assert!(textiles.contains(fact), "{fact}: {textiles}");
+    }
+    let textiles = find(&en, "Spinning and Weaving");
+    assert!(textiles.contains("aim at a grown sheep and hold [<use>] for 3"));
     assert!(find(&zh, "第一次打猎").contains("矛投中一次 5 点"));
     assert!(find(&zh, "陷阱").contains("篮子只困得住 12 小时"));
     assert!(find(&en, "Butchering and Raw Meat").contains("50% of the time"));
@@ -907,6 +921,15 @@ fn sources_keep_their_word() {
                 Step::Pan { chance } => {
                     let load = input().panful.as_ref().expect(code);
                     load.chance(id) == Some(*chance)
+                },
+                Step::Shear(animal) => {
+                    let def = content.animals.def(*animal).expect(code);
+                    let kept = def.husbandry.as_ref().expect(code);
+                    kept.wool.is_some_and(|it| {
+                        let [least, most] = it.count;
+                        let output = way.output.as_ref().expect(code);
+                        *output == (it.item, least..=most) && it.item == id
+                    })
                 },
                 Step::Milk(animal) | Step::Lay(animal) => {
                     let def = content.animals.def(*animal).expect(code);

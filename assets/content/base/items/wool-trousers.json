@@ -1,0 +1,10 @@
+{
+  "code": "wool-trousers",
+  "garment": {
+    "slot": "lower",
+    "warmth": 4,
+    "hours": 600,
+    "texture": "entity/wool_trousers"
+  },
+  "texture": "item/wool_trousers"
+}

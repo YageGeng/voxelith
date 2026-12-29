@@ -40,7 +40,7 @@ fn every_block_has_its_role() {
              wild-pumpkin wild-soybean wild-sunflower",
         ),
         ("Trap", "basket-trap-shut cage-trap-shut"),
-        ("Bed", "hay-bed hay-bed-head"),
+        ("Bed", "hay-bed hay-bed-head wool-bed wool-bed-head"),
         ("Sign", "sign"),
         (
             "Door",
@@ -65,8 +65,8 @@ fn every_block_has_its_role() {
             "Station",
             "basket-trap cage-trap compost-bin compost-bin-full \
              compost-bin-ready nest-box nest-box-1 nest-box-2 nest-box-3 \
-             nest-box-4 nest-box-5 oil-lamp-out oil-press quern salt-pan salt-pan-brine \
-             salt-pan-salt skep-full trough trough-hay-1 trough-hay-2 \
+             loom nest-box-4 nest-box-5 oil-lamp-out oil-press quern salt-pan salt-pan-brine \
+             salt-pan-salt skep-full spinning-wheel trough trough-hay-1 trough-hay-2 \
              trough-hay-3 trough-hay-4 trough-hay-5 trough-hay-6 trough-hay-7 \
              trough-hay-8 trough-mash-1 trough-mash-2 trough-mash-3 \
              trough-mash-4 trough-mash-5 trough-mash-6 trough-mash-7 \

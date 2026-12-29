@@ -1,5 +1,11 @@
 {
-  "ingredients": ["flax-trousers", {"item": "flax-fiber", "count": 2}],
-  "output": {"item": "flax-trousers", "count": 1},
+  "ingredients": [
+    "flax-trousers",
+    "linen-cloth"
+  ],
+  "output": {
+    "item": "flax-trousers",
+    "count": 1
+  },
   "carries": "flax-trousers"
 }

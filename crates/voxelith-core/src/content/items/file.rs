@@ -353,6 +353,7 @@ impl ItemLoader<'_> {
             Some(ToolKind::Saw) => Some(Gear::Saw),
             Some(ToolKind::Chisel) => Some(Gear::Chisel),
             Some(ToolKind::Sickle) => Some(Gear::Sickle),
+            Some(ToolKind::Shears) => Some(Gear::Shears),
             Some(ToolKind::Prospector) => Some(Gear::Prospector),
             Some(ToolKind::Sword) => {
                 let sword = raw.sword.take().filter(|it| it.is_valid());

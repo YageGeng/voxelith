@@ -47,7 +47,7 @@ class Part:
     boxes: Sequence[Box]
     parent: str | None = None
     rotation: Vec = (0.0, 0.0, 0.0)
-    # Only on "male", "female", "adult" or "young" animals
+    # Only on "male", "female", "adult", "young" or "woolly" animals
     only: str | None = None
 
 
@@ -254,7 +254,7 @@ class Species:
         for part in self.parts:
             if part.parent is not None and part.parent not in names:
                 raise ValueError(f"{self.name}: no part {part.parent} for {part.name}")
-            if part.only not in {None, "male", "female", "young", "adult"}:
+            if part.only not in {None, "male", "female", "young", "adult", "woolly"}:
                 raise ValueError(f"{self.name}: {part.name} is only for {part.only}")
         if missing := CLIPS - self.clips.keys():
             raise ValueError(f"{self.name}: missing clips {sorted(missing)}")

@@ -188,6 +188,13 @@ pub struct Care {
     /// The hour at which there is milk or another egg.
     #[builder(default)]
     pub ready: f64,
+    /// The good hours that its wool still needs to grow back. Others do not count.
+    #[builder(default)]
+    pub bald: f32,
+    /// The hour of the last shearing. The wool only grows in those after it, however late
+    /// anybody counts them.
+    #[builder(default)]
+    pub shorn: f64,
     /// She looks after her young until this hour.
     #[builder(default)]
     pub nursing: f64,
@@ -217,13 +224,15 @@ impl Care {
     fn is_valid(&self) -> bool {
         let hours = [
             self.ready,
+            self.shorn,
             self.nursing,
             self.patted,
             self.joined,
             self.ailing,
             self.healed,
         ];
-        let portions = [self.food, self.water, self.reserve, self.illness];
+        let portions =
+            [self.food, self.water, self.reserve, self.illness, self.bald];
         hours.into_iter().all(Herd::is_hour)
             && portions.iter().all(|it| it.is_finite() && *it >= 0.)
     }
@@ -463,8 +472,8 @@ impl Individual {
         true
     }
 
-    /// Tell whether somebody may hang a bell on it. One from the wild has to be on a rope,
-    /// and only its young belong to people for good.
+    /// Tell whether somebody may shear it or hang a bell on it. One from the wild has to be on
+    /// a rope, and only its young belong to people for good.
     pub fn is_owned(generation: u16, led: bool) -> bool {
         led || generation >= Self::STROKED
     }
@@ -474,10 +483,10 @@ impl Individual {
         self.bell = self.bell.map(|_| self.pos);
     }
 
-    /// Before these generations it kicks this often when somebody milks it.
+    /// Before these generations it kicks this often when somebody milks or shears it.
     const KICKS: [f32; Self::DOCILE as usize] = [0.5, 0.2, 0.1];
 
-    /// Tell how likely it kicks whoever milks it.
+    /// Tell how likely it kicks whoever milks or shears it.
     pub fn kicks(&self) -> f32 {
         let kicks = Self::KICKS.get(usize::from(self.generation));
         kicks.copied().unwrap_or(0.) * Traits::relief(self.traits.temper)
@@ -500,6 +509,13 @@ impl Individual {
             _ => now,
         };
         hour >= self.grown_at(def)
+    }
+
+    /// Tell how many good hours are left until a grown one has all of its wool, if its kind
+    /// has any.
+    pub fn wool_hours(&self, def: &AnimalDef, now: f64) -> Option<f32> {
+        def.husbandry.as_ref()?.wool?;
+        self.is_grown(def, now).then_some(self.care.bald)
     }
 
     /// Refuse a damaged file before any of it moves around.

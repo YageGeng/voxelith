@@ -24,7 +24,9 @@ impl Label<'_> {
             };
             parts.push(locale.text(sex).to_owned());
         }
-        if let Some(care) = sighted.care.filter(|_| !sighted.dead) {
+        if let Some(mut care) = sighted.care.filter(|_| !sighted.dead) {
+            // Whoever leads it keeps the wool as well.
+            care.shear &= !sighted.taken;
             parts.extend(self.care(care, near));
         }
         if sighted.dead {
@@ -55,12 +57,17 @@ impl Label<'_> {
             (care.foul, "care.foul"),
             (care.expecting, "care.expecting"),
             (care.milk, "care.milk"),
+            (care.shear, "care.wool"),
             (care.led && near, "care.led"),
             (care.bell, "care.bell"),
         ] {
             if tells {
                 parts.push(locale.text(key).to_owned());
             }
+        }
+        if let Some(days) = care.bald_days {
+            let days = [("days", days.to_string())];
+            parts.push(locale.format("care.shorn", &days));
         }
         parts
     }
@@ -87,6 +94,8 @@ impl Label<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU16;
+
     use bevy::prelude::*;
     use voxelith_core::Plenty;
     use voxelith_protocol::{Angler, Hook};
@@ -145,6 +154,7 @@ mod tests {
             .led(true)
             .bell(true)
             .build();
+        let mut owned = care.clone().kept(true).build();
         let ill = care.clone().kept(true).ill(true);
         let ill = ill.crowded(true).foul(true).build();
         for (care, expected) in [
@@ -169,6 +179,37 @@ mod tests {
                 .build();
             let near = true;
             app.insert_resource(Aim::Animal { sighted, near });
+            app.update();
+            assert_eq!(SelectionPanel::shown(&mut app), expected);
+        }
+        // Sheep tell when shears are of use, but not to those who do not lead them.
+        let animals = &app.world().resource::<ClientContent>().0.animals;
+        let species = animals.id("base:sheep").unwrap();
+        for (shear, taken, days, expected) in [
+            (true, false, 0, "羊 · 雄 · 第 2 代 · 肥瘦 85% · 可以剪毛"),
+            (true, true, 0, "羊 · 雄 · 第 2 代 · 肥瘦 85%"),
+            (
+                false,
+                false,
+                300,
+                "羊 · 雄 · 第 2 代 · 肥瘦 85% · 毛还要长 300 天",
+            ),
+        ] {
+            (owned.milk, owned.shear) = (false, shear);
+            owned.bald_days = NonZeroU16::new(days);
+            let sighted = Sighted::builder()
+                .entity(Entity::PLACEHOLDER)
+                .species(species)
+                .grown(true)
+                .dead(false)
+                .sex(Sex::Male)
+                .taken(taken)
+                .care(Some(owned))
+                .build();
+            app.insert_resource(Aim::Animal {
+                sighted,
+                near: true,
+            });
             app.update();
             assert_eq!(SelectionPanel::shown(&mut app), expected);
         }
@@ -202,11 +243,11 @@ mod tests {
             assert_eq!(SelectionPanel::shown(&mut app), expected);
         }
         app.insert_resource(OwnLine::default());
-        let look = AnimalLook {
-            species: "base:rabbit".into(),
-            sex: Sex::Male,
-            grown: true,
-        };
+        let look = AnimalLook::builder()
+            .species("base:rabbit".into())
+            .sex(Sex::Male)
+            .grown(true)
+            .build();
         app.insert_resource(Aim::Other);
         app.insert_resource(Arms(Some(Carrying { look, seconds: 7 })));
         app.update();

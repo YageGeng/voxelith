@@ -1,6 +1,6 @@
 //! Look after the animals that people keep: find out what they can reach, let their hours
 //! pass, and carry the results into the terrain.
-use std::{sync::Arc, time::Duration};
+use std::{num::NonZeroU16, sync::Arc, time::Duration};
 
 use bevy::{
     math::DVec3,
@@ -133,6 +133,10 @@ impl Animal {
         let own = &self.own;
         #[expect(clippy::cast_sign_loss, reason = "no weight is negative")]
         let weight = (own.weight * 100.).round() as u8;
+        let bald = own.wool_hours(def, now).filter(|_| !own.is_ill());
+        #[expect(clippy::cast_sign_loss, reason = "no time is negative")]
+        let days = bald.map(|hours| (hours / 24.).ceil() as u16);
+        let led = self.leash.is_some();
         let care = AnimalCare::builder()
             .generation(own.generation)
             .weight(weight)
@@ -141,7 +145,9 @@ impl Animal {
             .watered(own.care.water > 0.)
             .expecting(own.pregnancy.is_some())
             .milk(own.has_milk(def, now))
-            .led(self.leash.is_some())
+            .shear(own.can_shear(def, now, led))
+            .bald_days(days.and_then(NonZeroU16::new))
+            .led(led)
             .ill(own.is_ill())
             .crowded(own.care.crowded)
             .foul(own.care.foul)

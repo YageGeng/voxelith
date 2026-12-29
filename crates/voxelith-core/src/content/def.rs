@@ -490,6 +490,9 @@ pub struct BlockState {
     pub(crate) partner: Option<Partner>,
     #[builder(default)]
     pub(crate) furniture: Option<Furniture>,
+    /// How many degrees warmer somebody is who lies in this bed.
+    #[builder(default)]
+    pub(crate) bedding: f32,
     /// How water runs through it, which makes it a channel instead of a fence.
     #[builder(default)]
     pub(crate) flow: Option<Flow>,
@@ -758,6 +761,7 @@ impl BlockState {
             look_of: _,
             connects: _,
             furniture: _,
+            bedding: _,
         } = self;
         // An incomplete set would give the remaining looks the wrong meaning.
         let all: Option<_> = looks.iter().map(|&id| (ids.block)(id)).collect();
@@ -796,6 +800,9 @@ impl Quotable for BlockDef {
     fn quote(&self, field: &str) -> Option<String> {
         if field == "longest" && self.is_rope() {
             return Some(BlockRegistry::LONGEST_ROPE.to_string());
+        }
+        if field == "bedding" && self.bedding() > 0. {
+            return Some(self.bedding().to_string());
         }
         let days = || {
             let [min, max] = self.timed().filter(|_| field == "days")?.days;
@@ -859,6 +866,11 @@ impl BlockDef {
     /// Tell what else players use the block for.
     pub fn furniture(&self) -> Option<Furniture> {
         self.state.as_ref()?.furniture
+    }
+
+    /// Tell how many degrees warmer somebody is who lies in here.
+    pub fn bedding(&self) -> f32 {
+        self.state.as_ref().map_or(0., |it| it.bedding)
     }
 
     /// Tell what a channel or a gate does with water.

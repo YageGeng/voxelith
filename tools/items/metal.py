@@ -320,6 +320,27 @@ METAL_ICON_SPRITES: dict[str, Sprite] = {
             " bb         ",
         ],
     ),
+    # One-piece forged copper spring shears with a U-bow loop and twin long blades.
+    "copper_shears": (
+        1,
+        1,
+        [
+            "   H      H   ",
+            "   HC    CH   ",
+            "   HC    CH   ",
+            "   HcC  CcH   ",
+            "   HcC  CcH   ",
+            "   HcC  CcH   ",
+            "   kc    ck   ",
+            "    C    C    ",
+            "    c    c    ",
+            "   kC    Ck   ",
+            "  kC      Ck  ",
+            "  kC      Ck  ",
+            "   kC    Ck   ",
+            "    kCCCCk    ",
+        ],
+    ),
     # About 14 logical pixels tall diagonally across the 16x16 grid.
     "copper_sword": (
         1,

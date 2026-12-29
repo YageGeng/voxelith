@@ -1,0 +1,8 @@
+{
+  "textures": {"ring": "block/spinning_wheel_ring"},
+  "cards": [
+    {"texture": "ring", "from": [0, 5, 6.1], "to": [11, 16, 6.1], "uv": [0, 0, 22, 22], "pivot": [5.5, 10.5, 6.1], "rotate": [0, 0, 0], "shade": [0.85, 1]},
+    {"texture": "ring", "from": [0, 5, 6.5], "to": [11, 16, 6.5], "uv": [0, 0, 22, 22], "pivot": [5.5, 10.5, 6.5], "rotate": [0, 0, 0], "shade": [0.85, 1]},
+    {"texture": "ring", "from": [0, 5, 6.9], "to": [11, 16, 6.9], "uv": [0, 0, 22, 22], "pivot": [5.5, 10.5, 6.9], "rotate": [0, 0, 0], "shade": [0.85, 1]}
+  ]
+}

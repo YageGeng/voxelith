@@ -1292,11 +1292,11 @@ mod tests {
             ),
         ] {
             let mut session = Harness::click_scene();
-            let look = AnimalLook {
-                species: "base:rabbit".into(),
-                sex: Sex::Male,
-                grown: true,
-            };
+            let look = AnimalLook::builder()
+                .species("base:rabbit".into())
+                .sex(Sex::Male)
+                .grown(true)
+                .build();
             // Right before the eyes of whoever clicks on the chest.
             let mut eyes = Harness::pose();
             eyes.position = DVec3::new(10., 4., 8.);
@@ -1350,11 +1350,11 @@ mod tests {
                 .milk(false)
                 .led(led)
                 .bell(has);
-            let look = AnimalLook {
-                species: "base:sheep".into(),
-                sex: Sex::Male,
-                grown: true,
-            };
+            let look = AnimalLook::builder()
+                .species("base:sheep".into())
+                .sex(Sex::Male)
+                .grown(true)
+                .build();
             let mut eyes = Harness::pose();
             eyes.position = DVec3::new(10., 4., 8.);
             let position = eyes.eye() + eyes.look() * 1.5 - DVec3::Y * 0.4;
@@ -1922,11 +1922,11 @@ mod tests {
             AnimalAct, AnimalLook, AnimalPose, Carrying, HoldUse,
             InventoryRequest, SetDown,
         };
-        let look = AnimalLook {
-            species: "base:rabbit".into(),
-            sex: Sex::Male,
-            grown: true,
-        };
+        let look = AnimalLook::builder()
+            .species("base:rabbit".into())
+            .sex(Sex::Male)
+            .grown(true)
+            .build();
         // The dead rabbit lies on the granite, and grass grows nowhere around.
         let ground = IVec3::new(4, 4, 5);
         for (item, arrows, act, starts, notice) in [
@@ -2043,11 +2043,11 @@ mod tests {
                 let arrow = ItemStack::fresh(arrow, 1, &content);
                 player.inventory.backpack[0] = arrow;
                 if animal {
-                    let look = AnimalLook {
-                        species: "base:chicken".into(),
-                        sex: Sex::Female,
-                        grown: true,
-                    };
+                    let look = AnimalLook::builder()
+                        .species("base:chicken".into())
+                        .sex(Sex::Female)
+                        .grown(true)
+                        .build();
                     let position = spot + DVec3::Y;
                     let pose = AnimalPose { position, yaw: 0. };
                     world.spawn((look, pose, AnimalAct::Idle));
@@ -2203,11 +2203,11 @@ mod tests {
                 world.resource_mut::<ClientInventory>().inventory.hotbar[0] =
                     stack;
                 if let Some(z) = z {
-                    let look = AnimalLook {
-                        species: "base:chicken".into(),
-                        sex: Sex::Female,
-                        grown: true,
-                    };
+                    let look = AnimalLook::builder()
+                        .species("base:chicken".into())
+                        .sex(Sex::Female)
+                        .grown(true)
+                        .build();
                     let position = DVec3::new(7.5, 5., z);
                     let pose = AnimalPose { position, yaw: 0. };
                     world.spawn((look, pose, AnimalAct::Idle));
@@ -2478,10 +2478,11 @@ mod tests {
                 let start = HoldUse::Start(Hold { slot, target });
                 app.world_mut().write_message(start);
                 app.update();
-                let longest = content.processing.all().iter();
-                let longest = longest.map(|it| it.duration);
+                // Any longer, and plants would grow meanwhile.
+                let longest = content.processing.at(block);
+                let longest = longest.map(|it| it.duration).max();
                 let longest =
-                    longest.max().unwrap().max(FireState::IGNITE_DURATION);
+                    longest.unwrap_or_default().max(FireState::IGNITE_DURATION);
                 let ticks = longest.as_nanos() / ServerPlugin::TICK.as_nanos();
                 let done = (0..ticks + 2).any(|_| {
                     server.update();

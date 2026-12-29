@@ -104,6 +104,8 @@ pub enum UseAction {
     Tether(ItemStack),
     /// Milk the animal in sight into this kind of vessel.
     Milk(ItemId),
+    /// Take the wool off the animal in sight with these shears.
+    Shear(ItemStack),
     /// Hang this kind of bell on the animal in sight.
     Hang(ItemId),
     /// Work on this kind of item at a station.
@@ -132,6 +134,7 @@ impl Quotable for UseAction {
         Some(match field {
             "butchers" => Self::BUTCHERING.as_secs_f64(),
             "milks" => Self::MILKING.as_secs_f64(),
+            "shears" => Self::SHEARING.as_secs_f64(),
             "pours" => Self::POURING.as_secs_f64(),
             _ => return None,
         })
@@ -143,6 +146,7 @@ impl UseAction {
     pub const BUTCHERING: Duration = Duration::from_millis(2500);
     pub const TETHERING: Duration = Duration::from_millis(1000);
     pub const MILKING: Duration = Duration::from_millis(2000);
+    pub const SHEARING: Duration = Duration::from_millis(3000);
     pub const HANGING: Duration = Duration::from_millis(500);
     pub const POURING: Duration = Duration::from_millis(1000);
 
@@ -151,6 +155,7 @@ impl UseAction {
         match stack.usable_tool(&content.items) {
             Some(ToolKind::Knife) => Some(Self::Butcher(*stack)),
             Some(ToolKind::Rope) => Some(Self::Tether(*stack)),
+            Some(ToolKind::Shears) => Some(Self::Shear(*stack)),
             _ if content.animals.is_bell(stack.item) => {
                 Some(Self::Hang(stack.item))
             },
@@ -251,6 +256,7 @@ impl UseAction {
             | Self::Butcher(_)
             | Self::Tether(_)
             | Self::Milk(_)
+            | Self::Shear(_)
             | Self::Hang(_)
             | Self::Pan { .. } => None,
         }
@@ -260,7 +266,11 @@ impl UseAction {
     pub fn needs_animal(self) -> bool {
         matches!(
             self,
-            Self::Butcher(_) | Self::Tether(_) | Self::Milk(_) | Self::Hang(_)
+            Self::Butcher(_)
+                | Self::Tether(_)
+                | Self::Milk(_)
+                | Self::Shear(_)
+                | Self::Hang(_)
         )
     }
 
@@ -275,6 +285,7 @@ impl UseAction {
             Self::Butcher(_) => Self::BUTCHERING,
             Self::Tether(_) => Self::TETHERING,
             Self::Milk(_) => Self::MILKING,
+            Self::Shear(_) => Self::SHEARING,
             Self::Hang(_) => Self::HANGING,
             Self::Process { duration, .. } => duration,
             Self::Pour { .. } => Self::POURING,
@@ -1028,6 +1039,13 @@ impl Inventory {
             .all(|hand| self.held(hand).is_none())
     }
 
+    /// Tell whether a rope is in either hand, without which no animal follows.
+    pub fn holds_rope(&self, items: &ItemRegistry) -> bool {
+        let held = self.hands().into_iter().filter_map(|it| self.held(it));
+        let mut tools = held.map(|stack| stack.usable_tool(items));
+        tools.any(|tool| tool == Some(ToolKind::Rope))
+    }
+
     /// Only the current hotbar selection and the off-hand may interact or start a hold.
     pub fn wields(&self, slot: HeldSlot) -> bool {
         match slot {
@@ -1055,6 +1073,7 @@ impl Inventory {
                 | UseAction::Throw(tool)
                 | UseAction::Draw(tool)
                 | UseAction::Butcher(tool)
+                | UseAction::Shear(tool)
                 | UseAction::Tether(tool) => *stack == tool,
                 // The other hand holds on to the rim.
                 UseAction::Pan { pan, .. } => {

@@ -251,9 +251,8 @@ impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
     ///
-    /// In version 30, stacks know how well they are made, how hot they are and what metal is
-    /// in them.
-    pub const SAVE_FORMAT: u32 = 30;
+    /// In version 31, animals know how long their wool still has to grow.
+    pub const SAVE_FORMAT: u32 = 31;
 
     /// Every hour that a world can reach. Beyond that they get too coarse to count them one
     /// by one, and nobody could replay the time since a much earlier one.

@@ -86,6 +86,8 @@ mod reeds;
 mod scaffold;
 mod session;
 mod signs;
+// Shear sheep, and wait for the wool to grow back.
+mod shearing;
 // Hammer ingots on an anvil, alone, in company and against the rules.
 mod smithing;
 // Sleep through the night, and return to the bed after death.

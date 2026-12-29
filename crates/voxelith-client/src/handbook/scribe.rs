@@ -62,6 +62,7 @@ impl<'a> Scribe<'a> {
             ToolKind::Saw => "handbook.saw",
             ToolKind::Chisel => "handbook.chisel",
             ToolKind::Sickle => "handbook.sickle",
+            ToolKind::Shears => "handbook.shears",
             ToolKind::Prospector => "handbook.prospector",
         })
     }
@@ -262,6 +263,9 @@ impl<'a> Scribe<'a> {
             Step::Pan { .. } => plain("handbook.pan"),
             Step::Milk(animal) => {
                 self.words.format("handbook.milk", &[self.animal(*animal)])
+            },
+            Step::Shear(animal) => {
+                self.words.format("handbook.shear", &[self.animal(*animal)])
             },
             Step::Lay(animal) => {
                 self.words.format("handbook.lay", &[self.animal(*animal)])
@@ -580,6 +584,10 @@ impl<'a> Scribe<'a> {
             if holds {
                 facts.push(self.words.text(key).to_owned());
             }
+        }
+        if block.bedding() > 0. {
+            let args = [("bedding", block.bedding().to_string())];
+            facts.push(self.words.format("handbook.bedding", &args));
         }
         if let Some(Flow::Dry(_)) = block.flow() {
             let args = [("length", Flow::LENGTH.to_string())];

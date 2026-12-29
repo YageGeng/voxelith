@@ -21,7 +21,7 @@ pub enum DamageCause {
     Bite(Arc<str>),
     /// Ate raw meat.
     Poison,
-    /// Kicked by an animal that did not want to be milked.
+    /// Kicked by an animal that did not want to be milked or shorn.
     Kick,
     /// Took honey from bees that were awake.
     Bees,
@@ -48,7 +48,7 @@ impl DamageCause {
 pub struct Exposure {
     /// The temperature of the air in Celsius.
     pub air: f32,
-    /// The degrees that the clothes add.
+    /// The degrees that the clothes add, and a blanket on whoever lies under one.
     #[builder(default)]
     pub clothes: f32,
     /// How much of the heat of a fire arrives, from zero to one.

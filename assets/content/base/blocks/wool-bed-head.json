@@ -1,0 +1,27 @@
+{
+  "code": "wool-bed-head",
+  "state": {
+    "facing": true
+  },
+  "no_item": true,
+  "hardness": 1.0,
+  "tool": "axe",
+  "drops": [],
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      {"box": [1, 0, 0, 15, 2, 16], "texture": "block/hay_bed_frame"},
+      [1, 2, 0, 15, 4, 16],
+      [2, 4, 1, 14, 5, 7],
+      {"box": [2, 5, 1, 13, 7, 5], "texture": "block/hay_bed_pillow"},
+      {"box": [4, 5, 5, 14, 7, 7], "texture": "block/hay_bed_pillow"},
+      {"box": [1, 4, 7, 15, 6, 16], "texture": "block/wool_blanket"},
+      {"box": [0, 2, 8, 1, 6, 16], "texture": "block/wool_blanket"},
+      {"box": [15, 2, 8, 16, 6, 16], "texture": "block/wool_blanket"}
+    ]
+  },
+  "textures": {
+    "all": "block/hay_bed_straw"
+  }
+}

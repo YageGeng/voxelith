@@ -1,0 +1,35 @@
+{
+  "code": "spinning-wheel",
+  "state": {
+    "facing": true
+  },
+  "hardness": 1.5,
+  "tool": "axe",
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [2, 0, 9, 4, 4, 11],
+      [2, 0, 3, 4, 4, 5],
+      [13, 0, 6, 15, 6, 8],
+      [2, 4, 4, 7, 5, 10],
+      [7, 5, 5, 11, 6, 9],
+      [11, 6, 5, 15, 7, 9],
+      {"box": [4, 1, 5, 12, 2, 8], "texture": "block/spinning_wheel_rim"},
+      {"box": [7, 2, 5, 8, 10, 6], "texture": "block/spinning_wheel_rim"},
+      [5, 5, 8, 6, 11, 9],
+      [5, 5, 4, 6, 11, 5],
+      {"box": [4, 9, 5, 7, 12, 8], "texture": "block/spinning_wheel_rim"},
+      [13, 7, 7, 14, 12, 8],
+      {"box": [10, 9, 6, 16, 10, 8], "texture": "block/spinning_wheel_rim"},
+      {"box": [12, 11, 6, 14, 13, 8], "texture": "item3d/wool_raw"},
+      {"box": [13, 12, 5, 15, 14, 7], "texture": "item3d/wool_raw"}
+    ]
+  },
+  "textures": {
+    "all": "block/spinning_wheel_wood"
+  },
+  "models": [
+    "spinning-wheel"
+  ]
+}

@@ -9,8 +9,8 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Blow, Content, DamageCause, Exposure, FallTracker, Feat, GameMode, Hearth,
-    ShapeBox, Shield, UseAction, Vitals, VitalsInput,
+    BlockPos, Blow, Content, DamageCause, Exposure, FallTracker, Feat,
+    GameMode, Hearth, ShapeBox, Shield, UseAction, Vitals, VitalsInput,
 };
 use voxelith_protocol::{
     BodyWarmth, Carrying, Correction, Hurt, Noise, PlayerPose, Posture,
@@ -72,6 +72,8 @@ pub struct PlayerVitals {
 struct Sample {
     /// Nothing where the terrain was not loaded.
     exposure: Option<Exposure>,
+    /// The bed around the body, whose blanket counts from the first moment to the last.
+    bed: Option<BlockPos>,
     at: Duration,
 }
 
@@ -266,11 +268,14 @@ impl PlayerVitals {
                 let underwater = pose.eye_underwater(|pos| world.is_fluid(pos));
                 let before = state.vitals.satiety;
                 let at = clock.elapsed;
+                let bed = sleep.bed();
                 let recent = state.sample.filter(|sample| {
-                    at.saturating_sub(sample.at) < Self::SAMPLE
+                    sample.bed == bed
+                        && at.saturating_sub(sample.at) < Self::SAMPLE
                 });
                 let sample = recent.unwrap_or_else(|| Sample {
-                    exposure: around.exposure(pose, inventory),
+                    exposure: around.exposure(pose, inventory, bed),
+                    bed,
                     at,
                 });
                 state.sample = Some(sample);

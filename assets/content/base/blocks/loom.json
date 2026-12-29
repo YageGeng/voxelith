@@ -1,0 +1,30 @@
+{
+  "code": "loom",
+  "state": {
+    "facing": true
+  },
+  "hardness": 2.0,
+  "tool": "axe",
+  "support": "below",
+  "solid": true,
+  "render": "cutout",
+  "shape": {
+    "boxes": [
+      [1, 0, 3, 3, 2, 13],
+      [13, 0, 3, 15, 2, 13],
+      [1, 2, 6, 3, 16, 10],
+      [13, 2, 6, 15, 16, 10],
+      [3, 14, 6, 13, 16, 10],
+      [3, 2, 6, 13, 4, 10],
+      {"box": [3, 4, 7, 13, 8, 9], "texture": "block/loom_cloth"},
+      {"box": [3, 8, 7, 13, 14, 8], "texture": "block/loom_warp"},
+      [2, 8, 4, 3, 14, 6],
+      [13, 8, 4, 14, 14, 6],
+      [2, 8, 3, 14, 10, 5],
+      {"box": [6, 8, 2, 11, 9, 3], "texture": "block/spinning_wheel_rim"}
+    ]
+  },
+  "textures": {
+    "all": "block/loom_wood"
+  }
+}

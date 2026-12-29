@@ -71,6 +71,8 @@ pub enum Step {
     Butcher(AnimalId),
     /// Fill an empty vessel with the milk of a mother in a pen.
     Milk(AnimalId),
+    /// Take the wool off a grown animal that belongs to people.
+    Shear(AnimalId),
     /// Feed the hens, which lay it into a nest.
     Lay(AnimalId),
     /// Cast a line and pull it in when a fish of this size bites.
@@ -676,6 +678,15 @@ impl Ways {
                     .output((milk.filled, 1..=1))
                     .build()
             }));
+            self.all.extend(kept.and_then(|it| it.wool).map(|wool| {
+                let [least, most] = wool.count;
+                let shears = Ingredient::Tool(ToolKind::Shears, 0);
+                Way::builder()
+                    .step(Step::Shear(id))
+                    .inputs(vec![Some(shears.into())])
+                    .output((wool.item, least..=most))
+                    .build()
+            }));
             self.all.extend(kept.and_then(|it| it.laying).map(|laying| {
                 Way::builder()
                     .step(Step::Lay(id))
@@ -748,7 +759,7 @@ impl Ways {
             // An unfinished piece only returns its material, and a station what went in.
             let mut processes = content.processing.all().iter();
             let station =
-                processes.any(|it| it.station == id || it.becomes == Some(id));
+                processes.any(|it| it.is_at(id) || it.becomes == Some(id));
             // So does a pile of firewood.
             let charring = content.fire.as_ref().and_then(|it| it.charring);
             let pile = charring.is_some_and(|it| it.is_pile(id));

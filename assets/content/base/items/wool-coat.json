@@ -1,0 +1,10 @@
+{
+  "code": "wool-coat",
+  "garment": {
+    "slot": "upper",
+    "warmth": 7,
+    "hours": 600,
+    "texture": "entity/wool_coat"
+  },
+  "texture": "item/wool_coat"
+}

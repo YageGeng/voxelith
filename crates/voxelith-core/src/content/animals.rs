@@ -268,6 +268,17 @@ pub struct Milk<I = ItemId> {
     pub count: u16,
 }
 
+/// What comes off a grown animal with shears.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wool<I = ItemId> {
+    pub item: I,
+    /// From the poorest animal in the wild to the best one that anybody can breed.
+    pub count: [u16; 2],
+    /// The days until an average one has all of it back.
+    pub days: f32,
+}
+
 /// The eggs of a species, which breeds on a nest instead of being pregnant.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -303,6 +314,8 @@ pub struct Husbandry<I = ItemId> {
     pub milk: Option<Milk<I>>,
     #[builder(default)]
     pub laying: Option<Laying<I>>,
+    #[builder(default)]
+    pub wool: Option<Wool<I>>,
     /// What people hang on its neck, so that they hear and find it.
     #[builder(default)]
     pub bell: Option<I>,
@@ -383,6 +396,11 @@ impl Quotable for Husbandry {
             "least" => self.litter.start().to_string(),
             "bowls" => self.milk?.count.to_string(),
             "laying" => self.laying?.hours.to_string(),
+            "wool" => {
+                let [least, most] = self.wool?.count;
+                Self::range(least..=most)
+            },
+            "fleece" => self.wool?.days.to_string(),
             "kick" => self.kick.to_string(),
             _ => return None,
         })
@@ -395,6 +413,7 @@ impl Husbandry {
         let Self {
             milk,
             laying,
+            wool,
             bell,
             feeds: _,
             appetite: _,
@@ -422,6 +441,10 @@ impl Husbandry {
         *laying = laying.and_then(|Laying { item, hours }| {
             let item = (ids.item)(item)?;
             Some(Laying { item, hours })
+        });
+        *wool = wool.and_then(|Wool { item, count, days }| {
+            let item = (ids.item)(item)?;
+            Some(Wool { item, count, days })
         });
         *bell = bell.and_then(ids.item);
     }
@@ -550,6 +573,9 @@ impl AnimalDef {
             UseAction::Milk(vessel) => {
                 milk().is_some_and(|milk| milk.vessel == vessel)
             },
+            UseAction::Shear(_) => {
+                self.husbandry.as_ref().is_some_and(|it| it.wool.is_some())
+            },
             UseAction::Hang(bell) => self.bell() == Some(bell),
             _ => false,
         }
@@ -618,6 +644,16 @@ impl HusbandryFile {
                 "expected 1 to 1000 hours",
             ),
             (
+                self.wool.as_ref().is_none_or(|it| {
+                    let [least, most] = it.count;
+                    (1..=most).contains(&least)
+                        && most <= 64
+                        && days(it.days.into())
+                }),
+                "husbandry.wool",
+                "expected 1 to 64 pieces in rising order, and 0.1 to 1000 days",
+            ),
+            (
                 self.bell.is_none() || self.led,
                 "husbandry.bell",
                 "expected an animal that people lead",
@@ -658,6 +694,13 @@ impl HusbandryFile {
                 hours: it.hours,
             })
         });
+        let wool = self.wool.map(|it| {
+            Ok::<_, ContentError>(Wool {
+                item: item("wool.item", &it.item)?,
+                count: it.count,
+                days: it.days,
+            })
+        });
         Ok(Husbandry::builder()
             .feeds(self.feeds)
             .appetite(self.appetite)
@@ -669,6 +712,7 @@ impl HusbandryFile {
             .nursing_days(self.nursing_days)
             .milk(milk.transpose()?)
             .laying(laying.transpose()?)
+            .wool(wool.transpose()?)
             .bell(self.bell.map(|it| item("bell", &it)).transpose()?)
             .kick(self.kick)
             .cub_seconds(self.cub_seconds)

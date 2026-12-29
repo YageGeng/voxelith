@@ -1,0 +1,18 @@
+{
+  "shape": [
+    "PSP",
+    "PFP",
+    " S "
+  ],
+  "keys": {
+    "S": "stick",
+    "F": "flax-fiber",
+    "P": {
+      "tag": "planks"
+    }
+  },
+  "output": {
+    "item": "loom",
+    "count": 1
+  }
+}

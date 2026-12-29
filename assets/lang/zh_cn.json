@@ -445,7 +445,7 @@
   "care.led": "牵着",
   "trough.feed": "还有 {count} 份草料",
   "trough.water": "还有 {count} 份水",
-  "death.kick": "被牲畜踢死。刚抓来的不愿意让人挤奶，血少的时候别去试",
+  "death.kick": "被牲畜踢死。刚抓来的不愿意让人挤奶和剪毛，血少的时候别去试",
   "garment.armor": "护甲",
   "armor.tip": "每次受伤减 {flat} 点，再少 {share}%，还能挨 {hours} 下",
   "shield.tip": "拿在副手，正面挡掉 {lowered} 点，蹲下挡掉 {raised} 点",
@@ -560,5 +560,12 @@
   "handbook.crucible": "能装 {units} 单位金属",
   "handbook.mould": "能浇 {uses} 次",
   "handbook.burns": "拿来烧锻炉和火塘。",
-  "handbook.tongs": "拿在副手，才能拿起烫的东西。"
+  "handbook.tongs": "拿在副手，才能拿起烫的东西。",
+  "care.wool": "可以剪毛",
+  "care.shorn": "毛还要长 {days} 天",
+  "trait.milk_wool": "奶和毛",
+  "trait.wool": "产毛",
+  "handbook.shears": "剪刀",
+  "handbook.shear": "手拿剪刀，对准圈里出生或正牵着的成年{animal}按住右键剪毛",
+  "handbook.bedding": "躺在里面多保暖 {bedding} °C"
 }

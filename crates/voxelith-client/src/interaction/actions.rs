@@ -268,6 +268,7 @@ impl HandActions<'_, '_> {
             UseAction::Butcher(_)
             | UseAction::Tether(_)
             | UseAction::Milk(_)
+            | UseAction::Shear(_)
             | UseAction::Hang(_) => {
                 hand.swing = (elapsed / Swing::STROKE).fract();
             },

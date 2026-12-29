@@ -1,0 +1,17 @@
+{
+  "code": "textiles",
+  "order": 40,
+  "icon": "wool-yarn",
+  "about": [
+    "copper-shears", "wool", "spinning-wheel", "wool-yarn", "linen-thread", "loom", "wool-cloth",
+    "linen-cloth", "wool-coat", "wool-trousers", "wool-blanket", "wool-bed", "wool-carpet"
+  ],
+  "goals": [
+    {"code": "shears", "obtain": ["copper-shears"]},
+    {"code": "wool", "obtain": ["wool"]},
+    {"code": "yarn", "obtain": ["wool-yarn"]},
+    {"code": "cloth", "obtain": ["wool-cloth"]},
+    {"code": "coat", "obtain": ["wool-coat"]},
+    {"code": "bed", "obtain": ["wool-bed"]}
+  ]
+}

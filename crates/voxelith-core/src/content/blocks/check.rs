@@ -393,6 +393,13 @@ impl StateFile {
                 "a bed needs its head in front of it",
             ),
             (
+                self.bedding == 0.
+                    || self.furniture == Some(Furniture::Bed)
+                        && (0. ..=30.).contains(&self.bedding),
+                "state.bedding",
+                "expected up to 30 degrees on the foot of a bed",
+            ),
+            (
                 self.furniture != Some(Furniture::Sign) || self.facing,
                 "state.furniture",
                 "only a block with a facing has a front to write on",

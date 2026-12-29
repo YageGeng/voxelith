@@ -1,0 +1,14 @@
+{
+  "station": "spinning-wheel",
+  "input": {
+    "item": "wool",
+    "count": 1
+  },
+  "outputs": [
+    {
+      "item": "wool-yarn",
+      "count": 2
+    }
+  ],
+  "seconds": 3
+}

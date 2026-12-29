@@ -402,11 +402,11 @@ fn lines_tear() {
             },
             "select" => h.player(0).inventory.selected = 1,
             "arms" => {
-                let look = AnimalLook {
-                    species: "base:rabbit".into(),
-                    sex: Sex::Male,
-                    grown: true,
-                };
+                let look = AnimalLook::builder()
+                    .species("base:rabbit".into())
+                    .sex(Sex::Male)
+                    .grown(true)
+                    .build();
                 let world = h.server.world_mut();
                 let mut players =
                     world.query_filtered::<Entity, With<PlayerInventory>>();

@@ -1,0 +1,14 @@
+{
+  "code": "wool-carpet",
+  "hardness": 0.3,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [0, 0, 0, 16, 1, 16]
+    ]
+  },
+  "textures": {
+    "all": "block/wool_carpet"
+  }
+}

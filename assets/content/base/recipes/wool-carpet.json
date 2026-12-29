@@ -1,0 +1,12 @@
+{
+  "shape": [
+    "CC"
+  ],
+  "keys": {
+    "C": "wool-cloth"
+  },
+  "output": {
+    "item": "wool-carpet",
+    "count": 4
+  }
+}

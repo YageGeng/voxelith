@@ -1,9 +1,10 @@
-//! What friendly hands do to animals: stroke, lift, lead and milk them.
+//! What friendly hands do to animals: stroke, lift, lead, milk and shear them.
 use std::{sync::Arc, time::Duration};
 
 use bevy::{platform::collections::HashSet, prelude::*};
 use voxelith_core::{
-    AnimalDef, Call, DamageCause, Feat, Individual, ItemId, ItemStack,
+    AnimalDef, Call, DamageCause, Feat, Individual, Inventory, ItemId,
+    ItemStack,
 };
 use voxelith_protocol::{AnimalAct, Carrying, Noise, Pat, PlayerPose};
 
@@ -16,10 +17,10 @@ use crate::{
     world::Terrain,
 };
 
-/// What comes of an attempt to milk an animal.
-pub(crate) enum Milking {
-    /// So many full vessels, if there are as many empty ones.
-    Milk(ItemStack),
+/// What comes of an attempt to milk or shear an animal.
+pub(crate) enum Handout {
+    /// Wool, or so many full vessels if there are as many empty ones.
+    Gift(ItemStack),
     Kick(Assault),
 }
 
@@ -217,34 +218,105 @@ impl Beasts<'_, '_> {
         target: Entity,
         who: Entity,
         vessel: ItemId,
-    ) -> Option<Milking> {
+    ) -> Option<Handout> {
         let content = Arc::clone(&self.registry.0);
-        let (_, mut animal) = self.animals.get_mut(target).ok()?;
+        let (_, animal) = self.animals.get(target).ok()?;
         let def = content.animals.def(animal.pack.species)?;
-        let rules = def.husbandry.as_ref()?;
-        let milk = rules.milk.filter(|milk| milk.vessel == vessel)?;
+        let milk = def.husbandry.as_ref()?.milk;
+        let milk = milk.filter(|milk| milk.vessel == vessel)?;
         let hour = self.clock.time().total_hours;
         if !animal.own.has_milk(def, hour) {
             return None;
         }
-        let at = animal.own.pos;
-        if self.wildlife.rng.f32() < animal.own.kicks() {
-            tracing::debug!("a {} kicked {who}", def.code);
-            animal.stay(AnimalAct::Attack);
-            animal.idle_ticks = Self::KICK_TICKS;
-            self.voices.call(def, Call::Alarm, at);
-            let kick = Assault::builder()
-                .damage(rules.kick)
-                .cause(DamageCause::Kick)
-                .from(at)
-                .now(self.clock.elapsed);
-            return Some(Milking::Kick(kick.build()));
+        if let Some(kick) = self.provoke(target, who, def) {
+            return Some(Handout::Kick(kick));
         }
+        let (_, mut animal) = self.animals.get_mut(target).ok()?;
+        let at = animal.own.pos;
         let count = animal.own.milk(def, hour);
         tracing::debug!("{who} milked a {}: {count}", def.code);
         self.voices.noise(Noise::Milking, at);
         self.reports.did(who, Feat::Milk);
-        ItemStack::fresh(milk.filled, count, &content).map(Milking::Milk)
+        ItemStack::fresh(milk.filled, count, &content).map(Handout::Gift)
+    }
+
+    /// Find out whether an animal kicks whoever wants something from it, which wild ones do
+    /// more often.
+    fn provoke(
+        &mut self,
+        target: Entity,
+        who: Entity,
+        def: &AnimalDef,
+    ) -> Option<Assault> {
+        let (_, mut animal) = self.animals.get_mut(target).ok()?;
+        if self.wildlife.rng.f32() >= animal.own.kicks() {
+            return None;
+        }
+        tracing::debug!("a {} kicked {who}", def.code);
+        animal.stay(AnimalAct::Attack);
+        animal.idle_ticks = Self::KICK_TICKS;
+        let at = animal.own.pos;
+        self.voices.call(def, Call::Alarm, at);
+        let kick = Assault::builder()
+            .damage(def.husbandry.as_ref()?.kick)
+            .cause(DamageCause::Kick)
+            .from(at)
+            .now(self.clock.elapsed);
+        Some(kick.build())
+    }
+
+    /// Tell whether somebody with these things can go on shearing an animal. One that only
+    /// belongs to them by the rope does so for as long as the rope holds.
+    pub(crate) fn can_shear(
+        &self,
+        target: Entity,
+        who: Entity,
+        bags: &Inventory,
+    ) -> bool {
+        let content = &self.registry.0;
+        let Ok((_, animal)) = self.animals.get(target) else {
+            return false;
+        };
+        let Some(def) = content.animals.def(animal.pack.species) else {
+            return false;
+        };
+        let leash = animal.leash.as_ref();
+        let led = leash.is_some_and(|it| {
+            it.holder == who
+                && it.until.is_none_or(|until| self.clock.elapsed < until)
+                && bags.holds_rope(&content.items)
+        });
+        let hour = self.clock.time().total_hours;
+        leash.is_none_or(|it| it.holder == who)
+            && animal.own.can_shear(def, hour, led)
+    }
+
+    /// Take the wool off an animal, which the caller has checked with [`Self::can_shear`]. It
+    /// gives nothing but a kick if it does not want to.
+    pub(crate) fn shear(
+        &mut self,
+        target: Entity,
+        who: Entity,
+    ) -> Result<Handout, &'static str> {
+        let content = Arc::clone(&self.registry.0);
+        let hour = self.clock.time().total_hours;
+        let animal = self.own(target, who)?;
+        let def = content.animals.def(animal.pack.species);
+        let def = def.ok_or("no such animal")?;
+        let kept = def.husbandry.as_ref().and_then(|it| it.wool);
+        let wool = kept.ok_or("it has no wool")?;
+        if let Some(kick) = self.provoke(target, who, def) {
+            return Ok(Handout::Kick(kick));
+        }
+        let mut animal = self.own(target, who)?;
+        let at = animal.own.pos;
+        let count = animal.own.shear(def, hour);
+        tracing::debug!("{who} sheared a {}: {count}", def.code);
+        self.voices.noise(Noise::Shearing, at);
+        // Everybody sees it at once instead of with the next roll call.
+        self.wildlife.arrived = true;
+        let wool = ItemStack::fresh(wool.item, count, &content);
+        wool.map(Handout::Gift).ok_or("no such wool")
     }
 
     /// Stroke an animal that is at least half used to people, which makes it tamer once a
