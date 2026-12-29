@@ -1,6 +1,6 @@
 {
   "code": "silver-nugget",
-  "tags": ["creative", "later"],
+  "tags": ["ore-goods", "later"],
   "texture": "item/silver_nugget",
   "display_size": 0.24,
   "model": {"boxes": [

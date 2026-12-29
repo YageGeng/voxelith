@@ -298,24 +298,38 @@ impl Ways {
                 let mut all = content.processing.all().iter();
                 all.find(|it| it.station == growth.into && it.input.is_none())
             });
-            let last = ready.map_or(&[][..], |ready| &ready.outputs);
-            let mut outputs = last.iter().chain(&process.outputs).copied();
-            let Some((item, count)) = outputs.next() else {
-                continue;
-            };
             let step = Step::Process {
                 seconds: process.duration.as_secs_f32(),
                 days: growth.map(|growth| growth.days),
             };
-            self.all.push(
-                Way::builder()
-                    .step(step)
-                    .blocks(vec![process.station])
-                    .inputs(vec![Some(input)])
-                    .output((item, count..=count))
-                    .also(outputs.collect())
-                    .build(),
-            );
+            let tool = process.tool.map(RecipeInput::from);
+            let mut add = |input: RecipeInput, source| {
+                let last = ready.map_or(&[][..], |ready| &ready.outputs);
+                let made = process.made_of(source, &content.items);
+                let mut outputs = last.iter().copied().chain(made);
+                if let Some((item, count)) = outputs.next() {
+                    let inputs = [Some(input), tool].into_iter().flatten();
+                    self.all.push(
+                        Way::builder()
+                            .step(step.clone())
+                            .blocks(vec![process.station])
+                            .inputs(inputs.map(Some).collect())
+                            .output((item, count..=count))
+                            .also(outputs.collect())
+                            .build(),
+                    );
+                }
+            };
+            if !process.crushes {
+                add(input, None);
+                continue;
+            }
+            // Each piece of a group gives something else.
+            for (id, def) in content.items.iter() {
+                if input.item.matches(id, def) {
+                    add(Ingredient::Item(id).into(), Some(id));
+                }
+            }
         }
     }
 
@@ -748,12 +762,16 @@ impl Ways {
             .map(|item| item.0)
             .collect();
         let start = self.all.len();
-        // Nobody gets anything out of a block that is too hard for every tool there is.
+        // Nobody gets anything out of a block that is too hard for every tool there is. The
+        // pick of a prospector leaves nothing of rock and ore.
         let breaks = |def: &BlockDef| {
             let mines =
                 |held| def.mining_seconds(held, GameMode::Survival).is_some();
             mines(None)
-                || content.items.iter().any(|(_, item)| mines(Some(item)))
+                || content.items.iter().any(|(_, item)| {
+                    let gear = item.gear();
+                    !matches!(gear, Some(Gear::Prospector)) && mines(Some(item))
+                })
         };
         for (id, def) in content.blocks.iter() {
             // An unfinished piece only returns its material, and a station what went in.

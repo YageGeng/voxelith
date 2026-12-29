@@ -1,6 +1,6 @@
 //! Templates that describe a whole series of blocks.
 use serde_json::json;
-use voxelith_core::Content;
+use voxelith_core::{Content, ItemStack};
 
 use super::Fixtures;
 
@@ -271,4 +271,171 @@ fn variants_occur_in_every_rock() {
     Fixtures::write(&dir, "blocks/ore", &ore);
     let error = Content::load(dir.path()).unwrap_err().to_string();
     assert!(error.contains("{rock}"), "{error}");
+}
+
+/// One file can describe a whole series of items as well, each with values of its own.
+#[test]
+fn items_have_variants() {
+    let dir = Fixtures::crafting();
+    let ore = json!({
+        "code": "ore-{variant}", "texture": "rock", "tags": ["ores"],
+        "crushes": {"item": "dust", "count": 1},
+        "variants": {"poor": {}, "rich": {"crushes.count": 3}}
+    });
+    Fixtures::write(&dir, "items/ore", &ore);
+    let dust = json!({"code": "dust", "texture": "rock"});
+    Fixtures::write(&dir, "items/dust", dust);
+    let content = Content::load(dir.path()).unwrap();
+    let items = &content.items;
+    let dust = items.id("test:dust").unwrap();
+    for (code, count) in [("test:ore-poor", 1), ("test:ore-rich", 3)] {
+        assert_eq!(Fixtures::item(items, code).crushes, Some((dust, count)));
+    }
+    for (field, value, place, words) in [
+        ("variants", json!([]), "variants", "at least one name"),
+        ("code", json!("ore"), "code", "{variant}"),
+        (
+            "crushes",
+            json!({"item": "dust", "count": 65}),
+            "crushes.count",
+            "one nonempty stack",
+        ),
+        (
+            "crushes",
+            json!({"item": "ore-rich", "count": 1}),
+            "crushes.item",
+            "leaves alone",
+        ),
+    ] {
+        Fixtures::change(&dir, "items/ore", field, value);
+        let file = match place {
+            "crushes.count" | "crushes.item" => "items/ore.json#poor",
+            _ => "items/ore",
+        };
+        let error = Content::load(dir.path()).unwrap_err().to_string();
+        assert!(error.contains(file) && error.contains(words), "{error}");
+        assert!(error.contains(&format!("at {place}")), "{error}");
+        Fixtures::write(&dir, "items/ore", &ore);
+    }
+}
+
+/// One recipe and one station crush every piece of a group, each into what it holds. Neither
+/// leaves out a piece that no hammer can crush.
+#[test]
+fn one_file_crushes_a_whole_group() {
+    let dir = Fixtures::crafting();
+    let ore = json!({
+        "code": "ore-{variant}", "texture": "rock", "tags": ["ores"],
+        "crushes": {"item": "dust", "count": 1},
+        "variants": {"poor": {}, "rich": {"crushes.count": 3}}
+    });
+    Fixtures::write(&dir, "items/ore", ore);
+    let dust = json!({"code": "dust", "texture": "rock"});
+    Fixtures::write(&dir, "items/dust", dust);
+    let recipe = json!({
+        "ingredients": [{"tag": "ores"}, {"tool": "axe", "tier": 2}],
+        "crushes": true
+    });
+    Fixtures::write(&dir, "recipes/crush", &recipe);
+    let station = json!({
+        "station": "andesite", "input": {"tag": "ores", "count": 1},
+        "tool": {"tool": "axe"}, "crushes": true, "seconds": 1
+    });
+    Fixtures::write(&dir, "processing/crush", &station);
+    let content = Content::load(dir.path()).unwrap();
+    let item = |code: &str| content.items.id(&format!("test:{code}")).unwrap();
+    let made: Vec<_> =
+        content.recipes.all().iter().map(|it| it.output).collect();
+    assert_eq!(made, [(item("dust"), 1), (item("dust"), 3)]);
+    let [process] = content.processing.all() else {
+        panic!("one process for all");
+    };
+    let stack = |code| ItemStack::fresh(item(code), 1, &content).unwrap();
+    let rich = stack("ore-rich");
+    let products = process.products(Some(&rich), &content);
+    assert_eq!((products[0].item, products[0].count), (item("dust"), 3));
+    assert!(process.is_wielded(Some(&stack("axe")), &content.items));
+    for other in [None, Some(&rich)] {
+        assert!(!process.is_wielded(other, &content.items));
+    }
+    // Half a rule is no rule.
+    for (file, body, field, value, place) in [
+        (
+            "recipes/crush",
+            &recipe,
+            "output",
+            json!({"item": "dust", "count": 1}),
+            "crushes",
+        ),
+        (
+            "recipes/crush",
+            &recipe,
+            "ingredients",
+            json!(["dust"]),
+            "ingredients",
+        ),
+        // Only one of two pieces would give anything.
+        (
+            "recipes/crush",
+            &recipe,
+            "ingredients",
+            json!(["ore-poor", {"item": "ore-rich", "count": 2}]),
+            "ingredients",
+        ),
+        ("processing/crush", &station, "tool", json!("dust"), "tool"),
+        (
+            "processing/crush",
+            &station,
+            "outputs",
+            json!([{"item": "dust", "count": 1}]),
+            "outputs",
+        ),
+        (
+            "processing/crush",
+            &station,
+            "input",
+            json!({"tag": "ores", "count": 2}),
+            "crushes",
+        ),
+    ] {
+        Fixtures::change(&dir, file, field, value);
+        Fixtures::rejected(dir.path(), file, place, &["expected"]);
+        Fixtures::write(&dir, file, body);
+    }
+    // Two paths that are the same leave no doubt about who wins.
+    let old = std::fs::read_to_string(dir.path().join("test/items/ore.json"));
+    for (one, other) in [
+        ("crushes.count", "crushes.count"),
+        ("crushes.count", "crushes[count]"),
+        ("tags[0]", "tags[00]"),
+    ] {
+        let twice = r#"{"code":"ore-{variant}","texture":"rock",
+            "tags":["ores"],"crushes":{"item":"dust","count":1},
+            "variants":{"poor":{"ONE":4,"OTHER":7}}}"#;
+        let twice = twice.replace("ONE", one).replace("OTHER", other);
+        Fixtures::write(&dir, "items/ore", twice);
+        let error = Content::load(dir.path()).unwrap_err().to_string();
+        let words = format!("duplicate path {other}");
+        assert!(error.contains(&words), "{error}");
+    }
+    for path in ["tags/00", "tags[{variant}]"] {
+        let ore = r#"{"code":"ore-{variant}","texture":"rock",
+            "tags":["ores"],"crushes":{"item":"dust","count":1},
+            "variants":{"0":{"tags[0]":"one","OTHER":"two"}}}"#;
+        Fixtures::write(&dir, "items/ore", ore.replace("OTHER", path));
+        let error = Content::load(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("neither a slash"), "{error}");
+    }
+    Fixtures::write(&dir, "items/ore", old.unwrap());
+    let two = json!({"tool": "axe", "count": 2});
+    Fixtures::change(&dir, "processing/crush", "tool", two);
+    let words = &["one"];
+    let error = Content::load(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("processing/crush.json at tool"), "{error}");
+    assert!(words.iter().all(|word| error.contains(word)), "{error}");
+    Fixtures::write(&dir, "processing/crush", &station);
+    let odd = json!({"code": "pebble", "texture": "rock", "tags": ["ores"]});
+    Fixtures::write(&dir, "items/pebble", odd);
+    let words = &["no hammer", "pebble"];
+    Fixtures::rejected(dir.path(), "recipes/crush", "crushes", words);
 }

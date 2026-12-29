@@ -31,9 +31,9 @@ impl Harness {
     fn uproot(&mut self, target: BlockPos) -> Vec<(String, u16)> {
         let before = self.drops().len();
         let old = self.cell(target);
-        self.send(0, MiningTarget(Some(target)));
+        self.send(0, MiningTarget::from(Some(target)));
         self.pump_until(|h| h.cell(target) != old, 300);
-        self.send(0, MiningTarget(None));
+        self.send(0, MiningTarget::from(None));
         self.pump(3);
         let mut found: Vec<_> = self
             .spilled()

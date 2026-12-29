@@ -1,11 +1,14 @@
 //! Put ore into the rock, one whole lode at a time across all the columns that it covers.
-use std::sync::{Arc, OnceLock};
+use std::{
+    cmp::Reverse,
+    sync::{Arc, OnceLock},
+};
 
 use glam::{IVec2, IVec3, Vec2, Vec3Swizzles};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Abundance, BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, SEA_LEVEL,
-    WORLD_HEIGHT,
+    Abundance, BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, OreSign, Reading,
+    SEA_LEVEL, WORLD_HEIGHT,
 };
 
 use crate::{
@@ -102,6 +105,7 @@ impl Ores {
                 .stones(ore.stones)
                 .formations(ore.formations)
                 .inclusion(ore.inclusion)
+                .strike(ore.strike)
                 .build()
         });
         Ores {
@@ -168,11 +172,30 @@ impl LodeShape {
 
     /// List the cells of one lode around its middle.
     fn cells(self, height: i32, draw: &PositionSeed) -> Vec<IVec3> {
-        let size = |span| draw.between(WorldSeed::LODE_SIZE, span);
+        let (Self::Disc(span) | Self::Vein(span)) = self;
+        let size = draw.between(WorldSeed::LODE_SIZE, span);
+        let mut cells = self.form(size, height);
+        if let Self::Vein(_) = self {
+            let turn = draw.unit(WorldSeed::LODE_TURN);
+            let way = glam::DVec2::from_angle(turn * std::f64::consts::PI);
+            // Every step enters a new cell.
+            let way = way / way.abs().max_element();
+            let slope = draw.unit(WorldSeed::LODE_SLOPE) * 2. - 1.;
+            let way = way.extend(slope * Self::SLOPE).xzy();
+            for cell in &mut cells {
+                let step = (way * f64::from(cell.x)).round().as_ivec3();
+                *cell = step + IVec3::Y * cell.y;
+            }
+        }
+        cells
+    }
+
+    /// List the cells of a lode with this radius or length, which still points to the east.
+    pub(crate) fn form(self, size: i32, height: i32) -> Vec<IVec3> {
         let layers = -(height / 2)..height - height / 2;
         match self {
-            Self::Disc(radius) => {
-                let radius = size(radius);
+            Self::Disc(_) => {
+                let radius = size;
                 let rim = Vec2::new(radius as f32 + 0.5, height as f32 / 2.);
                 let middle = (height - 1) as f32 / 2. - (height / 2) as f32;
                 let inside = |p: &IVec3| {
@@ -188,20 +211,13 @@ impl LodeShape {
                 });
                 cells.filter(inside).collect()
             },
-            Self::Vein(length) => {
-                let length = size(length);
-                let turn = draw.unit(WorldSeed::LODE_TURN);
-                let way = glam::DVec2::from_angle(turn * std::f64::consts::PI);
-                // Every step enters a new cell.
-                let way = way / way.abs().max_element();
-                let slope = draw.unit(WorldSeed::LODE_SLOPE) * 2. - 1.;
-                let way = way.extend(slope * Self::SLOPE).xzy();
-                let steps = -(length / 2)..length - length / 2;
-                let line = steps.map(|i| (way * f64::from(i)).round());
-                line.flat_map(|p| {
-                    layers.clone().map(move |y| p.as_ivec3() + IVec3::Y * y)
-                })
-                .collect()
+            Self::Vein(_) => {
+                let steps = -(size / 2)..size - size / 2;
+                steps
+                    .flat_map(|x| {
+                        layers.clone().map(move |y| IVec3::new(x, y, 0))
+                    })
+                    .collect()
             },
         }
     }
@@ -231,6 +247,39 @@ impl Generator {
         let ores = self.rules().ores.as_ref();
         let ore = ores.and_then(|ores| ores.get(ore));
         ore.map_or(0., |ore| ore.field.density(p))
+    }
+
+    /// Tell what a prospecting pick can learn about a place, the richest ore first.
+    ///
+    /// The odds come from the same density and the same rules as the lodes. They know
+    /// nothing of the rock, which players have to judge themselves.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "both a density and its odds begin at zero"
+    )]
+    pub fn prospect(&self, p: IVec2) -> Reading {
+        let ores = self.rules().ores.iter().flat_map(Ores::iter);
+        let sign = |(id, ore): (_, &Ore<_>)| {
+            let density = self.ore_density(id, p);
+            let odds = f64::from(density) * ore.strike;
+            let sign = OreSign {
+                ore: ore.code.clone(),
+                density: (density * 100.).round() as u8,
+                odds: (odds * 10_000.).round() as u16,
+            };
+            let shows = ore.strike > 0. && density >= OreSign::FAINT;
+            shows.then_some(sign)
+        };
+        let mut signs: Vec<_> = ores.filter_map(sign).collect();
+        signs.sort_by_key(|sign| Reverse(sign.density));
+        Reading { pos: p, signs }
+    }
+
+    /// Name the ore that a block consists of, which also covers those that nobody can
+    /// prospect for.
+    pub fn ore_in(&self, block: BlockId) -> Option<&str> {
+        let mut ores = self.rules().ores.iter().flat_map(|ores| &ores.kinds);
+        ores.find(|ore| ore.owns(block)).map(|ore| &*ore.code)
     }
 
     /// Visit every lode that reaches into an area, in an order that all columns share.
@@ -1068,6 +1117,34 @@ mod tests {
         assert!(there > 20 && gone == 0, "{counts:?}");
     }
 
+    /// Most lodes of copper are worth the way, and none takes a week to dig out.
+    #[test]
+    fn copper_lodes_have_a_fair_size() {
+        let world = Bundled::load().world(6);
+        let kinds = world.kinds();
+        let lodes = world.lodes_near(IRect::near(IVec2::ZERO, 1500));
+        let copper = ["native-copper", "malachite"].map(|it| world.ore(it));
+        let mut sizes: Vec<_> = lodes
+            .filter(|it| copper.contains(&it.ore) && !it.is_outcrop(&world))
+            .map(|lode| {
+                let ore = kinds.get(lode.ore).unwrap();
+                let fill = lode.parts[0].fill;
+                let cells = lode.cells.iter().map(|p| p + lode.center);
+                let holds = |p: &IVec3| {
+                    let rock = || world.bare_line(p.xz()).at(p.y);
+                    ore.fills(*p, fill) && ore.host(rock()).is_some()
+                };
+                cells.filter(holds).count()
+            })
+            .collect();
+        sizes.sort_unstable();
+        let fair = sizes.iter().filter(|it| (20..=60).contains(*it)).count();
+        let share = fair as f64 / sizes.len() as f64;
+        let part = |i: usize| sizes[sizes.len() * i / 20];
+        let spread = [1, 5, 10, 15, 19].map(part);
+        assert!(sizes.len() > 150 && share > 0.8, "{share} {spread:?}");
+    }
+
     /// Everybody who prospects relies on these numbers, and so do worlds that exist.
     #[test]
     fn readings_and_lodes_stay_as_they_are() {
@@ -1104,6 +1181,7 @@ mod tests {
             })
             .collect();
         let expected = [
+            ("malachite", [-1519, 164, 2186], 90),
             ("malachite", [-1567, 176, 2189], 69),
             ("quartz", [-1574, 164, 2013], 22),
             ("quartz", [-1524, 119, 2035], 42),
@@ -1115,6 +1193,145 @@ mod tests {
             ("magnetite", [-1539, 133, 2032], 138),
         ];
         assert_eq!(lodes, expected);
+    }
+
+    /// A pick reads what the lodes themselves draw against. The odds are the share of columns
+    /// that a lode really covers, wherever the land is as rich as the reading says.
+    #[test]
+    fn readings_tell_the_truth_about_lodes() {
+        const SIDE: i32 = 6000;
+        const STEP: i32 = 60;
+        let pack = Bundled::load();
+        let world = pack.world(9);
+        let kinds = world.kinds();
+        let codes = ["native-copper", "malachite", "hematite", "coal"];
+        for code in codes {
+            let id = world.ore(code);
+            let ore = kinds.get(id).unwrap();
+            let area = IRect::near(IVec2::ZERO, SIDE / 2);
+            // Any rock will do here, as the reading promises nothing about it.
+            let mut covered = 0;
+            for (i, rule) in ore.formations.iter().enumerate() {
+                if rule.place == LodePlace::Outcrop {
+                    continue;
+                }
+                let square = SIDE / 2 / rule.spacing;
+                for i_z in (-square..square)
+                    .flat_map(|z| (-square..square).map(move |x| (x, z)))
+                {
+                    let place = IVec2::from(i_z);
+                    let draw = ore.field.seed.at(place, i as i32);
+                    let Some(middle) = world.lode_site(id, rule, place, &draw)
+                    else {
+                        continue;
+                    };
+                    let height =
+                        draw.between(WorldSeed::LODE_HEIGHT, rule.height);
+                    let cells = rule.shape.cells(height, &draw);
+                    let columns: HashSet<_> = cells
+                        .iter()
+                        .map(|cell| cell + middle.extend(60).xzy())
+                        .filter(|cell| ore.fills(*cell, rule.fill))
+                        .map(|cell| cell.xz())
+                        .collect();
+                    covered += columns.len();
+                }
+            }
+            let grid = || (area.min.x..area.max.x).step_by(STEP as usize);
+            let places =
+                grid().flat_map(|x| grid().map(move |z| IVec2::new(x, z)));
+            let (mut odds, mut count) = (0., 0.);
+            for p in places {
+                let reading = world.prospect(p);
+                let sign = reading.signs.iter().find(|it| it.ore == code);
+                let density = world.ore_density(id, p);
+                assert_eq!(sign.is_some(), density >= 0.05, "{code} at {p}");
+                if let Some(sign) = sign {
+                    let error = f32::from(sign.density) - density * 100.;
+                    assert!(error.abs() <= 0.5001, "{code} at {p}");
+                }
+                odds += sign.map_or(0., |it| f64::from(it.odds)) / 10_000.;
+                count += 1.;
+            }
+            let promised = odds / count;
+            let real = covered as f64 / f64::from(SIDE).powi(2);
+            let error = promised / real;
+            assert!((0.9..1.1).contains(&error), "{code}: {promised} {real}");
+        }
+        // Nobody reads anything about veins, and what is in them does not count either.
+        let told: HashSet<_> = (0..4000)
+            .flat_map(|i| {
+                let p = IVec2::new(i % 60, i / 60) * 150;
+                world.prospect(p).signs.into_iter().map(|it| it.ore)
+            })
+            .collect();
+        let all: HashSet<_> =
+            world.ores().map(|(_, code)| code.to_owned()).collect();
+        let silent: HashSet<_> =
+            all.difference(&told).map(String::as_str).collect();
+        assert_eq!(silent, HashSet::from(["quartz", "silver", "gold"]));
+    }
+
+    /// A world reads the same after every start, down to the last digit.
+    #[test]
+    fn readings_do_not_depend_on_the_start() {
+        let read = || {
+            let world = Bundled::load().world(9);
+            [(8532, 783), (12366, 11529)].map(|p| world.prospect(p.into()))
+        };
+        let first = read();
+        for _ in 0..12 {
+            assert_eq!(read(), first);
+        }
+    }
+
+    /// However rare a pack makes its lodes, their odds are still numbers.
+    #[test]
+    fn rare_lodes_have_small_odds() {
+        let rule = Formation::builder()
+            .place(LodePlace::Shallow([4, 9]))
+            .shape(LodeShape::Disc([3, 3]))
+            .height([1, 1])
+            .fill(1.)
+            .chance(1.);
+        let near = rule.clone().spacing(1000).build().strike();
+        assert!((near - 37e-6).abs() < 1e-12, "{near}");
+        let far = rule.spacing(50_000).build().strike();
+        assert!((far * 2500. - near).abs() < 1e-12, "{far}");
+    }
+
+    /// Whoever samples a grid and follows the brightest readings ends up where the lodes are.
+    #[test]
+    fn grids_lead_to_the_middle_of_a_field() {
+        let pack = Bundled::load();
+        let (mut near, mut usual) = (0, 0);
+        for seed in 0..12 {
+            let world = pack.world(seed);
+            let ids = ["native-copper", "malachite"].map(|it| world.ore(it));
+            let copper = |p: IVec2| {
+                let signs = world.prospect(p).signs;
+                let own = signs.iter().filter(|it| {
+                    ids.iter().any(|id| {
+                        world.kinds().get(*id).unwrap().code == it.ore
+                    })
+                });
+                own.map(|it| it.odds).sum::<u16>()
+            };
+            let count = |middle: IVec2| {
+                let lodes = world.lodes_near(IRect::near(middle, 96));
+                lodes
+                    .filter(|it| {
+                        ids.contains(&it.ore) && !it.is_outcrop(&world)
+                    })
+                    .count()
+            };
+            let grid = (-8..=8)
+                .flat_map(|x| (-8..=8).map(move |z| IVec2::new(x, z) * 48));
+            let best = grid.max_by_key(|p| copper(*p)).unwrap();
+            near += count(best);
+            usual += count(IVec2::ZERO);
+        }
+        assert!(near > 2 * usual, "{near} {usual}");
     }
 
     /// The noise behind the fields is zero at its origin, but players begin there, so the

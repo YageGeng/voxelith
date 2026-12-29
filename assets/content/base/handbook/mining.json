@@ -1,0 +1,11 @@
+{
+  "code": "mining",
+  "order": 65,
+  "icon": "crushing-stone",
+  "about": [{"tag": "ore-chunks"}, "crushing-stone", "mineral-bin"],
+  "goals": [
+    {"code": "chunk", "obtain": [{"tag": "ore-chunks"}]},
+    {"code": "stone", "obtain": ["crushing-stone"]},
+    {"code": "bin", "obtain": ["mineral-bin"]}
+  ]
+}

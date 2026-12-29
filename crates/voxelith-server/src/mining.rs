@@ -9,14 +9,15 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, Content, Feat, FireState, Gear, ItemDef, MiningTool,
-    ToolKind,
+    ProspectMode, ToolKind, WorldBorder,
 };
 use voxelith_protocol::{FellingTime, MiningTarget};
 
 use crate::{
-    Edits, PlayerInventory, WorldSave,
+    Edits, PlayerInventory, WorldRules, WorldSave,
     felling::{Felling, Trunk},
     fields::Swath,
+    prospecting::{Prospector, Sampled},
     session::Peers,
 };
 
@@ -35,6 +36,9 @@ pub(crate) struct Mining {
     /// The tree that comes down with this block.
     #[builder(default)]
     felling: Option<Felling>,
+    /// The way to use a prospecting pick on natural rock, which then leaves nothing.
+    #[builder(default)]
+    sample: Option<ProspectMode>,
 }
 
 /// Tell players how long a whole tree takes, which only the server knows.
@@ -72,17 +76,21 @@ impl Mining {
     pub(crate) fn receive(
         mut commands: Commands<'_, '_>,
         mut edits: Edits<'_, '_>,
-        (players, save): (Query<'_, '_, &PlayerInventory>, Res<'_, WorldSave>),
+        (players, save, rules): (
+            Query<'_, '_, &PlayerInventory>,
+            Res<'_, WorldSave>,
+            Res<'_, WorldRules>,
+        ),
         mut targets: MessageReader<'_, '_, FromClient<MiningTarget>>,
         mut foreman: Foreman<'_, '_>,
-        mut latest: Local<'_, EntityHashMap<Option<BlockPos>>>,
+        mut latest: Local<'_, EntityHashMap<MiningTarget>>,
     ) {
         for target in targets.read() {
             if let Some(player) = foreman.peers.player(target.client_id) {
-                latest.insert(player, target.message.0);
+                latest.insert(player, target.message);
             }
         }
-        for (id, pos) in latest.drain() {
+        for (id, MiningTarget { pos, mode }) in latest.drain() {
             let Ok(player) = players.get(id) else {
                 continue;
             };
@@ -127,6 +135,11 @@ impl Mining {
                 required *= felling.effort(&trunk);
                 foreman.announce(id, pos, required);
             }
+            let prospects = held.and_then(ItemDef::gear).map(Gear::kind)
+                == Some(ToolKind::Prospector)
+                && save.generator.is_rock(block);
+            // A world without nodes still has the other use.
+            let mode = if rules.nodes { mode } else { default() };
             entity.insert(
                 Self::builder()
                     .pos(pos)
@@ -135,6 +148,7 @@ impl Mining {
                     .required(required)
                     .tool(tool)
                     .felling(felling)
+                    .sample(prospects.then_some(mode))
                     .build(),
             );
         }
@@ -147,6 +161,7 @@ impl Mining {
         mut edits: Edits<'_, '_>,
         mut players: Query<'_, '_, (Entity, &mut Self, &mut PlayerInventory)>,
         mut foreman: Foreman<'_, '_>,
+        (rules, mut samples): (Res<'_, WorldRules>, MessageWriter<'_, Sampled>),
     ) {
         for (id, mut mining, mut player) in &mut players {
             if Self::target(&edits, id, mining.pos) != Ok(mining.block)
@@ -184,7 +199,22 @@ impl Mining {
                     let pos = Some(mining.pos);
                     edits.reports.refuse(id, "felling", pos, reason);
                 },
-                None => mining.finish_block(id, &mut edits, &mut player),
+                None => {
+                    if let Some(mode) = mining.sample {
+                        let pos = mining.pos;
+                        let border = WorldBorder(rules.border);
+                        let chunks = &edits.terrain.chunks;
+                        let blind = mode == ProspectMode::Node
+                            && !Prospector::sees(pos, chunks, border);
+                        if !blind {
+                            mining.take_sample(mode, &mut edits, &mut player);
+                        }
+                        let sample = Sampled::builder().player(id).pos(pos);
+                        samples.write(sample.mode(mode).blind(blind).build());
+                    } else {
+                        mining.finish_block(id, &mut edits, &mut player);
+                    }
+                },
             }
         }
     }
@@ -209,6 +239,20 @@ impl Mining {
         let tool = self.tool_kind(edits.content());
         let logs = edits.fell(id, felling, trunk, player, tool);
         for _ in 0..logs {
+            self.complete(edits.content(), player);
+        }
+    }
+
+    /// Crumble rock or ore between the fingers, which leaves nothing of it.
+    fn take_sample(
+        &self,
+        mode: ProspectMode,
+        edits: &mut Edits<'_, '_>,
+        player: &mut PlayerInventory,
+    ) {
+        let left = edits.uncover(self.pos);
+        edits.apply(self.pos, left);
+        for _ in 0..mode.wear() {
             self.complete(edits.content(), player);
         }
     }

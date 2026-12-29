@@ -20,8 +20,8 @@ use voxelith_protocol::{PlayerName, PlayerPose, Posture};
 
 use super::{Journal, Metadata, PlayerSave, WorldSave};
 use crate::{
-    ChunkMap, ItemBody, Marks, PlayerInventory, PlayerVitals, ServerError,
-    WorldClock, WorldRules,
+    ChunkMap, ItemBody, Marks, PlayerInventory, PlayerVitals, Prospector,
+    ServerError, WorldClock, WorldRules,
     deeds::Record,
     items::{ItemSnapshots, LiveItem},
     rooms::ServerRooms,
@@ -42,7 +42,7 @@ pub(crate) type SavedPlayer<'a> = (
     &'a PlayerVitals,
     &'a RespawnBed,
     &'a Record,
-    &'a Marks,
+    (&'a Marks, &'a Prospector),
     Option<&'a ModeOverride>,
     Option<&'a Arms>,
 );
@@ -289,7 +289,17 @@ impl SaveQueue {
     /// Keep only the newest save of each file, however often its player comes and goes.
     pub fn player(
         &mut self,
-        (name, pose, player, state, bed, record, marks, overridden, arms): SavedPlayer<'_>,
+        (
+            name,
+            pose,
+            player,
+            state,
+            bed,
+            record,
+            (marks, prospector),
+            overridden,
+            arms,
+        ): SavedPlayer<'_>,
         time: GameTime,
     ) -> Result<(), ServerError> {
         // Freeze death and the post-penalty inventory at the same boundary.
@@ -309,6 +319,7 @@ impl SaveQueue {
             .bed(bed.0)
             .deeds(record.deeds.clone())
             .waypoints(marks.0.clone())
+            .readings(prospector.readings.clone())
             .born(record.born)
             .winter(record.winter)
             .carried(arms.and_then(|it| it.to_saved(&self.registry)))

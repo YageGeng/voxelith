@@ -10,7 +10,8 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, ChestSlots, Climb,
     Container, DamageCause, Deeds, Face, GameMode, HammerBlow, HeldSlot, Hull,
-    Inventory, InventoryAction, ItemId, Nutrition, Ray, SignText, Vitals, Wear,
+    Inventory, InventoryAction, ItemId, Nutrition, ProspectMode, Ray, SignText,
+    Vitals, Wear,
 };
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,7 +465,19 @@ pub struct Stab;
 #[derive(
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
-pub struct MiningTarget(pub Option<BlockPos>);
+pub struct MiningTarget {
+    pub pos: Option<BlockPos>,
+    /// Only prospecting picks care about it.
+    pub mode: ProspectMode,
+}
+
+impl From<Option<BlockPos>> for MiningTarget {
+    /// Mine with any tool, or stop.
+    fn from(pos: Option<BlockPos>) -> Self {
+        let mode = ProspectMode::default();
+        Self { pos, mode }
+    }
+}
 
 /// Begin or end a held action. The last input wins.
 #[derive(

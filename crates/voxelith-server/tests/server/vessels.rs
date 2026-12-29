@@ -29,10 +29,10 @@ fn vessels_break_and_pay_once() {
         h.stamp(pos, h.id(code));
         h.pump(2);
         let before = h.drops().len();
-        h.send(0, MiningTarget(Some(target)));
+        h.send(0, MiningTarget::from(Some(target)));
         h.pump(3);
         assert_eq!(h.block(pos), BlockId::AIR, "{code}");
-        h.send(0, MiningTarget(None));
+        h.send(0, MiningTarget::from(None));
         h.pump(2);
         let found: Vec<_> =
             h.drops()[before..].iter().map(|it| it.stack).collect();

@@ -658,9 +658,9 @@ fn refused_mining_is_noted() {
     let far = BlockPos(near.0 + 20 * IVec3::X);
     let finds = ["base:stick", "base:stone-knife"];
     for (pos, find) in [near, far].into_iter().zip(finds) {
-        h.send(0, MiningTarget(Some(pos)));
+        h.send(0, MiningTarget::from(Some(pos)));
         h.pump(2);
-        h.send(0, MiningTarget(None));
+        h.send(0, MiningTarget::from(None));
         h.pump(2);
         h.skip(310.);
         h.in_hand(0, find, 1);

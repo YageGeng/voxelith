@@ -1,5 +1,5 @@
 //! Tell what the hands can do at the thing under the crosshair.
-use voxelith_core::{BlockId, Ingredient, ItemId, StoreKind, Work};
+use voxelith_core::{BlockId, HeldSlot, Ingredient, ItemId, StoreKind, Work};
 
 use super::{Insight, Label};
 use crate::blanks::LiveBlank;
@@ -47,24 +47,43 @@ impl Label<'_> {
             return Some(parts);
         }
         let inventory = &self.player.inventory;
-        let held = inventory.held(inventory.main_hand());
-        let process = held.and_then(|held| {
-            let items = &content.items;
-            content.processing.find(block, Some(held), items)
+        // A click tries both hands as well, but whatever the main one holds has its own use
+        // first. Some things have none, yet a missing hint does less harm than a wrong one.
+        let main = inventory.held(inventory.main_hand());
+        let work = [inventory.main_hand(), HeldSlot::Offhand];
+        let work = work.into_iter().find_map(|slot| {
+            let held = inventory.held(slot)?;
+            let process =
+                content.processing.find(block, Some(held), &content.items)?;
+            let turn = slot != HeldSlot::Offhand
+                || main.is_none()
+                || (process.tool.is_some()
+                    && process.is_wielded(main, &content.items));
+            turn.then_some((process, held, slot))
         });
-        if let Some((process, held)) = process.zip(held)
+        if let Some((process, held, slot)) = work
             && let Some(input) = process.input
         {
+            let made: Vec<_> =
+                process.made_of(Some(held.item), &content.items).collect();
             let args = [
                 ("input", self.list(&[(held.item, input.count)])),
-                ("made", self.list(&process.outputs)),
+                ("made", self.list(&made)),
             ];
             // Filling a bin gives nothing yet.
-            parts.push(if process.outputs.is_empty() {
+            parts.push(if made.is_empty() {
                 locale.format("station.fill", &args)
             } else {
                 locale.format("station.make", &args)
             });
+            let other = inventory.held(inventory.other_hand(slot));
+            if let Some(Ingredient::Tool(kind, tier)) = process.tool
+                && !process.is_wielded(other, &content.items)
+            {
+                let tool = locale.text(kind.key()).to_owned();
+                let args = [("tool", tool), ("tier", tier.to_string())];
+                parts.push(locale.format("station.other_hand", &args));
+            }
             return Some(parts);
         }
         parts.extend(self.wanted(block));
@@ -164,6 +183,20 @@ mod tests {
                 "Quern · Hold the right mouse button: Grain ×2 → Flour ×2",
             ),
             (
+                "crushing-stone",
+                None,
+                None,
+                "砸矿台 · 手拿矿块来用",
+                "Crushing Stone · Use it with Ore chunks",
+            ),
+            (
+                "crushing-stone",
+                Some("chunk-gold-rich"),
+                None,
+                "砸矿台 · 按住右键：自然金矿块（富） ×1 → 金粒 ×3 · 另一只手拿 2 级以上的锤",
+                "Crushing Stone · Hold the right mouse button: Rich Native Gold ×1 → Gold Nugget ×3 · Hold a tier 2 or better tool in the other hand: Hammer",
+            ),
+            (
                 "compost-bin",
                 Some("rot"),
                 None,
@@ -201,6 +234,59 @@ mod tests {
                 app.update();
                 assert_eq!(SelectionPanel::shown(&mut app), expected);
             }
+        }
+    }
+
+    /// Ore can be in either hand, as long as the hammer is in the other one.
+    #[test]
+    fn either_hand_brings_the_ore() {
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let content = Arc::clone(&app.world().resource::<ClientContent>().0);
+        let stack = |code: &str| {
+            let item = content.items.id(&format!("base:{code}")).unwrap();
+            ItemStack::fresh(item, 1, &content)
+        };
+        let block = content.blocks.id("base:crushing-stone").unwrap();
+        let [ore, hammer] = ["chunk-gold-rich", "copper-hammer"].map(stack);
+        for (main, off) in [(ore, hammer), (hammer, ore)] {
+            let world = app.world_mut();
+            let mut player = world.resource_mut::<ClientInventory>();
+            player.inventory.hotbar[0] = main;
+            player.inventory.offhand = off;
+            let pos = BlockPos(IVec3::ZERO);
+            world.insert_resource(Aim::Station { pos, block });
+            app.update();
+            assert_eq!(
+                SelectionPanel::shown(&mut app),
+                "砸矿台 · 按住右键：自然金矿块（富） ×1 → 金粒 ×3"
+            );
+        }
+    }
+
+    /// A click puts the planks down instead of grinding the grain in the other hand, so the
+    /// label does not promise any flour.
+    #[test]
+    fn the_main_hand_comes_first() {
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let content = Arc::clone(&app.world().resource::<ClientContent>().0);
+        let stack = |code: &str| {
+            let item = content.items.id(&format!("base:{code}")).unwrap();
+            ItemStack::fresh(item, 2, &content)
+        };
+        let block = content.blocks.id("base:quern").unwrap();
+        let grinds = "石磨 · 按住右键：谷粒 ×2 → 面粉 ×2";
+        let wants = "石磨 · 手拿鹿角、骨头、玉米、谷粒来用";
+        for (main, expected) in [(None, grinds), (stack("planks"), wants)] {
+            let world = app.world_mut();
+            let mut player = world.resource_mut::<ClientInventory>();
+            player.inventory.hotbar[0] = main;
+            player.inventory.offhand = stack("grain");
+            let pos = BlockPos(IVec3::ZERO);
+            world.insert_resource(Aim::Station { pos, block });
+            app.update();
+            assert_eq!(SelectionPanel::shown(&mut app), expected);
         }
     }
 

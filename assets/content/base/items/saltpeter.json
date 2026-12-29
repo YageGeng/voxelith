@@ -1,6 +1,6 @@
 {
   "code": "saltpeter",
-  "tags": ["later"],
+  "tags": ["ore-goods", "later"],
   "texture": "item/saltpeter",
   "display_size": 0.28,
   "model": {"boxes": [

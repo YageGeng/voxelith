@@ -22,7 +22,7 @@ use super::{
     model::Textures,
     pack::{PackFile, PackLoader},
     patterns::PatternLinks,
-    variants::Variants,
+    variants::{Template, Variants},
 };
 use crate::{BlockId, Face, Facing, Fertility, Work, shape::ShapeFile};
 
@@ -41,10 +41,10 @@ pub(super) struct Block {
     pub(super) code: String,
     // Only a missing list denotes a plain block. Explicit null is malformed.
     #[serde(default, deserialize_with = "PackFile::present")]
-    pub(super) variants: Option<Variants>,
+    variants: Option<Variants>,
     // The rocks in each of which all variants occur.
     #[serde(default, deserialize_with = "PackFile::present")]
-    pub(super) rocks: Option<Vec<String>>,
+    rocks: Option<Vec<String>>,
     solid: bool,
     // Only omission denotes a cube, or the fixed plate of a stone blank.
     #[serde(default, deserialize_with = "PackFile::present")]
@@ -329,6 +329,23 @@ impl TryFrom<u8> for LightLevel {
         } else {
             Err("expected 0..=15")
         }
+    }
+}
+
+impl Template for Block {
+    /// Borrow the code of the block.
+    fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// Lend the variants of the block.
+    fn variants(&self) -> Option<&Variants> {
+        self.variants.as_ref()
+    }
+
+    /// Lend the rocks of an ore.
+    fn rocks(&self) -> Option<&[String]> {
+        self.rocks.as_deref()
     }
 }
 

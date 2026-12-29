@@ -37,6 +37,7 @@ impl MenuScreen {
                 controls.picks(panel, "create.map", &Pick::MAPS);
                 controls.picks(panel, "create.panning", &Pick::YIELDS);
                 controls.picks(panel, "create.ore", &Pick::ORES);
+                controls.toggle(panel, Toggle::Nodes);
                 for kind in [SliderKind::Day, SliderKind::Month] {
                     controls.slider(panel, kind);
                 }
@@ -117,6 +118,7 @@ impl Form<'_, '_> {
                 DeathPenalty::Drop
             })
             .pvp(checked(Toggle::Pvp))
+            .nodes(checked(Toggle::Nodes))
             .calendar(calendar)
             .build();
         for (pick, style) in &self.picks {

@@ -296,7 +296,7 @@ impl OreTrace {
             }
             trace.aimed = (!gone && left > 0.).then_some((pos, left));
         }
-        for pos in targets.read().filter_map(|target| target.0) {
+        for pos in targets.read().filter_map(|target| target.pos) {
             if Self::lies_at(pos, &terrain, &content.0) {
                 trace.aimed = Some((pos, InventoryScreen::PATIENCE));
             }
@@ -637,10 +637,10 @@ mod tests {
 
         /// Tap on whatever lies at the pit, and hear nothing from the server yet.
         fn tap(&mut self) {
-            let target = MiningTarget(Some(Self::PIT));
+            let target = MiningTarget::from(Some(Self::PIT));
             self.0.0.world_mut().write_message(target);
             self.wait(0.);
-            self.0.0.world_mut().write_message(MiningTarget(None));
+            self.0.0.world_mut().write_message(MiningTarget::from(None));
             self.wait(0.);
         }
 

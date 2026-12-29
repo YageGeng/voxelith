@@ -6,7 +6,8 @@ use tempfile::TempDir;
 use voxelith_core::{
     BlockDef, BlockId, BlockRegistry, Charring, Content, ContentError, Deeds,
     Feat, FireContent, Gear, GuideText, GuideWriter, Hearth, Ingredient,
-    ItemId, Page, Smoulder, Step, ToolKind, Translations, Way, Ways, Yield,
+    ItemId, Page, Process, Smoulder, Step, ToolKind, Translations, Way, Ways,
+    Yield,
 };
 
 use crate::Fixtures;
@@ -251,7 +252,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 59);
+        assert_eq!(texts.len(), 61);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -577,7 +578,12 @@ fn panning_is_explained_step_by_step() {
     let from = |code: &str| -> Vec<_> {
         let ways = ways.sources(base.item(code));
         let washed = ways.filter(|way| {
-            !matches!(way.step, Step::Loot { .. } | Step::Mine { .. })
+            // A hammer gets them out of ore as well.
+            let crushed = way.inputs.iter().flatten().any(|it| {
+                matches!(it.item, Ingredient::Tool(ToolKind::Hammer, _))
+            });
+            !crushed
+                && !matches!(way.step, Step::Loot { .. } | Step::Mine { .. })
         });
         washed
             .map(|way| {
@@ -941,9 +947,23 @@ fn sources_keep_their_word() {
                 Step::Process { seconds, days } => {
                     let wanted = *inputs[0];
                     let mut all = content.processing.all().iter();
-                    let process = all.find(|it| {
-                        it.station == way.blocks[0] && it.input == Some(wanted)
-                    });
+                    let source = match wanted.item {
+                        Ingredient::Item(item) => Some(item),
+                        _ => None,
+                    };
+                    let fits = |it: &&Process| {
+                        let group = it.input.filter(|_| it.crushes);
+                        let own =
+                            source.and_then(|id| Some((id, items.def(id)?)));
+                        it.input == Some(wanted)
+                            || group.zip(own).is_some_and(
+                                |(group, (id, def))| {
+                                    group.item.matches(id, def)
+                                },
+                            )
+                    };
+                    let process =
+                        all.find(|it| it.station == way.blocks[0] && fits(it));
                     let process = process.expect(code);
                     let then = process.becomes.and_then(|b| block(&b).timed());
                     let mut all = content.processing.all().iter();
@@ -951,11 +971,12 @@ fn sources_keep_their_word() {
                         all.find(|it| it.station == then.into)
                     });
                     let last = taken.map_or(&[][..], |it| &it.outputs);
-                    let made = last.iter().chain(&process.outputs);
+                    let made = process.made_of(source, items);
+                    let made = last.iter().copied().chain(made);
                     process.duration.as_secs_f32().to_bits()
                         == seconds.to_bits()
                         && then.map(|then| then.days) == *days
-                        && made.copied().eq([(*output, *count.start())]
+                        && made.eq([(*output, *count.start())]
                             .into_iter()
                             .chain(way.also.iter().copied()))
                 },
@@ -1247,18 +1268,16 @@ fn ore_waits_for_a_better_pickaxe() {
     };
     let worse = [("items/copper-pickaxe", "tool.tier", json!(1))];
     let worse = Fixtures::shipped_with(&worse).unwrap();
-    assert_eq!(
-        mined(&worse, "copper-nugget"),
-        ["base:ore-stones-malachite", "base:ore-stones-native-copper"]
-    );
-    assert!(mined(&worse, "silver-nugget").is_empty());
+    assert!(mined(&worse, "chunk-malachite-poor").is_empty());
     assert!(mined(&worse, "coal").len() > 16);
     let shipped = Fixtures::bundled();
-    assert!(mined(&shipped, "copper-nugget").len() > 40);
+    // Two rocks hold it, with crystals and without.
+    assert_eq!(mined(&shipped, "chunk-malachite-poor").len(), 4);
     // Iron is harder than copper and silver.
-    let iron = mined(&shipped, "iron-nugget");
-    assert!(
-        iron.iter().all(|code| code.contains("-stones-")),
-        "{iron:?}"
-    );
+    assert!(mined(&shipped, "chunk-hematite-poor").is_empty());
+    for nugget in ["copper-nugget", "iron-nugget"] {
+        let stones = mined(&shipped, nugget);
+        let loose = stones.iter().all(|code| code.contains("-stones-"));
+        assert!(loose && stones.len() == 2, "{stones:?}");
+    }
 }

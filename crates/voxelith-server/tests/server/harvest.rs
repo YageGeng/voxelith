@@ -71,7 +71,7 @@ fn mining_a_picked_bush_clears_its_hour() {
     assert!(h.layer(pos).tended.contains_key(&pos.local()));
     // Instant mining isolates the edit from automatic berry pickup changing the held item.
     h.player(0).mode = GameMode::Creative;
-    h.send(0, MiningTarget(Some(pos)));
+    h.send(0, MiningTarget::from(Some(pos)));
     h.pump(2);
     assert_eq!(h.block(pos), BlockId::AIR);
     assert!(!h.layer(pos).tended.contains_key(&pos.local()));

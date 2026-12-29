@@ -8,13 +8,17 @@ mod minimap;
 mod page;
 mod survey;
 
+use std::collections::BTreeSet;
+
 use bevy::{
     platform::collections::{HashMap, hash_map::Entry},
     prelude::*,
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{MapRule, MapSheet, MapTile, Waypoints};
-use voxelith_protocol::{SheetData, SheetRequest, WaypointList};
+use voxelith_core::{MapRule, MapSheet, MapTile, Readings, Waypoints};
+use voxelith_protocol::{
+    ProspectNews, ReadingList, SheetData, SheetRequest, WaypointList,
+};
 
 use crate::{ClientSet, ClientState, Paused, session::SessionResources};
 use canvas::{Layers, MapArt};
@@ -88,6 +92,15 @@ pub(crate) struct Chart {
     /// Counts every change of a waypoint.
     #[builder(default, setter(skip))]
     marked: u32,
+    /// What the prospecting picks of the player have told so far.
+    #[builder(default, setter(skip))]
+    readings: Readings,
+    /// All ores that any of them tells about, by their codes.
+    #[builder(default, setter(skip))]
+    ores: Vec<String>,
+    /// Counts every change of a reading.
+    #[builder(default, setter(skip))]
+    prospected: u32,
 }
 
 impl From<MapRule> for Chart {
@@ -111,6 +124,14 @@ impl Chart {
         self.rule == MapRule::Full
     }
 
+    /// Take note of a change of the readings, and list all ores that any of them tells about.
+    fn survey_ores(&mut self) {
+        self.prospected = self.prospected.wrapping_add(1);
+        let signs = self.readings.iter().flat_map(|it| &it.signs);
+        let ores: BTreeSet<_> = signs.map(|it| it.ore.as_str()).collect();
+        self.ores = ores.into_iter().map(str::to_owned).collect();
+    }
+
     /// Lend the waypoints of the player.
     pub(crate) fn points(&self) -> &Waypoints {
         &self.points
@@ -121,6 +142,8 @@ impl Chart {
         mut chart: ResMut<'_, Self>,
         mut sheets: MessageReader<'_, '_, SheetData>,
         mut lists: MessageReader<'_, '_, WaypointList>,
+        mut readings: MessageReader<'_, '_, ReadingList>,
+        mut news: MessageReader<'_, '_, ProspectNews>,
     ) {
         for SheetData { pos, sheet } in sheets.read() {
             chart.receive(*pos, sheet);
@@ -128,6 +151,19 @@ impl Chart {
         if let Some(WaypointList(points)) = lists.read().last() {
             chart.points = points.clone();
             chart.marked = chart.marked.wrapping_add(1);
+        }
+        // The list only comes on arrival, before anything new.
+        if let Some(ReadingList(readings)) = readings.read().last() {
+            chart.readings = readings.clone();
+            chart.survey_ores();
+        }
+        for found in news.read() {
+            if let ProspectNews::Density(new) = found
+                && new.kept
+            {
+                chart.readings.insert(new.reading.clone());
+                chart.survey_ores();
+            }
         }
     }
 
@@ -147,6 +183,8 @@ impl Chart {
     /// layers show. The same range looks the same for as long as the sum does.
     fn changes(&self, [first, last]: [IVec2; 2], layers: Layers) -> u32 {
         let marked = if layers.marks { self.marked } else { 0 };
+        let read = layers.readings.map_or(0, |_| self.prospected);
+        let marked = marked.wrapping_add(read);
         let rows = (first.y..=last.y).filter(|_| layers.land);
         rows.flat_map(|y| (first.x..=last.x).map(move |x| IVec2::new(x, y)))
             .filter_map(|pos| self.sheets.get(&pos))
@@ -222,22 +260,23 @@ mod tests {
     };
     use voxelith_core::{
         BlockId, BlockPos, COLUMN_CELLS, ChunkPos, ChunkStorage, LocalIndex,
-        Waypoint, WaypointIcon, WaypointName, WorldBorder,
+        OreSign, Reading, SampleFit, Waypoint, WaypointIcon, WaypointName,
+        WorldBorder,
     };
     use voxelith_protocol::{
-        ColumnUnload, Pause, Survey, TerrainEvent, WaypointRequest,
+        ColumnUnload, NewReading, Pause, Survey, TerrainEvent, WaypointRequest,
     };
     use voxelith_server::{ServerConfig, ServerHandle, WorldRules};
 
     use super::{
-        canvas::{Bell, Canvas, Easel, Frame, Zoom},
+        canvas::{Bell, Canvas, Easel, Frame, OreChoice, Zoom},
         editor::NameField,
-        page::{Caption, Roster, Sheet, Tool},
+        page::{Caption, OreButton, Roster, Sheet, Tool},
         *,
     };
     use crate::{
         ClientContent, MenuScreen, Motion, Settings, chunks::WorldBounds,
-        tests::Harness,
+        tests::Harness, ui::Style,
     };
 
     /// A player in an empty world with a mouse, a keyboard and a map.
@@ -873,6 +912,107 @@ mod tests {
         }
     }
 
+    /// Every reading is a dot in the color of its richest ore, or of the chosen one, and the
+    /// pointer brings up all of its numbers.
+    #[test]
+    fn readings_show_on_the_map() {
+        let reading = |x, z, signs: &[(&str, u8)]| {
+            let sign = |&(ore, density): &(&str, u8)| OreSign {
+                ore: ore.to_owned(),
+                density,
+                odds: u16::from(density),
+            };
+            Reading {
+                pos: IVec2::new(x, z),
+                signs: signs.iter().map(sign).collect(),
+            }
+        };
+        let mut desk = Desk::new(MapRule::Full);
+        desk.tap(KeyCode::KeyM);
+        let empty = "还没有读数。用探矿镐采三块岩石，读数就会记在这里";
+        assert!(!desk.texts().contains(&empty.to_owned()));
+        desk.activate(Tool::Readings);
+        assert!(desk.texts().contains(&empty.to_owned()));
+        let old = reading(40, 0, &[("native-copper", 90), ("coal", 30)]);
+        let mut list = Readings::default();
+        list.insert(old);
+        // Many screens away, where no dot may answer to the pointer.
+        list.insert(reading(48_040, 0, &[("silver", 80)]));
+        let world = desk.0.0.world_mut();
+        world.write_message(ReadingList(list));
+        for (z, kept) in [(80, true), (160, false)] {
+            let new = NewReading::builder()
+                .samples(3)
+                .fit(SampleFit::Good)
+                .reading(reading(40, z, &[("malachite", 10)]))
+                .kept(kept)
+                .build();
+            world.write_message(ProspectNews::Density(new));
+        }
+        for _ in 0..3 {
+            desk.0.0.update();
+        }
+        let texts = desk.texts();
+        for name in ["最多的", "自然铜", "孔雀石", "煤", "很低", "很高"]
+        {
+            assert!(texts.contains(&name.to_owned()), "{name}");
+        }
+        assert!(!texts.contains(&empty.to_owned()));
+        let shown = |desk: &mut Desk, z: f64| {
+            let world = desk.0.0.world();
+            let (chart, page) =
+                (world.resource::<Chart>(), world.resource::<MapPage>());
+            let frame = page.frame.unwrap();
+            let easel = Easel::builder()
+                .art(world.resource::<MapArt>())
+                .chart(chart)
+                .frame(frame)
+                .layers(page.layers(chart))
+                .build();
+            let at = frame.pixel(DVec2::new(40.5, z + 0.5)).as_ivec2();
+            let at = at.as_usizevec2();
+            let width = frame.size.x as usize;
+            let [r, g, b, _] = easel.paint()[at.y * width + at.x];
+            [r, g, b]
+        };
+        let ramp = OreChoice::RAMP;
+        assert_eq!(shown(&mut desk, 0.), ramp[4]);
+        assert_eq!(shown(&mut desk, 80.), ramp[0]);
+        assert!(!ramp.contains(&shown(&mut desk, 160.)));
+        let at = desk.over(40.5, 0.5);
+        desk.0.drag(at);
+        desk.0.0.update();
+        desk.0.0.update();
+        assert_eq!(desk.caption(), "自然铜  很高  9.0‰\n煤  低  3.0‰");
+        // Only coal is of interest now, and the other place has none.
+        let coal = OreButton(Some("coal".to_owned()));
+        desk.activate(coal.clone());
+        assert_eq!(shown(&mut desk, 0.), ramp[1]);
+        assert_eq!(shown(&mut desk, 80.), [128; 3]);
+        // A new reading of the same column knows no coal, so nobody can choose it any more.
+        let new = NewReading::builder()
+            .samples(3)
+            .fit(SampleFit::Good)
+            .reading(reading(41, 1, &[("malachite", 50)]))
+            .kept(true)
+            .build();
+        desk.0
+            .0
+            .world_mut()
+            .write_message(ProspectNews::Density(new));
+        desk.0.0.update();
+        desk.0.0.update();
+        let world = desk.0.0.world_mut();
+        let mut buttons = world.query::<(&OreButton, &Style)>();
+        assert!(buttons.iter(world).all(|(it, _)| *it != coal));
+        let chosen = buttons.iter(world).filter(|it| *it.1 == Style::Selected);
+        let chosen: Vec<_> = chosen.map(|(it, _)| it.0.clone()).collect();
+        assert_eq!(chosen, [None]);
+        assert_eq!(shown(&mut desk, 80.), ramp[0]);
+        desk.activate(Tool::Readings);
+        assert!(!ramp.contains(&shown(&mut desk, 80.)));
+    }
+
     /// The right button makes a waypoint where the pointer is. Its letters are no keys.
     #[test]
     fn a_new_waypoint_gets_a_name() {
@@ -1089,10 +1229,12 @@ mod tests {
             Layers {
                 land: false,
                 marks: true,
+                readings: None,
             },
             Layers {
                 land: true,
                 marks: false,
+                readings: None,
             },
         ];
         let sums = |chart: &Chart| layers.map(|it| chart.changes(range, it));

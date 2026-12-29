@@ -37,6 +37,7 @@ fn shipped_languages_are_complete() {
         let of_pack = [
             "block.",
             "item.",
+            "ore.",
             "tag.",
             "guide.",
             "animal.",

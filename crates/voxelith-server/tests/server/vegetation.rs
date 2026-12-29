@@ -32,7 +32,7 @@ impl Harness {
     fn mow(&mut self, target: BlockPos) -> u16 {
         let before = self.drops().len();
         for aim in [Some(target), None] {
-            self.send(0, MiningTarget(aim));
+            self.send(0, MiningTarget::from(aim));
             self.pump(2);
         }
         assert_eq!(self.block(target), BlockId::AIR);
@@ -89,7 +89,7 @@ fn both_halves_break_together() {
         for target in [lower, upper] {
             h.double_grass(lower);
             let before = h.received::<BlockChanged>(0).len();
-            h.send(0, MiningTarget(Some(target)));
+            h.send(0, MiningTarget::from(Some(target)));
             h.pump(2);
             for pos in [lower, upper] {
                 assert_eq!(h.block(pos), BlockId::AIR);
@@ -141,7 +141,7 @@ fn detaching_either_half_spills_its_drop() {
         h.player(0).mode = mode;
         h.double_grass(lower);
         let before = h.drops().len();
-        h.send(0, MiningTarget(Some(target)));
+        h.send(0, MiningTarget::from(Some(target)));
         h.pump(2);
         assert_eq!(h.block(target), BlockId::AIR);
         assert_eq!(h.block(detached), BlockId::AIR);
@@ -224,9 +224,9 @@ fn only_cutting_the_grass_itself_counts() {
     let soil = BlockPos(pos.0 - IVec3::Y);
     h.double_grass(pos);
     let knife = h.in_hand(0, "base:stone-knife", 1);
-    h.send(0, MiningTarget(Some(soil)));
+    h.send(0, MiningTarget::from(Some(soil)));
     h.pump_until(|h| h.block(soil) == BlockId::AIR, 100);
-    h.send(0, MiningTarget(None));
+    h.send(0, MiningTarget::from(None));
     h.pump(2);
     assert_eq!(h.block(pos), BlockId::AIR);
 
@@ -253,7 +253,7 @@ fn digging_soil_removes_plant() {
     h.plant(pos, "base:grass-medium");
     // Suppress the soil's own reward so only passive drops are observable.
     h.player(0).mode = GameMode::Creative;
-    h.send(0, MiningTarget(Some(soil)));
+    h.send(0, MiningTarget::from(Some(soil)));
     h.pump(2);
     assert_eq!(h.block(soil), BlockId::AIR);
     assert_eq!(h.block(pos), BlockId::AIR);
@@ -318,7 +318,7 @@ fn breaking_upper_preserves_snow_but_clears_buried_half() {
         inner: Some(h.block(lower)),
     };
     h.stamp(lower, buried);
-    h.send(0, MiningTarget(Some(upper)));
+    h.send(0, MiningTarget::from(Some(upper)));
     h.pump(2);
     assert_eq!(h.block(upper), BlockId::AIR);
     assert_eq!(h.cell(lower), CellState::from(snow));

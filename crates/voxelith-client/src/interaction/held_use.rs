@@ -328,9 +328,10 @@ impl Interaction<'_, '_> {
                 self.target.pouring(press.slot, bags) == Some(Ok(pos))
             },
             UseAction::Process { pos, process, .. } => {
-                let held = self.player.inventory.held(press.slot);
-                held.is_some_and(|held| {
-                    self.target.can_process(pos, process, held)
+                let bags = &self.player.inventory;
+                let other = bags.held(bags.other_hand(press.slot));
+                bags.held(press.slot).is_some_and(|held| {
+                    self.target.can_process(pos, process, (held, other))
                 })
             },
         };

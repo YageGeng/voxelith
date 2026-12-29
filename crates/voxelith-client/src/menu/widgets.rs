@@ -56,6 +56,7 @@ pub(super) enum Toggle {
     Creative,
     Keep,
     Pvp,
+    Nodes,
     Fullscreen,
     Vsync,
     Invert,
@@ -639,6 +640,7 @@ impl Toggle {
                 if on { "create.keep" } else { "create.drop" },
             ),
             Self::Pvp => ("create.pvp", switch),
+            Self::Nodes => ("create.nodes", switch),
             Self::Fullscreen => ("settings.fullscreen", switch),
             Self::Vsync => ("settings.vsync", switch),
             Self::Invert => ("settings.invert_y", switch),
@@ -652,6 +654,7 @@ impl Toggle {
             Self::Creative => GameMode::default() == GameMode::Creative,
             Self::Keep => DeathPenalty::default() == DeathPenalty::Keep,
             Self::Pvp => WorldRules::DEFAULT_PVP,
+            Self::Nodes => WorldRules::DEFAULT_NODES,
             Self::Fullscreen => settings.fullscreen,
             Self::Vsync => settings.vsync,
             Self::Invert => settings.invert_y,
@@ -666,7 +669,7 @@ impl Toggle {
             Self::Vsync => settings.vsync = on,
             Self::Invert => settings.invert_y = on,
             Self::Hints => settings.hints = on,
-            Self::Creative | Self::Keep | Self::Pvp => {},
+            Self::Creative | Self::Keep | Self::Pvp | Self::Nodes => {},
         }
     }
 

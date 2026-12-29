@@ -546,6 +546,65 @@ def shearing() -> np.ndarray:
     return y
 
 
+def crushing() -> np.ndarray:
+    """Synthesize a dry iron-hammer blow shattering stone, followed by settling gravel chips."""
+    rng = np.random.default_rng(608)
+    dur = 0.56
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+
+    # Low dry rock/stump impact thud with fast decay and no sustained metallic ring.
+    thud_freq = 165.0 * np.exp(-t * 28.0) + 48.0
+    thud = np.sin(2.0 * np.pi * np.cumsum(thud_freq) / SR) * np.exp(-t * 40.0)
+    y += 0.85 * thud
+
+    # Sharp dry brittle crack bursts as the stone splits under the hammer.
+    noise = rng.standard_normal(n).astype(np.float32)
+    crack_low = biquad_bandpass(noise, 1050.0, q=1.1) * np.exp(-t * 74.0)
+    crack_mid = biquad_bandpass(noise, 2450.0, q=1.3) * np.exp(-t * 98.0)
+    crack_hi = biquad_bandpass(noise, 4300.0, q=1.5) * np.exp(-t * 145.0)
+    y += 1.05 * crack_low + 0.95 * crack_mid + 0.60 * crack_hi
+
+    # Secondary fracture crunch right after impact sells stone shattering apart.
+    for offset_s, amp, center_hz in ((0.032, 0.58, 1950.0), (0.072, 0.44, 2900.0)):
+        i0 = int(offset_s * SR)
+        m = min(n - i0, int(0.085 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        burst = biquad_bandpass(
+            rng.standard_normal(m).astype(np.float32), center_hz, q=1.6
+        )
+        y[i0 : i0 + m] += amp * burst * np.exp(-s * 76.0)
+
+    # Short grit/dust tail and scattered small stone chips bouncing on the slab (0.09..0.52 s).
+    dust = (
+        one_pole_hp(
+            one_pole_lp(rng.standard_normal(n).astype(np.float32), 4800.0), 850.0
+        )
+        * np.clip((t - 0.02) / 0.03, 0.0, 1.0)
+        * np.exp(-t * 7.8)
+    )
+    y += 0.24 * dust
+    chip_times = list(np.sort(rng.uniform(0.09, 0.48, 24))) + [0.465, 0.505]
+    for t0 in chip_times:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.032 * SR))
+        if m <= 0:
+            continue
+        s = np.arange(m, dtype=np.float32) / SR
+        chip = biquad_bandpass(
+            rng.standard_normal(m).astype(np.float32),
+            rng.uniform(1500.0, 4800.0),
+            q=2.6,
+        )
+        decay_env = math.exp(-(t0 - 0.09) * 3.0)
+        amp = rng.uniform(0.32, 0.62) * decay_env
+        if t0 >= 0.46:
+            amp = max(amp, 0.26)
+        y[i0 : i0 + m] += amp * chip * np.exp(-s * 145.0)
+    return y
+
+
 # Every sound, with the length of its fade-out in milliseconds
 SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "rabbit-alarm": (rabbit_alarm, 40.0),
@@ -569,6 +628,7 @@ SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "bell": (bell, 240.0),
     "pouring": (pouring, 160.0),
     "shearing": (shearing, 80.0),
+    "crushing": (crushing, 80.0),
 }
 
 

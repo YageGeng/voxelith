@@ -1,9 +1,10 @@
 //! What ores there are, which rocks hold them, and how their lodes come about.
 use std::collections::BTreeMap;
 
+use glam::Vec3Swizzles;
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
-use voxelith_core::BlockId;
+use voxelith_core::{BlockId, OreSign, Reading};
 
 use super::{ConfigFile, WorldGenError};
 use crate::seed::PatchSize;
@@ -66,6 +67,12 @@ impl LodeShape {
     /// No lode reaches beyond the columns next to the one with its middle.
     const WIDEST: i32 = 16;
 
+    /// List all sizes that a lode of this form can have.
+    fn sizes(self) -> std::ops::RangeInclusive<i32> {
+        let (Self::Disc([least, most]) | Self::Vein([least, most])) = self;
+        least..=most
+    }
+
     /// Find how far a lode of this form can reach from its middle.
     pub(crate) fn reach(self) -> i32 {
         match self {
@@ -87,6 +94,37 @@ pub(crate) struct Formation {
     pub spacing: i32,
     /// How many of these places have one, where the ore is densest.
     pub chance: f32,
+}
+
+impl Formation {
+    /// Tell how likely a column of blocks meets one of these lodes where the ore is densest
+    /// and all rock can hold it. The lodes in the topmost rock do not follow the density.
+    pub(crate) fn strike(&self) -> f64 {
+        if self.place == LodePlace::Outcrop {
+            return 0.;
+        }
+        let sizes = self.shape.sizes();
+        let forms = sizes.flat_map(|size| {
+            let [least, most] = self.height;
+            (least..=most).map(move |height| self.shape.form(size, height))
+        });
+        // Every size and every height is as likely as any other one.
+        let (mut covered, mut count) = (0., 0.);
+        for cells in forms {
+            // The order of a sum changes its last digits, and every start of a world has to
+            // read the same.
+            let mut columns = BTreeMap::<_, i32>::new();
+            for cell in cells {
+                *columns.entry(cell.xz().to_array()).or_default() += 1;
+            }
+            let gap = 1. - f64::from(self.fill);
+            let hit = |&cells: &i32| 1. - gap.powi(cells);
+            covered += columns.values().map(hit).sum::<f64>();
+            count += 1.;
+        }
+        let square = f64::from(self.spacing).powi(2);
+        f64::from(self.chance) * covered / count / square
+    }
 }
 
 /// How an ore gets into the lodes of another one.
@@ -117,6 +155,9 @@ pub(crate) struct Ore<F = PatchSize> {
     pub formations: Box<[Formation]>,
     #[builder(default)]
     pub inclusion: Option<Inclusion>,
+    /// How likely one column of blocks meets a lode of its own where the ore is densest,
+    /// or zero if nobody can prospect for it.
+    pub strike: f64,
 }
 
 /// All ores of a pack, in the order in which they take their place.
@@ -152,6 +193,9 @@ struct OreRule {
     #[serde(default)]
     lodes: Vec<FormationRule>,
     child: Option<InclusionRule>,
+    // Prospectors overlook this one.
+    #[serde(default)]
+    silent: bool,
 }
 
 #[derive(Deserialize)]
@@ -196,14 +240,24 @@ impl ConfigFile<'_> {
         }
         let data: OresFile = self.read()?;
         self.fits("ores", data.ores.len())?;
+        // Whatever a world holds, a player can read and keep.
+        if data.ores.len() > Reading::MOST {
+            return Err(self.invalid(format!(
+                "ores must not be more than {}",
+                Reading::MOST
+            )));
+        }
         let mut kinds: Vec<Ore> = Vec::with_capacity(data.ores.len());
         for (i, rule) in data.ores.iter().enumerate() {
             let path = format!("ores[{i}]");
             if rule.code.trim().is_empty()
+                || rule.code.len() > OreSign::LONGEST
                 || kinds.iter().any(|ore| ore.code == rule.code)
             {
                 return Err(self.invalid(format!(
-                    "{path}.code must be unique and not empty"
+                    "{path}.code must be unique, not empty and at most {} \
+                     bytes long",
+                    OreSign::LONGEST
                 )));
             }
             let ore = self.ore(rule, &path, &kinds)?;
@@ -227,6 +281,24 @@ impl ConfigFile<'_> {
             self.formation(lode, &format!("{path}.lodes[{i}]"))
         });
         let formations = formations.collect::<Result<Box<[_]>, _>>()?;
+        let strikes = formations.iter().filter(|_| !rule.silent);
+        let strike = strikes.map(Formation::strike).sum();
+        let measured = |lode: &Formation| match lode.place {
+            // How deep the ground is there decides how many of these come about.
+            LodePlace::Any(_) => rule.silent,
+            _ => true,
+        };
+        if !formations.iter().all(measured) {
+            return Err(self.invalid(format!(
+                "{path}.silent must be true for lodes at any depth"
+            )));
+        }
+        // Lodes that lie on top of each other would count twice.
+        if strike > 0.5 {
+            return Err(self.invalid(format!(
+                "{path}.lodes must leave half of the land free"
+            )));
+        }
         let child = rule.child.as_ref();
         let inclusion =
             child.map(|it| self.inclusion(it, path, &hosts, earlier));
@@ -256,6 +328,7 @@ impl ConfigFile<'_> {
             .stones(stones.transpose()?)
             .formations(formations)
             .inclusion(inclusion)
+            .strike(strike)
             .build())
     }
 

@@ -235,7 +235,7 @@ fn a_cut_drops_the_rest_of_a_rope() {
         h.trail(top, 32);
         let part = BlockPos(top.0 - IVec3::Y * cut);
         h.move_player(part.0.as_dvec3() - DVec3::X * 2.);
-        h.send(0, MiningTarget(Some(part)));
+        h.send(0, MiningTarget::from(Some(part)));
         h.pump_until(|h| h.trailing(top) < 32, 9);
         assert_eq!(h.trailing(top), cut, "{cut} {walled}");
         let spilled = h.spilled();
@@ -291,7 +291,7 @@ fn ropes_and_ladders_hang_in_water() {
     let last = BlockPos(top.0 - IVec3::Y * 2);
     h.set(BlockPos(last.0 + IVec3::X), BlockId::AIR.into());
     assert_eq!(h.trailing(top), 3);
-    h.send(0, MiningTarget(Some(wet)));
+    h.send(0, MiningTarget::from(Some(wet)));
     h.pump_until(|h| h.trailing(top) < 3, 9);
     assert_eq!(h.trailing(top), 1);
     for at in [wet, last] {

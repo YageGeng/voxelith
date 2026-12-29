@@ -1,5 +1,7 @@
 //! What a player knows of the land: a picture of it, seen from above, and marks on it.
+mod reading;
 mod waypoint;
+pub use reading::{OreSign, Reading, Readings};
 pub use waypoint::{
     Waypoint, WaypointError, WaypointIcon, WaypointName, Waypoints,
 };

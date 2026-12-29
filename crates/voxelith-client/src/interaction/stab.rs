@@ -133,7 +133,7 @@ mod tests {
             let world = self.0.world_mut();
             world.run_system_cached(Pointer::interact).unwrap();
             let mut mined = world.resource_mut::<Messages<MiningTarget>>();
-            let mined = mined.drain().map(|target| target.0).collect();
+            let mined = mined.drain().map(|target| target.pos).collect();
             let mut stabs = world.resource_mut::<Messages<Stab>>();
             (stabs.drain().count(), mined)
         }

@@ -1,5 +1,6 @@
 {
   "code": "copper-bits",
+  "tags": ["ore-goods"],
   "texture": "item/copper_bits",
   "display_size": 0.24,
   "model": {"boxes": [

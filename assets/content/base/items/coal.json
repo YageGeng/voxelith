@@ -1,5 +1,6 @@
 {
   "code": "coal",
+  "tags": ["ore-goods"],
   "fuel_hours": 5,
   "forge_hours": 1,
   "texture": "item/coal",

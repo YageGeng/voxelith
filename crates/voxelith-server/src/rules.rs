@@ -49,12 +49,17 @@ pub struct WorldRules {
     /// How many lodes of ore there are.
     #[builder(default)]
     pub ore: Abundance,
+    /// Prospecting picks can count the ore around a sample, not only read the land.
+    #[builder(default = WorldRules::DEFAULT_NODES)]
+    pub nodes: bool,
 }
 
 impl WorldRules {
     pub const DEFAULT_NAME: &str = "New World";
     /// Players can hurt each other unless the creator of a world says otherwise.
     pub const DEFAULT_PVP: bool = true;
+    /// Prospecting picks have both of their uses unless somebody wants a harder world.
+    pub const DEFAULT_NODES: bool = true;
     // Creation and every later reading of the save share the limits of the menu.
     pub const MINUTES_PER_DAY: RangeInclusive<f64> = 10.0..=120.0;
     pub const DAYS_PER_MONTH: RangeInclusive<u32> = 3..=30;

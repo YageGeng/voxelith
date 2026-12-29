@@ -12,6 +12,7 @@ use bevy::{diagnostic::FrameTimeDiagnosticsPlugin, prelude::*};
 
 use crate::{
     ClientInventory, ClientSet, ClientState,
+    prospecting::ProspectPanel,
     session::SessionResources,
     ui::{Displayed, Shown, Slot, UiFont, VitalBar, palette},
     view::Perspective,
@@ -55,6 +56,7 @@ impl Plugin for HudPlugin {
                     FarmPanel::update.after(Insight::update),
                     TraitPanel::update,
                     WearNotice::update,
+                    ProspectPanel::update,
                     (WarmthPanel::update, WarmthPanel::place, Frost::update),
                     Crosshair::update,
                 )
@@ -159,6 +161,7 @@ impl Hud {
                 VitalBar::spawn(root, &font, count);
                 WarmthPanel::spawn(root, &font, &mut images, count);
                 root.spawn(Frost::bundle(&mut images));
+                root.spawn(ProspectPanel::bundle(&font));
                 root.spawn((
                     Node {
                         position_type: PositionType::Absolute,

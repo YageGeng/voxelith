@@ -16,6 +16,7 @@ use crate::{
     environment::Environment,
     map::{Cartographer, Marks},
     movement::Allowance,
+    prospecting::Prospector,
     save::{ModeOverride, SaveQueue, SavedPlayer},
     sleep::RespawnBed,
     spoilage::{Spoilage, Storage},
@@ -172,6 +173,7 @@ impl Admission<'_> {
             PlayerVitals::from(vitals),
             RespawnBed(saved.bed),
             Marks(saved.waypoints),
+            Prospector::from(saved.readings),
             Record::builder()
                 .deeds(saved.deeds)
                 .born(saved.born)
@@ -209,6 +211,7 @@ impl Admission<'_> {
             .border(self.rules.border)
             .map(self.rules.map)
             .ore(self.rules.ore)
+            .nodes(self.rules.nodes)
             .build()
     }
 }

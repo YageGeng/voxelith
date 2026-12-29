@@ -58,6 +58,9 @@ pub struct Welcome {
     /// How many lodes there are. A player may know that before looking for one.
     #[builder(default)]
     pub ore: Abundance,
+    /// Whether prospecting picks can count the ore around a sample.
+    #[builder(default = true)]
+    pub nodes: bool,
 }
 
 #[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]

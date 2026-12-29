@@ -288,7 +288,7 @@ fn every_request_wakes_the_sleeper() {
         },
         |h| {
             let pos = h.near(0, -1, -2);
-            h.send(0, MiningTarget(Some(pos)));
+            h.send(0, MiningTarget::from(Some(pos)));
         },
         |h| {
             let pos = h.near(0, -1, -2);
@@ -320,8 +320,8 @@ fn every_request_wakes_the_sleeper() {
         |h| {
             // Letting go of a button in the same tick changes nothing about it.
             let pos = h.near(0, -1, -2);
-            h.send(0, MiningTarget(Some(pos)));
-            h.send(0, MiningTarget(None));
+            h.send(0, MiningTarget::from(Some(pos)));
+            h.send(0, MiningTarget::from(None));
         },
     ];
     for (round, request) in requests.into_iter().enumerate() {
@@ -341,7 +341,7 @@ fn every_request_wakes_the_sleeper() {
     let mut h = Harness::evening(1, Harness::START + 14.);
     let bed = h.make_bed();
     h.lie_down(0, bed);
-    h.send(0, MiningTarget(None));
+    h.send(0, MiningTarget::from(None));
     h.send(0, HoldUse::Release);
     h.sleep_in(0);
     assert_eq!(h.received::<BedNotice>(0), [Lying, Morning]);
@@ -387,7 +387,7 @@ fn requests_after_lying_down_wake_at_once() {
         (
             |h, bed, door| {
                 h.interact(0, bed, HAND);
-                h.send(0, MiningTarget(Some(door)));
+                h.send(0, MiningTarget::from(Some(door)));
             },
             true,
         ),
@@ -524,7 +524,7 @@ fn hands_rest_in_bed() {
     h.stamp(planks, h.id("base:planks"));
     let food = h.in_hand(0, "base:blueberry", 3);
     h.survival().vitals.satiety = 750.;
-    h.send(0, MiningTarget(Some(planks)));
+    h.send(0, MiningTarget::from(Some(planks)));
     let target = None;
     h.send(0, HoldUse::Start(Hold { slot: HAND, target }));
     h.pump(5);

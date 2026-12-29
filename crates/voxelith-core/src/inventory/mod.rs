@@ -1091,6 +1091,14 @@ impl Inventory {
         }
     }
 
+    /// Name the hand that is free to help this one.
+    pub fn other_hand(&self, slot: HeldSlot) -> HeldSlot {
+        match slot {
+            HeldSlot::Offhand => self.main_hand(),
+            HeldSlot::Hotbar(_) | HeldSlot::Basket => HeldSlot::Offhand,
+        }
+    }
+
     /// Distinguish invalid hotbar indices from valid empty cells for all hand mutations.
     ///
     /// The basket leaves the back only as a whole, through `unload`.

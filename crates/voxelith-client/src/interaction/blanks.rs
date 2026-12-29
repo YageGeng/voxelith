@@ -427,7 +427,7 @@ mod tests {
             let mut offers = world.resource_mut::<Messages<OpenScreen>>();
             let offers = offers.drain().count();
             let mut targets = world.resource_mut::<Messages<MiningTarget>>();
-            (offers, targets.drain().find_map(|target| target.0))
+            (offers, targets.drain().find_map(|target| target.pos))
         };
         let (closed, open) =
             (InventoryScreen::Closed, InventoryScreen::Shapes(blank));
@@ -740,7 +740,7 @@ mod tests {
                 app.update();
                 let mut targets =
                     app.world_mut().resource_mut::<Messages<MiningTarget>>();
-                mined.extend(targets.drain().filter_map(|target| target.0));
+                mined.extend(targets.drain().filter_map(|target| target.pos));
                 server.update();
             };
             let middle = (8, 8);

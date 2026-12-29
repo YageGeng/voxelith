@@ -121,6 +121,9 @@ pub struct ItemDef {
     /// The block that a right click lays down, while the item keeps its own look.
     #[builder(default)]
     pub places: Option<BlockId>,
+    /// What a hammer makes of one piece of ore. Nothing else tells how much is in there.
+    #[builder(default)]
+    pub crushes: Option<(ItemId, u16)>,
 }
 
 impl Quotable for ItemDef {
@@ -132,6 +135,7 @@ impl Quotable for ItemDef {
             "coal" => Some(self.forge_hours?.to_string()),
             "holds" => Some(self.crucible?.to_string()),
             // Tools and garments count theirs on their own.
+            "crushed" => Some(self.crushes?.1.to_string()),
             "uses" if self.uses.is_some() => Some(self.uses?.to_string()),
             "portions" => Some(self.holds?.portions.to_string()),
             _ => self
@@ -214,6 +218,7 @@ impl ItemDef {
             panful,
             block,
             places,
+            crushes,
             code: _,
             texture: _,
             model: _,
@@ -256,6 +261,9 @@ impl ItemDef {
         if let Some(load) = panful {
             load.remap(&product)?;
         }
+        // Without its product a piece of ore just stays whole.
+        *crushes = crushes
+            .and_then(|(item, count)| Some((product(item).ok()?, count)));
         for into in [cooks_into, bakes_into, boils_into] {
             *into = into.map(&product).transpose()?;
         }

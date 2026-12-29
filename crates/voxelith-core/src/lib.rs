@@ -36,6 +36,7 @@ mod metal;
 // Agree on the hours for beds and roofs.
 mod night;
 mod pen;
+mod prospect;
 mod raycast;
 // Judge the same closed spaces on both ends.
 mod room;
@@ -112,12 +113,14 @@ pub use inventory::{
 };
 pub use kiln::{Kiln, KilnAction, KilnStage, KilnStep};
 pub use map::{
-    MapRule, MapSheet, MapTile, Waypoint, WaypointError, WaypointIcon,
-    WaypointName, Waypoints,
+    MapRule, MapSheet, MapTile, OreSign, Reading, Readings, Waypoint,
+    WaypointError, WaypointIcon, WaypointName, Waypoints,
 };
 pub use metal::{Bar, Billet, Hot, Load, Melt, Quality};
 pub use night::Night;
 pub use pen::{Neighbour, Outcome, Pen, Spell, Store};
+// Sample rock by the same rules that the handbook quotes.
+pub use prospect::{Amount, ProspectMode, SampleFit, Samples};
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};
 pub use room::{AirSide, CellarFlaw, Draft, Leak, Room, Rooms, Space, Survey};

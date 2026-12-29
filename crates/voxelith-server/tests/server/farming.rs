@@ -468,7 +468,7 @@ fn an_edit_owes_no_hours() {
         (farm.moisture, farm.growth) = (1., 0.99);
         h.owing(3, |h| match dig {
             false => Harness::use_of(above, None)(h),
-            true => h.send(0, MiningTarget(Some(above))),
+            true => h.send(0, MiningTarget::from(Some(above))),
         });
         h.pump(3);
         assert_eq!(h.block(above), BlockId::AIR, "{dig}");
@@ -713,7 +713,7 @@ fn stale_wild_crops_do_not_pay() {
             h.owing(2, |h| match dig {
                 None => Harness::use_of(pos, None)(h),
                 Some(side) => {
-                    h.send(0, MiningTarget(Some(BlockPos(pos.0 + side))));
+                    h.send(0, MiningTarget::from(Some(BlockPos(pos.0 + side))));
                 },
             });
             h.pump(3);
@@ -764,7 +764,7 @@ fn digging_spares_what_turned_up_meanwhile() {
     let crop = BlockPos(soil.0 + IVec3::Y);
     // Nobody has noticed the sea yet, so the crop dies in the hours that it owes.
     h.stamp(BlockPos(soil.0 + IVec3::X), h.id("base:water-salt"));
-    h.owing(2, |h| h.send(0, MiningTarget(Some(crop))));
+    h.owing(2, |h| h.send(0, MiningTarget::from(Some(crop))));
     h.pump(3);
     assert_eq!(h.block(crop), h.id("base:crop-dead"));
     assert_eq!(h.spilled(), []);

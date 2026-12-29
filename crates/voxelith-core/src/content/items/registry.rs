@@ -11,6 +11,7 @@ use crate::{
         CastBook, ContentError, ItemDisplay,
         blocks::BlockLinks,
         pack::{PackFile, PackLoader},
+        variants::Template,
     },
 };
 
@@ -276,14 +277,15 @@ impl ItemRegistry {
         items.add_blocks(blocks, links)?;
         let mut standalone = Vec::new();
         for file in PackLoader::files(packs, Self::DIRECTORY)? {
-            let raw: ItemFile = file.read()?;
-            let code = file.define("code", &raw.code)?;
-            // A state without an item still owns its code.
-            if blocks.id(&code).is_some() {
-                let reason = format!("{code} is a block already");
-                return Err(file.invalid("code", reason));
+            for (raw, file) in ItemFile::read(file)? {
+                let code = file.define("code", &raw.code)?;
+                // A state without an item still owns its code.
+                if blocks.id(&code).is_some() {
+                    let reason = format!("{code} is a block already");
+                    return Err(file.invalid("code", reason));
+                }
+                standalone.push((code, raw, file));
             }
-            standalone.push((code, raw, file));
         }
         standalone.sort_by(|(a, ..), (b, ..)| a.cmp(b));
         // Every item can refer to any other one, so all of them need their IDs first.

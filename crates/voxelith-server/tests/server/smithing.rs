@@ -354,7 +354,7 @@ fn a_broken_anvil_returns_everything() {
         if creative || ground {
             h.player(0).mode = GameMode::Creative;
             let target = if ground { floor } else { pos };
-            h.send(0, MiningTarget(Some(target)));
+            h.send(0, MiningTarget::from(Some(target)));
             h.pump(3);
         } else {
             h.break_down(pos);

@@ -5,7 +5,7 @@ use bevy::{
     prelude::*,
 };
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, Gear, ItemDef, MiningTool, VoxelFace,
+    Aabb, BlockId, BlockPos, Gear, ItemDef, MiningTool, ProspectMode, VoxelFace,
 };
 use voxelith_mesh::{ChunkMeshData, PackedTint, UvRect};
 use voxelith_protocol::MiningTarget;
@@ -63,11 +63,14 @@ impl MiningProgress {
 }
 
 /// A block replacement or a change of mining tool starts a fresh attempt.
-#[derive(PartialEq)]
+#[derive(PartialEq, typed_builder::TypedBuilder)]
 pub(super) struct MiningInput {
     pub(super) pos: BlockPos,
     pub(super) block: BlockId,
     pub(super) tool: MiningTool,
+    /// A prospecting pick begins anew with its other use.
+    #[builder(default)]
+    pub(super) mode: ProspectMode,
 }
 
 /// Keep a single overlay and swap only its material as mining advances.
@@ -207,11 +210,12 @@ impl Interaction<'_, '_> {
     ) {
         // Without a target, changing the selected hand must not send a mining message.
         let input = target.and_then(|pos| {
-            Some(MiningInput {
-                pos,
-                block: terrain.target(pos)?,
-                tool: self.player.inventory.mining_tool(),
-            })
+            let input = MiningInput::builder()
+                .pos(pos)
+                .block(terrain.target(pos)?)
+                .tool(self.player.inventory.mining_tool())
+                .mode(self.prospecting.mode());
+            Some(input.build())
         });
         let felling = self.pressed.fellings.read().last().copied();
         if self.progress.previous == input {
@@ -243,7 +247,10 @@ impl Interaction<'_, '_> {
         let spared = self.progress.previous.is_some()
             && block.is_some_and(|block| block.regrows().is_some());
         let target = target.filter(|_| !spared);
-        self.requests.targets.write(MiningTarget(target));
+        self.requests.targets.write(MiningTarget {
+            pos: target,
+            mode: self.prospecting.mode(),
+        });
         self.progress.elapsed = 0.;
         self.progress.reached = 0;
         self.progress.grown = false;
@@ -451,11 +458,11 @@ mod tests {
             let mut sent = world.resource_mut::<Messages<MiningTarget>>();
             sent.drain().collect::<Vec<_>>()
         };
-        assert_eq!(mine(1, pos), [MiningTarget(pos)]);
-        assert_eq!(mine(2, pos), [MiningTarget(None)]);
+        assert_eq!(mine(1, pos), [MiningTarget::from(pos)]);
+        assert_eq!(mine(2, pos), [MiningTarget::from(None)]);
         assert_eq!(mine(2, pos), []);
-        assert_eq!(mine(2, None), [MiningTarget(None)]);
-        assert_eq!(mine(2, pos), [MiningTarget(pos)]);
+        assert_eq!(mine(2, None), [MiningTarget::from(None)]);
+        assert_eq!(mine(2, pos), [MiningTarget::from(pos)]);
     }
 
     /// Render the real crack component against slab and snow selection boxes.

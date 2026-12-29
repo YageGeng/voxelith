@@ -5,7 +5,8 @@ use super::{
 };
 use crate::{
     Bar, BlockShape, Container, ContentError, Facing, Furniture, RenderLayer,
-    ShapeBox, ToolKind, VoxelLayer, WaterUse, Work, content::pack::PackFile,
+    ShapeBox, ToolKind, VoxelLayer, WaterUse, Work,
+    content::{pack::PackFile, variants::Template},
     shape::ShapeFile,
 };
 

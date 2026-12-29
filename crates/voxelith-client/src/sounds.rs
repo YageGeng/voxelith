@@ -157,6 +157,7 @@ impl Sounds {
             Noise::Hammer => "hammer",
             Noise::Bell => "bell",
             Noise::Pouring => "pouring",
+            Noise::Crushing => "crushing",
         }
     }
 
@@ -410,6 +411,7 @@ mod tests {
             Noise::Hammer,
             Noise::Bell,
             Noise::Pouring,
+            Noise::Crushing,
         ];
         let names = noises
             .map(Sounds::file)

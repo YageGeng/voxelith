@@ -27,9 +27,9 @@ impl Harness {
 
     /// Break a block by hand and wait until it is gone.
     fn pull_down(&mut self, client: usize, pos: BlockPos) {
-        self.send(client, MiningTarget(Some(pos)));
+        self.send(client, MiningTarget::from(Some(pos)));
         self.pump_until(|h| h.block(pos) == BlockId::AIR, 100);
-        self.send(client, MiningTarget(None));
+        self.send(client, MiningTarget::from(None));
         self.pump(2);
     }
 }
@@ -144,7 +144,7 @@ fn two_players_lift_one_basket_once() {
     h.place(0, pos, HeldSlot::Basket);
     h.pump(2);
     for client in 0..2 {
-        h.send(client, MiningTarget(Some(pos)));
+        h.send(client, MiningTarget::from(Some(pos)));
     }
     h.pump_until(|h| h.block(pos) == BlockId::AIR, 100);
     h.pump(2);

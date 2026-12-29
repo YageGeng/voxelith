@@ -336,6 +336,7 @@ fn invalid_ground_and_water_rules_name_the_field() {
             "ores[0]",
             vec![
                 ("/code", json!(" "), ".code"),
+                ("/code", json!("x".repeat(65)), ".code must be"),
                 ("/block", json!("base:x"), ".hosts[base:andesite]"),
                 ("/hosts", json!([]), ".grades"),
                 ("/hosts", json!({}), ".hosts must not be empty"),
@@ -362,6 +363,12 @@ fn invalid_ground_and_water_rules_name_the_field() {
                 ("/lodes/0/height", json!([0, 1]), ".lodes[0].height"),
                 ("/lodes/0/fill", json!(1.5), ".lodes[0].fill"),
                 ("/lodes/0/spacing", json!(0), ".lodes[0].spacing"),
+                ("/lodes/0/spacing", json!(5), ".lodes must leave"),
+                (
+                    "/lodes/0/place",
+                    json!({"any": [4, 64]}),
+                    ".silent must be true",
+                ),
                 ("/lodes/1/chance", json!(-0.5), ".lodes[1].chance"),
             ],
         ),

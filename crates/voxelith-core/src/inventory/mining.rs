@@ -26,9 +26,11 @@ impl Inventory {
 }
 
 impl MiningTool {
-    /// Resolve the captured item for both break timing and durability costs.
+    /// Resolve the captured item for both break timing and durability costs. A broken tool,
+    /// which only a damaged save can bring back, is none.
     pub fn def<'a>(&self, items: &'a ItemRegistry) -> Option<&'a ItemDef> {
-        items.def(self.item?.0)
+        let (item, left, _) = self.item?;
+        items.def(item).filter(|_| left != Some(0))
     }
 
     /// Return the hold time of a block as [`BlockDef::mining_seconds`] does. A better tool of

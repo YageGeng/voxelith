@@ -22,6 +22,8 @@ pub(super) struct Sheet<'a> {
     deeds: &'a Deeds,
     /// Whether this world has a map to set waypoints on.
     mapped: bool,
+    /// Whether prospecting picks can count the ore nearby.
+    nodes: bool,
 }
 
 impl Sheet<'_> {
@@ -114,7 +116,12 @@ impl Sheet<'_> {
                 .with_children(|list| {
                     for (goal, text) in guide.goals.iter().zip(&text.goals) {
                         // Nobody could ever reach this one.
-                        if goal.feat == Some(Feat::Mark) && !self.mapped {
+                        let vain = match goal.feat {
+                            Some(Feat::Mark) => !self.mapped,
+                            Some(Feat::Probe) => !self.nodes,
+                            _ => false,
+                        };
+                        if vain {
                             continue;
                         }
                         self.goal(list, goal.is_met(self.deeds), text);

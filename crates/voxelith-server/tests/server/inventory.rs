@@ -23,7 +23,7 @@ impl Harness {
                 .durability(Some(n))
                 .build()
         });
-        h.send(0, MiningTarget(Some(pos)));
+        h.send(0, MiningTarget::from(Some(pos)));
         h.pump(2);
         (h, pos)
     }
@@ -68,7 +68,7 @@ fn mining_ignores_the_offhand() {
     let granite = h.block(pos);
     let pick = h.stack("base:stone-pickaxe", 1);
     h.player(0).inventory.offhand = Some(pick);
-    h.send(0, MiningTarget(Some(pos)));
+    h.send(0, MiningTarget::from(Some(pos)));
     h.pump(45);
     assert_eq!(h.block(pos), granite);
     assert!(h.drops().is_empty());
@@ -76,7 +76,7 @@ fn mining_ignores_the_offhand() {
     let mut worn = pick;
     worn.durability = Some(2);
     h.player(0).inventory.hotbar[0] = Some(worn);
-    h.send(0, MiningTarget(Some(pos)));
+    h.send(0, MiningTarget::from(Some(pos)));
     h.pump(42);
     assert_eq!(h.block(pos), BlockId::AIR);
     worn.durability = Some(1);
@@ -130,7 +130,7 @@ fn mining_cancels_on_stop_reach_or_stack_change() {
         let (mut h, pos) = Harness::mining(Some(8), GameMode::Survival);
         let granite = h.block(pos);
         match reason {
-            0 => h.send(0, MiningTarget(None)),
+            0 => h.send(0, MiningTarget::from(None)),
             1 => {
                 // Identical tools in different slots are distinct mining attempts.
                 let mut player = h.player(0);
@@ -434,7 +434,7 @@ fn simultaneous_mining_rewards_only_one_owner() {
     let pos = Harness::target(h.spawn);
     h.stamp(pos, h.id("base:loose-stones"));
     for client in 0..2 {
-        h.send(client, MiningTarget(Some(pos)));
+        h.send(client, MiningTarget::from(Some(pos)));
     }
     h.pump(2);
     assert_eq!(h.block(pos), BlockId::AIR);
@@ -489,14 +489,14 @@ fn tap_within_one_tick_does_not_mine() {
     let (mut h, pos) = Harness::dry_plot();
     let loose = h.id("base:loose-stones");
     h.stamp(pos, loose);
-    h.send(0, MiningTarget(Some(pos)));
-    h.send(0, MiningTarget(None));
+    h.send(0, MiningTarget::from(Some(pos)));
+    h.send(0, MiningTarget::from(None));
     h.pump(3);
     assert_eq!(h.block(pos), loose);
     assert!(h.drops().is_empty());
     // The opposite order must still start an attempt.
-    h.send(0, MiningTarget(None));
-    h.send(0, MiningTarget(Some(pos)));
+    h.send(0, MiningTarget::from(None));
+    h.send(0, MiningTarget::from(Some(pos)));
     h.pump(2);
     assert_eq!(h.block(pos), BlockId::AIR);
     assert_eq!(h.drops().len(), 1);
@@ -574,7 +574,7 @@ fn worn_tools_are_announced_once() {
     assert_eq!(news(&h), [Wear::Low(item)]);
     // Neither the next use nor a change of hands repeats it.
     h.stamp(pos, h.id("base:granite"));
-    h.send(0, MiningTarget(None));
+    h.send(0, MiningTarget::from(None));
     h.pump(2);
     h.break_down(pos);
     for index in [1, 0] {

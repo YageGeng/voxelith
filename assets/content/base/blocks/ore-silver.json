@@ -1,19 +1,19 @@
 {
   "variants": {
     "poor": {},
-    "medium": {"drops[0].count": [2, 2]},
-    "rich": {"drops[0].count": [3, 3]},
-    "bountiful": {"drops[0].count": [5, 5]},
-    "poor-crystal": {"drops[0].count": [4, 4], "overlay.texture": "block/ore_silver_poor_crystal"},
-    "medium-crystal": {"drops[0].count": [4, 4], "overlay.texture": "block/ore_silver_medium_crystal"},
-    "rich-crystal": {"drops[0].count": [6, 6], "overlay.texture": "block/ore_silver_rich_crystal"},
-    "bountiful-crystal": {"drops[0].count": [10, 10], "overlay.texture": "block/ore_silver_bountiful_crystal"}
+    "medium": {"drops[0].item": "chunk-silver-medium"},
+    "rich": {"drops[0].item": "chunk-silver-rich"},
+    "bountiful": {"drops[0].item": "chunk-silver-bountiful"},
+    "poor-crystal": {"drops[0].item": "chunk-silver-poor", "drops[0].count": [2, 2], "overlay.texture": "block/ore_silver_poor_crystal"},
+    "medium-crystal": {"drops[0].item": "chunk-silver-medium", "drops[0].count": [2, 2], "overlay.texture": "block/ore_silver_medium_crystal"},
+    "rich-crystal": {"drops[0].item": "chunk-silver-rich", "drops[0].count": [2, 2], "overlay.texture": "block/ore_silver_rich_crystal"},
+    "bountiful-crystal": {"drops[0].item": "chunk-silver-bountiful", "drops[0].count": [2, 2], "overlay.texture": "block/ore_silver_bountiful_crystal"}
   },
   "code": "ore-silver-{variant}-quartz-vein",
   "hardness": 6.0,
   "tool": "pickaxe",
   "tier": 2,
-  "drops": [{"item": "silver-nugget", "count": [2, 2], "chance": 1.0}],
+  "drops": [{"item": "chunk-silver-poor", "count": [1, 1], "chance": 1.0}],
   "no_item": true,
   "solid": true,
   "cellar_wall": true,

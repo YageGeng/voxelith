@@ -267,7 +267,7 @@ fn fire_pit_component_updates_on_minute_change_only() {
 fn mining_pit_returns_item_and_rack() {
     let (mut h, pos) = Harness::pit_scene(true, 3., true);
     let stack = h.pit(pos).1.unwrap().stack;
-    h.send(0, MiningTarget(Some(pos)));
+    h.send(0, MiningTarget::from(Some(pos)));
     h.pump(15);
     assert_eq!(h.block(pos), BlockId::AIR);
     assert_eq!(h.drops().len(), 2);

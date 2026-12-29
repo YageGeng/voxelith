@@ -349,6 +349,8 @@ pub enum Noise {
     Bell,
     /// Metal runs out of a crucible.
     Pouring,
+    /// A hammer breaks a piece of ore.
+    Crushing,
 }
 
 impl Noise {

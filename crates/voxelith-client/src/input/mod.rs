@@ -34,8 +34,8 @@ pub(crate) enum Action {
     UseItem,
     /// Put the basket from the back down where the crosshair points.
     PlaceBasket,
-    /// Go on to the next way to use a hammer on hot metal.
-    SwitchHammer,
+    /// Go on to the next way to use the tool in the hand, such as a hammer on hot metal.
+    SwitchMode,
     /// Select this slot, or exchange it with the hovered cell. Written `hotbar_1` to `hotbar_10`.
     #[serde(skip)]
     Hotbar(u8),

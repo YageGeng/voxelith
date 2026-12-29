@@ -8,8 +8,8 @@ use crate::{
     Angling, BlockDef, BowDef, Call, CellarFlaw, Charring, Content,
     ContentError, Exposure, Farm, Flow, FoodDef, Forge, Garment, Hive,
     Individual, Ingredient, ItemDef, ItemStack, MapTile, Night, Nutrition, Pen,
-    Quality, RecipeInput, Room, SignText, Territory, Translations, UseAction,
-    Vitals, Waypoints, WeaponDef,
+    Quality, Readings, RecipeInput, Room, Samples, SignText, Territory,
+    Translations, UseAction, Vitals, Waypoints, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -326,6 +326,9 @@ impl GuideWriter<'_> {
             ("quality", field) => Quality::rule(field),
             ("map", field) => {
                 MapTile::rule(field).or_else(|| Waypoints::rule(field))
+            },
+            ("prospect", field) => {
+                Samples::rule(field).or_else(|| Readings::rule(field))
             },
             _ => None,
         };

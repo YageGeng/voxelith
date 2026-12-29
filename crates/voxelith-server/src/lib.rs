@@ -49,6 +49,7 @@ mod movement;
 // Notes on play for balancing, which the simulation never reads.
 mod playlog;
 mod processing;
+mod prospecting;
 // Whoever acts tells about it in the same way.
 mod reports;
 mod rooms;
@@ -101,6 +102,7 @@ use map::{Cartographer, Marks};
 use mining::Mining;
 use movement::Movement;
 use playlog::Playlog;
+use prospecting::Prospector;
 // The death policy belongs to the server simulation.
 pub use rules::{DeathPenalty, WorldRules};
 pub use save::{
@@ -168,6 +170,7 @@ impl Plugin for ServerPlugin {
             .add_message::<playlog::Note>()
             .add_message::<deeds::Did>()
             .add_message::<terrain::CellFilled>()
+            .add_message::<prospecting::Sampled>()
             .add_message::<Stirred>()
             .add_message::<HiveChanged>()
             .add_plugins(StepPlugin)
@@ -252,7 +255,7 @@ impl ServerPlugin {
                 Edits::craft,
                 Edits::write_sign,
                 Mining::receive,
-                Mining::tick,
+                (Mining::tick, Prospector::read).chain(),
                 Traps::settle,
                 // Every edit of the tick is in, and so is what the loader has published.
                 Channels::settle,
@@ -309,7 +312,7 @@ impl ServerPlugin {
             fire::Fires::publish,
             views::Locale::follow,
             Interest::send,
-            (Cartographer::deliver, Marks::publish)
+            (Cartographer::deliver, Marks::publish, Prospector::publish)
                 .run_if(Cartographer::is_allowed),
         )
             .chain()

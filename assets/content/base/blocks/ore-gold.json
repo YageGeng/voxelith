@@ -1,19 +1,19 @@
 {
   "variants": {
     "poor": {},
-    "medium": {"drops[0].count": [2, 2]},
-    "rich": {"drops[0].count": [3, 3]},
-    "bountiful": {"drops[0].count": [5, 5]},
-    "poor-crystal": {"drops[0].count": [4, 4], "overlay.texture": "block/ore_gold_poor_crystal"},
-    "medium-crystal": {"drops[0].count": [4, 4], "overlay.texture": "block/ore_gold_medium_crystal"},
-    "rich-crystal": {"drops[0].count": [6, 6], "overlay.texture": "block/ore_gold_rich_crystal"},
-    "bountiful-crystal": {"drops[0].count": [10, 10], "overlay.texture": "block/ore_gold_bountiful_crystal"}
+    "medium": {"drops[0].item": "chunk-gold-medium"},
+    "rich": {"drops[0].item": "chunk-gold-rich"},
+    "bountiful": {"drops[0].item": "chunk-gold-bountiful"},
+    "poor-crystal": {"drops[0].item": "chunk-gold-poor", "drops[0].count": [2, 2], "overlay.texture": "block/ore_gold_poor_crystal"},
+    "medium-crystal": {"drops[0].item": "chunk-gold-medium", "drops[0].count": [2, 2], "overlay.texture": "block/ore_gold_medium_crystal"},
+    "rich-crystal": {"drops[0].item": "chunk-gold-rich", "drops[0].count": [2, 2], "overlay.texture": "block/ore_gold_rich_crystal"},
+    "bountiful-crystal": {"drops[0].item": "chunk-gold-bountiful", "drops[0].count": [2, 2], "overlay.texture": "block/ore_gold_bountiful_crystal"}
   },
   "code": "ore-gold-{variant}-quartz-vein",
   "hardness": 6.0,
   "tool": "pickaxe",
   "tier": 2,
-  "drops": [{"item": "gold-nugget", "count": [2, 2], "chance": 1.0}],
+  "drops": [{"item": "chunk-gold-poor", "count": [1, 1], "chance": 1.0}],
   "no_item": true,
   "solid": true,
   "cellar_wall": true,

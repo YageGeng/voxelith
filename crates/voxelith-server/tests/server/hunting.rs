@@ -425,10 +425,10 @@ fn a_chicken_goes_from_the_trap_into_the_arms() {
     assert!(h.deeds().feats.contains(&Feat::Capture));
 
     // Both arms are full: no digging and no building.
-    h.send(0, MiningTarget(Some(trap)));
+    h.send(0, MiningTarget::from(Some(trap)));
     h.pump(60);
     assert_eq!(h.code(trap), "cage-trap");
-    h.send(0, MiningTarget(None));
+    h.send(0, MiningTarget::from(None));
     let beside = BlockPos(trap.0 + IVec3::X);
     h.in_hand(0, "base:planks", 1);
     h.place(0, beside, Hotbar(0));
@@ -1537,13 +1537,13 @@ fn a_new_trap_does_not_inherit_the_old_prey() {
         h.face_trap(old);
         match case {
             "mined" => h.break_down(old),
-            "saved" => h.send(0, MiningTarget(Some(old))),
+            "saved" => h.send(0, MiningTarget::from(Some(old))),
             _ => {
                 h.interact(0, old, Hotbar(0));
                 h.pump(6);
                 assert!(h.load().is_some());
                 h.set_down();
-                h.send(1, MiningTarget(Some(old)));
+                h.send(1, MiningTarget::from(Some(old)));
                 h.pump(3);
             },
         }

@@ -91,7 +91,10 @@ impl Stirrings<'_, '_> {
 
     /// Name who sent what goes on after a click, such as a button that is still held.
     fn after_clicks(&mut self) -> HashSet<ClientId> {
-        let mined = self.targets.read().filter(|sent| sent.message.0.is_some());
+        let mined = self
+            .targets
+            .read()
+            .filter(|sent| sent.message.pos.is_some());
         let held = self.holds.read();
         let held = held.filter(|it| matches!(it.message, HoldUse::Start(_)));
         (self.rises.read().map(|sent| sent.client_id))
@@ -497,7 +500,7 @@ mod tests {
                 Self::new(h, Respawn, Some("only the dead can ask for it")),
                 Self::new(h, click, Some("`Beds::stir` answers each click")),
                 Self::new(h, request, None),
-                Self::new(h, MiningTarget(Some(pos)), None),
+                Self::new(h, MiningTarget::from(Some(pos)), None),
                 Self::new(h, HoldUse::Start(hold), None),
                 Self::new(h, place, None),
                 Self::new(h, craft, None),

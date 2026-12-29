@@ -36,6 +36,7 @@ mod map;
 // Keep the window menus separate from in-game HUD lifetimes.
 mod menu;
 mod player;
+mod prospecting;
 mod render;
 // Tell rooms from drafty places on the mirrored terrain.
 mod rooms;
@@ -175,6 +176,7 @@ impl Plugin for GameplayPlugin {
                 casts::CastPlugin,
                 signs::SignPlugin,
                 smithing::SmithingPlugin,
+                prospecting::ProspectingPlugin,
                 felling::FellingPlugin,
             ),
             // Install climate and precipitation independently of mesh publication.

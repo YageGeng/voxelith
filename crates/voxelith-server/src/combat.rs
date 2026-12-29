@@ -177,7 +177,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        ChunkMap, Marks, WorldSave, deeds::Record, save::SaveQueue,
+        ChunkMap, Marks, Prospector, WorldSave, deeds::Record, save::SaveQueue,
         session::Session, sleep::RespawnBed, tests::Harness, world::Registry,
     };
 
@@ -224,6 +224,7 @@ mod tests {
                 PlayerVitals::from(vitals),
                 RespawnBed(None),
                 Marks(default()),
+                Prospector::default(),
                 Record::builder().born(0.).build(),
             ));
             let player = player.id();

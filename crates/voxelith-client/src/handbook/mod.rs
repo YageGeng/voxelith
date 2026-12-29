@@ -34,6 +34,7 @@ use crate::{
     input::{Action, Input, Keymap},
     interaction::Pointer,
     map::Chart,
+    prospecting::Prospecting,
     session::SessionResources,
     ui::{Displayed, Embedded, ItemIcons, ScrollTrack, Style, UiFont, palette},
 };
@@ -272,6 +273,7 @@ struct Library<'w> {
     lang: Res<'w, Lang>,
     achieved: Res<'w, Achieved>,
     chart: Option<Res<'w, Chart>>,
+    prospecting: Res<'w, Prospecting>,
 }
 
 impl Reader {
@@ -440,6 +442,7 @@ impl Reader {
             .font(&library.font)
             .deeds(&library.achieved.0)
             .mapped(Chart::exists(library.chart))
+            .nodes(library.prospecting.has_nodes())
             .build();
         commands
             .entity(entity)
@@ -1049,6 +1052,29 @@ mod tests {
             let mut icons = world.query::<&ImageNode>();
             let icons = icons.iter(world).filter(|it| it.image.id() == open);
             assert_eq!(icons.count(), boxes, "{rule:?}");
+        }
+    }
+
+    /// Without nodes nobody can find ore with them, so that goal is not there either.
+    #[test]
+    fn goals_need_nodes_only_where_there_are_any() {
+        for (nodes, boxes) in [(true, 3), (false, 2)] {
+            let mut desk = Desk::new();
+            let picks = Prospecting::builder().nodes(nodes).build();
+            desk.0.0.insert_resource(picks);
+            desk.tap(KeyCode::KeyH);
+            let world = desk.0.0.world_mut();
+            let guides = &world.resource::<ClientContent>().0.handbook.guides;
+            let index =
+                guides.iter().position(|it| it.code == "base:prospecting");
+            let page = Page::Guide(index.unwrap());
+            world.resource_mut::<Reader>().visit(page);
+            desk.0.0.update();
+            let world = desk.0.0.world_mut();
+            let open = world.resource::<GoalIcons>().open.id();
+            let mut icons = world.query::<&ImageNode>();
+            let icons = icons.iter(world).filter(|it| it.image.id() == open);
+            assert_eq!(icons.count(), boxes, "{nodes}");
         }
     }
 

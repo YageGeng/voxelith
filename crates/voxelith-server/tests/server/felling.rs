@@ -88,12 +88,12 @@ impl Woods {
     /// Strike a block until it is gone, and count the ticks.
     fn strike(&mut self, pos: BlockPos, most: usize) -> usize {
         let block = self.h.block(pos);
-        self.h.send(0, MiningTarget(Some(pos)));
+        self.h.send(0, MiningTarget::from(Some(pos)));
         let ticks = (1..=most).find(|_| {
             self.h.pump(1);
             self.h.block(pos) != block
         });
-        self.h.send(0, MiningTarget(None));
+        self.h.send(0, MiningTarget::from(None));
         self.h.pump(3);
         ticks.unwrap_or(0)
     }
@@ -274,7 +274,7 @@ fn a_closed_gap_takes_the_whole_time() {
     for &(pos, _) in &gap {
         woods.h.stamp(pos, BlockId::AIR);
     }
-    woods.h.send(0, MiningTarget(Some(root)));
+    woods.h.send(0, MiningTarget::from(Some(root)));
     woods.h.pump(5);
     for &(pos, block) in &gap {
         woods.h.stamp(pos, block);
@@ -343,7 +343,7 @@ fn a_tree_out_of_memory_stays() {
             let world = woods.h.server.world_mut();
             world.remove_resource::<ChunkMap>().expect("the map")
         };
-        woods.h.send(0, MiningTarget(Some(root)));
+        woods.h.send(0, MiningTarget::from(Some(root)));
         if late {
             woods.h.pump(20);
         }
@@ -423,7 +423,7 @@ fn time_a_giant() {
     };
     let idle = (0..20).map(|_| time(&mut woods)).max();
     let root = woods.tree.root;
-    woods.h.send(0, MiningTarget(Some(root)));
+    woods.h.send(0, MiningTarget::from(Some(root)));
     for client in &mut woods.h.clients {
         client.update();
     }

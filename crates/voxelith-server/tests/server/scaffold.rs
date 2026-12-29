@@ -55,7 +55,7 @@ impl Harness {
     /// Break one part by hand.
     fn dismantle(&mut self, player: usize, base: BlockPos, y: i32) {
         let part = BlockPos(base.0 + IVec3::Y * y);
-        self.send(player, MiningTarget(Some(part)));
+        self.send(player, MiningTarget::from(Some(part)));
     }
 
     /// Climb or fall in the steps that a client reports, and stay without correction.
@@ -168,7 +168,7 @@ fn scaffolds_fall_without_ground() {
     let base = h.column(5);
     let ground = BlockPos(base.0 - IVec3::Y);
     h.player(0).mode = GameMode::Creative;
-    h.send(0, MiningTarget(Some(ground)));
+    h.send(0, MiningTarget::from(Some(ground)));
     h.pump(3);
     assert_eq!((h.standing(base, 5), h.fallen()), (0, 5));
     // A slab in place of the ground leaves no complete face.

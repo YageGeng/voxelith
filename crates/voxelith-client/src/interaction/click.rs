@@ -398,8 +398,13 @@ impl Interaction<'_, '_> {
                 let Some((pos, process)) = self.target.process(stack) else {
                     return Verdict::Pass;
                 };
+                let bags = &self.player.inventory;
+                let other = bags.held(bags.other_hand(slot));
                 match stack {
                     None => Verdict::Act(self.interact(pos, slot)),
+                    Some(_) if !process.is_wielded(other, items) => {
+                        Verdict::Stop(Some("station.tool"))
+                    },
                     Some(stack) if process.is_fed_by(Some(stack)) => {
                         let hold = process.hold(pos, stack.item);
                         Verdict::Act(RightClick::Hold(slot, hold))

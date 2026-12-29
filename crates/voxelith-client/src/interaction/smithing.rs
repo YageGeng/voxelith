@@ -59,19 +59,27 @@ impl Interaction<'_, '_> {
         })
     }
 
-    /// Go on to the next way to use the hammer in the main hand, and name it wherever no label
-    /// does.
-    pub(super) fn switch_hammer(&mut self) {
+    /// Go on to the next way to use the tool in the main hand, and name it wherever nothing
+    /// else does.
+    pub(super) fn switch_mode(&mut self) {
         let items = &self.target.content.0.items;
         let bags = &self.player.inventory;
         let held = bags.held(bags.main_hand());
         let tool = held.and_then(|stack| stack.usable_tool(items));
-        if tool != Some(ToolKind::Hammer) {
-            return;
-        }
-        self.hammering.mode = self.hammering.mode.next();
-        if self.aimed_metal().is_none() {
-            self.notice.say(self.hammering.key());
+        match tool {
+            Some(ToolKind::Hammer) => {
+                self.hammering.mode = self.hammering.mode.next();
+                if self.aimed_metal().is_none() {
+                    self.notice.say(self.hammering.key());
+                }
+            },
+            // The panel of the pick shows the new use.
+            Some(ToolKind::Prospector) => {
+                if !self.prospecting.switch() {
+                    self.notice.say("prospect.no_nodes");
+                }
+            },
+            _ => {},
         }
     }
 
@@ -148,6 +156,7 @@ mod tests {
         hud::Notice,
         input::Action,
         interaction::{Interaction, MiningProgress, UseProgress},
+        prospecting::Prospecting,
         smithing::Hammering,
         tests::Harness,
         ui::OpenScreen,
@@ -377,7 +386,7 @@ mod tests {
             for mode in modes {
                 let world = session.0.world_mut();
                 let mut state = SystemState::<Interaction<'_, '_>>::new(world);
-                state.get_mut(world).unwrap().switch_hammer();
+                state.get_mut(world).unwrap().switch_mode();
                 let hammering = *world.resource::<Hammering>();
                 assert_eq!(hammering.mode, mode);
                 // Without any metal in sight, only a remark tells about it.
@@ -387,6 +396,55 @@ mod tests {
             }
             session.0.world_mut().resource_mut::<Notice>().clear();
         }
+    }
+
+    /// The same key turns a prospecting pick over, if the world lets it. The work on a block
+    /// begins anew then, and the server hears about the new use.
+    #[test]
+    fn a_key_switches_the_prospecting_pick() {
+        use voxelith_core::{BlockId, ChunkPos, ProspectMode};
+        use voxelith_protocol::MiningTarget;
+        let mut session = Harness::bundled(Some(vec![
+            "core:air".into(),
+            "base:granite".into(),
+        ]));
+        session.block(ChunkPos(IVec3::ZERO), BlockId(1));
+        session.0.update();
+        let world = session.0.world_mut();
+        world.init_resource::<Aim>();
+        world.init_resource::<MiningProgress>();
+        world.init_resource::<UseProgress>();
+        let items = &world.resource::<crate::ClientContent>().0.items;
+        let item = items.id("base:copper-prospecting-pick").unwrap();
+        let pick = ItemStack::builder().item(item).count(1);
+        let pick = pick.durability(Some(300)).build();
+        world
+            .resource_mut::<crate::ClientInventory>()
+            .inventory
+            .hotbar[0] = Some(pick);
+        let pos = Some(BlockPos(IVec3::new(3, 4, 5)));
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
+        let mut sent = |world: &mut World, switch: bool| {
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            if switch {
+                input.switch_mode();
+            }
+            input.mine(pos, &terrain);
+            let mut targets = world.resource_mut::<Messages<MiningTarget>>();
+            targets.drain().collect::<Vec<_>>()
+        };
+        let [density, node] = [ProspectMode::Density, ProspectMode::Node]
+            .map(|mode| MiningTarget { pos, mode });
+        assert_eq!(sent(world, false), [density]);
+        assert_eq!(sent(world, false), []);
+        assert_eq!(sent(world, true), [node]);
+        assert_eq!(sent(world, true), [density]);
+        // Without nodes there is nothing to switch, and the player hears why.
+        world.insert_resource(Prospecting::builder().nodes(false).build());
+        assert_eq!(sent(world, true), []);
+        let said = world.resource::<Notice>().key();
+        assert_eq!(said, Some("prospect.no_nodes"));
     }
 
     /// A held key hits at the pace that the server allows, and so do fast clicks.

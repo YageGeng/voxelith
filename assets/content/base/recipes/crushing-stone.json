@@ -1,0 +1,5 @@
+{
+  "shape": ["CCC", " L "],
+  "keys": {"C": "cobblestone", "L": {"tag": "logs"}},
+  "output": {"item": "crushing-stone", "count": 1}
+}

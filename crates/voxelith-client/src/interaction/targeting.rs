@@ -596,10 +596,13 @@ impl Targeting<'_, '_> {
         &self,
         pos: BlockPos,
         begun: ProcessId,
-        stack: &ItemStack,
+        (stack, other): (&ItemStack, Option<&ItemStack>),
     ) -> bool {
+        let items = &self.content.0.items;
         self.process(Some(stack)).is_some_and(|(at, process)| {
-            (at, process.id) == (pos, begun) && process.is_fed_by(Some(stack))
+            (at, process.id) == (pos, begun)
+                && process.is_fed_by(Some(stack))
+                && process.is_wielded(other, items)
         })
     }
 
@@ -653,7 +656,7 @@ mod tests {
                     .resource_mut::<Messages<MiningTarget>>()
                     .drain()
                     .collect::<Vec<_>>(),
-                [MiningTarget(Some(pos))]
+                [MiningTarget::from(Some(pos))]
             );
             assert_eq!(
                 world

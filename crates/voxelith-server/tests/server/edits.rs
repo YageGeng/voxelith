@@ -22,7 +22,7 @@ fn place_and_break_broadcast() {
     assert_eq!(chunk.get(pos.local()), block);
     // Exercise instant mining through the same authoritative checks.
     h.player(1).mode = voxelith_core::GameMode::Creative;
-    h.send(1, MiningTarget(Some(pos)));
+    h.send(1, MiningTarget::from(Some(pos)));
     h.pump(2);
     for i in 0..2 {
         assert_eq!(
@@ -57,7 +57,7 @@ fn invalid_edits_rejected() {
     let clear = feet + 4 * IVec3::Y;
     h.stamp(BlockPos(clear + 10 * IVec3::X), BlockId::AIR);
     // Even an instant request must reject air.
-    h.send(0, MiningTarget(Some(BlockPos(clear))));
+    h.send(0, MiningTarget::from(Some(BlockPos(clear))));
     h.pump(2);
     for (cell, block) in [
         (
@@ -143,7 +143,7 @@ fn break_water_rejected() {
     h.stamp(pos, h.id("base:water-fresh"));
     // Exercise instant mining through the same authoritative checks.
     h.player(0).mode = voxelith_core::GameMode::Creative;
-    h.send(0, MiningTarget(Some(pos)));
+    h.send(0, MiningTarget::from(Some(pos)));
     h.pump(2);
     let chunk = h.layer(pos);
     assert!(!chunk.dirty);

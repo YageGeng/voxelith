@@ -495,7 +495,7 @@ fn shared_chunk_survives_one_client_leaving() {
     );
     // Instant mining keeps this test focused on the surviving subscription.
     h.player(0).mode = voxelith_core::GameMode::Creative;
-    h.send(0, MiningTarget(Some(pos)));
+    h.send(0, MiningTarget::from(Some(pos)));
     h.pump(2);
     assert_eq!(
         h.received::<BlockChanged>(0),

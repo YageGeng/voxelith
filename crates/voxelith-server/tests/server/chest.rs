@@ -525,9 +525,9 @@ fn lost_vessels_spill_once() {
         assert!(h.view(1).is_some());
         h.player(0).mode = mode;
         let target = BlockPos(pos.0 - IVec3::Y * i32::from(below));
-        h.send(0, MiningTarget(Some(target)));
+        h.send(0, MiningTarget::from(Some(target)));
         h.pump_until(|h| h.block(pos) == BlockId::AIR, 300);
-        h.send(0, MiningTarget(None));
+        h.send(0, MiningTarget::from(None));
         h.pump(3);
         let mut spilled = h.spilled();
         spilled.sort_unstable_by_key(|(code, _)| *code != vessel.0);

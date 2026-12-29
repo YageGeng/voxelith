@@ -181,9 +181,9 @@ fn pairs_wait_for_a_missing_layer() {
                 h.interact(0, near, HAND);
                 // The half would also fall together with the ground below it.
                 for target in [near, BlockPos(near.0 - IVec3::Y)] {
-                    h.send(0, MiningTarget(Some(target)));
+                    h.send(0, MiningTarget::from(Some(target)));
                     h.pump(80);
-                    h.send(0, MiningTarget(None));
+                    h.send(0, MiningTarget::from(None));
                     h.pump(2);
                 }
                 let world = h.server.world_mut();

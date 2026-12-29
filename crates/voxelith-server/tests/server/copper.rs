@@ -157,7 +157,7 @@ fn a_sickle_reaps_what_is_ripe() {
         if button == "use" {
             h.interact(0, middle, Hotbar(0));
         } else {
-            h.send(0, MiningTarget(Some(middle)));
+            h.send(0, MiningTarget::from(Some(middle)));
         }
         h.pump(3);
         let left = cells.map(|at| h.block(at));
@@ -229,7 +229,7 @@ fn a_sickle_cuts_grass_like_a_knife() {
     h.stamp(cells[8], flower);
     h.set_double(cells[0], "base:grass-double");
     let full = h.uses(0).unwrap();
-    h.send(0, MiningTarget(Some(middle)));
+    h.send(0, MiningTarget::from(Some(middle)));
     h.pump(3);
     assert_eq!(h.block(cells[8]), flower);
     assert!(cells[..8].iter().all(|&at| h.block(at) == BlockId::AIR));
@@ -241,7 +241,7 @@ fn a_sickle_cuts_grass_like_a_knife() {
     h.clear_ground();
     h.set_double(middle, "base:reed");
     h.set_double(cells[3], "base:reed");
-    h.send(0, MiningTarget(Some(BlockPos(middle.0 + IVec3::Y))));
+    h.send(0, MiningTarget::from(Some(BlockPos(middle.0 + IVec3::Y))));
     h.pump(3);
     for at in [middle, cells[3]] {
         assert_eq!(h.code(at), "reed-cut");
@@ -253,7 +253,7 @@ fn a_sickle_cuts_grass_like_a_knife() {
         h.put_up(at, "base:grass-tall");
     }
     h.player(0).inventory.hotbar[0].as_mut().unwrap().durability = Some(1);
-    h.send(0, MiningTarget(Some(middle)));
+    h.send(0, MiningTarget::from(Some(middle)));
     h.pump(3);
     assert_eq!(h.block(middle), BlockId::AIR);
     let left = cells.iter().filter(|&&at| h.code(at) == "grass-tall");

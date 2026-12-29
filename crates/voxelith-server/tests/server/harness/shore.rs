@@ -130,7 +130,7 @@ impl Harness {
             let slot = self.equip(0, block);
             self.place(0, pos, slot);
         } else {
-            self.send(0, MiningTarget(Some(pos)));
+            self.send(0, MiningTarget::from(Some(pos)));
         }
         self.pump_until(
             |h| {

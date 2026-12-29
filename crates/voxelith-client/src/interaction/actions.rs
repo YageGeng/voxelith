@@ -344,11 +344,13 @@ mod tests {
         let eating = pose(&session.0);
         assert!(eating.translation.y > rest.translation.y);
         let mut mine = MiningProgress::builder().elapsed(0.15).build();
-        mine.previous = Some(MiningInput {
-            pos: BlockPos(IVec3::ZERO),
-            block: BlockId(1),
-            tool: Inventory::default().mining_tool(),
-        });
+        mine.previous = Some(
+            MiningInput::builder()
+                .pos(BlockPos(IVec3::ZERO))
+                .block(BlockId(1))
+                .tool(Inventory::default().mining_tool())
+                .build(),
+        );
         session.0.insert_resource(mine).update();
         assert_eq!(pose(&session.0), eating);
     }
@@ -371,11 +373,13 @@ mod tests {
         for (elapsed, at_rest) in [(0.15, false), (0.30, true), (0.45, false)] {
             let mut mine =
                 session.0.world_mut().resource_mut::<MiningProgress>();
-            mine.previous = Some(MiningInput {
-                pos: BlockPos(IVec3::ZERO),
-                block: BlockId(1),
-                tool: Inventory::default().mining_tool(),
-            });
+            mine.previous = Some(
+                MiningInput::builder()
+                    .pos(BlockPos(IVec3::ZERO))
+                    .block(BlockId(1))
+                    .tool(Inventory::default().mining_tool())
+                    .build(),
+            );
             mine.elapsed = elapsed;
             session.0.update();
             assert_eq!(

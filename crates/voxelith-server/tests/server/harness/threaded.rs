@@ -111,7 +111,7 @@ impl Harness {
                     } else {
                         client
                             .world_mut()
-                            .write_message(MiningTarget(Some(pos)));
+                            .write_message(MiningTarget::from(Some(pos)));
                     }
                     sent = true;
                 }

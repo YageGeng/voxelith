@@ -64,7 +64,7 @@ fn every_block_has_its_role() {
         (
             "Station",
             "basket-trap cage-trap compost-bin compost-bin-full \
-             compost-bin-ready nest-box nest-box-1 nest-box-2 nest-box-3 \
+             compost-bin-ready crushing-stone nest-box nest-box-1 nest-box-2 nest-box-3 \
              loom nest-box-4 nest-box-5 oil-lamp-out oil-press quern salt-pan salt-pan-brine \
              salt-pan-salt skep-full spinning-wheel trough trough-hay-1 trough-hay-2 \
              trough-hay-3 trough-hay-4 trough-hay-5 trough-hay-6 trough-hay-7 \
@@ -83,7 +83,7 @@ fn every_block_has_its_role() {
         ),
         (
             "Container",
-            "basket chest granary reed-chest storage-vessel",
+            "basket chest granary mineral-bin reed-chest storage-vessel",
         ),
         ("Pot", "flowerpot"),
         ("Blank", "clay-lump stone-blank"),

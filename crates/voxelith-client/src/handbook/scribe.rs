@@ -45,26 +45,7 @@ impl<'a> Scribe<'a> {
 
     /// Name a kind of tool, whatever it is made of.
     fn tool(&self, kind: ToolKind) -> &str {
-        self.words.text(match kind {
-            ToolKind::Pickaxe => "handbook.pickaxe",
-            ToolKind::Axe => "handbook.axe",
-            ToolKind::Shovel => "handbook.shovel",
-            ToolKind::Knife => "handbook.knife",
-            ToolKind::Firestarter => "handbook.firestarter",
-            ToolKind::Hoe => "handbook.hoe",
-            ToolKind::Hammer => "handbook.hammer",
-            ToolKind::Spear => "handbook.spear",
-            ToolKind::Bow => "handbook.bow",
-            ToolKind::Rope => "handbook.rope",
-            ToolKind::Shield => "handbook.shield",
-            ToolKind::Rod => "handbook.rod",
-            ToolKind::Sword => "handbook.sword",
-            ToolKind::Saw => "handbook.saw",
-            ToolKind::Chisel => "handbook.chisel",
-            ToolKind::Sickle => "handbook.sickle",
-            ToolKind::Shears => "handbook.shears",
-            ToolKind::Prospector => "handbook.prospector",
-        })
+        self.words.text(kind.key())
     }
 
     /// Pick the item that stands for a group, in the picture as well as in the text: the one
@@ -645,6 +626,8 @@ impl<'a> Scribe<'a> {
                 "handbook.lights"
             } else if let Some(Gear::Rod(_)) = gear {
                 "handbook.fishes"
+            } else if let Some(Gear::Prospector) = gear {
+                "handbook.prospects"
             } else if let Some(Gear::Shield(_)) = gear {
                 "handbook.protects"
             } else if def.forge_hours.is_some() {
@@ -879,6 +862,10 @@ mod tests {
             ("base:wooden-tongs", "拿在副手，才能拿起烫的东西。"),
             ("base:fern", "可以放在地上。"),
             ("base:ladder", "对准一面完整的墙放，走到跟前就能爬上爬下。"),
+            (
+                "base:copper-prospecting-pick",
+                "拿在主手挖岩石，看得出哪里有矿。",
+            ),
             ("base:arrow", "弓射出去的箭，没断的还能捡回来。"),
         ] {
             let id = content.items.id(code).unwrap();

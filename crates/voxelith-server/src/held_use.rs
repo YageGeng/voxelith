@@ -542,7 +542,7 @@ impl HeldUse {
             '_,
             (Entity, &PlayerPose, &mut Self, &mut PlayerInventory),
         >,
-        peers: Peers<'_, '_>,
+        (peers, mut voices): (Peers<'_, '_>, Voices<'_, '_>),
         mut stops: MessageWriter<'_, ToClients<WorkStopped>>,
     ) {
         for (id, pose, mut action, mut player) in &mut players {
@@ -570,7 +570,10 @@ impl HeldUse {
             match action.progress(&player.inventory, allowed, &time) {
                 Progress::Waiting => continue,
                 Progress::Done => {
-                    edits.process(id, pose, pos, slot, &mut player);
+                    if edits.process(id, pose, pos, slot, &mut player) {
+                        let middle = pos.0.as_dvec3() + DVec3::splat(0.5);
+                        voices.noise(Noise::Crushing, middle);
+                    }
                     // The hand goes on by itself for as long as the material lasts.
                     if action.still_held(&player.inventory)
                         && ready(&edits, &player).is_ok()

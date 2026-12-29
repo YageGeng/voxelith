@@ -183,7 +183,7 @@ fn mining_and_striking_yield_one_thing() {
             h.craft(0, pos, Shape(x, z));
         }
         h.player(1).inventory.hotbar[0] = None;
-        h.send(1, MiningTarget(Some(pos)));
+        h.send(1, MiningTarget::from(Some(pos)));
         h.pump(if finished { 5 } else { 14 });
         h.craft(0, pos, Shape(last.0, last.1));
         h.pump(12);
@@ -248,7 +248,7 @@ fn a_removed_blank_returns_its_stone() {
             h.player(0).inventory.hotbar[0] = None;
         }
         let target = BlockPos(pos.0 - IVec3::Y * i32::from(ground));
-        h.send(0, MiningTarget(Some(target)));
+        h.send(0, MiningTarget::from(Some(target)));
         // Half a second by hand, nothing at all for a creative player.
         h.pump(if creative || ground { 2 } else { 9 });
         assert_eq!(h.block(pos) == h.blank(), !creative && !ground);

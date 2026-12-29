@@ -30,7 +30,7 @@ impl Harness {
     fn reap(&mut self, target: BlockPos) -> u16 {
         let before = self.drops().len();
         for aim in [Some(target), None] {
-            self.send(0, MiningTarget(aim));
+            self.send(0, MiningTarget::from(aim));
             self.pump(2);
         }
         let drops = self.spilled().split_off(before);

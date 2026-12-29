@@ -393,6 +393,7 @@ fn only_rooted_blocks_need_support() {
                 "base:copper-anvil",
                 "base:firewood-pile-",
                 "base:forge",
+                "base:crushing-stone",
                 "base:crucible-",
                 "base:mould-",
             ]

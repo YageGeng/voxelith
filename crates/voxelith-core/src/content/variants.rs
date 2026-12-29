@@ -4,11 +4,11 @@ use std::fmt;
 
 use serde::{
     Deserialize, Deserializer,
-    de::{MapAccess, SeqAccess, Visitor},
+    de::{DeserializeOwned, Error, IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Map, Value};
 
-use super::{ContentError, blocks::Block, pack::PackFile};
+use super::{ContentError, pack::PackFile};
 
 /// The names that a template expands into, and whether they differ in more than the name.
 pub(super) enum Variants {
@@ -34,6 +34,52 @@ impl<'de> Deserialize<'de> for Variants {
         deserializer: D,
     ) -> Result<Self, D::Error> {
         deserializer.deserialize_any(VariantsVisitor)
+    }
+}
+
+/// The changed values of one name, of which only the paths matter at first.
+struct Changes;
+
+impl<'de> Deserialize<'de> for Changes {
+    /// Refuse a path that is there twice, because the last value would win in silence.
+    fn deserialize<D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(ChangesVisitor)
+    }
+}
+
+/// Reads the paths of [`Changes`].
+struct ChangesVisitor;
+
+impl<'de> Visitor<'de> for ChangesVisitor {
+    type Value = Changes;
+
+    /// Say what a name comes with.
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a map from paths to values")
+    }
+
+    /// Look at every path.
+    fn visit_map<A: MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> Result<Self::Value, A::Error> {
+        let mut seen = HashSet::new();
+        while let Some((path, _)) = map.next_entry::<String, IgnoredAny>()? {
+            // Either could turn into another path of the same variant later.
+            if path.contains(['/', '{']) {
+                let reason = format!(
+                    "expected {path} to have neither a slash nor a placeholder"
+                );
+                return Err(A::Error::custom(reason));
+            }
+            if !seen.insert(Variants::pointer(&path)) {
+                let reason = format!("duplicate path {path}");
+                return Err(A::Error::custom(reason));
+            }
+        }
+        Ok(Changes)
     }
 }
 
@@ -66,29 +112,41 @@ impl<'de> Visitor<'de> for VariantsVisitor {
         mut map: A,
     ) -> Result<Self::Value, A::Error> {
         let mut names = Vec::new();
-        while let Some((name, _)) = map.next_entry::<_, Map<String, Value>>()? {
+        while let Some((name, Changes)) = map.next_entry()? {
             names.push(name);
         }
         Ok(Variants::Changed(names))
     }
 }
 
-impl Block {
-    pub(super) const VARIANT: &str = "{variant}";
-    pub(super) const ROCK: &str = "{rock}";
+/// A file that can stand for several blocks or items.
+pub(super) trait Template: DeserializeOwned {
+    const VARIANT: &str = "{variant}";
+    const ROCK: &str = "{rock}";
 
-    /// Read every block of a file: all variants in each of the rocks, if there are any. The
+    /// Borrow the code, which has to differ between the variants.
+    fn code(&self) -> &str;
+
+    /// Lend the variants, if there are any.
+    fn variants(&self) -> Option<&Variants>;
+
+    /// List the rocks in each of which all variants occur.
+    fn rocks(&self) -> Option<&[String]> {
+        None
+    }
+
+    /// Read everything in a file: all variants in each of the rocks, if there are any. The
     /// original schema is checked before any substitution.
-    pub(super) fn read(
+    fn read(
         file: PackFile<'_>,
     ) -> Result<Vec<(Self, PackFile<'_>)>, ContentError> {
         let text = file.text()?;
         let block: Self = file.parse(&text)?;
-        let Some(rocks) = &block.rocks else {
+        let Some(rocks) = block.rocks() else {
             return Self::read_variants(block, file, &text);
         };
         let field = ("rocks", Self::ROCK);
-        Self::validate_names(&file, &block.code, field, rocks)?;
+        Variants::check(&file, block.code(), field, rocks)?;
         let mut blocks = Vec::new();
         for name in rocks {
             let rock = file.about(name);
@@ -105,11 +163,11 @@ impl Block {
         file: PackFile<'a>,
         text: &str,
     ) -> Result<Vec<(Self, PackFile<'a>)>, ContentError> {
-        let Some(variants) = &block.variants else {
+        let Some(variants) = block.variants() else {
             return Ok(vec![(block, file)]);
         };
         let field = ("variants", Self::VARIANT);
-        Self::validate_names(&file, &block.code, field, variants.names())?;
+        Variants::check(&file, block.code(), field, variants.names())?;
         variants
             .names()
             .iter()
@@ -119,9 +177,24 @@ impl Block {
                 let block = match variants {
                     Variants::Named(_) => variant.parse(&text)?,
                     Variants::Changed(_) => variant
-                        .convert(Self::changed(&variant, &text, name)?)?,
+                        .convert(Variants::changed(&variant, &text, name)?)?,
                 };
                 Ok((block, variant))
+            })
+            .collect()
+    }
+}
+
+impl Variants {
+    /// Turn a key such as `drops[0].count` into a JSON pointer. All spellings of one place give
+    /// the same one.
+    fn pointer(key: &str) -> String {
+        key.replace('[', ".")
+            .replace(']', "")
+            .split('.')
+            .map(|part| match part.parse::<usize>() {
+                Ok(index) => format!("/{index}"),
+                Err(_) => format!("/{part}"),
             })
             .collect()
     }
@@ -137,8 +210,7 @@ impl Block {
         let changes = variants.get(name).and_then(Value::as_object);
         let mut block = Value::Object(fields);
         for (key, value) in changes.into_iter().flatten() {
-            let path =
-                format!("/{key}").replace(['.', '['], "/").replace(']', "");
+            let path = Self::pointer(key);
             let (parent, last) = path.rsplit_once('/').unwrap_or(("", &path));
             let place = last.parse().unwrap_or(usize::MAX);
             match block.pointer_mut(parent) {
@@ -162,7 +234,7 @@ impl Block {
     }
 
     /// Check every name before expansion so replacements cannot change JSON syntax.
-    fn validate_names(
+    fn check(
         file: &PackFile<'_>,
         code: &str,
         (field, placeholder): (&str, &str),

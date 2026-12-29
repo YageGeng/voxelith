@@ -162,14 +162,14 @@ impl Harness {
     /// Break a cell with whatever the first player holds, for as long as it takes.
     pub fn break_down(&mut self, pos: BlockPos) {
         let block = self.cell(pos).occupant();
-        self.send(0, MiningTarget(Some(pos)));
+        self.send(0, MiningTarget::from(Some(pos)));
         for _ in 0..100 {
             self.pump(1);
             if self.cell(pos).occupant() != block {
                 break;
             }
         }
-        self.send(0, MiningTarget(None));
+        self.send(0, MiningTarget::from(None));
         self.pump(2);
         assert_ne!(self.cell(pos).occupant(), block, "still at {pos:?}");
     }

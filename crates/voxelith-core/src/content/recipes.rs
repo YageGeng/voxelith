@@ -130,13 +130,29 @@ pub(super) struct OutputFile {
     count: u16,
 }
 
+impl OutputFile {
+    /// Find the item, whose definition may still be missing.
+    pub(super) fn resolve(
+        &self,
+        key: &str,
+        file: &PackFile<'_>,
+        items: &ItemRegistry,
+    ) -> Result<(ItemId, u16), ContentError> {
+        let item = file.item(format!("{key}.item"), &self.item, items)?;
+        Ok((item, self.count))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecipeFile {
     shape: Option<Vec<String>>,
     keys: Option<BTreeMap<char, InputFile>>,
     ingredients: Option<Vec<InputFile>>,
-    output: OutputFile,
+    output: Option<OutputFile>,
+    // Each item of the group in the grid gives what a hammer makes of it.
+    #[serde(default)]
+    crushes: bool,
     byproduct: Option<OutputFile>,
     carries: Option<String>,
     #[serde(default)]
@@ -166,21 +182,22 @@ impl PackBook for RecipeBook {
         known: Known<'_>,
     ) -> Result<(), ContentError> {
         let items = known.items;
-        let recipe = RecipeLoader { file, items }.load()?;
-        let mut others = self.recipes.iter().zip(&self.files);
-        if let Some((_, source)) =
-            others.find(|(it, _)| recipe.shape.overlaps(&it.shape, items))
-        {
-            let key = match recipe.shape {
-                RecipeShape::Shaped { .. } => "shape",
-                RecipeShape::Shapeless(_) => "ingredients",
-            };
-            let reason =
-                format!("ambiguous recipe, also matches {}", source.display());
-            return Err(file.invalid(key, reason));
+        for recipe in (RecipeLoader { file, items }).load()? {
+            let mut others = self.recipes.iter().zip(&self.files);
+            if let Some((_, source)) =
+                others.find(|(it, _)| recipe.shape.overlaps(&it.shape, items))
+            {
+                let key = match recipe.shape {
+                    RecipeShape::Shaped { .. } => "shape",
+                    RecipeShape::Shapeless(_) => "ingredients",
+                };
+                let source = source.display();
+                let reason = format!("ambiguous recipe, also matches {source}");
+                return Err(file.invalid(key, reason));
+            }
+            self.recipes.push(recipe);
+            self.files.push(file.path.clone());
         }
-        self.recipes.push(recipe);
-        self.files.push(file.path.clone());
         Ok(())
     }
 
@@ -222,17 +239,95 @@ impl Recipe {
 }
 
 impl RecipeLoader<'_> {
-    /// Resolve the output and require exactly one input representation.
-    fn load(&self) -> Result<Recipe, ContentError> {
+    /// Resolve the recipe, or one for each thing that a hammer crushes.
+    fn load(&self) -> Result<Vec<Recipe>, ContentError> {
         let raw: RecipeFile = self.file.read()?;
+        if !raw.crushes {
+            return Ok(vec![self.recipe(raw)?]);
+        }
+        let plain = raw.shape.is_none()
+            && raw.keys.is_none()
+            && raw.output.is_none()
+            && raw.byproduct.is_none()
+            && raw.carries.is_none();
+        let reason = "expected nothing but ingredients beside it";
+        self.file.check([(plain, "crushes", reason)])?;
+        let inputs = self.loose(raw.ingredients.unwrap_or_default())?;
+        let crushed = |&(_, input): &(usize, &RecipeInput)| {
+            let mut pieces = self
+                .items
+                .iter()
+                .filter(|&(id, it)| input.item.matches(id, it));
+            pieces.any(|(_, it)| it.crushes.is_some())
+        };
+        let mut places = inputs.iter().enumerate().filter(crushed);
+        let (
+            Some((
+                place,
+                &RecipeInput {
+                    item: piece,
+                    count: 1,
+                },
+            )),
+            None,
+        ) = (places.next(), places.next())
+        else {
+            let reason = "expected exactly one piece that a hammer can crush";
+            return Err(self.file.invalid("ingredients", reason));
+        };
+        let pieces = self
+            .items
+            .iter()
+            .filter(|&(id, def)| piece.matches(id, def));
+        let crush = |(id, def): (_, &ItemDef)| {
+            let output = def.crushes.ok_or_else(|| {
+                let reason = format!("no hammer can crush {}", def.code);
+                self.file.invalid("crushes", reason)
+            })?;
+            let mut inputs = inputs.clone();
+            if let Some(input) = inputs.get_mut(place) {
+                *input = Ingredient::Item(id).into();
+            }
+            Ok(Recipe::builder()
+                .shape(RecipeShape::Shapeless(inputs))
+                .output(output)
+                .temporary(raw.temporary)
+                .build())
+        };
+        pieces.map(crush).collect()
+    }
+
+    /// Resolve ingredients that can lie anywhere in the grid.
+    fn loose(
+        &self,
+        inputs: Vec<InputFile>,
+    ) -> Result<Vec<RecipeInput>, ContentError> {
+        if !(1..=9).contains(&inputs.len()) {
+            let reason = "expected 1..=9 ingredients";
+            return Err(self.file.invalid("ingredients", reason));
+        }
+        let inputs = inputs.into_iter().enumerate();
+        inputs
+            .map(|(index, input)| {
+                self.input(input, &format!("ingredients[{index}]"))
+            })
+            .collect()
+    }
+
+    /// Resolve the output and require exactly one input representation.
+    fn recipe(&self, raw: RecipeFile) -> Result<Recipe, ContentError> {
+        let output = raw.output.ok_or_else(|| {
+            self.file
+                .invalid("output", "expected something to come of it")
+        })?;
         let carries = raw
             .carries
             .map(|name| self.file.item("carries", &name, self.items))
             .transpose()?;
         // Only the contents of another meal make a new one here.
         let output = match carries {
-            Some(_) => self.stack(&raw.output, "output")?,
-            None => self.output(&raw.output, "output")?,
+            Some(_) => self.stack(&output, "output")?,
+            None => self.output(&output, "output")?,
         };
         let (made, count) = output;
         let byproduct = raw.byproduct.as_ref();
@@ -242,19 +337,7 @@ impl RecipeLoader<'_> {
         let shape = match (raw.shape, raw.keys, raw.ingredients) {
             (Some(rows), Some(keys), None) => self.shaped(rows, keys)?,
             (None, None, Some(inputs)) => {
-                if !(1..=9).contains(&inputs.len()) {
-                    return Err(self
-                        .file
-                        .invalid("ingredients", "expected 1..=9 ingredients"));
-                }
-                let cells = inputs
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, input)| {
-                        self.input(input, &format!("ingredients[{index}]"))
-                    })
-                    .collect::<Result<_, _>>()?;
-                RecipeShape::Shapeless(cells)
+                RecipeShape::Shapeless(self.loose(inputs)?)
             },
             _ => {
                 return Err(self.file.invalid(
@@ -326,11 +409,10 @@ impl RecipeLoader<'_> {
         output: &OutputFile,
         path: &str,
     ) -> Result<(ItemId, u16), ContentError> {
-        let OutputFile { item, count } = output;
-        let item = self.file.item(format!("{path}.item"), item, self.items)?;
+        let (item, count) = output.resolve(path, self.file, self.items)?;
         let limit = self.items.def(item).map_or(0, |def| def.max_stack);
-        if (1..=limit).contains(count) {
-            Ok((item, *count))
+        if (1..=limit).contains(&count) {
+            Ok((item, count))
         } else {
             Err(self.file.invalid(
                 format!("{path}.count"),
@@ -500,6 +582,13 @@ impl Ingredient {
 }
 
 impl RecipeInput {
+    /// Tell whether it is one piece of something that a hammer crushes, whichever it is.
+    pub(super) fn is_crushed(self, items: &ItemRegistry) -> bool {
+        let mut pieces =
+            items.iter().filter(|&(id, def)| self.item.matches(id, def));
+        self.count == 1 && pieces.all(|(_, def)| def.crushes.is_some())
+    }
+
     /// Translate what goes in. The count stays.
     pub(super) fn remapped(self, ids: &Remap<'_>) -> Option<Self> {
         let Self { item, count } = self;

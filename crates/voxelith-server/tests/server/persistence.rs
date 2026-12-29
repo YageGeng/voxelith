@@ -183,7 +183,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 31,
+            "format_version": 32,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 1518.0,
             "rules": {
@@ -197,7 +197,8 @@ fn new_world_metadata_records_current_format() {
                 "start_season": "late-summer",
                 "map": "full",
                 "panning": "standard",
-                "ore": "standard"
+                "ore": "standard",
+                "nodes": true
             }
         })
     );
@@ -234,7 +235,7 @@ fn incompatible_world_files_remain_untouched() {
     save.wait_for_writer();
     // A complete header alone cannot guarantee that all chunk tables are present.
     fs::write(save.chunk_path(ChunkPos(IVec3::ZERO)), b"old chunk").unwrap();
-    assert_eq!(Chunk::SAVE_FORMAT, 31);
+    assert_eq!(Chunk::SAVE_FORMAT, 32);
     let dir = &save.0.world_dir;
     let files = || -> BTreeMap<_, _> {
         let dirs = [dir.clone(), dir.join("chunks"), dir.join("players")];
@@ -315,7 +316,7 @@ fn saved_calendar_controls_clock_and_welcome() {
             "game_mode": "survival", "death_penalty": "drop", "pvp": true,
             "calendar": calendar,
             "start_season": "spring", "map": "full", "panning": "standard",
-            "ore": "rich"
+            "ore": "rich", "nodes": false
         }
     });
     save.write_metadata(&metadata);
@@ -325,7 +326,7 @@ fn saved_calendar_controls_clock_and_welcome() {
     let welcome = &h.received::<Welcome>(0)[0];
     assert_eq!(welcome.calendar, calendar);
     assert_eq!(welcome.time, time);
-    assert_eq!(welcome.ore, Abundance::Rich);
+    assert_eq!((welcome.ore, welcome.nodes), (Abundance::Rich, false));
     assert_eq!(
         h.server.world().resource::<WorldClock>().time(),
         time.advanced(ServerPlugin::TICK.as_secs_f64(), &calendar)
@@ -1165,7 +1166,7 @@ fn reload_during_pending_save_keeps_edit() {
     // A newer snapshot must supersede the pending one on the next eviction.
     // Use instant mining to replace the pending snapshot in one tick.
     h.player(0).mode = GameMode::Creative;
-    h.send(0, MiningTarget(Some(target)));
+    h.send(0, MiningTarget::from(Some(target)));
     h.pump(2);
     assert_eq!(
         h.received::<BlockChanged>(0).last().unwrap().cell.block,

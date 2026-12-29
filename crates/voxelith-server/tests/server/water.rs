@@ -47,9 +47,9 @@ impl Harness {
     /// Break a block at once and return the cell that remains.
     fn dig(&mut self, pos: BlockPos) -> CellState {
         self.player(0).mode = GameMode::Creative;
-        self.send(0, MiningTarget(Some(pos)));
+        self.send(0, MiningTarget::from(Some(pos)));
         self.pump(3);
-        self.send(0, MiningTarget(None));
+        self.send(0, MiningTarget::from(None));
         self.pump(1);
         self.cell(pos)
     }
@@ -363,7 +363,7 @@ fn ice_surrounds_what_stands_in_the_lake() {
     let stones = at(3, 1);
     let frozen = h.cell(stones);
     h.player(0).mode = GameMode::Survival;
-    h.send(0, MiningTarget(Some(stones)));
+    h.send(0, MiningTarget::from(Some(stones)));
     h.pump_until(|h| h.cell(stones) != frozen, 200);
     h.pump(2);
     assert_eq!(h.cell(stones), h.holding("base:water-fresh", inner[2]));

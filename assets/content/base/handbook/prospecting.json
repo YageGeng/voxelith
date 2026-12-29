@@ -1,0 +1,11 @@
+{
+  "code": "prospecting",
+  "order": 64,
+  "icon": "copper-prospecting-pick",
+  "about": ["copper-prospecting-pick"],
+  "goals": [
+    {"code": "pick", "obtain": ["copper-prospecting-pick"]},
+    {"code": "reading", "feat": "prospect"},
+    {"code": "node", "feat": "probe"}
+  ]
+}

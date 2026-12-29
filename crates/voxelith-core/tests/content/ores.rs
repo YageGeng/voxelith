@@ -3,7 +3,7 @@ use voxelith_core::{BlockDef, GameMode};
 
 use crate::Fixtures;
 
-/// Every grade holds a fixed count, crystals hold twice as much, and tin, silver and gold are
+/// Every grade holds a fixed count, crystals drop two chunks, and tin, silver and gold are
 /// scarcer than the rest. The tier of the pickaxe is the same in every rock.
 #[test]
 fn ores_hold_fixed_counts() {
@@ -60,20 +60,29 @@ fn ores_hold_fixed_counts() {
         ("coal", "coal", 1, COMMON, &["sandstone", "limestone"]),
     ] {
         let grades = ["poor", "medium", "rich", "bountiful"];
-        for (grade, count) in grades.into_iter().zip(counts) {
+        for (grade, whole) in grades.into_iter().zip(counts) {
             for rock in rocks {
-                for (look, count) in [("", count), ("crystal-", 2 * count)] {
+                for (look, count) in [("", whole), ("crystal-", 2 * whole)] {
                     let code = format!("base:ore-{ore}-{grade}-{look}{rock}");
                     let def = Fixtures::block(&content.blocks, &code);
                     let [drop] = &def.mining.drops[..] else {
                         panic!("{code} has one drop");
                     };
-                    let item = content.items.id(&format!("base:{item}"));
-                    let item = item.expect("nugget");
+                    let id = |code: &str| {
+                        content.items.id(&format!("base:{code}")).expect(code)
+                    };
+                    // Nobody has to crush coal.
+                    let chunk = (ore != "coal")
+                        .then(|| id(&format!("chunk-{ore}-{grade}")));
+                    let pieces = chunk.map_or(count, |_| count / whole);
                     assert_eq!(
                         (drop.item, &drop.count),
-                        (item, &(count..=count))
+                        (chunk.unwrap_or(id(item)), &(pieces..=pieces))
                     );
+                    if let Some(chunk) = chunk {
+                        let def = content.items.def(chunk).unwrap();
+                        assert_eq!(def.crushes, Some((id(item), whole)));
+                    }
                     assert_eq!(drop.chance, 1., "{code}");
                     assert_eq!(def.mining.tier, tier, "{code}");
                     assert!(def.no_item && def.solid && def.cellar_wall);

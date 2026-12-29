@@ -250,9 +250,9 @@ fn rock_salt_takes_a_pickaxe() {
         if !tool.is_empty() {
             h.in_hand(0, &format!("base:{tool}"), 1);
         }
-        h.send(0, MiningTarget(Some(pos)));
+        h.send(0, MiningTarget::from(Some(pos)));
         h.pump(Harness::ticks(Duration::from_secs(6)));
-        h.send(0, MiningTarget(None));
+        h.send(0, MiningTarget::from(None));
         h.pump(2);
         assert_eq!(h.code(pos), "rock-salt", "{tool}");
     }

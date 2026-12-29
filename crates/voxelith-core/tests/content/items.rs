@@ -46,7 +46,7 @@ fn tool_items_require_stack_one() {
             "base:copper-prospecting-pick",
             ToolKind::Prospector,
             2,
-            1.,
+            3.,
             300,
         ),
     ] {

@@ -1,4 +1,6 @@
 //! The page with the whole map, a list of the waypoints and the way to change them.
+use std::borrow::Cow;
+
 use bevy::{
     ecs::system::SystemParam,
     input_focus::tab_navigation::TabGroup,
@@ -12,11 +14,11 @@ use bevy::{
     ui_widgets::{Activate, ScrollArea},
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockPos, Waypoint, Waypoints};
+use voxelith_core::{BlockPos, Reading, Waypoint, Waypoints};
 
 use super::{
     Chart, MarkEditor,
-    canvas::{Frame, Layers, MapArt, Plotter, Zoom},
+    canvas::{Easel, Frame, Layers, MapArt, OreChoice, Plotter, Zoom},
 };
 use crate::{
     ClientSet, ClientState, MenuScreen, Motion,
@@ -24,6 +26,7 @@ use crate::{
     i18n::{Locale, LocalizedText},
     input::{Action, Input, Key, Wheel},
     menu::{MenuContext, Navigation},
+    prospecting::Prospecting,
     ui::{Embedded, ScrollTrack, Shown, Style, UiFont, palette},
 };
 
@@ -41,6 +44,8 @@ pub(crate) struct MapPage {
     layers: Layers,
     /// Whether the player asks for the readings of a prospecting pick.
     readings: bool,
+    /// The only ore that they are about, or else the richest one of each place.
+    ore: Option<String>,
     /// The picture as it was painted last, for whoever clicks on it.
     pub(super) frame: Option<Frame>,
     /// The button has moved the map since it went down, so its release is no click.
@@ -67,9 +72,30 @@ pub(super) struct Sheet;
 #[derive(Component)]
 pub(super) struct Caption;
 
-/// Tells that nobody has any readings yet.
-#[derive(Component)]
-pub(super) struct Readings;
+/// The bar over the map with the ores that the readings can be about.
+#[derive(Component, Default)]
+pub(super) struct OreBar(Option<Offer>);
+
+/// What the bar shows: the ores of all readings and the chosen one. Without any reading there
+/// are not even ores.
+type Offer = (Option<Vec<String>>, Option<String>);
+
+/// Shows only one ore on the map, or the richest one of each place.
+#[derive(Component, Clone, PartialEq, Eq, Debug)]
+pub(super) struct OreButton(pub(super) Option<String>);
+
+impl OreButton {
+    /// Show what the button stands for from now on.
+    fn press(
+        event: On<'_, '_, Activate>,
+        buttons: Query<'_, '_, &Self>,
+        mut page: ResMut<'_, MapPage>,
+    ) {
+        if let Ok(Self(ore)) = buttons.get(event.entity) {
+            page.ore.clone_from(ore);
+        }
+    }
+}
 
 /// The rows of all waypoints, with the ones that they stand for and the place from which
 /// their distances count.
@@ -200,6 +226,15 @@ impl Aim<'_, '_> {
             })
             .map(|(_, id, point)| (id, point))
     }
+
+    /// Find the reading under a pixel, as far as that layer shows. The one that was painted
+    /// last lies on top.
+    fn reading(&self, pixel: Vec2) -> Option<&Reading> {
+        let frame = self.page.frame.filter(|_| self.page.readings)?;
+        self.chart.readings.iter().rev().find(|it| {
+            Easel::covers(frame.pixel(it.pos.as_dvec2() + 0.5), pixel)
+        })
+    }
 }
 
 impl MapPage {
@@ -224,7 +259,14 @@ impl MapPage {
             Update,
             (
                 (MarkEditor::keys, MarkEditor::hold_focus).chain(),
-                (Tool::follow, Self::show, Self::list, Self::tell).chain(),
+                (
+                    Tool::follow,
+                    Self::offer,
+                    Self::show,
+                    Self::list,
+                    Self::tell,
+                )
+                    .chain(),
             )
                 .chain()
                 .after(ClientSet::Mirror)
@@ -380,15 +422,18 @@ impl MapPage {
             },
         ));
         area.spawn((
-            Readings,
-            LocalizedText::from("map.no_readings"),
-            font.at(Self::TEXT),
+            OreBar::default(),
             Visibility::Hidden,
             Pickable::IGNORE,
-            BackgroundColor(palette::HUD.with_alpha(0.8)),
             Node {
                 left: px(8),
+                right: px(8),
                 top: px(8),
+                padding: default(),
+                flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Center,
+                column_gap: px(6),
+                row_gap: px(6),
                 ..place
             },
         ));
@@ -480,7 +525,145 @@ impl MapPage {
             Frame::around(page.center, size.round().as_uvec2(), page.zoom);
         // Only a real change may count as one.
         page.bypass_change_detection().frame = Some(frame);
-        plotter.show(canvas, frame, page.layers);
+        let layers = page.layers(&plotter.chart);
+        plotter.show(canvas, frame, layers);
+    }
+
+    /// Add the readings to the other layers, if they show.
+    pub(super) fn layers(&self, chart: &Chart) -> Layers {
+        let place = |ore: &String| chart.ores.iter().position(|it| it == ore);
+        let ore = self.ore.as_ref().and_then(place);
+        let choice = ore.map_or(OreChoice::Richest, OreChoice::One);
+        Layers {
+            readings: self.readings.then_some(choice),
+            ..self.layers
+        }
+    }
+
+    /// Offer one button for each ore that any reading knows, and explain the colors.
+    fn offer(
+        mut commands: Commands<'_, '_>,
+        (mut page, chart): (ResMut<'_, Self>, Res<'_, Chart>),
+        font: Res<'_, UiFont>,
+        bar: Single<'_, '_, (Entity, &mut OreBar, &mut Visibility)>,
+    ) {
+        let (bar, mut shown, mut visibility) = bar.into_inner();
+        visibility.set_if_neq(Visibility::shown(page.readings));
+        if !page.readings {
+            return;
+        }
+        // A new reading can take the last sign of an ore away.
+        if page
+            .ore
+            .as_ref()
+            .is_some_and(|ore| !chart.ores.contains(ore))
+        {
+            page.ore = None;
+        }
+        let ores = (!chart.readings.is_empty()).then_some(&chart.ores);
+        // This runs in every frame, so the names are only copied after a change.
+        let old = shown.0.as_ref();
+        if old
+            .is_some_and(|(all, one)| all.as_ref() == ores && *one == page.ore)
+        {
+            return;
+        }
+        shown.0 = Some((ores.cloned(), page.ore.clone()));
+        commands
+            .entity(bar)
+            .despawn_children()
+            .with_children(|bar| {
+                let Some(ores) = ores else {
+                    Self::remark(bar, &font, "map.no_readings", palette::TEXT);
+                    return;
+                };
+                let all =
+                    std::iter::once(None).chain(ores.iter().cloned().map(Some));
+                for ore in all {
+                    Self::choice(bar, &font, OreButton(ore), &page.ore);
+                }
+                for (key, color) in
+                    Prospecting::LEVELS.into_iter().zip(OreChoice::RAMP)
+                {
+                    let [red, green, blue] = color;
+                    Self::remark(
+                        bar,
+                        &font,
+                        key,
+                        Color::srgb_u8(red, green, blue),
+                    );
+                }
+            });
+    }
+
+    /// Add a short text with a color of its own.
+    fn remark(
+        bar: &mut ChildSpawnerCommands<'_>,
+        font: &UiFont,
+        key: &'static str,
+        color: Color,
+    ) {
+        // Dark colors need an edge to show at all.
+        bar.spawn((
+            Pickable::IGNORE,
+            BackgroundColor(palette::HUD.with_alpha(0.8)),
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: px(5),
+                padding: UiRect::axes(px(6), px(4)),
+                ..default()
+            },
+        ))
+        .with_children(|remark| {
+            if color != palette::TEXT {
+                remark.spawn((
+                    BackgroundColor(color),
+                    BorderColor::all(palette::EDGE),
+                    Node {
+                        width: px(11),
+                        height: px(11),
+                        border: UiRect::all(px(1)),
+                        ..default()
+                    },
+                ));
+            }
+            remark.spawn((LocalizedText::from(key), font.at(Self::TEXT)));
+        });
+    }
+
+    /// Add the button for one ore, or the one for the richest of each place.
+    fn choice(
+        bar: &mut ChildSpawnerCommands<'_>,
+        font: &UiFont,
+        ore: OreButton,
+        chosen: &Option<String>,
+    ) {
+        let node = Node {
+            height: px(26),
+            padding: UiRect::horizontal(px(8)),
+            align_items: AlignItems::Center,
+            border: UiRect::all(px(1)),
+            ..default()
+        };
+        let label = match &ore.0 {
+            None => LocalizedText::from("map.richest"),
+            Some(ore) => LocalizedText::from(Cow::Owned(format!("ore.{ore}"))),
+        };
+        let style = if ore.0 == *chosen {
+            Style::Selected
+        } else {
+            Style::Normal
+        };
+        Style::button(bar, ore, true, node, |button| {
+            button.spawn((
+                label,
+                font.at(Self::TEXT),
+                TextLayout::no_wrap(),
+                Pickable::IGNORE,
+            ));
+        })
+        .insert(style)
+        .observe(OreButton::press);
     }
 
     /// Keep one row for every waypoint.
@@ -589,14 +772,7 @@ impl MapPage {
         motion: Res<'_, Motion>,
         locale: Locale<'_>,
         caption: Single<'_, '_, (&mut Text, &mut Visibility), With<Caption>>,
-        mut readings: Single<
-            '_,
-            '_,
-            &mut Visibility,
-            (With<Readings>, Without<Caption>),
-        >,
     ) {
-        readings.set_if_neq(Visibility::shown(aim.page.readings));
         let pixel = aim.pixel();
         let mark = pixel.and_then(|pixel| aim.mark(pixel));
         let here = motion.pose.position.xz();
@@ -610,6 +786,15 @@ impl MapPage {
             let here = here.floor().as_ivec2();
             let distance = Plotter::distance(&locale, here, point);
             format!("{name}  {distance}")
+        } else if let Some(reading) = pixel.and_then(|it| aim.reading(it)) {
+            let signs = reading.signs.iter();
+            let signs: Vec<_> =
+                signs.map(|it| Prospecting::sign(&locale, it)).collect();
+            if signs.is_empty() {
+                locale.text("prospect.none").to_owned()
+            } else {
+                signs.join("\n")
+            }
         } else if aim.chart.tells_places() {
             let place = pixel.zip(aim.page.frame);
             let place = place.map_or(here, |(pixel, frame)| frame.place(pixel));

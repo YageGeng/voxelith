@@ -5,7 +5,7 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockDef, Content, ContentError, ItemRegistry, RecipeInput,
+    BlockDef, Content, ContentError, Ingredient, ItemRegistry, RecipeInput,
     def::Remap,
     index::BlockIndex,
     pack::{Known, PackBook, PackFile},
@@ -32,6 +32,12 @@ pub struct Process {
     #[builder(default)]
     pub input: Option<RecipeInput>,
     pub outputs: Vec<(ItemId, u16)>,
+    /// The outputs are whatever a hammer makes of the input.
+    #[builder(default)]
+    pub crushes: bool,
+    /// What the other hand has to hold. One batch wears it down once.
+    #[builder(default)]
+    pub tool: Option<Ingredient>,
     /// What the station turns into. Without it the station stays as it is.
     #[builder(default)]
     pub becomes: Option<BlockId>,
@@ -59,8 +65,12 @@ struct ProcessFile {
     input: Option<InputFile>,
     #[serde(default)]
     outputs: Vec<OutputFile>,
+    #[serde(default)]
+    crushes: bool,
+    tool: Option<InputFile>,
     becomes: Option<String>,
-    seconds: Option<f32>,
+    // A share of a second has to stay exact, or every batch takes a tick more.
+    seconds: Option<f64>,
     #[serde(default)]
     exposed: bool,
 }
@@ -94,12 +104,34 @@ impl Process {
         source: Option<&ItemStack>,
         content: &Content,
     ) -> Vec<ItemStack> {
-        self.outputs
-            .iter()
-            .filter_map(|&(item, count)| {
+        let item = source.map(|stack| stack.item);
+        self.made_of(item, &content.items)
+            .filter_map(|(item, count)| {
                 ItemStack::made_of(item, count, source.into_iter(), content)
             })
             .collect()
+    }
+
+    /// List what comes of one batch of this kind of item.
+    pub fn made_of(
+        &self,
+        item: Option<ItemId>,
+        items: &ItemRegistry,
+    ) -> impl Iterator<Item = (ItemId, u16)> {
+        let crushed = item.filter(|_| self.crushes);
+        let crushed = crushed.and_then(|item| items.def(item)?.crushes);
+        self.outputs.iter().copied().chain(crushed)
+    }
+
+    /// Tell whether the other hand holds the tool that the work takes, if any.
+    pub fn is_wielded(
+        &self,
+        other: Option<&ItemStack>,
+        items: &ItemRegistry,
+    ) -> bool {
+        self.tool.is_none_or(|tool| {
+            other.is_some_and(|other| tool.accepts(*other, items))
+        })
     }
 
     /// Resolve one file, which either works on what a hand gives or empties the station.
@@ -114,6 +146,9 @@ impl Process {
         let recipes = RecipeLoader { file, items };
         let input = raw.input.map(|input| recipes.input(input, "input"));
         let input = input.transpose()?;
+        let count = raw.tool.as_ref().and_then(|tool| tool.count);
+        let tool = raw.tool.map(|tool| recipes.input(tool, "tool"));
+        let tool = tool.transpose()?.map(|tool| tool.item);
         let steps = match (&raw.station, &raw.chain, &raw.becomes) {
             (Some(station), None, becomes) => {
                 let becomes = becomes.as_ref();
@@ -171,7 +206,32 @@ impl Process {
                 "expected another block when an empty hand takes something out",
             ),
             (
-                !outputs.is_empty() || turns,
+                tool.is_none_or(|it| matches!(it, Ingredient::Tool(..))),
+                "tool",
+                "expected a kind of tool",
+            ),
+            (
+                count.is_none_or(|count| count == 1),
+                "tool.count",
+                "one tool is enough for a batch",
+            ),
+            (
+                tool.is_none() || input.is_some(),
+                "tool",
+                "an empty hand has to take things out without one",
+            ),
+            (
+                !raw.crushes || input.is_some_and(|it| it.is_crushed(items)),
+                "crushes",
+                "expected an input of single pieces that a hammer can crush",
+            ),
+            (
+                !raw.crushes || outputs.is_empty(),
+                "outputs",
+                "expected nothing besides what the input itself crushes into",
+            ),
+            (
+                !outputs.is_empty() || turns || raw.crushes,
                 "outputs",
                 "expected something to come of it",
             ),
@@ -183,8 +243,10 @@ impl Process {
                 .looks(looks(station).unwrap_or_default())
                 .input(input)
                 .outputs(outputs.clone())
+                .crushes(raw.crushes)
+                .tool(tool)
                 .becomes(becomes)
-                .duration(Duration::from_secs_f32(seconds))
+                .duration(Duration::from_secs_f64(seconds))
                 .exposed(raw.exposed)
                 .build()
         };
@@ -200,6 +262,9 @@ impl Process {
             input,
             outputs,
             becomes,
+            // Tool kinds are the same everywhere.
+            tool: _,
+            crushes: _,
             id: _,
             exposed: _,
             duration: _,
@@ -309,7 +374,14 @@ impl ProcessBook {
     ) -> Option<&Process> {
         self.at(station)
             .find(|process| match (process.input, held) {
-                (Some(input), Some(held)) => input.item.accepts(*held, items),
+                (Some(input), Some(held)) => {
+                    // A server can lack what comes out of a piece, which then stays whole.
+                    let whole = process.crushes
+                        && items
+                            .def(held.item)
+                            .is_none_or(|it| it.crushes.is_none());
+                    !whole && input.item.accepts(*held, items)
+                },
                 (input, held) => input.is_none() && held.is_none(),
             })
     }

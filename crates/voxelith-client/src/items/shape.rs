@@ -411,6 +411,7 @@ mod tests {
                     "wooden-shield" => 0.85,
                     pan if pan.starts_with("wooden-pan") => 0.5,
                     nugget if nugget.ends_with("-nugget") => 0.24,
+                    chunk if chunk.starts_with("chunk-") => 0.32,
                     "coal" | "charcoal" | "borax" | "copper-bits" => 0.24,
                     "copper-ingot" | "copper-billet" => 0.4,
                     "quartz-shard" | "flint" | "saltpeter" => 0.28,

@@ -193,10 +193,10 @@ fn creative_players_fire_for_nothing() {
             assert_eq!(h.cell(pos), h.holding(stage, Some(raw)));
             assert_eq!(h.owned(0, code), count);
         }
-        h.send(0, MiningTarget(Some(pos)));
+        h.send(0, MiningTarget::from(Some(pos)));
         h.pump(3);
         assert_eq!(h.cell(pos), h.id(raw).into());
-        h.send(0, MiningTarget(None));
+        h.send(0, MiningTarget::from(None));
     }
     assert!(h.drops().is_empty());
 }
@@ -296,7 +296,7 @@ fn unlit_kilns_return_their_materials() {
             } else {
                 pos
             };
-            h.send(0, MiningTarget(Some(target)));
+            h.send(0, MiningTarget::from(Some(target)));
             h.pump(if ground { 2 } else { 13 });
             assert_eq!(h.spilled(), expected, "{steps} steps, {ground}");
             let left = if ground { BlockId::AIR } else { h.id(raw) };

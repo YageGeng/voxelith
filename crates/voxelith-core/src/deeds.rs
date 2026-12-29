@@ -65,6 +65,10 @@ pub enum Feat {
     Char,
     /// Took the first piece out of a mould.
     Cast,
+    /// Took all the samples for a reading of the land.
+    Prospect,
+    /// Found ore around a single sample.
+    Probe,
 }
 
 /// Everything that a player has done for the first time in survival mode.

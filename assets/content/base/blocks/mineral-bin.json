@@ -1,0 +1,34 @@
+{
+  "code": "mineral-bin",
+  "container": {"slots": 16, "sections": ["ore-chunks", "ore-goods"]},
+  "hardness": 2.5,
+  "tool": "axe",
+  "tier": 0,
+  "solid": true,
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      {"box": [1, 1, 1, 15, 3, 15], "texture": "block/mineral_bin_frame"},
+      {"box": [0, 0, 0, 2, 13, 2], "texture": "block/mineral_bin_frame"},
+      {"box": [14, 0, 0, 16, 13, 2], "texture": "block/mineral_bin_frame"},
+      {"box": [0, 0, 14, 2, 15, 16], "texture": "block/mineral_bin_frame"},
+      {"box": [14, 0, 14, 16, 15, 16], "texture": "block/mineral_bin_frame"},
+      {"box": [2, 1, 0, 14, 7, 2], "texture": "block/mineral_bin_front"},
+      {"box": [2, 2, 14, 14, 14, 16], "texture": "block/mineral_bin_side"},
+      {"box": [2, 14, 14, 14, 15, 16], "texture": "block/mineral_bin_frame"},
+      {"box": [0, 2, 2, 2, 13, 14], "texture": "block/mineral_bin_side"},
+      {"box": [14, 2, 2, 16, 13, 14], "texture": "block/mineral_bin_side"},
+      {"box": [7, 3, 1, 9, 11, 14], "texture": "block/mineral_bin_frame"},
+      {"box": [2, 3, 2, 7, 9, 14], "texture": "block/mineral_bin_chunks"},
+      {"box": [2, 9, 6, 7, 11, 14], "texture": "block/mineral_bin_chunks"},
+      {"box": [3, 9, 4, 5, 10, 6], "texture": "block/mineral_bin_chunks"},
+      {"box": [9, 3, 2, 14, 8, 14], "texture": "block/mineral_bin_nuggets"},
+      {"box": [9, 8, 6, 14, 10, 14], "texture": "block/mineral_bin_nuggets"}
+    ]
+  },
+  "textures": {
+    "all": "block/mineral_bin_side",
+    "up": "block/mineral_bin_frame",
+    "down": "block/mineral_bin_frame"
+  }
+}

@@ -25,8 +25,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 35 lets players shear sheep.
-pub const PROTOCOL_VERSION: u32 = 35;
+/// Version 36 lets players prospect for ore.
+pub const PROTOCOL_VERSION: u32 = 36;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -82,6 +82,8 @@ impl Plugin for ProtocolPlugin {
             .add_server_message::<Correction>(Channel::Ordered)
             .add_server_message::<SheetData>(Channel::Ordered)
             .add_server_message::<WaypointList>(Channel::Ordered)
+            .add_server_message::<ReadingList>(Channel::Ordered)
+            .add_server_message::<ProspectNews>(Channel::Ordered)
             // A sound that comes too late is worth nothing.
             .add_server_message::<AnimalCall>(Channel::Unreliable)
             .add_server_message::<WorldNoise>(Channel::Unreliable)

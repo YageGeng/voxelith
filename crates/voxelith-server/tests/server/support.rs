@@ -54,7 +54,7 @@ fn support_drops_attached_blocks() {
                 .insert(pos.local(), pit);
         }
         let before = h.drops().len();
-        h.send(0, MiningTarget(Some(floor)));
+        h.send(0, MiningTarget::from(Some(floor)));
         h.pump(2);
         assert_eq!(h.block(pos), BlockId::AIR);
         assert!(!h.layer(pos).fires.contains_key(&pos.local()));
@@ -109,7 +109,7 @@ fn glass_supports_torch_and_vine() {
         assert_eq!(h.block(pos), id, "{pos:?}");
     }
     let before = h.drops().len();
-    h.send(0, MiningTarget(Some(support)));
+    h.send(0, MiningTarget::from(Some(support)));
     h.pump(2);
     for pos in [above, support, below] {
         assert_eq!(h.block(pos), BlockId::AIR, "{pos:?}");

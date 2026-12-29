@@ -206,7 +206,7 @@ mod tests {
     use super::*;
     use crate::{
         Cartographer, ChunkMap, ColumnLoader, Edits, HeldUse, Interest, Marks,
-        Mining, Movement, PlayerInventory, Playlog, ServerPlugin,
+        Mining, Movement, PlayerInventory, Playlog, Prospector, ServerPlugin,
         budget::Budget,
         channels::Channels,
         combat::Combat,
@@ -350,6 +350,10 @@ mod tests {
                 Self::new(Edits::write_sign, REQUEST),
                 Self::new(Mining::receive, REQUEST),
                 Self::new(Mining::tick, HANDS),
+                Self::new(
+                    Prospector::read,
+                    "answers what hands did in this tick",
+                ),
                 Self::new(Swarm::attack, "answers what hands did in this tick"),
                 Self::new(
                     Wildlife::notice_hives,
@@ -406,6 +410,7 @@ mod tests {
                 Self::new(Marks::edit, REQUEST),
                 Self::new(Cartographer::deliver, "waits for the disk"),
                 Self::new(Marks::publish, NEWS),
+                Self::new(Prospector::publish, NEWS),
                 Self::new(
                     SaveQueue::autosave,
                     "saves the whole state once per minute of real time",

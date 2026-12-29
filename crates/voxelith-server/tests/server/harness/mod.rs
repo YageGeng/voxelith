@@ -232,6 +232,8 @@ impl Harness {
         Inbox::<Progress>::install(&mut app);
         Inbox::<SheetData>::install(&mut app);
         Inbox::<WaypointList>::install(&mut app);
+        Inbox::<ReadingList>::install(&mut app);
+        Inbox::<ProspectNews>::install(&mut app);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             ServerPlugin::TICK,
         ));

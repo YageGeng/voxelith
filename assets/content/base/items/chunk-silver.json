@@ -1,0 +1,24 @@
+{
+  "variants": {
+    "poor": {},
+    "medium": {"crushes.count": 2},
+    "rich": {"crushes.count": 3},
+    "bountiful": {"crushes.count": 5}
+  },
+  "code": "chunk-silver-{variant}",
+  "tags": ["ore-chunks"],
+  "texture": "item/chunk_silver_{variant}",
+  "display_size": 0.32,
+  "crushes": {"item": "silver-nugget", "count": 2},
+  "model": {
+    "boxes": [
+      [4, 0, 4, 12, 4, 12],
+      [3, 0, 6, 4, 3, 11],
+      [5, 4, 4, 11, 7, 11],
+      [6, 7, 5, 10, 9, 9],
+      [11, 2, 5, 13, 5, 10],
+      [5, 2, 3, 9, 5, 4]
+    ]
+  },
+  "textures": {"all": "item3d/chunk_silver_{variant}"}
+}

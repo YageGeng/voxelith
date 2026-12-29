@@ -21,6 +21,8 @@ use crate::{
         blocks::Hours,
         model::{ModelFile, Textures},
         pack::PackFile,
+        recipes::OutputFile,
+        variants::{Template, Variants},
     },
     shape::{ModelKind, ShapeFile},
 };
@@ -29,6 +31,9 @@ use crate::{
 #[serde(deny_unknown_fields)]
 pub(super) struct ItemFile {
     pub(super) code: String,
+    // Only a missing list denotes a single item. Explicit null is malformed.
+    #[serde(default, deserialize_with = "PackFile::present")]
+    variants: Option<Variants>,
     texture: String,
     // Model textures are independent of the required flat inventory icon.
     #[serde(default, deserialize_with = "ShapeFile::deserialize_model")]
@@ -70,6 +75,19 @@ pub(super) struct ItemFile {
     pan: Option<PanFile>,
     panful: Option<PanfulFile>,
     places: Option<String>,
+    crushes: Option<OutputFile>,
+}
+
+impl Template for ItemFile {
+    /// Borrow the code of the item.
+    fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// Lend the variants of the item.
+    fn variants(&self) -> Option<&Variants> {
+        self.variants.as_ref()
+    }
 }
 
 impl ItemFile {
@@ -266,6 +284,8 @@ impl ItemLoader<'_> {
         });
         let pan = raw.pan.map(|pan| self.pan(pan)).transpose()?;
         let panful = raw.panful.map(|load| self.panful(load)).transpose()?;
+        let crushes = raw.crushes.as_ref();
+        let crushes = crushes.map(|it| it.resolve("crushes", file, items));
         let places = raw.places.as_ref();
         let places = places.map(|it| file.block("places", it, self.blocks));
         Ok(ItemDef::builder()
@@ -298,6 +318,7 @@ impl ItemLoader<'_> {
             .pan(pan)
             .panful(panful)
             .places(places.transpose()?)
+            .crushes(crushes.transpose()?)
             .build())
     }
 
@@ -623,6 +644,22 @@ impl ItemDef {
             for &(item, _) in &load.finds {
                 file.check_product("panful.finds", item, items)?;
             }
+        }
+        if let Some((item, count)) = self.crushes {
+            file.check_product("crushes.item", item, items)?;
+            let made = items.def(item).expect("linked product");
+            file.check([
+                (
+                    (1..=made.max_stack).contains(&count),
+                    "crushes.count",
+                    "output must fit one nonempty stack",
+                ),
+                (
+                    made.crushes.is_none(),
+                    "crushes.item",
+                    "expected something that a hammer leaves alone",
+                ),
+            ])?;
         }
         let Heat {
             cooks_into,

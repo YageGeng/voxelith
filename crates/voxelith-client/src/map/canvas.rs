@@ -10,7 +10,8 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, CHUNK_SIZE, MapSheet, MapTile, Waypoint, WaypointIcon,
+    BlockPos, CHUNK_SIZE, MapSheet, MapTile, OreSign, Reading, Waypoint,
+    WaypointIcon,
 };
 use voxelith_protocol::{AnimalAct, AnimalCare, AnimalPose, SheetRequest};
 
@@ -177,7 +178,7 @@ impl Zoom {
 pub(super) struct Frame {
     /// The upper left corner in pixels from the middle of the world.
     origin: IVec2,
-    size: UVec2,
+    pub(super) size: UVec2,
     zoom: Zoom,
 }
 
@@ -253,17 +254,29 @@ pub(super) struct Spot {
     beyond: bool,
 }
 
+/// Which ore the readings on the map are about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum OreChoice {
+    /// The one that each place is richest in.
+    #[default]
+    Richest,
+    /// One of the ores that the chart lists.
+    One(usize),
+}
+
 /// What the player wants to see.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Layers {
     pub(super) land: bool,
     pub(super) marks: bool,
+    pub(super) readings: Option<OreChoice>,
 }
 
 impl Layers {
     pub(super) const ALL: Self = Self {
         land: true,
         marks: true,
+        readings: None,
     };
 }
 
@@ -276,12 +289,47 @@ pub(super) struct Easel<'a> {
     pub(super) layers: Layers,
 }
 
+impl OreChoice {
+    /// The colors from the poorest to the richest land.
+    pub(super) const RAMP: [[u8; 3]; OreSign::LEVELS as usize] = [
+        [62, 44, 110],
+        [140, 48, 116],
+        [212, 72, 66],
+        [244, 146, 42],
+        [255, 232, 120],
+    ];
+
+    /// Find what a reading says about the chosen ore.
+    pub(super) fn of<'a>(
+        self,
+        ores: &[String],
+        reading: &'a Reading,
+    ) -> Option<&'a OreSign> {
+        match self {
+            Self::Richest => reading.signs.first(),
+            Self::One(ore) => {
+                let ore = ores.get(ore)?;
+                reading.signs.iter().find(|sign| sign.ore == *ore)
+            },
+        }
+    }
+}
+
 impl Easel<'_> {
+    /// The radius of a reading in pixels.
+    pub(super) const DOT: i32 = 5;
+    const RIM: Rgba = [20, 16, 24, u8::MAX];
+    /// Stands for land that has nothing of the chosen ore.
+    const BARREN: Rgba = [128, 128, 128, u8::MAX];
+
     /// Paint the whole picture.
     pub(super) fn paint(&self) -> Vec<Rgba> {
         let mut canvas = self.paper();
         if self.layers.land {
             self.land(&mut canvas);
+        }
+        if let Some(choice) = self.layers.readings {
+            self.readings(&mut canvas, choice);
         }
         if self.layers.marks {
             // The pinned ones matter more, so they lie on top.
@@ -367,6 +415,59 @@ impl Easel<'_> {
                 if color[3] > 0 {
                     *target = color;
                 }
+            }
+        }
+    }
+
+    /// Paint a dot for every reading, which is the brighter the richer the land is.
+    fn readings(&self, canvas: &mut [Rgba], choice: OreChoice) {
+        for reading in self.chart.readings.iter() {
+            let pixel = self.frame.pixel(reading.pos.as_dvec2() + 0.5);
+            // Most of many readings lie far beyond the edges.
+            let reach = Vec2::splat(Self::DOT as f32 + 1.);
+            let end = self.frame.size.as_vec2() + reach;
+            if pixel.cmplt(-reach).any() || pixel.cmpgt(end).any() {
+                continue;
+            }
+            let sign = choice.of(&self.chart.ores, reading);
+            // A place without the ore tells something as well.
+            let color = sign.map_or(Self::BARREN, |sign| {
+                let level = OreChoice::RAMP.get(usize::from(sign.level()));
+                let [red, green, blue] = *level.expect("one color per level");
+                [red, green, blue, u8::MAX]
+            });
+            self.dot(canvas, pixel, color);
+        }
+    }
+
+    /// Tell whether the dot of a reading covers a pixel, both counted in the picture.
+    pub(super) fn covers(dot: Vec2, pixel: Vec2) -> bool {
+        let step = pixel.floor().as_ivec2() - dot.floor().as_ivec2();
+        // The square of a long way does not fit into the number.
+        step.abs().max_element() <= Self::DOT
+            && step.length_squared() <= Self::DOT * Self::DOT
+    }
+
+    /// Paint one round dot with a dark rim.
+    fn dot(&self, canvas: &mut [Rgba], pixel: Vec2, color: Rgba) {
+        let size = self.frame.size.as_ivec2();
+        let middle = pixel.floor().as_ivec2();
+        let reach = -Self::DOT..=Self::DOT;
+        for step in reach
+            .clone()
+            .flat_map(|y| reach.clone().map(move |x| IVec2::new(x, y)))
+        {
+            let away = step.length_squared();
+            let place = middle + step;
+            let inside = place.cmpge(IVec2::ZERO).all()
+                && place.cmplt(size).all()
+                && away <= Self::DOT * Self::DOT;
+            let rim = away > (Self::DOT - 1) * (Self::DOT - 1);
+            if inside
+                && let Ok(index) = usize::try_from(place.y * size.x + place.x)
+                && let Some(target) = canvas.get_mut(index)
+            {
+                *target = if rim { Self::RIM } else { color };
             }
         }
     }

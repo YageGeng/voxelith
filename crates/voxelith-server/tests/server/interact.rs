@@ -345,7 +345,7 @@ fn ignite_interrupts() {
             },
             "mined" => {
                 h.player(0).mode = GameMode::Creative;
-                h.send(0, MiningTarget(Some(pos)));
+                h.send(0, MiningTarget::from(Some(pos)));
             },
             "fuel" => h.set_pit(
                 pos,

@@ -1,0 +1,5 @@
+{
+  "shape": ["P P", "PSP", "PPP"],
+  "keys": {"P": {"tag": "planks"}, "S": "stick"},
+  "output": {"item": "mineral-bin", "count": 1}
+}

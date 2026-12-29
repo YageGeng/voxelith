@@ -29,6 +29,7 @@ use crate::{
     hud::Notice,
     input::{Action, Input},
     player::Motion,
+    prospecting::Prospecting,
     session::SessionResources,
     sleep::Bed,
     smithing::Hammering,
@@ -115,6 +116,7 @@ struct Interaction<'w, 's> {
     line: Res<'w, OwnLine>,
     notice: ResMut<'w, Notice>,
     hammering: ResMut<'w, Hammering>,
+    prospecting: ResMut<'w, Prospecting>,
 }
 
 /// What the buttons that stay down have begun, each until its button comes up.
@@ -222,7 +224,7 @@ impl Pointer<'_, '_> {
     ) {
         if mining.previous.is_some() {
             *mining = default();
-            targets.write(MiningTarget(None));
+            targets.write(MiningTarget::from(None));
         }
         // Pause uses the same cancellation path as replacing a held item.
         active.stop(HoldUse::Cancel);
@@ -271,8 +273,8 @@ impl Pointer<'_, '_> {
             },
             None => interaction.target.update(hit, &terrain),
         }
-        if captured && input.just_pressed(Action::SwitchHammer) {
-            interaction.switch_hammer();
+        if captured && input.just_pressed(Action::SwitchMode) {
+            interaction.switch_mode();
         }
         let sight = pose.ray(pose.look());
         let stroke = interaction
@@ -761,7 +763,7 @@ mod tests {
         assert!(frame(&[(Left, Released), (Right, Released)]).is_empty());
         assert_eq!(
             frame(&[(Left, Pressed)]),
-            [MiningTarget(Some(BlockPos(IVec3::new(9, 4, 5))))]
+            [MiningTarget::from(Some(BlockPos(IVec3::new(9, 4, 5))))]
         );
     }
 
@@ -815,7 +817,7 @@ mod tests {
                 .resource_mut::<Messages<MiningTarget>>()
                 .drain()
                 .collect::<Vec<_>>(),
-            [MiningTarget(None)]
+            [MiningTarget::from(None)]
         );
         assert_eq!(
             world
@@ -855,12 +857,13 @@ mod tests {
             .init_resource::<MiningProgress>()
             .init_resource::<UseProgress>();
         let world = app.world_mut();
-        world.resource_mut::<MiningProgress>().previous =
-            Some(mining::MiningInput {
-                pos: BlockPos(IVec3::ZERO),
-                block: BlockId(1),
-                tool: Inventory::default().mining_tool(),
-            });
+        world.resource_mut::<MiningProgress>().previous = Some(
+            mining::MiningInput::builder()
+                .pos(BlockPos(IVec3::ZERO))
+                .block(BlockId(1))
+                .tool(Inventory::default().mining_tool())
+                .build(),
+        );
         *world.resource_mut::<UseProgress>() = UseProgress::Running(
             held_use::UsePress {
                 slot: Hotbar(0),
@@ -881,7 +884,7 @@ mod tests {
                 .resource_mut::<Messages<MiningTarget>>()
                 .drain()
                 .collect::<Vec<_>>(),
-            [MiningTarget(None)]
+            [MiningTarget::from(None)]
         );
         assert_eq!(
             world

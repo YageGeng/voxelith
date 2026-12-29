@@ -37,7 +37,7 @@ pub enum ToolKind {
     Sickle,
     // Takes the wool off animals.
     Shears,
-    // Tells what is in the rock, which nobody has taught it yet.
+    // Tells what is in the rock, and breaks it like a pickaxe.
     Prospector,
     // Draws arrows out of the bag of its owner.
     Bow,
@@ -50,15 +50,43 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
+    /// Name the key of its name in the language files, whatever it is made of.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Pickaxe => "handbook.pickaxe",
+            Self::Axe => "handbook.axe",
+            Self::Shovel => "handbook.shovel",
+            Self::Knife => "handbook.knife",
+            Self::Firestarter => "handbook.firestarter",
+            Self::Hoe => "handbook.hoe",
+            Self::Hammer => "handbook.hammer",
+            Self::Spear => "handbook.spear",
+            Self::Bow => "handbook.bow",
+            Self::Rope => "handbook.rope",
+            Self::Shield => "handbook.shield",
+            Self::Rod => "handbook.rod",
+            Self::Sword => "handbook.sword",
+            Self::Saw => "handbook.saw",
+            Self::Chisel => "handbook.chisel",
+            Self::Sickle => "handbook.sickle",
+            Self::Shears => "handbook.shears",
+            Self::Prospector => "handbook.prospector",
+        }
+    }
+
     /// Tell whether a block may ask for this kind of tool to be mined.
     pub(in crate::content) fn mines(self) -> bool {
         matches!(self, Self::Pickaxe | Self::Axe | Self::Shovel | Self::Knife)
     }
 
     /// Tell whether this kind does the work of another one on a block. A sickle cuts
-    /// whatever a knife does.
+    /// whatever a knife does, and a prospecting pick breaks what a pickaxe does.
     pub fn serves_as(self, wanted: Self) -> bool {
-        self == wanted || self == Self::Sickle && wanted == Self::Knife
+        self == wanted
+            || matches!(
+                (self, wanted),
+                (Self::Sickle, Self::Knife) | (Self::Prospector, Self::Pickaxe)
+            )
     }
 }
 

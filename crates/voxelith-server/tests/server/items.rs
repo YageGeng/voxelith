@@ -246,7 +246,7 @@ fn full_inventory_leaves_drops_on_ground() {
     let mut player = h.player(0);
     player.inventory.hotbar.fill(full);
     player.inventory.backpack.fill(full);
-    h.send(0, MiningTarget(Some(pos)));
+    h.send(0, MiningTarget::from(Some(pos)));
     h.pump(40);
     let items = h.ground_items();
     assert_eq!(items.len(), 1);
@@ -439,7 +439,7 @@ fn pickup_into_held_stack_keeps_mining() {
     h.stamp(pos, soil);
     let stack = h.drop_stones(h.spawn + DVec3::Y, 2);
     h.player(0).inventory.hotbar[0] = Some(stack);
-    h.send(0, MiningTarget(Some(pos)));
+    h.send(0, MiningTarget::from(Some(pos)));
     h.pump(11);
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 4);
     assert!(h.received::<BlockChanged>(0).is_empty());

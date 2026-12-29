@@ -27,7 +27,7 @@ impl Harness {
             self.send(0, HoldUse::Start(Hold { slot, target }));
             self.pump(1);
         }
-        self.send(0, MiningTarget(Some(pos)));
+        self.send(0, MiningTarget::from(Some(pos)));
         let text = SignText::try_from("forged".to_owned()).expect("short text");
         self.send(0, WriteSign { pos, text });
         for action in [
@@ -272,7 +272,7 @@ fn forged_placements_are_refused() {
             } else {
                 h.move_player(home - DVec3::X * 9.);
             }
-            h.send(0, MiningTarget(Some(pos)));
+            h.send(0, MiningTarget::from(Some(pos)));
             h.pump(40);
             assert_eq!(h.code(pos), block, "dead: {dead}");
             h.survival().vitals.dead = None;

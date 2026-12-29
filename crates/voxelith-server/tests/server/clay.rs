@@ -235,7 +235,7 @@ fn unfinished_work_returns_its_clay() {
             h.player(0).mode = GameMode::Creative;
         }
         let target = BlockPos(pos.0 - IVec3::Y * i32::from(ground));
-        h.send(0, MiningTarget(Some(target)));
+        h.send(0, MiningTarget::from(Some(target)));
         h.pump(if ground { 2 } else { 13 });
         assert_eq!(h.block(pos), BlockId::AIR);
         assert_eq!(h.work(pos), None);
@@ -257,10 +257,10 @@ fn creative_players_need_a_single_piece() {
     let pattern = h.begin(pos, "base:flowerpot-raw");
     h.dab(0, pos, &pattern, |blank| blank.layer == 5);
     assert_eq!(h.owned(0, "base:clay"), 1);
-    h.send(0, MiningTarget(Some(pos)));
+    h.send(0, MiningTarget::from(Some(pos)));
     h.pump(3);
     assert_eq!(h.block(pos), BlockId::AIR);
-    h.send(0, MiningTarget(None));
+    h.send(0, MiningTarget::from(None));
     let pattern = h.begin(pos, "base:flowerpot-raw");
     h.dab(0, pos, &pattern, |blank| pattern.is_done(blank));
     assert_eq!(h.owned(0, "base:flowerpot-raw"), 1);
@@ -367,7 +367,7 @@ fn mining_and_building_never_double_the_clay() {
         assert_eq!(h.work(pos), Some(nearly));
         assert_eq!(h.owned(0, "base:clay"), 1);
         h.player(1).inventory.hotbar[0] = None;
-        h.send(1, MiningTarget(Some(pos)));
+        h.send(1, MiningTarget::from(Some(pos)));
         h.pump(if finished { 5 } else { 14 });
         let (x, z) = pattern.todo(&nearly).voxels().next().unwrap();
         h.craft(0, pos, Shape(x, z));
@@ -408,7 +408,7 @@ fn raw_pots_are_ordinary_blocks() {
         assert_eq!((h.block(pos), h.owned(0, piece)), (h.id(piece), 0));
         // It falls out once when the ground goes away under a creative player.
         h.player(0).mode = GameMode::Creative;
-        h.send(0, MiningTarget(Some(floor)));
+        h.send(0, MiningTarget::from(Some(floor)));
         h.pump(3);
         assert_eq!(h.block(pos), BlockId::AIR);
         assert_eq!(h.spilled(), [(piece, 1)]);
@@ -422,7 +422,7 @@ fn clay_soil_gives_clay() {
         let (mut h, pos) = Harness::workplace(1);
         h.stamp(pos, h.id(soil));
         h.in_hand(0, "base:stone-shovel", 1);
-        h.send(0, MiningTarget(Some(pos)));
+        h.send(0, MiningTarget::from(Some(pos)));
         h.pump_until(|h| h.block(pos) == BlockId::AIR, 60);
         h.pump(2);
         assert_eq!(h.loose("base:clay"), 4, "{soil}");

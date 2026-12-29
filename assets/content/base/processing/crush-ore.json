@@ -1,0 +1,7 @@
+{
+  "station": "crushing-stone",
+  "input": {"tag": "ore-chunks", "count": 1},
+  "tool": {"tool": "hammer", "tier": 2},
+  "crushes": true,
+  "seconds": 0.8
+}

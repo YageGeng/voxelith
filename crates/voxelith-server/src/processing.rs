@@ -42,6 +42,11 @@ impl Edits<'_, '_> {
         {
             return Err("the station is under water");
         }
+        let other = inventory.inventory.other_hand(slot);
+        let tool = inventory.inventory.held(other);
+        if !process.is_wielded(tool, &content.items) {
+            return Err("the other hand lacks the tool");
+        }
         if !process.is_fed_by(held) {
             return Err("too little in the hand for one batch");
         }
@@ -49,7 +54,7 @@ impl Edits<'_, '_> {
     }
 
     /// Turn one batch out of the hand into its products, which never get lost: what finds
-    /// no room falls to the feet.
+    /// no room falls to the feet. Tell whether ore has gone to pieces.
     pub(crate) fn process(
         &mut self,
         player: Entity,
@@ -57,26 +62,31 @@ impl Edits<'_, '_> {
         pos: BlockPos,
         slot: HeldSlot,
         inventory: &mut PlayerInventory,
-    ) {
+    ) -> bool {
         let process = match self.batch(player, pos, slot, inventory) {
             Ok(process) => process,
             Err(reason) => {
                 self.reports.refuse(player, "process", Some(pos), reason);
-                return;
+                return false;
             },
         };
         let content = self.content();
         let (becomes, station) = (process.becomes, process.station);
+        let (wears, crushes) = (process.tool.is_some(), process.crushes);
         let products =
             process.products(inventory.inventory.held(slot), content);
         tracing::debug!("{player} made {products:?} at {pos:?}");
         if let Some(input) = process.input {
             inventory.spend(slot, input.count);
         }
-        let rest: Vec<_> = products
+        let mut rest: Vec<_> = products
             .into_iter()
             .filter_map(|made| inventory.inventory.insert(made, content))
             .collect();
+        if wears {
+            let other = inventory.inventory.other_hand(slot);
+            rest.extend(inventory.wear_one(other, content));
+        }
         inventory.queue_snapshot();
         if let Some(becomes) = becomes {
             let blocks = &content.blocks;
@@ -91,5 +101,6 @@ impl Edits<'_, '_> {
         for stack in rest {
             self.overflow(player, DropSpawn::at_feet(pose, stack));
         }
+        crushes
     }
 }

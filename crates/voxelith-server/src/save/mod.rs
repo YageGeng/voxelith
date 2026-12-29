@@ -28,8 +28,8 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
     BlockPos, BlockRegistry, Chunk, ChunkPos, Content, Deeds, Fauna, GameMode,
-    Herd, MapSheet, Plight, SavedInventory, SavedItem, Vitals, Waypoints,
-    WorldBorder,
+    Herd, MapSheet, Plight, Readings, SavedInventory, SavedItem, Vitals,
+    Waypoints, WorldBorder,
 };
 use voxelith_protocol::PlayerPose;
 use voxelith_worldgen::{Generator, WorldGenConfig};
@@ -54,6 +54,9 @@ pub struct PlayerSave {
     /// The marks on the map. The picture below them has files of its own.
     #[builder(default)]
     pub waypoints: Waypoints,
+    /// What a prospecting pick has told about the land.
+    #[builder(default)]
+    pub readings: Readings,
     /// The hour in which the present life began, for whoever wants to live through a winter.
     pub born: f64,
     /// The hour in which the last winter began that this player has seen.
@@ -120,6 +123,9 @@ impl PlayerSave {
         }
         if !self.waypoints.is_valid(border) {
             return Err("impossible waypoints");
+        }
+        if !self.readings.is_valid(border) {
+            return Err("impossible readings");
         }
         let hours = [self.born, self.last_spoil_hour as f64];
         let mut hours = hours.into_iter().chain(self.winter);
