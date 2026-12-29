@@ -1,6 +1,12 @@
 {
   "mould": "mould-hammer",
-  "outputs": {"copper-ingot": "copper-hammer-head"},
+  "outputs": {
+    "copper-ingot": "copper-hammer-head",
+    "tin-bronze-ingot": "tin-bronze-hammer-head",
+    "bismuth-bronze-ingot": "bismuth-bronze-hammer-head",
+    "black-bronze-ingot": "black-bronze-hammer-head",
+    "poor-bronze-ingot": "poor-bronze-hammer-head"
+  },
   "units": 100,
   "uses": 5
 }

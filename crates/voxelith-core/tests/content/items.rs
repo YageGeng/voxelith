@@ -49,6 +49,18 @@ fn tool_items_require_stack_one() {
             3.,
             300,
         ),
+        ("base:tin-bronze-pickaxe", ToolKind::Pickaxe, 3, 6.8, 800),
+        (
+            "base:bismuth-bronze-pickaxe",
+            ToolKind::Pickaxe,
+            3,
+            6.5,
+            880,
+        ),
+        ("base:black-bronze-axe", ToolKind::Axe, 3, 7.1, 880),
+        ("base:poor-bronze-shovel", ToolKind::Shovel, 2, 4.5, 560),
+        ("base:black-bronze-sword", ToolKind::Sword, 3, 1., 770),
+        ("base:tin-bronze-shears", ToolKind::Shears, 3, 1., 400),
     ] {
         let item = Fixtures::item(&items, code);
         let tool = item.tool.as_ref().unwrap();
@@ -364,7 +376,7 @@ fn item_models_take_cards() {
     let tool = json!({"kind": "bow", "tier": 1, "speed": 1, "durability": 5});
     Fixtures::change(&dir, "items/axe", "tool", tool);
     let bow = json!({
-        "arrows": "arrow", "damage": [1, 2], "speed": [1, 2], "spread": [2, 1],
+        "arrows": "arrow", "damage": [1, 2], "level": 1, "speed": [1, 2], "spread": [2, 1],
         "seconds": 1.2, "drawn": [stage],
     });
     Fixtures::change(&dir, "items/axe", "bow", bow);
@@ -407,7 +419,10 @@ fn bundled_item_models_and_grips() {
             | "base:torch-out" | "base:simple-bow" | "base:arrow"
             | "base:bone" | "base:antler" | "base:fishing-rod"
             | "base:wooden-tongs" => ItemGrip::Handle,
-            code if code.starts_with("base:copper-") && item.tool.is_some() => {
+            code if (code.starts_with("base:copper-")
+                || code.contains("-bronze-"))
+                && item.tool.is_some() =>
+            {
                 ItemGrip::Handle
             },
             _ => ItemGrip::Palm,

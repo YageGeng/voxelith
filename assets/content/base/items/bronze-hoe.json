@@ -1,0 +1,23 @@
+{
+  "variants": {
+    "tin": {},
+    "bismuth": {"tool.durability": 880},
+    "black": {"tool.durability": 880},
+    "poor": {"tool.durability": 560, "tool.tier": 2}
+  },
+  "code": "{variant}-bronze-hoe",
+  "tags": ["bronze-tools"],
+  "texture": "item/{variant}_bronze_hoe",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 8, 12, 9], "texture": "item3d/tool_handle"},
+    [6, 12, 5, 9, 14, 9],
+    [6, 10, 4, 9, 13, 5],
+    [5, 8, 4, 10, 10, 5],
+    {"box": [5, 7, 4, 10, 8, 5], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "max_stack": 1,
+  "tool": {"kind": "hoe", "tier": 3, "speed": 1.0, "durability": 800, "sweep": 3},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

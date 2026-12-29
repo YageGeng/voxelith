@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 
 use bevy::{platform::collections::HashSet, prelude::*};
 use voxelith_core::{
-    AnimalDef, Call, DamageCause, Feat, Individual, Inventory, ItemId,
+    AnimalDef, Call, DamageCause, Feat, Force, Individual, Inventory, ItemId,
     ItemStack,
 };
 use voxelith_protocol::{AnimalAct, Carrying, Noise, Pat, PlayerPose};
@@ -25,6 +25,8 @@ pub(crate) enum Handout {
 }
 
 impl Beasts<'_, '_> {
+    /// Hooves are no weapons, so any armor helps against them.
+    const KICK_LEVEL: u8 = 1;
     /// Nobody sees a kick that is over sooner than this.
     const KICK_TICKS: u32 = 12;
 
@@ -258,7 +260,10 @@ impl Beasts<'_, '_> {
         let at = animal.own.pos;
         self.voices.call(def, Call::Alarm, at);
         let kick = Assault::builder()
-            .damage(def.husbandry.as_ref()?.kick)
+            .force(Force {
+                damage: def.husbandry.as_ref()?.kick,
+                level: Self::KICK_LEVEL,
+            })
             .cause(DamageCause::Kick)
             .from(at)
             .now(self.clock.elapsed);

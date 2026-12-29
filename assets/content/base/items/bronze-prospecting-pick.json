@@ -1,0 +1,25 @@
+{
+  "variants": {
+    "tin": {},
+    "bismuth": {"tool.durability": 660, "tool.speed": 3.9},
+    "black": {"tool.durability": 660, "tool.speed": 4.3},
+    "poor": {"tool.durability": 420, "tool.speed": 2.7, "tool.tier": 2}
+  },
+  "code": "{variant}-bronze-prospecting-pick",
+  "tags": ["bronze-tools"],
+  "texture": "item/{variant}_bronze_prospecting_pick",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 8, 12, 9], "texture": "item3d/tool_handle"},
+    [6, 12, 7, 9, 14, 9],
+    [6, 12, 9, 9, 14, 11],
+    {"box": [6, 12, 11, 9, 14, 12], "texture": "item3d/tool_{variant}_bronze_edge"},
+    [7, 12, 4, 8, 13, 7],
+    {"box": [7, 11, 2, 8, 12, 4], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [7, 10, 1, 8, 11, 2], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "max_stack": 1,
+  "tool": {"kind": "prospector", "tier": 3, "speed": 4.1, "durability": 600},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

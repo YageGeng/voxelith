@@ -76,6 +76,7 @@ pub(super) struct ItemFile {
     panful: Option<PanfulFile>,
     places: Option<String>,
     crushes: Option<OutputFile>,
+    contains: Option<OutputFile>,
 }
 
 impl Template for ItemFile {
@@ -286,6 +287,8 @@ impl ItemLoader<'_> {
         let panful = raw.panful.map(|load| self.panful(load)).transpose()?;
         let crushes = raw.crushes.as_ref();
         let crushes = crushes.map(|it| it.resolve("crushes", file, items));
+        let contains = raw.contains.as_ref();
+        let contains = contains.map(|it| it.resolve("contains", file, items));
         let places = raw.places.as_ref();
         let places = places.map(|it| file.block("places", it, self.blocks));
         Ok(ItemDef::builder()
@@ -319,6 +322,7 @@ impl ItemLoader<'_> {
             .panful(panful)
             .places(places.transpose()?)
             .crushes(crushes.transpose()?)
+            .contains(contains.transpose()?)
             .build())
     }
 
@@ -508,6 +512,7 @@ impl ItemLoader<'_> {
         let bow = BowDef::builder()
             .arrows(*tags.first().expect("one tag"))
             .damage(raw.damage)
+            .level(raw.level)
             .speed(raw.speed)
             .spread(raw.spread)
             .draw(Duration::from_secs_f32(raw.seconds))
@@ -658,6 +663,25 @@ impl ItemDef {
                     made.crushes.is_none(),
                     "crushes.item",
                     "expected something that a hammer leaves alone",
+                ),
+            ])?;
+        }
+        if let Some((bits, count)) = self.contains {
+            file.check_product("contains.item", bits, items)?;
+            let made = items.def(bits).expect("linked product");
+            file.check([
+                (
+                    (1..=u16::MAX / 100).contains(&count)
+                        && self
+                            .salvage()
+                            .is_none_or(|(_, it)| it <= made.max_stack),
+                    "contains.count",
+                    "expected some bits that fit a stack when a chisel gets them",
+                ),
+                (
+                    made.contains.is_none(),
+                    "contains.item",
+                    "expected bits that no chisel makes smaller",
                 ),
             ])?;
         }

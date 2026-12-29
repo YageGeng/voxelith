@@ -65,7 +65,8 @@ fn vessels_hold_what_their_chances_promise() {
     assert_eq!(kinds, 7);
 }
 
-/// No vessel has enough for a whole set of tools, or for a tool of copper.
+/// No vessel has enough for a whole set of tools, or for a tool of copper. One of bronze is a
+/// rare stroke of luck.
 #[test]
 fn vessels_are_no_shortcut() {
     let content = Fixtures::bundled();
@@ -79,6 +80,12 @@ fn vessels_are_no_shortcut() {
         assert!(*loot.draws.end() <= 2 || tools.count() <= 1, "{}", def.code);
         let mut nuggets = loot.entries.iter().filter(|it| it.item == copper);
         assert!(nuggets.all(|it| *it.count.end() <= 5));
+        for (entry, chance) in loot.entries.iter().zip(loot.chances()) {
+            let code = &content.items.def(entry.item).unwrap().code;
+            let bronze = code.contains("bronze");
+            assert!(!bronze || chance < 0.01, "{code}: {chance}");
+            assert!(!bronze || code.starts_with("base:tin-"), "{code}");
+        }
     }
 }
 

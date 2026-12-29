@@ -213,6 +213,10 @@ impl Variants {
             let path = Self::pointer(key);
             let (parent, last) = path.rsplit_once('/').unwrap_or(("", &path));
             let place = last.parse().unwrap_or(usize::MAX);
+            if path.split('/').nth(1) == Some("variants") {
+                let reason = "the variants themselves cannot change";
+                return Err(file.invalid(format!("variants.{name}"), reason));
+            }
             match block.pointer_mut(parent) {
                 Some(Value::Object(fields)) => {
                     fields.insert(last.to_owned(), value.clone());

@@ -87,7 +87,11 @@ fn every_block_has_its_role() {
         ),
         ("Pot", "flowerpot"),
         ("Blank", "clay-lump stone-blank"),
-        ("Anvil", "copper-anvil"),
+        (
+            "Anvil",
+            "copper-anvil tin-bronze-anvil bismuth-bronze-anvil \
+             black-bronze-anvil poor-bronze-anvil",
+        ),
         (
             "Kiln",
             "bowl-raw cooking-pot-raw crock-raw crucible-raw flowerpot-raw \
@@ -182,7 +186,7 @@ fn a_hand_goes_on_with_one_thing() {
     let pos = BlockPos(IVec3::ZERO);
     let at = |block: &str, code| {
         let block = content.blocks.id(&format!("base:{block}")).unwrap();
-        UseAction::at(pos, block, &stack(code), &content)
+        UseAction::at(pos, block, (&stack(code), None), &content)
     };
     let drill = stack("bow-drill");
     let ignite = Some(UseAction::Ignite { pos, drill });

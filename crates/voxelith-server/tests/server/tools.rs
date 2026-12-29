@@ -141,11 +141,11 @@ fn forged_work_is_refused() {
         let expected_item = Some(hoe.item);
         h.send(
             0,
-            Interact {
-                pos,
-                slot,
-                expected_item,
-            },
+            Interact::builder()
+                .pos(pos)
+                .slot(slot)
+                .expected_item(expected_item)
+                .build(),
         );
         h.pump(2);
         assert_eq!(h.block(pos), soil, "{why}");

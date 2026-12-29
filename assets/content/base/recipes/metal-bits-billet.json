@@ -1,0 +1,5 @@
+{
+  "variants": ["copper", "tin-bronze", "bismuth-bronze", "black-bronze", "poor-bronze"],
+  "ingredients": ["{variant}-billet", {"tool": "chisel"}],
+  "output": {"item": "{variant}-bits", "count": 20}
+}

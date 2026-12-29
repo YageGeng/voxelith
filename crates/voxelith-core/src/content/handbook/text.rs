@@ -7,9 +7,9 @@ use super::{Guide, Larder, Quotable};
 use crate::{
     Angling, BlockDef, BowDef, Call, CellarFlaw, Charring, Content,
     ContentError, Exposure, Farm, Flow, FoodDef, Forge, Garment, Hive,
-    Individual, Ingredient, ItemDef, ItemStack, MapTile, Night, Nutrition, Pen,
-    Quality, Readings, RecipeInput, Room, Samples, SignText, Territory,
-    Translations, UseAction, Vitals, Waypoints, WeaponDef,
+    Individual, Ingredient, ItemDef, ItemStack, MapTile, Metal, Night,
+    Nutrition, Pen, Quality, Readings, RecipeInput, Room, Samples, SignText,
+    Territory, Translations, UseAction, Vitals, Waypoints, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -324,6 +324,7 @@ impl GuideWriter<'_> {
             ("territory", field) => Territory::rule(field),
             ("sign", field) => SignText::rule(field),
             ("quality", field) => Quality::rule(field),
+            ("mend", "lost") => Some(ItemStack::LOST.into()),
             ("map", field) => {
                 MapTile::rule(field).or_else(|| Waypoints::rule(field))
             },
@@ -411,6 +412,7 @@ impl GuideWriter<'_> {
         }
         let berry = || blocks.def(block?)?.berry();
         match field {
+            "salvage" => Some(recipes.salvage(item?)?.1.to_string()),
             "first" => self.month(*berry()?.months.start()),
             "last" => self.month(*berry()?.months.end()),
             "seconds" => {
@@ -455,6 +457,46 @@ impl GuideWriter<'_> {
                             && it.shape.inputs().any(takes)
                     })?;
                     return Some(recipe.output.1.to_string());
+                }
+                // The least or the most percent of a metal in an alloy, or how much of it goes
+                // into so many ingots.
+                let share = |end: usize, metal: &str| {
+                    let metal = items.id(&Self::code(pack, metal))?;
+                    let mut shares = metals.get(item?)?.alloy.iter();
+                    let (_, share) = shares.find(|it| it.0 == metal)?;
+                    share.get(end).map(u8::to_string)
+                };
+                if let Some(metal) = field.strip_prefix("least.") {
+                    return share(0, metal);
+                }
+                if let Some(metal) = field.strip_prefix("most.") {
+                    return share(1, metal);
+                }
+                // Guides count nuggets, so all pieces have to be of one size.
+                let mix = || {
+                    let mut crucibles = items.iter();
+                    let room = crucibles.find_map(|(_, def)| def.crucible)?;
+                    let alloy = metals.get(item?)?;
+                    let mut parts = alloy.alloy.iter();
+                    let even =
+                        |&(it, _)| metals.get(it).is_some_and(Metal::is_even);
+                    parts.all(even).then_some((alloy, room))
+                };
+                if let Some(batch) = field.strip_prefix("batch.") {
+                    let (ingots, metal) = batch.split_once('.')?;
+                    let metal = items.id(&Self::code(pack, metal))?;
+                    let (alloy, room) = mix()?;
+                    let takes = alloy.batch(ingots.parse().ok()?, room)?;
+                    let mut takes = takes.into_iter();
+                    let (_, count) = takes.find(|it| it.0 == metal)?;
+                    return Some(count.to_string());
+                }
+                if let Some(metal) = field.strip_prefix("thrift.") {
+                    let metal = items.id(&Self::code(pack, metal))?;
+                    let (alloy, room) = mix()?;
+                    let filling = alloy.thrift(room)?;
+                    let (_, count) = filling.iter().find(|it| it.0 == metal)?;
+                    return Some(count.to_string());
                 }
                 // How likely a break gives at least the first of something, or how often a
                 // pan brings it up.

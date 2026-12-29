@@ -1,0 +1,5 @@
+{
+  "shape": ["HTH", " H "],
+  "keys": {"H": "raw-hide", "T": "linen-thread"},
+  "output": {"item": "hide-vest", "count": 1}
+}

@@ -1,6 +1,6 @@
 //! Crocks, granaries and clothes on the way through the slots.
 use voxelith_core::{
-    Blow, ChestSlots, Container, Garment, GarmentSlot, MealVessel, Pot,
+    Blow, ChestSlots, Container, Force, Garment, GarmentSlot, MealVessel, Pot,
 };
 
 use super::*;
@@ -291,23 +291,27 @@ fn armor_and_shields_weaken_blows() {
     let pack = Pack::load();
     let armor = pack.stack("wooden-armor", 1);
     let shield = pack.stack("wooden-shield", 1);
-    let blow = |damage, front, raised| Blow {
-        damage,
+    // A wolf bites with 2, everything else is a spear of stone.
+    let blow = |damage: f32, front, raised| Blow {
+        force: Force {
+            damage,
+            level: if (damage - 2.).abs() < 1e-6 { 2 } else { 1 },
+        },
         front,
         raised,
     };
     for (wears, holds, blow, left, blocked) in [
         // The bite of a wolf, and a thrown spear.
         (false, false, blow(2., true, true), 2., false),
-        (true, false, blow(2., true, false), 1.2, false),
+        (true, false, blow(2., true, false), 1.275, false),
         (true, false, blow(5., false, false), 3.6, false),
         (false, true, blow(2., true, false), 1., true),
         (false, true, blow(2., true, true), 0., true),
         (false, true, blow(5., true, true), 2., true),
         (true, true, blow(5., true, true), 1.2, true),
-        // Nothing helps from behind but the armour.
+        // Nothing helps from behind but the armour, and that never against the last bit.
         (true, true, blow(5., false, true), 3.6, false),
-        (true, true, blow(0.4, false, false), 0., false),
+        (true, true, blow(0.4, false, false), 0.4, false),
     ] {
         let mut inv = Inventory::default();
         inv.garments[2] = wears.then_some(armor);
@@ -322,7 +326,7 @@ fn armor_and_shields_weaken_blows() {
         };
         assert_eq!(used(inv.offhand, shield), u16::from(blocked));
         // What the shield stops altogether never reaches the armour.
-        let reaches = wears && !(blocked && blow.damage <= 3.);
+        let reaches = wears && !(blocked && blow.force.damage <= 3.);
         assert_eq!(used(inv.garments[2], armor), u16::from(reaches));
     }
     // A shield in the main hand is only a piece of wood, and the last blow breaks it.
@@ -395,6 +399,20 @@ fn clothes_wear_thin_and_get_mended() {
                 (fixed.item, fixed.durability),
                 (new.item, Some(mended))
             );
+        }
+        // Repairs on an anvil lower what a patch can reach, and then it helps no more.
+        let most = hours - 2 * hours * 5 / 100;
+        for (left, mended) in
+            [(most, None), (hours - 1, None), (most - 1, Some(most))]
+        {
+            let worn = ItemStack {
+                durability: Some(left),
+                mends: 2,
+                ..new
+            };
+            let fixed = pack.craft(&[worn, material]);
+            let fixed = fixed.map(|it| it.durability);
+            assert_eq!(fixed, mended.map(Some), "{code} {left}");
         }
     }
 }

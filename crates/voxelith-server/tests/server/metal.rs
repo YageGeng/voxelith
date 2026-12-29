@@ -19,7 +19,7 @@ impl Harness {
     const MAIN: HeldSlot = HeldSlot::Hotbar(0);
 
     /// Let some hours pass in one step.
-    fn pass(&mut self, hours: f64) {
+    pub fn pass(&mut self, hours: f64) {
         let hour = self.hours() + hours;
         self.player(0).mode = GameMode::Creative;
         self.jump_to(hour - 0.25);
@@ -34,7 +34,7 @@ impl Harness {
     }
 
     /// Click with a stack in the main hand, and tell what is left of it.
-    fn click_with(&mut self, pos: BlockPos, code: &str, count: u16) -> u16 {
+    pub fn click_with(&mut self, pos: BlockPos, code: &str, count: u16) -> u16 {
         self.in_hand(0, code, count);
         self.interact(0, pos, Self::MAIN);
         self.pump(2);
@@ -43,7 +43,7 @@ impl Harness {
     }
 
     /// Click with an empty main hand and return what it holds then.
-    fn grab(&mut self, pos: BlockPos) -> Option<ItemStack> {
+    pub fn grab(&mut self, pos: BlockPos) -> Option<ItemStack> {
         self.player(0).inventory.hotbar[0] = None;
         self.interact(0, pos, Self::MAIN);
         self.pump(2);
@@ -112,12 +112,12 @@ impl Harness {
     }
 
     /// Look at the metal in a mould.
-    fn poured(&self, pos: BlockPos) -> Option<Cast> {
+    pub fn poured(&self, pos: BlockPos) -> Option<Cast> {
         self.layer(pos).casts.get(&pos.local()).copied()
     }
 
     /// Count the metal in a mould.
-    fn units(&self, pos: BlockPos) -> u16 {
+    pub fn units(&self, pos: BlockPos) -> u16 {
         let melt = self.poured(pos).and_then(|cast| cast.melt);
         melt.map_or(0, |melt| melt.units)
     }
@@ -127,7 +127,7 @@ impl Harness {
         let metal = self.item("base:copper-ingot");
         let stack = ItemStack {
             hot: Some(Hot::new(1290, self.hours())),
-            load: Some(Load::Melt(Melt { metal, units })),
+            load: Some(Load::Melt(Melt { metal, units }.into())),
             ..self.stack("base:crucible", 1)
         };
         let tongs = self.stack("base:wooden-tongs", 1);
@@ -140,11 +140,11 @@ impl Harness {
     /// Count the metal in the crucible of a player.
     fn carried(&mut self, player: usize) -> u16 {
         let held = self.player(player).inventory.hotbar[0];
-        held.and_then(|it| it.melt()).map_or(0, |melt| melt.units)
+        held.and_then(|it| it.blend()).map_or(0, |it| it.units())
     }
 
     /// Hold the crucible over a mould.
-    fn tilt(&mut self, player: usize, pos: BlockPos) {
+    pub fn tilt(&mut self, player: usize, pos: BlockPos) {
         let hold = Hold {
             slot: Self::MAIN,
             target: Some(pos),
@@ -639,7 +639,7 @@ fn a_broken_forge_returns_its_metal() {
     assert!(spilled.contains(&("base:forge", 1)), "{spilled:?}");
     let crucible = h.drops().iter().find(|it| it.stack.load.is_some());
     let crucible = crucible.expect("the crucible").stack;
-    assert_eq!(crucible.melt().unwrap().units, 200);
+    assert_eq!(crucible.blend().unwrap().units(), 200);
     let heat = crucible.degrees(h.hours());
     assert!((100. ..160.).contains(&heat), "{heat}");
 }
@@ -720,8 +720,8 @@ fn no_metal_gets_lost_on_the_way() {
     // The new body can stand right on top of them.
     let lying: Vec<_> = h.ground_items().into_iter().map(|it| it.1).collect();
     let picked = h.player(0).inventory.stacks().copied().collect::<Vec<_>>();
-    let melts = lying.iter().chain(&picked).filter_map(ItemStack::melt);
-    assert_eq!(melts.map(|melt| melt.units).collect::<Vec<_>>(), [100]);
+    let melts = lying.iter().chain(&picked).filter_map(ItemStack::blend);
+    assert_eq!(melts.map(|it| it.units()).collect::<Vec<_>>(), [100]);
 }
 
 /// The rules hold against a client that asks for more than it can see.

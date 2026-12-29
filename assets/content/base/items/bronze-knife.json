@@ -1,0 +1,23 @@
+{
+  "variants": {
+    "tin": {},
+    "bismuth": {"tool.durability": 880, "tool.speed": 6.5},
+    "black": {"tool.durability": 880, "tool.speed": 7.1},
+    "poor": {"tool.durability": 560, "tool.speed": 4.5, "tool.tier": 2}
+  },
+  "code": "{variant}-bronze-knife",
+  "tags": ["bronze-tools"],
+  "texture": "item/{variant}_bronze_knife",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 8, 5, 9], "texture": "item3d/tool_handle"},
+    {"box": [7, 5, 6, 8, 6, 9], "texture": "item3d/tool_{variant}_bronze"},
+    [7, 6, 8, 8, 12, 9],
+    {"box": [7, 6, 7, 8, 12, 8], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [7, 12, 8, 8, 13, 9], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "max_stack": 1,
+  "tool": {"kind": "knife", "tier": 3, "speed": 6.8, "durability": 800},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

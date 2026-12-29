@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
+use super::Force;
 use crate::content::Quotable;
 
 /// Which part of the body a garment covers.
@@ -36,19 +37,40 @@ pub struct Armor {
     pub flat: f32,
     /// And this share of the rest.
     pub share: f32,
+    /// Blows of a higher level get through more easily.
+    pub level: u8,
+    /// This share of the speed is lost under its weight.
+    #[serde(default)]
+    pub slows: f32,
+    /// And so much more food goes into carrying it.
+    #[serde(default)]
+    pub hunger: f32,
 }
 
 impl Armor {
+    /// A blow always does so much harm, or all that it had if that is less.
+    const LEAST: f32 = 0.5;
+    /// Each level of a blow above that of the armor takes this part of the share away.
+    const PIERCED: f32 = 0.25;
+    /// But never more than for so many levels.
+    const DEEPEST: u8 = 3;
+
     /// Weaken a blow.
-    pub fn soften(self, damage: f32) -> f32 {
-        (damage - self.flat).max(0.) * (1. - self.share)
+    pub fn soften(self, Force { damage, level }: Force) -> f32 {
+        let above = level.saturating_sub(self.level).min(Self::DEEPEST);
+        let share = self.share * (1. - Self::PIERCED * f32::from(above));
+        let rest = (damage - self.flat).max(0.) * (1. - share);
+        rest.max(Self::LEAST.min(damage))
     }
 
     /// Check that some of every hard blow gets through.
     fn is_valid(self) -> bool {
         self.flat.is_finite()
             && self.flat >= 0.
-            && (0. ..1.).contains(&self.share)
+            && [self.share, self.slows]
+                .iter()
+                .all(|it| (0. ..1.).contains(it))
+            && (0. ..=1.).contains(&self.hunger)
     }
 }
 
@@ -84,6 +106,8 @@ impl Quotable for Garment {
             "worn" => self.life.to_string(),
             "flat" => self.armor?.flat.to_string(),
             "share" => Self::percent(self.armor?.share).to_string(),
+            "slows" => Self::percent(self.armor?.slows).to_string(),
+            "hunger" => Self::percent(self.armor?.hunger).to_string(),
             _ => return None,
         })
     }

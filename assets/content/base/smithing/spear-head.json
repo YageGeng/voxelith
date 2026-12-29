@@ -1,0 +1,31 @@
+{
+  "layers": [
+    [
+      "................",
+      "................",
+      ".....####.......",
+      "...########.....",
+      ".##############.",
+      "...########.....",
+      ".....####.......",
+      "................"
+    ],
+    [
+      "................",
+      "................",
+      "................",
+      "................",
+      "...........####.",
+      "................",
+      "................",
+      "................"
+    ]
+  ],
+  "outputs": {
+    "copper-ingot": "copper-spear-head",
+    "tin-bronze-ingot": "tin-bronze-spear-head",
+    "bismuth-bronze-ingot": "bismuth-bronze-spear-head",
+    "black-bronze-ingot": "black-bronze-spear-head",
+    "poor-bronze-ingot": "poor-bronze-spear-head"
+  }
+}

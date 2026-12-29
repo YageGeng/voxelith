@@ -1,7 +1,7 @@
 //! Lay metal on an anvil, take it off, and hit it with a hammer.
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, HammerBlow, ItemStack, Ray, Smithing,
-    ToolKind, Workpiece,
+    ToolKind, UseAction, Workpiece,
 };
 use voxelith_protocol::{CraftAction, Interact, PlayerPose};
 
@@ -37,7 +37,8 @@ impl Interaction<'_, '_> {
         };
         let (shape, billet) = piece.shape?;
         let hours = self.target.clock.now().total_hours;
-        if !self.player.inventory.can_forge(content, piece.metal)
+        let bags = &self.player.inventory;
+        if !bags.can_forge(bags.main_hand(), content, piece.metal)
             || !piece.metal.is_soft(&stack, hours)
         {
             return None;
@@ -57,6 +58,29 @@ impl Interaction<'_, '_> {
             action: CraftAction::Strike(blow),
             bounds: Smithing::stroke(face, blow, &billet.bar, &after)?,
         })
+    }
+
+    /// Repair what is in the main hand on an empty anvil. Anything else can go beside it as a
+    /// block, and a spear that is as good as new still flies.
+    fn mend(&self, pos: BlockPos, block: BlockId, worn: ItemStack) -> Verdict {
+        let content = &self.target.content.0;
+        let bags = &self.player.inventory;
+        let def = content.items.def(worn.item);
+        let tier = content.blocks.def(block).and_then(BlockDef::anvil);
+        let intact = def.is_none_or(|def| worn.durability >= worn.lasts(def));
+        let mending = tier.filter(|_| !intact);
+        match mending.and_then(|tier| bags.mending((tier, false), content)) {
+            None => Verdict::Pass,
+            Some(Ok(_)) => {
+                let mend = bags.offhand.map(|hammer| {
+                    let hammer = hammer.item;
+                    let mend = UseAction::Mend { pos, worn, hammer };
+                    RightClick::Hold(bags.main_hand(), mend)
+                });
+                mend.into()
+            },
+            Some(Err(stop)) => Verdict::Stop(Some(stop.key())),
+        }
     }
 
     /// Go on to the next way to use the tool in the main hand, and name it wherever nothing
@@ -96,11 +120,11 @@ impl Interaction<'_, '_> {
         let slot = bags.main_hand();
         let hours = self.target.clock.now().total_hours;
         let held = bags.held(slot);
-        let request = Interact {
-            pos,
-            slot,
-            expected_item: held.map(|stack| stack.item),
-        };
+        let request = Interact::builder()
+            .pos(pos)
+            .slot(slot)
+            .expected_item(held.map(|stack| stack.item))
+            .build();
         match (held, on_anvil) {
             (None, Some(metal)) => {
                 if bags.can_touch(&metal, hours, &content.items) {
@@ -110,8 +134,7 @@ impl Interaction<'_, '_> {
                 }
             },
             (Some(held), None) => match content.workpiece(held) {
-                // Anything else can go beside the anvil as a block.
-                None => Verdict::Pass,
+                None => self.mend(pos, block, *held),
                 Some(piece)
                     if content.blocks.def(block).and_then(BlockDef::anvil)
                         < Some(piece.metal.anvil) =>

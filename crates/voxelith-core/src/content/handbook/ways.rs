@@ -49,6 +49,11 @@ pub enum Step {
     Melt {
         degrees: u16,
     },
+    /// Put pure metals into a crucible, each between two shares in percent, and pour them out
+    /// as an alloy.
+    Alloy {
+        shares: Box<[(ItemId, [u8; 2])]>,
+    },
     /// Pour metal into this mould, and wait until it is hard.
     Cast {
         units: u16,
@@ -209,6 +214,10 @@ impl Ways {
     /// Take over recipes, stone blanks and clay.
     fn craft(&mut self, content: &Content) {
         for recipe in content.recipes.all() {
+            // Every thing of metal tells by itself what a chisel gets out of it.
+            if recipe.salvages {
+                continue;
+            }
             let (inputs, width) = match &recipe.shape {
                 RecipeShape::Shaped { cells, width, .. } => {
                     (cells.clone(), usize::from(*width))
@@ -250,6 +259,9 @@ impl Ways {
     /// Take over what a hammer makes of ingots, and what becomes of a piece in work.
     fn forge(&mut self, content: &Content) {
         for metal in content.metals.all() {
+            let Some(billet) = metal.billet else {
+                continue;
+            };
             let anvils = content.blocks.iter().filter(|(_, def)| {
                 def.anvil().is_some_and(|tier| tier >= metal.anvil)
             });
@@ -260,7 +272,7 @@ impl Ways {
                 let split = Bar::INGOT - shape.goal.count();
                 (shape.output, shape.count, metal.scrap(split as u8))
             });
-            for (item, count, scrap) in shapes.chain([(metal.billet, 1, 0)]) {
+            for (item, count, scrap) in shapes.chain([(billet, 1, 0)]) {
                 let ingot = Ingredient::Item(metal.ingot).into();
                 let inputs = [ingot, hammer];
                 let scrap = (scrap > 0).then_some((metal.bits, scrap));
@@ -274,7 +286,7 @@ impl Ways {
                         .build(),
                 );
             }
-            let billet = Ingredient::Item(metal.billet).into();
+            let billet = Ingredient::Item(billet).into();
             self.all.push(
                 Way::builder()
                     .step(Step::Reforge)
@@ -455,6 +467,23 @@ impl Ways {
             return;
         };
         for metal in content.metals.all() {
+            if !metal.alloy.is_empty() {
+                let pure = metal.alloy.iter();
+                let pure = pure.filter_map(|(it, _)| content.metals.get(*it));
+                let pure = pure.map(|metal| one(metal.bits));
+                self.all.push(
+                    Way::builder()
+                        .step(Step::Alloy {
+                            shares: metal.alloy.clone(),
+                        })
+                        .blocks(vec![forge.cold])
+                        .inputs(
+                            [one(crucible)].into_iter().chain(pure).collect(),
+                        )
+                        .output((metal.ingot, 1..=1))
+                        .build(),
+                );
+            }
             // Nothing comes out of the crucible but into a mould.
             for &(raw, _) in metal.smelts.iter() {
                 self.all.push(
@@ -900,6 +929,7 @@ impl Ways {
                             | Step::Process { .. }
                             | Step::Cook { .. }
                             | Step::Melt { .. }
+                            | Step::Alloy { .. }
                             | Step::Forge
                             | Step::Reforge
                             | Step::Ash { .. }

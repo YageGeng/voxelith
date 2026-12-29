@@ -19,6 +19,7 @@
   ],
   "predator": {
     "damage": 5,
+    "level": 4,
     "seconds": 2,
     "patience": 40,
     "rests": 1,

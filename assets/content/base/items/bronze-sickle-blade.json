@@ -1,0 +1,16 @@
+{
+  "variants": ["tin", "bismuth", "black", "poor"],
+  "code": "{variant}-bronze-sickle-blade",
+  "tags": ["bronze-heads"],
+  "texture": "item/{variant}_bronze_sickle_blade",
+  "model": {"boxes": [
+    [4, 0, 7, 6, 3, 8],
+    [4, 3, 7, 5, 6, 8],
+    [5, 6, 7, 10, 7, 8],
+    {"box": [5, 5, 7, 10, 6, 8], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [10, 4, 7, 12, 6, 8], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [11, 2, 7, 12, 4, 8], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

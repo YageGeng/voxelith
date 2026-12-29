@@ -1,7 +1,7 @@
 //! Thrown weapons and arrows, from the hand to whatever they hit.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockPos, CellState, ItemStack, Ray};
+use voxelith_core::{BlockPos, CellState, Force, ItemStack, Ray};
 use voxelith_protocol::{ItemPosition, Noise};
 
 use super::ItemBody;
@@ -19,7 +19,7 @@ pub(super) struct Flight {
     /// Nobody knows after a reload, which only a weapon at rest survives as one.
     #[builder(default)]
     pub(super) thrower: Option<Entity>,
-    pub(super) damage: f32,
+    pub(super) force: Force,
     /// Came from a bow, and can break in whatever it hits.
     #[builder(default)]
     pub(super) arrow: bool,
@@ -130,14 +130,14 @@ impl Targets<'_, '_> {
         let way = before.try_normalize().or(body.velocity.try_normalize());
         if let Some(Flight {
             thrower,
-            damage,
+            force,
             arrow,
             spent,
         }) = &mut body.flight
             && !*spent
             && let Some(thrower) = *thrower
         {
-            let stop = self.hit(world, thrower, *damage, [from, next]);
+            let stop = self.hit(world, thrower, *force, [from, next]);
             *spent = stop.is_some() || body.resting.is_some();
             if *arrow && *spent {
                 self.beasts.noise(Noise::ArrowHit, stop.unwrap_or(next));
@@ -168,7 +168,7 @@ impl Targets<'_, '_> {
         &mut self,
         world: &Terrain<'_>,
         thrower: Entity,
-        damage: f32,
+        force: Force,
         [from, to]: [DVec3; 2],
     ) -> Option<DVec3> {
         let path = to - from;
@@ -189,13 +189,13 @@ impl Targets<'_, '_> {
             let body = (pose, gait.is_low());
             // What counts for a shield is the flight, not where it touches the body.
             let behind = pose.position - line.dir;
-            let blow = (damage, behind);
+            let blow = (force, behind);
             let hurt = state.strike(blow, now, body, &mut inventory, world);
             tracing::debug!(
                 "a weapon thrown by {thrower} hit {target}, hurting: {hurt}"
             );
         } else {
-            self.beasts.strike(target, thrower, damage);
+            self.beasts.strike(target, thrower, force.damage);
         }
         Some(from + line.dir * distance)
     }

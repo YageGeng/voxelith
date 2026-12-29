@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockId, Content, Hot, ItemId, ItemStack, Load, Melt, Metal, VoxelLayer,
-    content::Quotable,
+    Blend, BlockId, Content, Hot, ItemId, ItemStack, Load, Melt, Metal, Molten,
+    VoxelLayer, content::Quotable,
 };
 
 /// What is in a mould, and how often it can still be filled.
@@ -49,6 +49,8 @@ pub enum PourStop {
     /// The mould has no room, or another metal in it.
     Full,
     Mixed,
+    /// Nothing of this metal comes out of such a mould.
+    Unfit,
     /// The other hand has no tongs.
     Tongs,
     /// It takes the main hand to pour.
@@ -72,8 +74,23 @@ impl PourStop {
             Self::Cold => "pour.cold",
             Self::Full => "pour.full",
             Self::Mixed => "pour.mixed",
+            Self::Unfit => "pour.unfit",
             Self::Tongs => "pour.tongs",
             Self::Hand => "pour.hand",
+        }
+    }
+}
+
+impl Molten<'_> {
+    /// Tell how firm everything in the crucible is at this temperature. Without enough heat for
+    /// all of it, nothing flows.
+    pub fn firmness(&self, degrees: f64) -> Firmness {
+        if degrees >= self.melts.into() {
+            Firmness::Liquid
+        } else if degrees >= self.metal.forges().into() {
+            Firmness::Soft
+        } else {
+            Firmness::Hard
         }
     }
 }
@@ -161,30 +178,34 @@ impl Casting {
         self.units.saturating_sub(units)
     }
 
-    /// Tell how much would flow out of a crucible, or why none does.
+    /// Tell what would flow out of a crucible, or why nothing does. Several metals become one
+    /// alloy at this moment.
     pub fn takes(
         &self,
         cast: &Cast,
         crucible: &ItemStack,
         hours: f64,
         content: &Content,
-    ) -> Result<u16, PourStop> {
+    ) -> Result<Melt<ItemId>, PourStop> {
         let def = content.items.def(crucible.item);
         let holds = def.is_some_and(|def| def.crucible.is_some());
-        let melt = crucible.melt().filter(|_| holds);
-        let melt = melt.ok_or(PourStop::Empty)?;
-        let metal = content.metals.get(melt.metal).ok_or(PourStop::Mixed)?;
-        if metal.firmness(crucible.degrees(hours)) != Firmness::Liquid {
+        let blend = crucible.blend().filter(|_| holds);
+        let blend = blend.ok_or(PourStop::Empty)?;
+        let molten = content.metals.molten(&blend).ok_or(PourStop::Unfit)?;
+        let firmness = molten.firmness(crucible.degrees(hours));
+        if firmness != Firmness::Liquid {
             return Err(PourStop::Cold);
         }
-        if self.output(melt.metal).is_none()
-            || cast.melt.is_some_and(|it| it.metal != melt.metal)
-        {
+        let metal = molten.metal.ingot;
+        if self.output(metal).is_none() {
+            return Err(PourStop::Unfit);
+        }
+        if cast.melt.is_some_and(|it| it.metal != metal) {
             return Err(PourStop::Mixed);
         }
-        match self.room(cast).min(melt.units) {
+        match self.room(cast).min(blend.units()) {
             0 => Err(PourStop::Full),
-            units => Ok(units),
+            units => Ok(Melt { metal, units }),
         }
     }
 
@@ -201,21 +222,21 @@ impl Casting {
         hours: f64,
         content: &Content,
     ) -> Result<u16, PourStop> {
-        let units = self.takes(cast, crucible, hours, content)?;
-        let melt = crucible.melt().ok_or(PourStop::Empty)?;
+        let Melt { metal, units } =
+            self.takes(cast, crucible, hours, content)?;
+        let all = crucible.blend().ok_or(PourStop::Empty)?.units();
         let before = cast.melt.map_or(0, |melt| melt.units);
         let [old, new] = [before, units].map(f64::from);
         let heat = cast.degrees(hours) * old + crucible.degrees(hours) * new;
         cast.hot = Some(Hot::new((heat / (old + new)).round() as u16, hours));
         cast.melt = Some(Melt {
+            metal,
             units: before + units,
-            ..melt
         });
-        let left = melt.units - units;
-        crucible.load = (left > 0).then_some(Load::Melt(Melt {
-            units: left,
-            ..melt
-        }));
+        // What stays behind has become the same alloy.
+        let left = all - units;
+        let left = (left > 0).then_some(Melt { metal, units: left });
+        crucible.load = left.map(|melt| Load::Melt(Blend::from(melt)));
         Ok(units)
     }
 

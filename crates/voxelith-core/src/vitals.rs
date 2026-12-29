@@ -127,6 +127,9 @@ pub struct VitalsInput {
     /// The game time that passes in this tick, which nothing but the food goes by.
     #[builder(default)]
     pub hours: f64,
+    /// How much more food goes into carrying heavy armor, as a part of the usual.
+    #[builder(default)]
+    pub burden: f32,
     /// Nobody gets cold without it.
     #[builder(default)]
     pub exposure: Option<Exposure>,
@@ -481,7 +484,7 @@ impl Vitals {
         };
         self.hunger.drain(
             &mut self.satiety,
-            rate,
+            rate * (1. + f64::from(input.burden)),
             f64::from(input.dt) * hungry,
             f64::from(healed) * f64::from(Self::SATIETY_PER_HEALTH) * hungry,
         );

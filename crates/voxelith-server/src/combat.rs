@@ -146,11 +146,11 @@ impl Combat {
         let hurt = if let Ok((_, pose, mut inventory, mut state, _, gait)) =
             players.get_mut(target)
         {
-            let blow = (thrust.damage, sight.origin);
+            let blow = (thrust.force, sight.origin);
             let body = (pose, gait.is_low());
             state.strike(blow, due, body, &mut inventory, world)
         } else {
-            beasts.strike(target, player, thrust.damage);
+            beasts.strike(target, player, thrust.force.damage);
             true
         };
         if hurt {

@@ -393,14 +393,26 @@ pub struct Progress(pub Deeds);
 
 /// Request one instant action without predicting the reward or replacement.
 #[derive(
-    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+    Message,
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    TypedBuilder,
 )]
 pub struct Interact {
     pub pos: BlockPos,
     /// The server checks that the hand is still wielded before acting.
     pub slot: HeldSlot,
     /// Match the click even for an empty hand, which can harvest or take food.
+    #[builder(default)]
     pub expected_item: Option<ItemId>,
+    /// The click came with the key for a careful one, and means only a little of it.
+    #[builder(default)]
+    pub careful: bool,
 }
 
 #[derive(

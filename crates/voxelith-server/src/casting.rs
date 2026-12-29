@@ -100,6 +100,14 @@ impl Edits<'_, '_> {
         let poured =
             casting.pour(&mut cast, &mut crucible, hours, self.content());
         let Ok(units) = poured else { return };
+        let mixed = held.and_then(|it| it.blend());
+        let mixed = mixed.is_some_and(|blend| blend.parts().count() > 1);
+        let metal = cast
+            .melt
+            .and_then(|melt| self.content().metals.get(melt.metal));
+        if mixed && metal.is_some_and(|it| !it.alloy.is_empty()) {
+            self.reports.did(player, Feat::Alloy);
+        }
         tracing::debug!("{player} poured {units} units into {pos:?}: {cast:?}");
         inventory.inventory.swap_held(slot, crucible);
         inventory.queue_snapshot();

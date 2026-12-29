@@ -218,12 +218,18 @@ impl Gear {
     pub fn thrust(&self) -> Option<Thrust> {
         Some(match self {
             Self::Spear(weapon) => Thrust {
-                damage: weapon.stab,
+                force: Force {
+                    damage: weapon.stab,
+                    level: weapon.level,
+                },
                 reach: WeaponDef::REACH,
                 interval: WeaponDef::STAB_INTERVAL,
             },
             Self::Sword(sword) => Thrust {
-                damage: sword.stab,
+                force: Force {
+                    damage: sword.stab,
+                    level: sword.level,
+                },
                 reach: sword.reach,
                 interval: Duration::from_secs_f32(sword.seconds),
             },
@@ -296,6 +302,14 @@ impl Shield {
     }
 }
 
+/// How hard a blow is, whoever or whatever it comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Force {
+    pub damage: f32,
+    /// Tells how well it gets through armor, see [`super::Armor::soften`].
+    pub level: u8,
+}
+
 /// How much health a weapon takes, in the hand and in flight.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -303,6 +317,7 @@ pub struct WeaponDef {
     pub stab: f32,
     #[serde(rename = "throw")]
     pub thrown: f32,
+    pub level: u8,
 }
 
 impl Quotable for WeaponDef {
@@ -337,7 +352,7 @@ impl WeaponDef {
 /// One stab with a weapon in the hand.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Thrust {
-    pub damage: f32,
+    pub force: Force,
     /// How far it goes from the eye, in blocks.
     pub reach: f64,
     /// The shortest time until the next one.
@@ -352,6 +367,7 @@ pub struct SwordDef {
     pub reach: f64,
     /// The time between two stabs.
     pub seconds: f32,
+    pub level: u8,
 }
 
 impl SwordDef {
@@ -372,6 +388,7 @@ pub struct BowDef {
     /// Whatever carries this tag flies from its string.
     pub arrows: TagId,
     pub damage: [f32; 2],
+    pub level: u8,
     /// Blocks per second.
     pub speed: [f32; 2],
     /// The largest angle in degrees between the sight and the arrow.
@@ -383,7 +400,7 @@ pub struct BowDef {
 /// What one arrow does that has been drawn for some time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shot {
-    pub damage: f32,
+    pub force: Force,
     pub speed: f32,
     pub spread: f32,
 }
@@ -419,7 +436,10 @@ impl BowDef {
         let power = self.power(held);
         let at = |[weak, full]: [f32; 2]| weak + (full - weak) * power;
         (held >= Self::SHORTEST).then(|| Shot {
-            damage: at(self.damage),
+            force: Force {
+                damage: at(self.damage),
+                level: self.level,
+            },
             speed: at(self.speed),
             spread: at(self.spread),
         })
@@ -431,6 +451,7 @@ impl BowDef {
 pub(super) struct BowFile {
     pub(super) arrows: String,
     pub(super) damage: [f32; 2],
+    pub(super) level: u8,
     pub(super) speed: [f32; 2],
     pub(super) spread: [f32; 2],
     pub(super) seconds: f32,

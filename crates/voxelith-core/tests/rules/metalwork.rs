@@ -46,7 +46,8 @@ impl Smithy {
         let metal = self.stack("copper-ingot", 1).item;
         ItemStack {
             hot: Some(Hot::new(degrees, hour)),
-            load: (units > 0).then_some(Load::Melt(Melt { metal, units })),
+            load: (units > 0)
+                .then_some(Load::Melt(Melt { metal, units }.into())),
             ..self.stack("crucible", 1)
         }
     }
@@ -399,7 +400,7 @@ fn nuggets_share_the_heat() {
         for &units in steps {
             forge.fill(Melt { metal, units }, true, 0.);
         }
-        (forge.work.unwrap().melt().unwrap().units, forge.heat)
+        (forge.work.unwrap().blend().unwrap().units(), forge.heat)
     };
     let (units, heat) = fill(&[100], smithy.crucible(100, 1020, 0.));
     assert_eq!(units, 200);
@@ -461,7 +462,10 @@ fn small_batches_save_no_coal() {
 fn both_ends_see_the_same_heat() {
     let smithy = Smithy::load();
     let content = &smithy.0;
-    let copper = content.metals.all().first().unwrap();
+    let copper = content
+        .metals
+        .get(smithy.stack("copper-ingot", 1).item)
+        .unwrap();
     let work = [
         smithy.stack("copper-ingot", 1),
         smithy.crucible(100, 20, 0.),
@@ -477,7 +481,7 @@ fn both_ends_see_the_same_heat() {
             let mut taken = forge;
             let taken = taken.take().unwrap().degrees(0.);
             assert_eq!(taken > Hot::TOUCH, shown > Hot::TOUCH, "{heat}");
-            if work.item == copper.ingot || work.melt().is_some() {
+            if work.item == copper.ingot || work.blend().is_some() {
                 let firm = [shown, heat, taken].map(|it| copper.firmness(it));
                 assert_eq!(firm, [firm[0]; 3], "{heat}");
                 let pours = f64::from(copper.melts + Forge::TO_POUR);
@@ -597,7 +601,8 @@ fn metal_moves_without_a_loss() {
     let content = &smithy.0;
     let pickaxe = smithy.casting("pickaxe");
     let units = |cast: &Cast| cast.melt.map_or(0, |it| it.units);
-    let held = |crucible: &ItemStack| crucible.melt().map_or(0, |it| it.units);
+    let held =
+        |crucible: &ItemStack| crucible.blend().map_or(0, |it| it.units());
     let mut cast = pickaxe.fresh();
     for (amount, degrees, expected) in [
         (0, 1300, Err(PourStop::Empty)),
@@ -657,7 +662,7 @@ fn metal_moves_without_a_loss() {
         anvil.finished(&cast, hours, content).unwrap_err();
         let mut full = smithy.crucible(200, 1300, hours);
         let poured = anvil.pour(&mut cast, &mut full, hours, content);
-        assert_eq!((poured, full.melt()), (Ok(200), None));
+        assert_eq!((poured, full.blend()), (Ok(200), None));
     }
     // Its bits do not fit into one stack.
     let bits = Cast {
@@ -859,7 +864,7 @@ fn impossible_metal_leaves_the_rest() {
     assert_eq!(saved(full), Some(full));
     let melt = |code, units| {
         let metal = smithy.stack(code, 1).item;
-        Some(Load::Melt(Melt { metal, units }))
+        Some(Load::Melt(Melt { metal, units }.into()))
     };
     let ingots = smithy.stack("copper-ingot", 4);
     for (stack, load) in [

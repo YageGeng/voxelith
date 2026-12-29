@@ -5,7 +5,7 @@ use bevy::{math::DVec3, platform::collections::HashSet, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, Blow, ContainerMenu, Content, Feat, GameMode, GarmentSlot,
+    BlockPos, Blow, ContainerMenu, Content, Feat, Force, GameMode, GarmentSlot,
     HeldSlot, Inventory, InventoryAction, ItemId, ItemStack, Pot, Shot,
     ToolKind, WeaponDef, Wear,
 };
@@ -60,7 +60,7 @@ pub struct DropSpawn {
     pub(crate) thrower: Option<Entity>,
     /// How hard an arrow hits. A thrown weapon knows that by itself.
     #[builder(default, setter(strip_option))]
-    pub(crate) damage: Option<f32>,
+    pub(crate) force: Option<Force>,
 }
 
 /// The players as [`PlayerInventory::receive`] serves them.
@@ -503,7 +503,12 @@ impl PlayerInventory {
             .chest
             .is_some_and(|pos| edits.terrain.chunks.pot(pos).is_some());
         let mut slots = before;
-        let tools = self.inventory.craft;
+        let grid = self.inventory.craft;
+        let tools = if action.crafts() {
+            self.inventory.craft_tools(edits.content())
+        } else {
+            [false; 9]
+        };
         let garments = self.inventory.garments;
         let thrown = ContainerMenu::builder()
             .inventory(&mut self.inventory)
@@ -514,15 +519,10 @@ impl PlayerInventory {
             .build()
             .apply(action, self.mode)?;
         if action.crafts() {
-            for (before, after) in tools.into_iter().zip(self.inventory.craft) {
-                // Whoever mends clothes uses up the old ones, which did not wear out.
-                let mended = before.is_some_and(|stack| {
-                    let def = edits.content().items.def(stack.item);
-                    def.is_some_and(|def| def.garment.is_some())
-                });
-                if !mended {
-                    self.note_wear(before, after, edits.content());
-                }
+            // Whatever went into the product did not wear out.
+            let cells = grid.into_iter().zip(self.inventory.craft).zip(tools);
+            for ((before, after), _) in cells.filter(|(_, tool)| *tool) {
+                self.note_wear(before, after, edits.content());
             }
         }
         if self.inventory.garments != garments {
@@ -533,6 +533,13 @@ impl PlayerInventory {
             };
             if GarmentSlot::CLOTHES.into_iter().all(worn) {
                 edits.reports.did(id, Feat::Dress);
+            }
+            let armor = self.inventory.garments.get(GarmentSlot::Armor.index());
+            let armor = armor.copied().flatten().and_then(|stack| {
+                edits.content().items.def(stack.item)?.contains
+            });
+            if armor.is_some() {
+                edits.reports.did(id, Feat::Armor);
             }
         }
         let edited = self.chest.filter(|_| slots != before);
@@ -617,7 +624,7 @@ impl DropSpawn {
             .velocity(way * shot.speed)
             .keep_separate(true)
             .thrower(archer)
-            .damage(shot.damage)
+            .force(shot.force)
             .build()
     }
 

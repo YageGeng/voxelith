@@ -252,7 +252,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 61);
+        assert_eq!(texts.len(), 63);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -304,7 +304,7 @@ fn shipped_guides_are_filled_in() {
     // A head gives back less than an ingot, and a copper trough holds more than a wooden one.
     let tools = find(&zh, "铜工具");
     assert!(tools.contains("敲成 20 份铜碎块"));
-    assert!(tools.contains("一个铜头只敲得出 14 份"));
+    assert!(tools.contains("一个铜头或者装了木柄的工具只敲得出 14 份"));
     let feeding = find(&zh, "草料和冬天");
     assert!(feeding.contains("木食槽的一层，干草或秸秆是 8 份"));
     assert!(feeding.contains("铜食槽的一层分别是 16 份和 16 份"));
@@ -312,7 +312,78 @@ fn shipped_guides_are_filled_in() {
     assert!(find(&zh, "建材").contains("得 4 块"));
     assert!(find(&zh, "草料和冬天").contains("一只羊要 54 份"));
     assert!(find(&zh, "繁殖和驯化").contains("牛 14 天"));
-    assert!(find(&en, "Wooden Armor and Shield").contains("20% of the rest"));
+    assert!(find(&en, "Armor and Shields").contains("20% of the rest"));
+    let armor = find(&zh, "护甲和盾");
+    assert!(armor.contains("先减 1 点，再少 30%，能挨 160 下"));
+    assert!(armor.contains("走路慢 10%，也饿得快 10%"));
+    let bronze = find(&zh, "青铜");
+    for fact in [
+        "铜 88–92%，锡 8–12%",
+        "铜 50–70%，锌 20–30%，铋 10–20%",
+        "一锭 铜粒 18、锡粒 2；两锭 铜粒 36、锡粒 4；三锭 铜粒 54、锡粒 6",
+        "十锭 铜粒 180、锡粒 20",
+        "一锭 铜粒 14、锌粒 4、铋粒 2",
+        "一锭 铜粒 16、银粒 2、金粒 2",
+        "一坩埚放 23 粒铜、2 粒锡，黑青铜放 21 粒铜、2 粒银、2 粒金",
+        "重熔只要 850°C",
+    ] {
+        assert!(bronze.contains(fact), "{fact}: {bronze}");
+    }
+    let mending = find(&en, "Repairs and Scrap");
+    assert!(mending.contains("Tools take 5 bits, shears 3 and metal armor 20"));
+    assert!(mending.contains("less each time") && mending.contains("5% of"));
+    assert!(mending.contains("A tool gives 14 bits"));
+    assert!(mending.contains("A copper anvil gives 7 ingots"));
+}
+
+/// The table follows the size of the crucible, and tells nothing where no whole piece fits.
+#[test]
+fn tables_fit_any_crucible() {
+    for (room, ten) in [
+        (200, Some("十锭 铜粒 180、锡粒 20")),
+        (1000, Some("十锭 铜粒 184、锡粒 16")),
+        (65535, Some("十锭 铜粒 184、锡粒 16")),
+        // A single nugget is left over from crucibles that hold 39.
+        (199, None),
+    ] {
+        let change = [("items/crucible", "crucible", json!(room))];
+        let base = Base {
+            content: Fixtures::shipped_with(&change).unwrap(),
+            ..Base::load()
+        };
+        match (base.write("zh_cn"), ten) {
+            (Ok(texts), Some(ten)) => {
+                let mut bodies = texts.iter().flat_map(|it| &it.body);
+                assert!(bodies.any(|it| it.text.contains(ten)), "{room}");
+                let mut bodies = texts.iter().flat_map(|it| &it.body);
+                let ingots = format!("够 {} 块锭", room / 100);
+                assert!(bodies.any(|it| it.text.contains(&ingots)), "{room}");
+            },
+            (Err(error), None) => {
+                assert!(error.to_string().contains("batch."), "{error}");
+            },
+            (found, _) => panic!("{room}: {:?}", found.err()),
+        }
+    }
+}
+
+/// The handbook never tells to put something into a crucible that spoils the bronze.
+#[test]
+fn guides_name_no_blend_that_fails() {
+    // Two of twenty nuggets are more tin than this, and no other number comes closer.
+    let shares = json!({"copper-ingot": [91, 92], "tin-ingot": [8, 9]});
+    for change in [
+        ("metals/tin-bronze", "alloy", shares),
+        // The table counts pieces, which only works as long as they are of one size.
+        ("metals/copper", "smelts.copper-nugget", json!(10)),
+    ] {
+        let base = Base {
+            content: Fixtures::shipped_with(&[change]).unwrap(),
+            ..Base::load()
+        };
+        let error = base.write("zh_cn").unwrap_err().to_string();
+        assert!(error.contains("tin-bronze-ingot.batch.1."), "{error}");
+    }
 }
 
 /// A number that somebody types into a text is wrong as soon as the rule changes.
@@ -595,7 +666,10 @@ fn panning_is_explained_step_by_step() {
     let river = ["wooden-pan-gravel", "wooden-pan-sand"];
     for (code, chance) in [("copper-nugget", 0.1), ("gold-nugget", 0.001)] {
         let washed = river.map(|pan| (Step::Pan { chance }, vec![one(pan)]));
-        assert_eq!(from(code), washed, "{code}");
+        let mut found = from(code);
+        // Ingots and moulds only give back what went into them.
+        found.retain(|(step, _)| matches!(step, Step::Pan { .. }));
+        assert_eq!(found, washed, "{code}");
     }
     let pan = base.content.items.def(base.item("wooden-pan")).unwrap();
     let loads = pan.pan.as_ref().unwrap().loads.iter();
@@ -717,15 +791,18 @@ fn ways_follow_the_rules() {
     assert!(steps.contains(&&Step::Craft));
     assert!(steps.contains(&&Step::Fire { hours: 8. }));
     // Whatever takes part in forging tells so, and a piece in work goes back on the anvil.
-    let shapes = base.content.smithing.all().len();
+    let smithing = &base.content.smithing;
+    let shapes = smithing.of(base.item("copper-ingot")).count();
+    // The softest anvil that people cast is good for five metals, a hammer as well.
+    let all = smithing.all().len() + 5;
     for (code, step, count) in [
         ("copper-ingot", Step::Forge, shapes + 1),
-        ("copper-anvil", Step::Forge, shapes + 1),
-        ("copper-hammer", Step::Forge, shapes + 1),
+        ("copper-anvil", Step::Forge, all),
+        ("copper-hammer", Step::Forge, all),
         ("stone-hammer", Step::Forge, 0),
         ("copper-billet", Step::Forge, 0),
-        ("copper-anvil", Step::Reforge, 1),
-        ("copper-hammer", Step::Reforge, 1),
+        ("copper-anvil", Step::Reforge, 5),
+        ("copper-hammer", Step::Reforge, 5),
         ("copper-billet", Step::Reforge, 1),
         ("stone-hammer", Step::Reforge, 0),
     ] {
@@ -840,7 +917,7 @@ fn sources_keep_their_word() {
                 Step::Forge => content.metals.all().iter().any(|metal| {
                     let shapes = content.smithing.of(metal.ingot);
                     let made = shapes.map(|it| (it.output, it.count));
-                    let mut made = made.chain([(metal.billet, 1)]);
+                    let mut made = made.chain(metal.billet.map(|it| (it, 1)));
                     let anvil = way.blocks.iter().map(block);
                     let anvil = anvil.map(BlockDef::anvil);
                     made.any(|it| it == (*output, *count.start()))
@@ -878,6 +955,11 @@ fn sources_keep_their_word() {
                     charring.charcoal == id && *count.end() == most
                 },
                 Step::Melt { .. } => false,
+                Step::Alloy { shares } => {
+                    content.metals.all().iter().any(|metal| {
+                        metal.alloy == *shares && metal.ingot == *output
+                    })
+                },
                 Step::Cast { units } => {
                     let mould = inputs[1].item;
                     content.castings.all().iter().any(|casting| {
@@ -1266,15 +1348,22 @@ fn ore_waits_for_a_better_pickaxe() {
             .map(|id| content.blocks.def(id).unwrap().code.clone())
             .collect()
     };
-    let worse = [("items/copper-pickaxe", "tool.tier", json!(1))];
+    let worse = [
+        ("items/copper-pickaxe", "tool.tier", json!(1)),
+        ("items/bronze-pickaxe", "tool.tier", json!(1)),
+        ("items/bronze-pickaxe", "variants.poor", json!({})),
+    ];
     let worse = Fixtures::shipped_with(&worse).unwrap();
     assert!(mined(&worse, "chunk-malachite-poor").is_empty());
     assert!(mined(&worse, "coal").len() > 16);
     let shipped = Fixtures::bundled();
     // Two rocks hold it, with crystals and without.
     assert_eq!(mined(&shipped, "chunk-malachite-poor").len(), 4);
-    // Iron is harder than copper and silver.
-    assert!(mined(&shipped, "chunk-hematite-poor").is_empty());
+    // Iron is harder than copper and silver, but not than bronze.
+    assert_eq!(mined(&shipped, "chunk-hematite-poor").len(), 4);
+    let soft = [("items/bronze-pickaxe", "tool.tier", json!(2))];
+    let soft = Fixtures::shipped_with(&soft).unwrap();
+    assert!(mined(&soft, "chunk-hematite-poor").is_empty());
     for nugget in ["copper-nugget", "iron-nugget"] {
         let stones = mined(&shipped, nugget);
         let loose = stones.iter().all(|code| code.contains("-stones-"));

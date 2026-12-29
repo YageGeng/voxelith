@@ -1,0 +1,24 @@
+{
+  "variants": {
+    "tin": {},
+    "bismuth": {"tool.durability": 770, "weapon.stab": 5.0, "weapon.throw": 8.0},
+    "black": {"tool.durability": 770, "weapon.stab": 5.5, "weapon.throw": 8.8},
+    "poor": {"tool.durability": 490, "weapon.stab": 3.5, "weapon.throw": 5.6, "weapon.level": 3, "tool.tier": 2}
+  },
+  "code": "{variant}-bronze-spear",
+  "tags": ["bronze-tools"],
+  "texture": "item/{variant}_bronze_spear",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 8, 10, 8], "texture": "item3d/tool_handle"},
+    [7, 10, 7, 8, 14, 8],
+    {"box": [7, 11, 6, 8, 14, 7], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [7, 11, 8, 8, 14, 9], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [7, 14, 7, 8, 16, 8], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "max_stack": 1,
+  "tool": {"kind": "spear", "tier": 3, "speed": 1.0, "durability": 700},
+  "weapon": {"stab": 5.2, "throw": 8.3, "level": 4},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

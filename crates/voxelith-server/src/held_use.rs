@@ -130,7 +130,9 @@ impl PlayerInventory {
             },
             Some(pos) => {
                 let block = content.blocks.target(chunks.cell(pos)?);
-                UseAction::at(pos, block, stack, content)?
+                let other = self.inventory.other_hand(slot);
+                let other = self.inventory.held(other);
+                UseAction::at(pos, block, (stack, other), content)?
             },
         };
         Some(HeldUse::builder().slot(slot).action(action).build())
@@ -356,6 +358,8 @@ impl Handling<'_, '_> {
 impl HeldUse {
     /// The water begins to splash this long after the beginning of a stretch.
     const SPLASH: Duration = Duration::from_millis(200);
+    /// The hammer comes down on a repair once in this time.
+    const BLOWS: Duration = Duration::from_millis(500);
 
     /// Install all timed actions in the order of one tick.
     pub(crate) fn resolve() -> ScheduleConfigs<ScheduleSystem> {
@@ -365,6 +369,7 @@ impl HeldUse {
             Self::throw,
             Self::process,
             Self::pour,
+            Self::mend,
             Self::shoot,
             Self::handle,
             Self::pan,
@@ -623,6 +628,51 @@ impl HeldUse {
                     continue;
                 },
                 Progress::Done => edits.cast_metal(id, pos, slot, &mut player),
+                Progress::Broken => {},
+            }
+            commands.entity(id).remove::<Self>();
+            if let Some(client) = peers.client(id) {
+                stops.write(action.stopped(client, false));
+            }
+        }
+    }
+
+    /// Hammer on a worn tool or on armor, which is as good as it gets at the very end. Whoever
+    /// stops before that has spent nothing.
+    pub(crate) fn mend(
+        mut commands: Commands<'_, '_>,
+        time: Res<'_, Time<Fixed>>,
+        (mut edits, mut voices): (Edits<'_, '_>, Voices<'_, '_>),
+        mut players: Query<'_, '_, (Entity, &mut Self, &mut PlayerInventory)>,
+        peers: Peers<'_, '_>,
+        mut stops: MessageWriter<'_, ToClients<WorkStopped>>,
+    ) {
+        for (id, mut action, mut player) in &mut players {
+            let UseAction::Mend { pos, .. } = action.action else {
+                continue;
+            };
+            let main = player.inventory.main_hand() == action.slot;
+            let ready = edits.can_mend(id, pos, &player).map(|_| ());
+            let ready = ready.and(main.then_some(()).ok_or("the other hand"));
+            if let Err(reason) = ready {
+                edits.reports.refuse(id, "mend", Some(pos), reason);
+            }
+            let before = action.elapsed;
+            let progress =
+                action.progress(&player.inventory, ready.is_ok(), &time);
+            // One blow after the other, the first of them at once.
+            let blow = |at: Duration| {
+                at.as_nanos().div_ceil(HeldUse::BLOWS.as_nanos())
+            };
+            if progress != Progress::Broken
+                && blow(before) != blow(action.elapsed)
+            {
+                let middle = pos.0.as_dvec3() + DVec3::splat(0.5);
+                voices.noise(Noise::Hammer, middle);
+            }
+            match progress {
+                Progress::Waiting => continue,
+                Progress::Done => edits.mend(id, pos, &mut player),
                 Progress::Broken => {},
             }
             commands.entity(id).remove::<Self>();

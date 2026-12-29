@@ -141,7 +141,7 @@ mod tests {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
         let content = crate::tests::Harness::pack();
         let wardrobe = Wardrobe::load(root, &content).unwrap();
-        assert_eq!(wardrobe.garments.len(), 8);
+        assert_eq!(wardrobe.garments.len(), 13);
         let bare = wardrobe.dressed([]);
         // Only an image of the same kind goes into the texture that the materials show.
         let kind = bare.texture_descriptor.clone();

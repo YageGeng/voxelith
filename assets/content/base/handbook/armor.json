@@ -4,6 +4,20 @@
   "icon": "wooden-shield",
   "about": [
     "wooden-armor",
-    "wooden-shield"
+    "wooden-shield",
+    "hide-vest",
+    "copper-scales",
+    {
+      "tag": "bronze-rings"
+    },
+    {
+      "tag": "metal-armor"
+    }
+  ],
+  "goals": [
+    {
+      "code": "metal",
+      "feat": "armor"
+    }
   ]
 }

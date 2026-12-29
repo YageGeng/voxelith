@@ -1,0 +1,6 @@
+{
+  "ingot": "zinc-ingot",
+  "bits": "zinc-nugget",
+  "melts": 419,
+  "smelts": {"zinc-nugget": 5, "zinc-ingot": 100}
+}

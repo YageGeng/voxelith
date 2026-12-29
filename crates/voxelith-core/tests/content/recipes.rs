@@ -423,7 +423,7 @@ fn batches_pair_loose_inputs_anew() {
 }
 
 /// A copper tool is a head on a stick, a saw beats an axe, and a chisel takes metal apart
-/// but no tool with a handle. A stone hammer is too soft for all that takes a copper one.
+/// whether it has a handle or not. A stone hammer is too soft for all that takes a copper one.
 #[test]
 fn copper_goods_craft() {
     let content = Fixtures::bundled();
@@ -449,7 +449,9 @@ fn copper_goods_craft() {
         let bits = crafted(&[head, "copper-chisel"]);
         assert_eq!(bits, made("copper-bits", 14), "{head}");
         let handle = crafted(&[tool, "copper-chisel"]);
-        assert_eq!(handle, None, "{tool}");
+        // Nothing tells the two chisels in the grid apart.
+        let whole = made("copper-bits", 14).filter(|_| tool != "copper-chisel");
+        assert_eq!(handle, whole, "{tool}");
         tools += 1;
     }
     assert_eq!(tools, 12);
@@ -465,6 +467,21 @@ fn copper_goods_craft() {
         (&[ingot, hammer], "copper-fence", 4),
         (&[ingot, ingot, hammer], "copper-fence-gate", 1),
         (&[ingot, ingot, ingot, hammer], "copper-trough", 1),
+        (&["copper-shears", "copper-chisel"], "copper-bits", 7),
+        (&["copper-scale-armor", "copper-chisel"], "copper-bits", 56),
+        (&["copper-anvil", "copper-chisel"], ingot, 7),
+        (
+            &["black-bronze-axe", "copper-chisel"],
+            "black-bronze-bits",
+            14,
+        ),
+        (
+            &["tin-bronze-anvil", "copper-chisel"],
+            "tin-bronze-ingot",
+            7,
+        ),
+        (&["gold-ingot", "copper-chisel"], "gold-nugget", 20),
+        (&["stone-axe", "copper-chisel"], "", 0),
         (&[ingot; 4], "", 0),
         (&["rope", "raw-hide", "raw-hide", ingot], "horse-tack", 1),
     ] {

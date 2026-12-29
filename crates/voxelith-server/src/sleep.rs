@@ -459,11 +459,11 @@ mod tests {
                 .slot(slot)
                 .expected_item(None)
                 .build();
-            let click = Interact {
-                pos,
-                slot,
-                expected_item: None,
-            };
+            let click = Interact::builder()
+                .pos(pos)
+                .slot(slot)
+                .expected_item(None)
+                .build();
             let craft = Craft {
                 pos,
                 action: CraftAction::Shape(0, 0),

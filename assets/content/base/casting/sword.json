@@ -1,6 +1,12 @@
 {
   "mould": "mould-sword",
-  "outputs": {"copper-ingot": "copper-sword-blade"},
+  "outputs": {
+    "copper-ingot": "copper-sword-blade",
+    "tin-bronze-ingot": "tin-bronze-sword-blade",
+    "bismuth-bronze-ingot": "bismuth-bronze-sword-blade",
+    "black-bronze-ingot": "black-bronze-sword-blade",
+    "poor-bronze-ingot": "poor-bronze-sword-blade"
+  },
   "units": 100,
   "uses": 5
 }

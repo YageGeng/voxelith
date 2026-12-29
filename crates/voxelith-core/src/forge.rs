@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    Content, FireContent, FireEvents, Hot, Inventory, ItemDef, ItemRegistry,
-    ItemStack, Lighter, Load, Melt, Metal, content::Quotable,
+    Blend, Content, FireContent, FireEvents, Hot, Inventory, ItemDef,
+    ItemRegistry, ItemStack, Lighter, Load, Melt, Metal, content::Quotable,
 };
 
 /// The coals and the one thing that lies in them.
@@ -61,7 +61,7 @@ pub enum ForgeStop {
     Stoked,
     /// Something else lies there, or no more of the same fits.
     Taken,
-    /// Two metals do not go into one crucible.
+    /// There are too many metals in the crucible.
     Mixed,
 }
 
@@ -149,11 +149,16 @@ impl Forge {
     )]
     pub fn shown(&self, lit: bool, hours: f64, content: &Content) -> u16 {
         let degrees = self.degrees(lit, hours) as u16;
-        let work = self.work.as_ref();
-        let metal = work.and_then(|work| content.metals.of(work));
-        let marks = metal.map(|metal| {
-            let pours = metal.melts.saturating_add(Self::TO_POUR);
-            [metal.forges(), metal.melts, pours]
+        let marks = self.work.as_ref().and_then(|work| {
+            let metals = &content.metals;
+            let (forges, melts) = if let Some(blend) = work.blend() {
+                let molten = metals.molten(&blend)?;
+                (molten.metal.forges(), molten.melts)
+            } else {
+                let metal = metals.of_piece(work.item)?;
+                (metal.forges(), metal.melts)
+            };
+            Some([forges, melts, melts.saturating_add(Self::TO_POUR)])
         });
         let warm = Hot::TOUCH as u16 + 1;
         let marks = marks.into_iter().flatten().chain([warm]);
@@ -189,15 +194,14 @@ impl Forge {
             return Hot::COLD.into();
         };
         let metals = &content.metals;
-        let metal = metals.get(work.item);
-        let (end, pace) = match metal.or_else(|| metals.of_billet(work.item)) {
+        let (end, pace) = match metals.of_piece(work.item) {
             Some(metal) => {
                 let end = degrees.min(metal.melts - Self::MARGIN);
                 let end = f64::from(end);
                 (end, (end - f64::from(Hot::COLD)) / Self::SOAKING)
             },
             None => {
-                let units = work.melt().map_or(0, |melt| melt.units);
+                let units = work.blend().map_or(0, |blend| blend.units());
                 let pace = Self::HEATING * Self::mass(Metal::INGOT);
                 (degrees.into(), pace / Self::mass(units))
             },
@@ -244,19 +248,42 @@ impl Forge {
         };
     }
 
-    /// Melt cold pieces in the crucible, which the rules have allowed.
+    /// Put cold pieces of a metal into the crucible, which the rules have allowed.
     ///
     /// Several handfuls leave it as hot as one of the same weight.
     pub fn fill(&mut self, melt: Melt<crate::ItemId>, lit: bool, hours: f64) {
         self.settle(lit, hours);
         let Some(work) = &mut self.work else { return };
-        let before = work.melt().map_or(0, |melt| melt.units);
-        let units = before + melt.units;
-        work.load = Some(Load::Melt(Melt { units, ..melt }));
-        let [old, new] = [before, units].map(Self::mass);
+        let before = work.blend();
+        let Some(after) = before
+            .map_or_else(|| Some(Blend::from(melt)), |blend| blend.with(melt))
+        else {
+            return;
+        };
+        work.load = Some(Load::Melt(after));
+        let [old, new] = [before.map_or(0, |it| it.units()), after.units()];
+        let [old, new] = [old, new].map(Self::mass);
         // Nothing but the metal is cold.
         let cold = f64::from(Hot::COLD) * (new - old);
         self.heat = (self.heat * old + cold) / new;
+    }
+
+    /// Take the metal that went in last out of a crucible again, in bits. Fingers only reach
+    /// into one that looks cold enough to touch.
+    pub fn unload(
+        &mut self,
+        lit: bool,
+        hours: f64,
+        content: &Content,
+    ) -> Option<Vec<ItemStack>> {
+        if f64::from(self.shown(lit, hours, content)) > Hot::TOUCH {
+            return None;
+        }
+        let work = self.work.as_mut()?;
+        let (rest, last) = work.blend()?.split_last()?;
+        let metal = content.metals.get(last.metal)?;
+        work.load = rest.map(Load::Melt);
+        Some(metal.crumbs(last.units, content))
     }
 
     /// Take the piece out with the heat that it has. The fire needs no clock for that.
@@ -352,11 +379,15 @@ impl FireContent {
             if work.count != 1 {
                 return Some(Err(ForgeStop::Taken));
             }
-            let melt = work.melt();
-            if melt.is_some_and(|melt| melt.metal != metal.ingot) {
+            let blend = work.blend();
+            let more = Melt {
+                metal: metal.ingot,
+                units,
+            };
+            if blend.is_some_and(|blend| blend.with(more).is_none()) {
                 return Some(Err(ForgeStop::Mixed));
             }
-            let room = room.saturating_sub(melt.map_or(0, |melt| melt.units));
+            let room = room.saturating_sub(blend.map_or(0, |it| it.units()));
             let count = stack.count.min(room / units);
             return Some(if count == 0 {
                 Err(ForgeStop::Taken)
@@ -364,11 +395,12 @@ impl FireContent {
                 Ok(ForgeAction::Fill(count))
             });
         }
-        let most = if metals.get(stack.item).is_some() {
+        // What no hammer moves has no business in there without a crucible.
+        let piece = metals.of_piece(stack.item);
+        let forged = piece.and_then(|metal| metal.billet);
+        let most = if forged.is_some() && forged != Some(stack.item) {
             batch
-        } else if def.crucible.is_some()
-            || metals.of_billet(stack.item).is_some()
-        {
+        } else if def.crucible.is_some() || forged.is_some() {
             1
         } else {
             // Whoever brings wood mistakes it for a fire pit.

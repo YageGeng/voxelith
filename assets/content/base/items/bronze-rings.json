@@ -1,0 +1,18 @@
+{
+  "variants": ["tin", "bismuth", "black", "poor"],
+  "code": "{variant}-bronze-rings",
+  "tags": ["bronze-rings"],
+  "texture": "item/{variant}_bronze_rings",
+  "model": {"boxes": [
+    [3, 0, 4, 8, 1, 5],
+    [3, 0, 8, 8, 1, 9],
+    [3, 0, 5, 4, 1, 8],
+    [7, 0, 5, 8, 1, 8],
+    {"box": [6, 1, 7, 12, 2, 8], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [6, 1, 11, 12, 2, 12], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [6, 1, 8, 7, 2, 11], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [11, 1, 8, 12, 2, 11], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "contains": {"item": "{variant}-bronze-bits", "count": 5}
+}

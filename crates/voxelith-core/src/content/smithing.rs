@@ -1,4 +1,6 @@
 //! Read the shapes that players can forge out of an ingot.
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
 use super::{
@@ -8,13 +10,13 @@ use super::{
 };
 use crate::{Bar, ItemId, Smithing, VoxelLayer};
 
-/// One shape for the ingot of a metal, with its lowest layer first.
+/// One shape for the ingots of some metals, with its lowest layer first.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SmithingFile {
-    metal: String,
     layers: Vec<Vec<String>>,
-    output: String,
+    /// The finished piece of each metal, by the code of the ingot.
+    outputs: BTreeMap<String, String>,
     #[serde(default = "SmithingFile::one")]
     count: u16,
 }
@@ -104,35 +106,41 @@ impl SmithingBook {
         let mut book = Self::default();
         for file in PackLoader::files(packs, Self::DIRECTORY)? {
             let raw: SmithingFile = file.read()?;
-            let metal = file.item("metal", &raw.metal, items)?;
-            let output = file.product("output", &raw.output, items)?;
-            let limit = items.def(output).map_or(0, |def| def.max_stack);
-            file.check([
-                (
-                    metals.get(metal).is_some(),
-                    "metal",
-                    "expected the ingot of a metal",
-                ),
-                // The output names the shape in messages and saves.
-                (
-                    book.get(metal, output).is_none(),
-                    "output",
-                    "the metal already has a shape for this item",
-                ),
-                (
-                    (1..=limit).contains(&raw.count),
-                    "count",
-                    "expected at least one piece, and no more than a stack",
-                ),
-            ])?;
-            book.0.push(
-                Smithing::builder()
-                    .metal(metal)
-                    .output(output)
-                    .count(raw.count)
-                    .goal(file.bar(&raw.layers)?)
-                    .build(),
-            );
+            let reason = "expected a finished piece for some metal";
+            file.check([(!raw.outputs.is_empty(), "outputs", reason)])?;
+            let goal = file.bar(&raw.layers)?;
+            for (metal, output) in &raw.outputs {
+                let key = format!("outputs.{metal}");
+                let metal = file.item(key.clone(), metal, items)?;
+                let output = file.product(&key, output, items)?;
+                let limit = items.def(output).map_or(0, |def| def.max_stack);
+                file.check([
+                    (
+                        metals.get(metal).is_some_and(|it| it.billet.is_some()),
+                        &*key,
+                        "expected the ingot of a metal that a hammer moves",
+                    ),
+                    // The output names the shape in messages and saves.
+                    (
+                        book.get(metal, output).is_none(),
+                        &*key,
+                        "the metal already has a shape for this item",
+                    ),
+                    (
+                        (1..=limit).contains(&raw.count),
+                        "count",
+                        "expected at least one piece, and no more than a stack",
+                    ),
+                ])?;
+                book.0.push(
+                    Smithing::builder()
+                        .metal(metal)
+                        .output(output)
+                        .count(raw.count)
+                        .goal(goal)
+                        .build(),
+                );
+            }
         }
         Ok(book)
     }

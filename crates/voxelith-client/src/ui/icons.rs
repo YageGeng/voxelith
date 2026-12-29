@@ -73,8 +73,8 @@ impl ItemIcons {
         let Some(def) = content.0.items.def(stack.item) else {
             return;
         };
-        let worn = stack.durability.zip(def.lasts(stack.quality));
-        let low = worn.is_some_and(|(uses, _)| def.is_low(uses, stack.quality));
+        let worn = stack.durability.zip(stack.lasts(def));
+        let low = def.is_low(&stack);
         let meter = if let Some(age) = def.food.zip(stack.spoil) {
             let status = Freshness::from(age);
             Some((status.fraction, status.color()))

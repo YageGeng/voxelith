@@ -101,13 +101,91 @@ impl Hot {
     }
 }
 
-/// The metal in a crucible or in a mould, whether it is liquid or not.
+/// Some metal in a crucible or in a mould, whether it is liquid or not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Melt<I> {
     /// The ingot of the metal, which names it.
     pub metal: I,
     /// Never zero, see [`crate::Metal::INGOT`].
     pub units: u16,
+}
+
+/// Everything in one crucible: each metal in the order in which it went in, without gaps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Blend<I>([Option<Melt<I>>; 4]);
+
+impl<I> From<Melt<I>> for Blend<I> {
+    /// Begin with one metal.
+    fn from(melt: Melt<I>) -> Self {
+        Self([Some(melt), None, None, None])
+    }
+}
+
+impl<I: Copy + PartialEq> Blend<I> {
+    /// How many metals share a crucible at most.
+    pub const MOST: usize = 4;
+
+    /// List every metal with its units.
+    pub fn parts(&self) -> impl Iterator<Item = Melt<I>> + Clone {
+        self.0.iter().flatten().copied()
+    }
+
+    /// Add up all metal.
+    pub fn units(&self) -> u16 {
+        let units = self.parts().map(|part| part.units);
+        units.fold(0, u16::saturating_add)
+    }
+
+    /// Put more metal in, unless that makes too many kinds. All of this kind now counts as the
+    /// last that came.
+    pub fn with(self, more: Melt<I>) -> Option<Self> {
+        let mut units = more.units;
+        let mut blend = Self([None; 4]);
+        let mut places = blend.0.iter_mut();
+        for part in self.parts() {
+            if part.metal == more.metal {
+                units = units.saturating_add(part.units);
+            } else {
+                *places.next()? = Some(part);
+            }
+        }
+        *places.next()? = Some(Melt { units, ..more });
+        Some(blend)
+    }
+
+    /// Take out all of the metal that came last. Nothing is left of a blend without any.
+    pub fn split_last(mut self) -> Option<(Option<Self>, Melt<I>)> {
+        let last = self.0.iter_mut().rev().find_map(Option::take)?;
+        Some((self.0.first()?.is_some().then_some(self), last))
+    }
+}
+
+impl<I> Blend<I> {
+    /// Translate every metal. Without one of them nothing is left.
+    fn map<T>(self, convert: impl Fn(I) -> Option<T>) -> Option<Blend<T>> {
+        let mut parts = [None, None, None, None];
+        for (from, to) in self.0.into_iter().zip(&mut parts) {
+            if let Some(Melt { metal, units }) = from {
+                let metal = convert(metal)?;
+                *to = Some(Melt { metal, units });
+            }
+        }
+        Some(Blend(parts))
+    }
+
+    /// Check for some metal, no gaps and every kind only once.
+    fn is_valid(&self) -> bool
+    where
+        I: PartialEq,
+    {
+        let parts = self.0.iter().flatten();
+        self.0.first().is_some_and(Option::is_some)
+            && self.0.is_sorted_by_key(Option::is_none)
+            && parts.clone().enumerate().all(|(index, part)| {
+                let mut before = parts.clone().take(index);
+                part.units > 0 && before.all(|it| it.metal != part.metal)
+            })
+    }
 }
 
 impl ItemStack {
@@ -122,9 +200,9 @@ impl ItemStack {
     }
 
     /// Look at the metal in a crucible.
-    pub fn melt(&self) -> Option<Melt<ItemId>> {
+    pub fn blend(&self) -> Option<Blend<ItemId>> {
         match self.load {
-            Some(Load::Melt(melt)) => Some(melt),
+            Some(Load::Melt(blend)) => Some(blend),
             _ => None,
         }
     }
@@ -187,7 +265,7 @@ pub struct Billet<I> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Load<I> {
     /// In a crucible.
-    Melt(Melt<I>),
+    Melt(Blend<I>),
     /// The stack itself, as far as somebody has come with it.
     Billet(Billet<I>),
 }
@@ -199,10 +277,7 @@ impl<I> Load<I> {
         convert: impl Fn(I) -> Option<T>,
     ) -> Option<Load<T>> {
         Some(match self {
-            Self::Melt(Melt { metal, units }) => Load::Melt(Melt {
-                metal: convert(metal)?,
-                units,
-            }),
+            Self::Melt(blend) => Load::Melt(blend.map(convert)?),
             Self::Billet(Billet {
                 output,
                 bar,
@@ -220,9 +295,12 @@ impl<I> Load<I> {
     }
 
     /// Refuse what nobody can have made, before a save is trusted.
-    pub(crate) fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool
+    where
+        I: PartialEq,
+    {
         match self {
-            Self::Melt(melt) => melt.units > 0,
+            Self::Melt(blend) => blend.is_valid(),
             Self::Billet(Billet {
                 bar, split, struck, ..
             }) => {
@@ -251,14 +329,21 @@ impl Load<ItemId> {
             ..
         } = content;
         let known = match self {
-            Self::Melt(melt) => {
+            Self::Melt(blend) => {
                 let room = items.def(item).and_then(|def| def.crucible);
-                metals.get(melt.metal).is_some()
-                    && room.is_some_and(|room| melt.units <= room)
+                let mut parts = blend.parts();
+                let units = blend.parts().map(|it| u32::from(it.units));
+                let units: u32 = units.sum();
+                // A crucible only ever holds what whole bits have left in there.
+                parts.all(|part| {
+                    let metal = metals.get(part.metal);
+                    metal.is_some_and(|it| part.units % it.bit() == 0)
+                }) && room.is_some_and(|room| units <= room.into())
             },
             Self::Billet(billet) => {
-                metals.of_billet(item).is_some_and(|metal| {
-                    smithing.get(metal.ingot, billet.output).is_some()
+                metals.of_piece(item).is_some_and(|metal| {
+                    metal.billet == Some(item)
+                        && smithing.get(metal.ingot, billet.output).is_some()
                 })
             },
         };
@@ -297,6 +382,30 @@ mod tests {
         assert!(!billet(0, true).is_valid() && billet(35, true).is_valid());
         // Nothing but a hammer changes an ingot.
         assert!(!billet(35, false).is_valid());
-        assert!(!Load::Melt(Melt { metal: 1, units: 0 }).is_valid());
+    }
+
+    /// Metal of one kind stays together, and only so many kinds share a crucible.
+    #[test]
+    fn blends_keep_their_order() {
+        let melt = |metal, units| Melt { metal, units };
+        assert!(!Blend::from(melt(1, 0)).is_valid());
+        assert!(!Blend::<u16>([None; 4]).is_valid());
+        assert!(!Blend([None, Some(melt(1, 5)), None, None]).is_valid());
+        let twice = Some(melt(1, 5));
+        assert!(!Blend([twice, twice, None, None]).is_valid());
+        let mut blend = Blend::from(melt(3, 10));
+        for (metal, units) in [(1, 90), (3, 5), (2, 5), (4, 5)] {
+            blend = blend.with(melt(metal, units)).unwrap();
+            assert!(blend.is_valid());
+        }
+        assert_eq!(blend.units(), 115);
+        assert_eq!(blend.with(melt(5, 5)), None);
+        let (rest, last) = blend.split_last().unwrap();
+        assert_eq!(last, melt(4, 5));
+        let parts: Vec<_> = rest.unwrap().parts().collect();
+        assert_eq!(parts, [melt(1, 90), melt(3, 15), melt(2, 5)]);
+        assert_eq!(blend.map(|it| (it != 2).then_some(it)), None);
+        let single = Blend::from(melt(1, 5));
+        assert_eq!(single.split_last(), Some((None, melt(1, 5))));
     }
 }

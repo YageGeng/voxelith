@@ -1,0 +1,12 @@
+{
+  "code": "mending",
+  "order": 42,
+  "icon": "copper-hammer",
+  "about": [],
+  "goals": [
+    {
+      "code": "mend",
+      "feat": "mend"
+    }
+  ]
+}

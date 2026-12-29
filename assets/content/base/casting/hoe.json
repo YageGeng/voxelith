@@ -1,6 +1,12 @@
 {
   "mould": "mould-hoe",
-  "outputs": {"copper-ingot": "copper-hoe-head"},
+  "outputs": {
+    "copper-ingot": "copper-hoe-head",
+    "tin-bronze-ingot": "tin-bronze-hoe-head",
+    "bismuth-bronze-ingot": "bismuth-bronze-hoe-head",
+    "black-bronze-ingot": "black-bronze-hoe-head",
+    "poor-bronze-ingot": "poor-bronze-hoe-head"
+  },
   "units": 100,
   "uses": 5
 }

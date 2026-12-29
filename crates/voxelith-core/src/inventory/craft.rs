@@ -27,7 +27,16 @@ impl ItemStack {
             .map(|food| source.age_as(&food, content).unwrap_or_default());
         self.meal = source.meal;
         self.quality = source.quality;
-        Some(self)
+        // No other way to mend something gives back what repairs on an anvil have cost it.
+        self.mends = source.mends;
+        let most = self.lasts(def);
+        self.durability =
+            self.durability.zip(most).map(|(it, most)| it.min(most));
+        // Repairs can leave it with nothing to mend, and then the material would be lost.
+        let helps = self.item != source.item
+            || def.garment.is_none()
+            || self.durability > source.durability;
+        helps.then_some(self)
     }
 }
 
@@ -109,6 +118,14 @@ impl Inventory {
     /// Preview the next complete batch without changing ingredients.
     pub fn craft_output(&self, content: &Content) -> Slot {
         Some(Craft::find(&self.craft, content)?.output)
+    }
+
+    /// Tell which cells of the grid hold a tool that the next batch only wears down.
+    pub fn craft_tools(&self, content: &Content) -> [bool; 9] {
+        let costs = Craft::find(&self.craft, content).map(|it| it.costs);
+        let tool =
+            |cost: RecipeInput| matches!(cost.item, Ingredient::Tool(..));
+        costs.map_or([false; 9], |it| it.map(|cost| cost.is_some_and(tool)))
     }
 
     /// Commit only whole batches and stop when the grid makes something else.

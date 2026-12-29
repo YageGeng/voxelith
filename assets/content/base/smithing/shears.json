@@ -1,0 +1,21 @@
+{
+  "layers": [
+    [
+      "................",
+      "................",
+      ".....########...",
+      "....##..........",
+      "....#...........",
+      "....##..........",
+      ".....########...",
+      "................"
+    ]
+  ],
+  "outputs": {
+    "copper-ingot": "copper-shears",
+    "tin-bronze-ingot": "tin-bronze-shears",
+    "bismuth-bronze-ingot": "bismuth-bronze-shears",
+    "black-bronze-ingot": "black-bronze-shears",
+    "poor-bronze-ingot": "poor-bronze-shears"
+  }
+}

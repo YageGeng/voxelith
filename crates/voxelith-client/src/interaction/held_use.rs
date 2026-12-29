@@ -4,12 +4,13 @@ use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{
-    BowDef, Gear, HeldSlot, Inventory, ItemRegistry, ItemStack, UseAction,
+    BlockDef, BlockPos, BowDef, Gear, HeldSlot, Inventory, ItemRegistry,
+    ItemStack, UseAction,
 };
 use voxelith_protocol::{Hold, HoldUse, PlayerPose};
 use voxelith_server::ServerPlugin;
 
-use super::Interaction;
+use super::{Aim, Interaction};
 use crate::{
     ClientContent, ClientInventory, avatar::Side, chunks::TerrainQuery,
     input::Key,
@@ -273,6 +274,19 @@ impl Interaction<'_, '_> {
         !pans || still && terrain.can_pan(pose)
     }
 
+    /// Tell whether nothing keeps the player from going on with a repair on this anvil.
+    fn can_mend(&self, at: BlockPos) -> bool {
+        let Aim::Anvil { pos, block, stack } = *self.target.aim else {
+            return false;
+        };
+        let content = &self.target.content.0;
+        let tier = content.blocks.def(block).and_then(BlockDef::anvil);
+        let bags = &self.player.inventory;
+        let mending =
+            tier.and_then(|it| bags.mending((it, stack.is_some()), content));
+        pos == at && matches!(mending, Some(Ok(_)))
+    }
+
     /// Stop at this end or on invalid input, and cycle the ring only for repeated bites and
     /// batches.
     pub(super) fn hold(&mut self, end: Option<HoldUse>) {
@@ -327,6 +341,7 @@ impl Interaction<'_, '_> {
                 let bags = &self.player.inventory;
                 self.target.pouring(press.slot, bags) == Some(Ok(pos))
             },
+            UseAction::Mend { pos, .. } => self.can_mend(pos),
             UseAction::Process { pos, process, .. } => {
                 let bags = &self.player.inventory;
                 let other = bags.held(bags.other_hand(press.slot));
@@ -366,6 +381,7 @@ impl Interaction<'_, '_> {
                 | UseAction::Pan { .. } => next % duration,
                 UseAction::Ignite { .. }
                 | UseAction::Pour { .. }
+                | UseAction::Mend { .. }
                 | UseAction::Throw(_)
                 | UseAction::Draw(_)
                 | UseAction::Butcher(_)

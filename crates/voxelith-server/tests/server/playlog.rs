@@ -721,11 +721,11 @@ fn stale_clicks_are_noted() {
         let slot = HeldSlot::Hotbar(slot);
         h.send(
             0,
-            Interact {
-                pos,
-                slot,
-                expected_item,
-            },
+            Interact::builder()
+                .pos(pos)
+                .slot(slot)
+                .expected_item(expected_item)
+                .build(),
         );
         h.pump(2);
         h.skip(310.);

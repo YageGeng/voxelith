@@ -1,0 +1,5 @@
+{
+  "shape": ["SSS", "SVS", "SSS"],
+  "keys": {"S": {"item": "copper-scales", "count": 2}, "V": "hide-vest"},
+  "output": {"item": "copper-scale-armor", "count": 1}
+}

@@ -412,8 +412,15 @@ mod tests {
                     pan if pan.starts_with("wooden-pan") => 0.5,
                     nugget if nugget.ends_with("-nugget") => 0.24,
                     chunk if chunk.starts_with("chunk-") => 0.32,
-                    "coal" | "charcoal" | "borax" | "copper-bits" => 0.24,
-                    "copper-ingot" | "copper-billet" => 0.4,
+                    "coal" | "charcoal" | "borax" => 0.24,
+                    metal
+                        if def.block.is_none()
+                            && (metal.ends_with("-ingot")
+                                || metal.ends_with("-billet")) =>
+                    {
+                        0.4
+                    },
+                    bits if bits.ends_with("-bits") => 0.24,
                     "quartz-shard" | "flint" | "saltpeter" => 0.28,
                     _ if def.block.is_some() => 0.3,
                     _ => 0.45,

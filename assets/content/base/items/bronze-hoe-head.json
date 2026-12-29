@@ -1,0 +1,14 @@
+{
+  "variants": ["tin", "bismuth", "black", "poor"],
+  "code": "{variant}-bronze-hoe-head",
+  "tags": ["bronze-heads"],
+  "texture": "item/{variant}_bronze_hoe_head",
+  "model": {"boxes": [
+    [7, 4, 7, 9, 7, 9],
+    [6, 2, 7, 10, 4, 8],
+    [4, 1, 7, 12, 2, 8],
+    {"box": [4, 0, 7, 12, 1, 8], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

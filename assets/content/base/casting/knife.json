@@ -1,6 +1,12 @@
 {
   "mould": "mould-knife",
-  "outputs": {"copper-ingot": "copper-knife-blade"},
+  "outputs": {
+    "copper-ingot": "copper-knife-blade",
+    "tin-bronze-ingot": "tin-bronze-knife-blade",
+    "bismuth-bronze-ingot": "bismuth-bronze-knife-blade",
+    "black-bronze-ingot": "black-bronze-knife-blade",
+    "poor-bronze-ingot": "poor-bronze-knife-blade"
+  },
   "units": 100,
   "uses": 5
 }

@@ -75,11 +75,11 @@ impl Harness {
         move |h| {
             h.send(
                 0,
-                Interact {
-                    pos,
-                    slot: Hotbar(0),
-                    expected_item: held.map(|stack| stack.item),
-                },
+                Interact::builder()
+                    .pos(pos)
+                    .slot(Hotbar(0))
+                    .expected_item(held.map(|stack| stack.item))
+                    .build(),
             );
         }
     }
@@ -178,11 +178,11 @@ fn both_buttons_harvest_a_ripe_crop() {
     let reap = move |h: &mut Harness| {
         h.send(
             0,
-            Interact {
-                pos: above,
-                slot: Hotbar(0),
-                expected_item: None,
-            },
+            Interact::builder()
+                .pos(above)
+                .slot(Hotbar(0))
+                .expected_item(None)
+                .build(),
         );
     };
     let still = |h: &mut Harness| {
@@ -264,11 +264,11 @@ fn a_pot_waters_three_by_three() {
     let pour = move |h: &mut Harness| {
         h.send(
             0,
-            Interact {
-                pos: above,
-                slot: Hotbar(0),
-                expected_item: Some(water.item),
-            },
+            Interact::builder()
+                .pos(above)
+                .slot(Hotbar(0))
+                .expected_item(Some(water.item))
+                .build(),
         );
     };
     let still = |h: &mut Harness| {
@@ -323,11 +323,11 @@ fn water_in_reach_fills_a_pot() {
     let fill = move |h: &mut Harness| {
         h.send(
             0,
-            Interact {
-                pos,
-                slot: Hotbar(0),
-                expected_item: Some(pot.item),
-            },
+            Interact::builder()
+                .pos(pos)
+                .slot(Hotbar(0))
+                .expected_item(Some(pot.item))
+                .build(),
         );
     };
     let still = |h: &mut Harness| {

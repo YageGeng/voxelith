@@ -10,5 +10,6 @@
     {"box": [11, 1, 5, 12, 2, 9], "texture": "item3d/tool_copper_edge"}
   ]},
   "textures": {"all": "item3d/tool_copper"},
-  "display_size": 0.28
+  "display_size": 0.28,
+  "contains": {"item": "copper-bits", "count": 5}
 }

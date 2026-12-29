@@ -38,16 +38,18 @@
       {"item": "tin-nugget", "count": [1, 1], "weight": 1}
     ]}},
     "tools": {"loot": {"draws": [1, 2], "entries": [
-      {"item": "stone-knife", "count": [1, 1], "weight": 8},
-      {"item": "arrow", "count": [3, 8], "weight": 8},
-      {"item": "stone-axe", "count": [1, 1], "weight": 6},
-      {"item": "stone-pickaxe", "count": [1, 1], "weight": 6},
-      {"item": "stone-shovel", "count": [1, 1], "weight": 6},
-      {"item": "stone-spear", "count": [1, 1], "weight": 6},
-      {"item": "stone-hammer", "count": [1, 1], "weight": 5},
-      {"item": "rope", "count": [1, 1], "weight": 5},
-      {"item": "bow-drill", "count": [1, 1], "weight": 4},
-      {"item": "simple-bow", "count": [1, 1], "weight": 3}
+      {"item": "stone-knife", "count": [1, 1], "weight": 80},
+      {"item": "arrow", "count": [3, 8], "weight": 80},
+      {"item": "stone-axe", "count": [1, 1], "weight": 60},
+      {"item": "stone-pickaxe", "count": [1, 1], "weight": 60},
+      {"item": "stone-shovel", "count": [1, 1], "weight": 60},
+      {"item": "stone-spear", "count": [1, 1], "weight": 60},
+      {"item": "stone-hammer", "count": [1, 1], "weight": 50},
+      {"item": "rope", "count": [1, 1], "weight": 50},
+      {"item": "bow-drill", "count": [1, 1], "weight": 40},
+      {"item": "simple-bow", "count": [1, 1], "weight": 30},
+      {"item": "tin-bronze-knife", "count": [1, 1], "weight": 3},
+      {"item": "tin-bronze-axe", "count": [1, 1], "weight": 3}
     ]}},
     "farming": {"loot": {"draws": [1, 2], "entries": [
       {"item": "stone-hoe", "count": [1, 1], "weight": 8},

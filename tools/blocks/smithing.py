@@ -28,6 +28,39 @@ COPPER_LIT: RGB = (218, 142, 90)
 COPPER_RIM: RGB = (232, 168, 114)
 COPPER_PATINA: RGB = (92, 142, 120)
 
+# Bronze anvil block palettes aligned with items/bronze.py ramps:
+# (dark, mid, lit, rim, subtle corner patina).
+BRONZE_BLOCK_PALETTES: dict[str, tuple[RGB, RGB, RGB, RGB, RGB]] = {
+    "tin_bronze": (
+        (102, 72, 30),
+        (168, 128, 60),
+        (218, 180, 100),
+        (238, 210, 130),
+        (90, 132, 108),
+    ),
+    "bismuth_bronze": (
+        (114, 86, 80),
+        (180, 148, 134),
+        (222, 196, 180),
+        (240, 222, 208),
+        (102, 136, 132),
+    ),
+    "black_bronze": (
+        (50, 34, 44),
+        (90, 64, 76),
+        (148, 118, 86),
+        (190, 154, 96),
+        (94, 82, 116),
+    ),
+    "poor_bronze": (
+        (60, 54, 44),
+        (104, 96, 80),
+        (140, 132, 114),
+        (160, 152, 132),
+        (96, 104, 84),
+    ),
+}
+
 # Stacked split firewood palette aligned with kiln_logs.
 WOOD_BARK_DARK: RGB = (70, 48, 30)
 WOOD_BARK_MID: RGB = (118, 80, 48)
@@ -54,12 +87,19 @@ CHANNEL_WATER_MID: RGB = (76, 118, 120)
 CHANNEL_WATER_LIT: RGB = (116, 156, 156)
 
 
-def copper_block(rng: random.Random) -> Grid:
-    """Paint solid hammered copper sheet with subtle planished dimples and rim bevel."""
+def _hammered_metal_block(
+    rng: random.Random,
+    dark: RGB,
+    mid: RGB,
+    lit: RGB,
+    rim: RGB,
+    patina: RGB,
+) -> Grid:
+    """Paint a solid hammered metal block plate with planished dimples, rim bevel, and patina."""
     field = periodic_field(rng, ((8, 0.7), (4, 0.45), (2, 0.2)))
     rows = blank_canvas()
     # Broad staggered hammer-peen craters give an authentic forged plate look.
-    dimples = [
+    dimples = (
         (5, 6, 4.0, -12),
         (15, 5, 4.2, 10),
         (25, 7, 3.8, -10),
@@ -69,14 +109,14 @@ def copper_block(rng: random.Random) -> Grid:
         (4, 25, 4.0, 10),
         (15, 24, 4.2, -13),
         (26, 26, 4.0, 11),
-    ]
+    )
     for y in range(SIZE):
         for x in range(SIZE):
             val = field[y][x]
             col = (
-                blend_rgb(COPPER_MID, COPPER_LIT, min(1.0, val * 0.75))
+                blend_rgb(mid, lit, min(1.0, val * 0.75))
                 if val > 0.05
-                else blend_rgb(COPPER_MID, COPPER_DARK, min(1.0, -val * 0.7))
+                else blend_rgb(mid, dark, min(1.0, -val * 0.7))
             )
             shade = rng.randint(-4, 4)
             for cx, cy, rad, amp in dimples:
@@ -86,16 +126,21 @@ def copper_block(rng: random.Random) -> Grid:
                     shade += round(abs(amp) * 0.4 if t > 0.74 else amp * (1.0 - t))
             # Crisp hand-rolled plate border reads cleanly on troughs, anvils, and fences.
             if x == 0 or y == 0:
-                col = blend_rgb(col, COPPER_RIM, 0.28)
+                col = blend_rgb(col, rim, 0.28)
             elif x == SIZE - 1 or y == SIZE - 1:
-                col = blend_rgb(col, COPPER_DARK, 0.34)
+                col = blend_rgb(col, dark, 0.34)
             paint_pixel(rows, x, y, shift(col, shade))
-    # Very restrained dark bronze patina tucked only near seam edges (no bright cyan dots).
+    # Very restrained patina tucked only near seam edges.
     for px, py in ((1, 30), (2, 30), (30, 1), (29, 2), (2, 2), (30, 30)):
-        paint_pixel(
-            rows, px, py, blend_rgb(color_at(rows, px, py), COPPER_PATINA, 0.35)
-        )
+        paint_pixel(rows, px, py, blend_rgb(color_at(rows, px, py), patina, 0.35))
     return rows
+
+
+def copper_block(rng: random.Random) -> Grid:
+    """Paint solid hammered copper sheet with subtle planished dimples and rim bevel."""
+    return _hammered_metal_block(
+        rng, COPPER_DARK, COPPER_MID, COPPER_LIT, COPPER_RIM, COPPER_PATINA
+    )
 
 
 def firewood_side(rng: random.Random) -> Grid:
@@ -374,21 +419,22 @@ def crucible_fired(rng: random.Random) -> Grid:
 
 
 def build(out: Output) -> None:
-    """Collect block textures for copper, firewood piles, forge, water channels, crucible, and moulds."""
-    out.paint(
-        f"{TEXTURES}/block",
-        "smithing",
-        {
-            "copper": copper_block,
-            "firewood_side": firewood_side,
-            "firewood_end": firewood_end,
-            "firewood_embers": firewood_embers,
-            "forge_wall": forge_wall,
-            "forge_coals": forge_coals,
-            "forge_embers": forge_embers,
-            "channel": channel_stone,
-            "channel_water": channel_water,
-            "mould_fired": mould_fired,
-            "crucible_fired": crucible_fired,
+    """Collect block textures for copper, bronzes, firewood piles, forge, water channels, crucible, and moulds."""
+    blocks = {
+        "copper": copper_block,
+        **{
+            name: (lambda rng, p=pal: _hammered_metal_block(rng, *p))
+            for name, pal in BRONZE_BLOCK_PALETTES.items()
         },
-    )
+        "firewood_side": firewood_side,
+        "firewood_end": firewood_end,
+        "firewood_embers": firewood_embers,
+        "forge_wall": forge_wall,
+        "forge_coals": forge_coals,
+        "forge_embers": forge_embers,
+        "channel": channel_stone,
+        "channel_water": channel_water,
+        "mould_fired": mould_fired,
+        "crucible_fired": crucible_fired,
+    }
+    out.paint(f"{TEXTURES}/block", "smithing", blocks)

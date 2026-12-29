@@ -3,8 +3,8 @@ use std::{borrow::Cow, sync::LazyLock};
 
 use bevy::{ecs::system::SystemParam, prelude::*, ui::UiSystems};
 use voxelith_core::{
-    BlockDef, Content, FoodCategory, Garment, GarmentSlot, Gear, ItemDef,
-    ItemStack, MixError, Nourishment, PlainFood, Translations,
+    Blend, BlockDef, Content, FoodCategory, Garment, GarmentSlot, Gear,
+    ItemDef, ItemId, ItemStack, MixError, Nourishment, PlainFood, Translations,
 };
 
 use crate::{ClientContent, Settings};
@@ -71,6 +71,14 @@ impl<'a> Words<'a> {
         self.lang.item_name(self.code, def)
     }
 
+    /// Name an item as a part of something else, see [`Locale::ingredient`].
+    pub(crate) fn ingredient(self, def: &'a ItemDef) -> &'a str {
+        let key = format!("ingredient.{}", def.code.replace(':', "."));
+        // Most names suit both uses as they are.
+        let name = self.lang.get(self.code, &key);
+        name.unwrap_or_else(|| self.item(def))
+    }
+
     /// Name a block, also one without an item.
     pub(crate) fn block(self, def: &'a BlockDef) -> &'a str {
         self.lang.block_name(self.code, def)
@@ -115,6 +123,7 @@ impl<'a> Words<'a> {
             ("hours", left.unwrap_or(garment.life).to_string()),
             ("flat", armor.map_or(0., |it| it.flat).to_string()),
             ("share", share.to_string()),
+            ("level", armor.map_or(0, |it| it.level).to_string()),
         ];
         let key = match (left, garment.slot) {
             (Some(_), GarmentSlot::Armor) => "armor.tip",
@@ -123,7 +132,17 @@ impl<'a> Words<'a> {
             (None, GarmentSlot::Lower) => "handbook.lower",
             (None, GarmentSlot::Armor) => "handbook.armor",
         };
-        self.format(key, &args)
+        let mut line = self.format(key, &args);
+        let costs = [
+            ("armor.slows", armor.map_or(0., |it| it.slows)),
+            ("armor.hunger", armor.map_or(0., |it| it.hunger)),
+        ];
+        for (key, cost) in costs.into_iter().filter(|(_, cost)| *cost > 0.) {
+            let percent = (cost * 100.).round().to_string();
+            line += self.text("handbook.comma");
+            line += &self.format(key, &[("percent", percent)]);
+        }
+        line
     }
 }
 
@@ -197,10 +216,41 @@ impl Locale<'_> {
     /// Name an item as a part of something else, such as a berry in a meal or the metal of an
     /// ingot in a crucible.
     pub(crate) fn ingredient<'a>(&'a self, def: &'a ItemDef) -> &'a str {
-        let key = format!("ingredient.{}", def.code.replace(':', "."));
-        // Most names suit both uses as they are.
-        let name = self.lang.0.get(self.code(), &key);
-        name.unwrap_or_else(|| self.item(def))
+        self.words().ingredient(def)
+    }
+
+    /// Tell what is in a crucible: how much of it and what comes of it, and then the share of
+    /// every pure metal if there are several.
+    pub(crate) fn blend(
+        &self,
+        blend: &Blend<ItemId>,
+        most: u16,
+        content: &Content,
+    ) -> Option<Vec<String>> {
+        let metal = content.metals.molten(blend)?.metal;
+        let name = |item| {
+            let def = content.items.def(item)?;
+            Some(self.ingredient(def).to_owned())
+        };
+        let args = [
+            ("metal", name(metal.ingot)?),
+            ("units", blend.units().to_string()),
+            ("most", most.to_string()),
+        ];
+        let mut lines = vec![self.format("metal.units", &args)];
+        if blend.parts().count() > 1 {
+            let mut pure = content.metals.pure(blend);
+            pure.sort_by_key(|&(_, amount)| std::cmp::Reverse(amount));
+            let all: u32 = pure.iter().map(|(_, amount)| amount).sum();
+            let shares = pure.into_iter().filter_map(|(item, amount)| {
+                // One decimal tells on which side of a limit the share is.
+                let share = f64::from(amount * 1000 / all.max(1)) / 10.;
+                Some(format!("{} {share}%", name(item)?))
+            });
+            let shares: Vec<_> = shares.collect();
+            lines.push(shares.join(self.text("handbook.comma")));
+        }
+        Some(lines)
     }
 
     /// Name a stack, which for a meal tells what went into it.

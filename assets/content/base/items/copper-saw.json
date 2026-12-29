@@ -12,5 +12,6 @@
   ]},
   "textures": {"all": "item3d/tool_copper"},
   "max_stack": 1,
-  "tool": {"kind": "saw", "tier": 2, "speed": 1.0, "durability": 300}
+  "tool": {"kind": "saw", "tier": 2, "speed": 1.0, "durability": 300},
+  "contains": {"item": "copper-bits", "count": 20}
 }

@@ -8,5 +8,6 @@
     [5, 0, 7, 6, 8, 8],
     {"box": [4, 0, 7, 5, 8, 8], "texture": "item3d/tool_copper_edge"}
   ]},
-  "textures": {"all": "item3d/tool_copper"}
+  "textures": {"all": "item3d/tool_copper"},
+  "contains": {"item": "copper-bits", "count": 20}
 }

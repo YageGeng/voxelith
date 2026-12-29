@@ -6,7 +6,7 @@
     "bountiful": {"crushes.count": 9}
   },
   "code": "chunk-hematite-{variant}",
-  "tags": ["ore-chunks", "creative"],
+  "tags": ["ore-chunks"],
   "texture": "item/chunk_hematite_{variant}",
   "display_size": 0.32,
   "crushes": {"item": "iron-nugget", "count": 3},

@@ -65,6 +65,14 @@ pub enum Feat {
     Char,
     /// Took the first piece out of a mould.
     Cast,
+    /// Poured a blend of metals that has become a good alloy.
+    Alloy,
+    /// Repaired something on an anvil.
+    Mend,
+    /// Put an anvil down that is hard enough for iron.
+    Anvil,
+    /// Put on armor of metal.
+    Armor,
     /// Took all the samples for a reading of the land.
     Prospect,
     /// Found ore around a single sample.

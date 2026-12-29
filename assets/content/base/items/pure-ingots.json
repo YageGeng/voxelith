@@ -1,0 +1,14 @@
+{
+  "variants": ["tin", "zinc", "bismuth", "silver", "gold"],
+  "code": "{variant}-ingot",
+  "tags": ["pure-ingots"],
+  "texture": "item/{variant}_ingot",
+  "display_size": 0.4,
+  "model": {"boxes": [
+    [3, 0, 5, 13, 1, 11],
+    [4, 1, 6, 12, 2, 10],
+    {"box": [5, 2, 7, 11, 3, 9], "texture": "item3d/ingot_{variant}_edge"}
+  ]},
+  "textures": {"all": "item3d/ingot_{variant}"},
+  "max_stack": 16
+}

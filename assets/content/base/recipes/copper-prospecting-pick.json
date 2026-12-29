@@ -1,5 +1,0 @@
-{
-  "shape": ["H", "S"],
-  "keys": {"H": "copper-prospecting-pick-head", "S": "stick"},
-  "output": {"item": "copper-prospecting-pick", "count": 1}
-}

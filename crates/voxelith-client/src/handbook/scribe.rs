@@ -194,6 +194,9 @@ impl<'a> Scribe<'a> {
                 let degrees = ("degrees", degrees.to_string());
                 self.words.format("handbook.melt", &[blocks(), degrees])
             },
+            Step::Alloy { .. } => {
+                self.words.format("handbook.alloy", &[blocks()])
+            },
             Step::Cast { units } => {
                 let units = [("units", units.to_string())];
                 self.words.format("handbook.cast", &units)
@@ -346,6 +349,15 @@ impl<'a> Scribe<'a> {
                     details
                         .push(self.words.format("handbook.seasonings", &names));
                 }
+            },
+            Step::Alloy { shares } => {
+                let shares = shares.iter().filter_map(|&(ingot, share)| {
+                    let def = self.content.items.def(ingot)?;
+                    let [least, most] = share;
+                    let name = self.words.ingredient(def);
+                    Some(format!("{name} {}%", Self::range(&(least..=most))))
+                });
+                details.push(self.list(shares.collect()));
             },
             Step::Butcher(_) => {
                 details.extend(count("handbook.butcher_count"));
@@ -502,6 +514,18 @@ impl<'a> Scribe<'a> {
         ] {
             let value = value.map(|value| [(name, value)]);
             facts.extend(value.map(|args| self.words.format(key, &args)));
+        }
+        for (key, bits) in [
+            ("handbook.salvage", self.content.recipes.salvage(id)),
+            ("handbook.patch", def.patch()),
+        ] {
+            facts.extend(bits.map(|(bits, count)| {
+                let args = [
+                    ("bits", self.item(bits).to_owned()),
+                    ("count", count.to_string()),
+                ];
+                self.words.format(key, &args)
+            }));
         }
         let block = def.placed().and_then(|id| blocks.def(id));
         facts.extend(block.into_iter().flat_map(|block| self.block(block)));

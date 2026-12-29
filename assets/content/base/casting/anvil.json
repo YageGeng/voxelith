@@ -1,6 +1,12 @@
 {
   "mould": "mould-anvil",
-  "outputs": {"copper-ingot": "copper-anvil"},
+  "outputs": {
+    "copper-ingot": "copper-anvil",
+    "tin-bronze-ingot": "tin-bronze-anvil",
+    "bismuth-bronze-ingot": "bismuth-bronze-anvil",
+    "black-bronze-ingot": "black-bronze-anvil",
+    "poor-bronze-ingot": "poor-bronze-anvil"
+  },
   "units": 1000,
   "uses": 1
 }

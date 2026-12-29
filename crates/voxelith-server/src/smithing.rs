@@ -3,8 +3,8 @@ use std::{sync::Arc, time::Duration};
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    Bar, BlockDef, BlockPos, Content, Feat, HammerBlow, HeldSlot, ItemId,
-    ItemStack, Load, Quality, Smithing, Workpiece,
+    Bar, BlockDef, BlockPos, Content, Feat, GameMode, HammerBlow, HeldSlot,
+    ItemId, ItemStack, Load, MendStop, Mending, Quality, Smithing, Workpiece,
 };
 
 use crate::{DropSpawn, Edits, PlayerInventory, ServerPlugin};
@@ -79,7 +79,7 @@ impl Edits<'_, '_> {
         let code = &content.items.def(output).expect("known item").code;
         tracing::debug!("{player} chose {code} for the metal at {pos:?}");
         let billet = ItemStack {
-            item: piece.metal.billet,
+            item: piece.billet,
             load: Some(Load::Billet(shape.start())),
             ..stack
         };
@@ -100,7 +100,8 @@ impl Edits<'_, '_> {
         let content = Arc::clone(&self.terrain.registry.0);
         let Anvil { stack, piece, face } = self.anvil(player, pos, &content)?;
         let (shape, mut billet) = piece.shape.ok_or("no shape chosen")?;
-        if !inventory.inventory.can_forge(&content, piece.metal) {
+        let main = inventory.inventory.main_hand();
+        if !inventory.inventory.can_forge(main, &content, piece.metal) {
             return Err("no hammer that is hard enough in the main hand");
         }
         let hours = self.clock.time().total_hours;
@@ -161,6 +162,45 @@ impl Edits<'_, '_> {
         }
         inventory.queue_snapshot();
         self.reports.did(player, Feat::Forge);
+    }
+
+    /// Decide whether a player can repair what is in the main hand on this anvil.
+    pub(crate) fn can_mend(
+        &self,
+        player: Entity,
+        pos: BlockPos,
+        inventory: &PlayerInventory,
+    ) -> Result<Mending<'_>, &'static str> {
+        let block = self.reach().target(player, pos)?;
+        self.reach().unhidden(pos)?;
+        self.reach().exposed(player, pos)?;
+        let content = self.content();
+        let def = content.blocks.def(block);
+        let tier = def.and_then(BlockDef::anvil).ok_or("not an anvil")?;
+        let taken = self.terrain.chunks.anvil(pos).is_some();
+        let mending = inventory.inventory.mending((tier, taken), content);
+        mending
+            .ok_or("nothing to repair in the main hand")?
+            .map_err(MendStop::key)
+    }
+
+    /// Repair what is in the main hand for some metal out of the bags and one use of the
+    /// hammer in the other hand.
+    pub(crate) fn mend(
+        &mut self,
+        player: Entity,
+        pos: BlockPos,
+        inventory: &mut PlayerInventory,
+    ) {
+        let Ok(mending) = self.can_mend(player, pos, inventory) else {
+            return;
+        };
+        let pays = inventory.mode == GameMode::Survival;
+        tracing::debug!("{player} repairs {:?} at {pos:?}", mending.mended);
+        inventory.inventory.mend(&mending, pays);
+        inventory.queue_snapshot();
+        inventory.wear(HeldSlot::Offhand, self.content());
+        self.reports.did(player, Feat::Mend);
     }
 
     /// Put metal from the main hand on an empty anvil, or take it off with an empty one.

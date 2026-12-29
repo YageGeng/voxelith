@@ -1,8 +1,10 @@
 //! The contents of the handbook in one language, with what the search looks through.
+use std::{collections::HashMap, rc::Rc};
+
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, StartSeason};
 use voxelith_core::{
-    Content, GuideText, GuideWriter, ItemId, Page, Translations, Ways,
+    Content, GuideText, GuideWriter, ItemId, Page, Translations, Way, Ways,
 };
 
 use super::scribe::Scribe;
@@ -207,6 +209,8 @@ impl From<Press<'_>> for Book {
         for code in lang.languages() {
             let scribe = scribe(code);
             let texts = write(code);
+            // Most ways are on several pages, with the same words.
+            let mut captions: HashMap<*const Way, Rc<str>> = HashMap::new();
             for entry in &mut entries {
                 let (title, body) = match entry.page {
                     Page::Guide(index) => {
@@ -221,10 +225,15 @@ impl From<Press<'_>> for Book {
                     Page::Item(id) => {
                         let mut body = scribe.facts(id);
                         for way in ways.sources(id).chain(ways.uses(id)) {
-                            let caption = scribe.way(way);
-                            body.push(caption.action);
-                            body.extend(caption.details);
-                            body.extend(scribe.names(way));
+                            let text =
+                                captions.entry(way).or_insert_with(|| {
+                                    let caption = scribe.way(way);
+                                    let mut words = vec![caption.action];
+                                    words.extend(caption.details);
+                                    words.extend(scribe.names(way));
+                                    words.join("\n").into()
+                                });
+                            body.push(text.to_string());
                         }
                         (scribe.item(id), body.join("\n"))
                     },

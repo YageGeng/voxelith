@@ -101,11 +101,11 @@ fn rack_food_counts_when_it_goes_back_at_once() {
     let slot = HeldSlot::Hotbar(0);
     let item = rack.expect("raw food").stack.item;
     for expected_item in [None, Some(item)] {
-        let click = Interact {
-            pos,
-            slot,
-            expected_item,
-        };
+        let click = Interact::builder()
+            .pos(pos)
+            .slot(slot)
+            .expected_item(expected_item)
+            .build();
         h.send(0, click);
     }
     h.pump(3);

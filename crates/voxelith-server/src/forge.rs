@@ -16,7 +16,7 @@ impl Edits<'_, '_> {
         pos: BlockPos,
         player: &mut PlayerInventory,
         pose: &PlayerPose,
-        slot: HeldSlot,
+        (slot, careful): (HeldSlot, bool),
     ) {
         let hours = self.clock.time().total_hours;
         let terrain = &mut self.terrain;
@@ -53,6 +53,8 @@ impl Edits<'_, '_> {
                 None
             },
             (Some(Ok(ForgeAction::Fill(count))), Some(held)) => {
+                // Whoever crouches measures an alloy out piece by piece.
+                let count = if careful { 1 } else { count };
                 if let Some((metal, each)) = content.metals.smelting(held.item)
                 {
                     let (metal, units) = (metal.ingot, each * count);
@@ -65,14 +67,20 @@ impl Edits<'_, '_> {
             (Some(Ok(ForgeAction::Take)), None)
                 if slot != HeldSlot::Offhand =>
             {
-                forge.settle(lit, hours);
-                let work = forge.take();
-                let rest = work.and_then(|work| {
-                    player.inventory.put_back(slot, work, content)
+                let metal = careful
+                    .then(|| forge.unload(lit, hours, content))
+                    .flatten();
+                let taken = metal.unwrap_or_else(|| {
+                    forge.settle(lit, hours);
+                    forge.take().into_iter().collect()
                 });
+                let rest = taken.into_iter().filter_map(|stack| {
+                    player.inventory.put_back(slot, stack, content)
+                });
+                let rest: Vec<_> = rest.collect();
                 player.queue_snapshot();
                 *dirty = true;
-                if let Some(rest) = rest {
+                for rest in rest {
                     self.overflow(id, DropSpawn::at_feet(pose, rest));
                 }
                 return;

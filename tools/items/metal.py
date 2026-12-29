@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+from dataclasses import dataclass
 
 from canvas import (
     OPAQUE,
@@ -21,6 +22,43 @@ from canvas import (
     shift,
 )
 from common import TEXTURES, Output
+
+
+@dataclass(frozen=True)
+class MetalRamp:
+    """Four-tone icon ramp and 3D held-texture colors for one metal or alloy."""
+
+    # Icon ramp keys: bright edge, mid-bright face, mid-dark bevel, deep shadow.
+    hi: RGB
+    mid: RGB
+    shade: RGB
+    dark: RGB
+    # 3D tool / ingot main surface tones.
+    body_dark: RGB
+    body_mid: RGB
+    body_warm: RGB
+    # 3D burnished bevel / edge tones.
+    edge_lo: RGB
+    edge_mid: RGB
+    edge_hi: RGB
+    # Optional sparse highlight and dark surface flecks.
+    fleck_hi: RGB
+    fleck_lo: RGB
+
+    @property
+    def tones(self) -> tuple[RGB, RGB, RGB, RGB]:
+        """List the icon tones from the deepest shadow to the brightest edge."""
+        return self.dark, self.shade, self.mid, self.hi
+
+    def icon_palette(self, base: dict[str, RGB]) -> dict[str, RGB]:
+        """Return a copy of the base icon palette with the four metal ramp keys replaced."""
+        return base | {
+            "H": self.hi,
+            "C": self.mid,
+            "c": self.shade,
+            "k": self.dark,
+        }
+
 
 # Warm, earthy, low-saturation palette aligned with stone tools and copper_nugget.
 METAL_PALETTE: dict[str, RGB] = {
@@ -48,6 +86,22 @@ METAL_PALETTE: dict[str, RGB] = {
     "u": (74, 44, 26),
     "t": (212, 186, 136),
 }
+
+# The shades of copper on icons, bodies, edges and armor.
+COPPER_RAMP = MetalRamp(
+    hi=METAL_PALETTE["H"],
+    mid=METAL_PALETTE["C"],
+    shade=METAL_PALETTE["c"],
+    dark=METAL_PALETTE["k"],
+    body_dark=(118, 58, 32),
+    body_mid=(182, 98, 56),
+    body_warm=(218, 144, 92),
+    edge_lo=(158, 86, 48),
+    edge_mid=(212, 134, 82),
+    edge_hi=(234, 174, 118),
+    fleck_hi=(232, 166, 112),
+    fleck_lo=(96, 52, 32),
+)
 
 METAL_ICON_SPRITES: dict[str, Sprite] = {
     # 12 copper tool heads (clean forged/cast silhouettes, thinner and crisper than stone heads).
@@ -602,15 +656,11 @@ METAL_ICON_SPRITES: dict[str, Sprite] = {
 }
 
 
-def tool_copper(rng: random.Random) -> Grid:
-    """Paint warm hammered orange-brown copper without glossy plastic gradients."""
-    base: RGB = (182, 98, 56)
-    dark: RGB = (118, 58, 32)
-    warm: RGB = (218, 144, 92)
+def hammered_metal_tex(rng: random.Random, ramp: MetalRamp) -> Grid:
+    """Paint hammered 32x32 3D metal plate with planished dimples."""
     field = periodic_field(rng, ((8, 0.75), (4, 0.5), (2, 0.25)))
     rows = blank_canvas()
-    # Deterministic planishing hammer dimples keep the surface tactile and forged.
-    dimples = [
+    dimples = (
         (6, 7, 3.6, -14),
         (17, 6, 4.0, 12),
         (27, 9, 3.5, -12),
@@ -619,44 +669,40 @@ def tool_copper(rng: random.Random) -> Grid:
         (5, 27, 3.6, 12),
         (18, 26, 4.0, -14),
         (28, 25, 3.4, 10),
-    ]
+    )
     for y in range(SIZE):
         for x in range(SIZE):
             val = field[y][x]
             col = (
-                blend_rgb(base, warm, min(1.0, val * 0.78))
+                blend_rgb(ramp.body_mid, ramp.body_warm, min(1.0, val * 0.78))
                 if val > 0.08
-                else blend_rgb(base, dark, min(1.0, -val * 0.72))
+                else blend_rgb(ramp.body_mid, ramp.body_dark, min(1.0, -val * 0.72))
             )
             shade = rng.randint(-4, 4)
             for cx, cy, rad, amp in dimples:
-                d = math.hypot(x - cx, y - cy)
-                if d < rad:
-                    t = d / rad
+                dist = math.hypot(x - cx, y - cy)
+                if dist < rad:
+                    t = dist / rad
                     shade += round(abs(amp) * 0.45 if t > 0.74 else amp * (1.0 - t))
             paint_pixel(rows, x, y, shift(col, shade))
-    flecks(rows, rng, (232, 166, 112), 14, spread=6)
-    flecks(rows, rng, (96, 52, 32), 12, spread=5)
+    flecks(rows, rng, ramp.fleck_hi, 14, spread=6)
+    flecks(rows, rng, ramp.fleck_lo, 12, spread=5)
     return rows
 
 
-def tool_copper_edge(rng: random.Random) -> Grid:
-    """Paint burnished lighter copper bevels for sharpened cutting edges and tips."""
-    base: RGB = (212, 134, 82)
-    edge_hi: RGB = (234, 174, 118)
-    edge_lo: RGB = (158, 86, 48)
+def brushed_edge_tex(rng: random.Random, ramp: MetalRamp) -> Grid:
+    """Paint burnished 32x32 edge/bevel metal."""
     field = periodic_field(rng, ((8, 0.7), (4, 0.45), (2, 0.2)))
     rows = blank_canvas()
     for y in range(SIZE):
+        brush = 5 if (y % 4 == 1) else (-3 if (y % 4 == 3) else 0)
         for x in range(SIZE):
             val = field[y][x]
             col = (
-                blend_rgb(base, edge_hi, min(1.0, val * 0.65 + 0.20))
+                blend_rgb(ramp.edge_mid, ramp.edge_hi, min(1.0, val * 0.65 + 0.20))
                 if val > 0.0
-                else blend_rgb(base, edge_lo, min(1.0, -val * 0.55))
+                else blend_rgb(ramp.edge_mid, ramp.edge_lo, min(1.0, -val * 0.55))
             )
-            # Subtle brushed sheen instead of repeating stripes.
-            brush = 5 if (y % 4 == 1) else (-3 if (y % 4 == 3) else 0)
             paint_pixel(rows, x, y, shift(col, brush + rng.randint(-4, 4)))
     return rows
 
@@ -730,8 +776,8 @@ def build(out: Output) -> None:
         f"{TEXTURES}/item3d",
         "metal",
         {
-            "tool_copper": tool_copper,
-            "tool_copper_edge": tool_copper_edge,
+            "tool_copper": lambda rng: hammered_metal_tex(rng, COPPER_RAMP),
+            "tool_copper_edge": lambda rng: brushed_edge_tex(rng, COPPER_RAMP),
             "charcoal": charcoal_tex,
             "firewood_bark": firewood_bark_tex,
             "firewood_heart": firewood_heart_tex,

@@ -9,8 +9,8 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::{GameTime, Latitude};
 use voxelith_core::{
-    Apiary, BlockPos, ChunkPos, DamageCause, GameMode, Hive, HiveStage, Meadow,
-    Spell,
+    Apiary, BlockPos, ChunkPos, DamageCause, Force, GameMode, Hive, HiveStage,
+    Meadow, Spell,
 };
 use voxelith_protocol::{Noise, PlayerPose};
 
@@ -345,7 +345,11 @@ impl Swarm<'_, '_> {
             if !lured {
                 tracing::debug!("the bees at {at:?} sting {player}");
                 let assault = Assault::builder()
-                    .damage(bees.sting)
+                    // Stings find every gap, but hardly get through anything.
+                    .force(Force {
+                        damage: bees.sting,
+                        level: 0,
+                    })
                     .cause(DamageCause::Bees)
                     .from(hive)
                     .now(swarm.clock.elapsed);

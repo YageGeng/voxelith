@@ -26,5 +26,6 @@
   },
   "textures": {
     "all": "item3d/tool_copper"
-  }
+  },
+  "contains": {"item": "copper-bits", "count": 10}
 }

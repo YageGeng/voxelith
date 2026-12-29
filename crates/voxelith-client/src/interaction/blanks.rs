@@ -73,7 +73,8 @@ impl Interaction<'_, '_> {
             return Some((pos, live.progress.is_some(), pace));
         }
         let (pos, _, piece) = self.aimed_metal()?;
-        let hammer = inventory.can_forge(content, piece.metal);
+        let hammer =
+            inventory.can_forge(inventory.main_hand(), content, piece.metal);
         let pace = hammer.then_some(HammerBlow::INTERVAL.as_secs_f32());
         Some((pos, piece.shape.is_some(), pace))
     }

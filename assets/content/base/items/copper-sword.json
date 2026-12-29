@@ -13,5 +13,6 @@
   "textures": {"all": "item3d/tool_copper"},
   "max_stack": 1,
   "tool": {"kind": "sword", "tier": 2, "speed": 1.0, "durability": 350},
-  "sword": {"stab": 4.0, "reach": 3.0, "seconds": 0.5}
+  "sword": {"stab": 4.0, "reach": 3.0, "seconds": 0.5, "level": 3},
+  "contains": {"item": "copper-bits", "count": 20}
 }

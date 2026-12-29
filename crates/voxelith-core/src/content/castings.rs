@@ -132,7 +132,12 @@ impl CastBook {
                         "does not take whole bits"
                     },
                     // Nobody would have to hammer it, however little metal it took.
-                    Some(_) if metals.of_billet(output).is_some() => {
+                    Some(_)
+                        if metals
+                            .all()
+                            .iter()
+                            .any(|it| it.billet == Some(output)) =>
+                    {
                         "makes something that only a hammer can begin"
                     },
                     Some(metal)

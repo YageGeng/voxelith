@@ -1,0 +1,9 @@
+{
+  "ingot": "tin-bronze-ingot",
+  "bits": "tin-bronze-bits",
+  "billet": "tin-bronze-billet",
+  "melts": 950,
+  "anvil": 2,
+  "smelts": {"tin-bronze-bits": 5, "tin-bronze-ingot": 100},
+  "alloy": {"copper-ingot": [88, 92], "tin-ingot": [8, 12]}
+}

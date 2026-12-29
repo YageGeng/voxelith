@@ -19,7 +19,8 @@ pub use food::{
 };
 pub use garment::{Armor, Garment, GarmentSlot};
 pub use gear::{
-    BowDef, Gear, Shield, Shot, SwordDef, Thrust, ToolDef, ToolKind, WeaponDef,
+    BowDef, Force, Gear, Shield, Shot, SwordDef, Thrust, ToolDef, ToolKind,
+    WeaponDef,
 };
 use glam::Vec3;
 pub(super) use loot::LootFile;
@@ -29,8 +30,10 @@ pub use registry::ItemRegistry;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use super::{BlockRegistry, ContentError, ItemDisplay, ItemModel, Quotable};
-use crate::{BlockId, Fertilizer, Quality, ShapeBox};
+use super::{
+    BlockRegistry, ContentError, ItemDisplay, ItemModel, Metal, Quotable,
+};
+use crate::{BlockId, Fertilizer, ItemStack, Quality, ShapeBox};
 
 /// One-based runtime ID. Zero is reserved for air and never resolves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -124,6 +127,9 @@ pub struct ItemDef {
     /// What a hammer makes of one piece of ore. Nothing else tells how much is in there.
     #[builder(default)]
     pub crushes: Option<(ItemId, u16)>,
+    /// The bits of metal in a new one, by which players repair it and take it apart.
+    #[builder(default)]
+    pub contains: Option<(ItemId, u16)>,
 }
 
 impl Quotable for ItemDef {
@@ -134,8 +140,10 @@ impl Quotable for ItemDef {
             "fuel" => Some(self.fuel_hours?.to_string()),
             "coal" => Some(self.forge_hours?.to_string()),
             "holds" => Some(self.crucible?.to_string()),
+            "ingots" => Some((self.crucible? / Metal::INGOT).to_string()),
             // Tools and garments count theirs on their own.
             "crushed" => Some(self.crushes?.1.to_string()),
+            "patch" => Some(self.patch()?.1.to_string()),
             "uses" if self.uses.is_some() => Some(self.uses?.to_string()),
             "portions" => Some(self.holds?.portions.to_string()),
             _ => self
@@ -170,11 +178,32 @@ impl ItemDef {
             .or(self.uses)
     }
 
-    /// Tell whether the owner should soon make another one, when so much of the life of one
-    /// with this quality is left.
-    pub fn is_low(&self, left: u16, quality: Quality) -> bool {
-        self.lasts(quality)
-            .is_some_and(|max| f32::from(left) <= f32::from(max) * Self::LOW)
+    /// Tell whether the owner should soon make another one, or repair this one.
+    pub fn is_low(&self, stack: &ItemStack) -> bool {
+        stack
+            .durability
+            .zip(stack.lasts(self))
+            .is_some_and(|(left, max)| {
+                f32::from(left) <= f32::from(max) * Self::LOW
+            })
+    }
+
+    /// Tell which bits a chisel gets out of it, whatever state it is in. The rest is lost.
+    pub fn salvage(&self) -> Option<(ItemId, u16)> {
+        const PERCENT: u16 = 70;
+        let (bits, count) = self.contains?;
+        // No chisel takes itself apart, nor another one that the same recipe could hold.
+        let chisel = matches!(self.gear(), Some(Gear::Chisel));
+        let left = count.saturating_mul(PERCENT) / 100;
+        (!chisel && left > 0).then_some((bits, left))
+    }
+
+    /// Tell how many bits one repair takes, if anything like this wears down.
+    pub fn patch(&self) -> Option<(ItemId, u16)> {
+        const PART: u16 = 4;
+        let (bits, count) = self.contains?;
+        self.durability()?;
+        Some((bits, count.div_ceil(PART)))
     }
 
     /// Find out what a bite of this does, unless it is only good for a pot.
@@ -219,6 +248,7 @@ impl ItemDef {
             block,
             places,
             crushes,
+            contains,
             code: _,
             texture: _,
             model: _,
@@ -264,6 +294,8 @@ impl ItemDef {
         // Without its product a piece of ore just stays whole.
         *crushes = crushes
             .and_then(|(item, count)| Some((product(item).ok()?, count)));
+        *contains = contains
+            .and_then(|(bits, count)| Some((product(bits).ok()?, count)));
         for into in [cooks_into, bakes_into, boils_into] {
             *into = into.map(&product).transpose()?;
         }

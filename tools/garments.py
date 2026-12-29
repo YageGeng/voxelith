@@ -11,6 +11,8 @@ from math import sin
 
 from canvas import RGB, Grid
 from common import Output
+from items.bronze import BRONZE_RAMPS
+from items.metal import COPPER_RAMP
 from skin import (
     ARM,
     BELT,
@@ -466,6 +468,176 @@ class WoolTrousers(Trousers):
         return WOOL.at(spot, light)
 
 
+class CopperScaleArmor:
+    """Overlapping rounded copper scales laced onto a cured-hide vest, covering chest, back, and shoulders."""
+
+    # Scale tile size on the 2x skin sheet: 4 texels wide by 4 texels tall.
+    WIDTH, HEIGHT = 4, 4
+
+    def _scale_color(self, spot: Spot, row_offset: int = 0) -> RGB:
+        """Shade a single overlapping rounded copper scale over dark hide backing."""
+        dark, shade, mid, hi = COPPER_RAMP.tones
+        row, down = divmod(spot.y + row_offset, self.HEIGHT)
+        shift_x = (self.WIDTH // 2) if (row % 2) else 0
+        col, along = divmod(spot.around + shift_x, self.WIDTH)
+        # Subtle per-scale tonal variation keeps the cuirass handcrafted, not sterile.
+        jitter = scatter(col, row, 73)
+        dome = hi if jitter > 0.82 else (mid if jitter > 0.25 else shade)
+        if down == 0:
+            # Shadow seam directly tucked beneath the rounded lip of the scale row above.
+            return dark if along in (1, 2) else shade
+        if down == 1:
+            return mid if along in (1, 2) else shade
+        if down == 2:
+            # Rounded lower sides reveal the dark hide backing tucked between scales.
+            if along in (0, 3):
+                return HIDE.at(spot, -1.8)
+            return hi if along == 1 else dome
+        # Curved lower rim lip casting depth onto the next row.
+        if along in (0, 3):
+            return dark
+        return dome if along == 1 else shade
+
+    def body(self, spot: Spot) -> RGB | None:
+        """Paint the copper scale cuirass on the chest with a leather neckline and lower hem."""
+        neck = ARMOR_NECK.get(spot.side, ())
+        if spot.y < len(neck) and spot.half >= 8 - neck[spot.y]:
+            return None
+        light = drape(spot)
+        border = spot.y < len(neck) and spot.half >= 7 - neck[spot.y]
+        if border or spot.y == 15:
+            return STRAP.at(spot, light + (0.6 if spot.y == 0 else -0.4))
+        if spot.across and spot.x in (3, 4):
+            # Side leather lacing strips hold front and back scale panels together.
+            return LACE if spot.y % 4 == 2 else STRAP.at(spot, light - 0.6)
+        return self._scale_color(spot)
+
+    def shoulder_cap(self, spot: Spot) -> RGB | None:
+        """Paint a rounded copper scale pauldron cap over the top of each upper arm."""
+        # Rounded profile: longer along the outer arm (east), tapering toward inner arm (west).
+        if spot.side == "east":
+            end = 5
+        elif spot.side in ("north", "south"):
+            end = 4 if spot.half >= 1 else 3
+        else:
+            end = 2
+        if spot.y > end:
+            return None
+        if spot.y == end:
+            return STRAP.at(spot, limb_light(spot) - 0.4)
+        return self._scale_color(spot, row_offset=1)
+
+    def shoulder_top(self, x: int, y: int) -> RGB | None:
+        """Cover the shoulder straps and top plate of the chest with copper scales and hide rim."""
+        spot = Spot("up", x, y, x, 16)
+        if not 0 <= min(x, 15 - x) <= 4:
+            return None
+        if min(x, 15 - x) == 4:
+            return STRAP.at(spot, 0.4)
+        return self._scale_color(spot, row_offset=2)
+
+    def arm_top(self, x: int, y: int) -> RGB | None:
+        """Close the top face of the upper-arm scale cap."""
+        spot = Spot("up", x, y, x, 8)
+        if x in (0, 7) or y in (0, 7):
+            return STRAP.at(spot, 0.2)
+        return self._scale_color(spot, row_offset=0)
+
+    def forge(self) -> Grid:
+        """Assemble the copper scale armor sheet."""
+        sheet = Sheet()
+        sheet.wrap(TRUNK[:1], self.body, outer=True)
+        # Keep the overlapping two rows between chest and hips identical.
+        sheet.wrap(
+            TRUNK[1:],
+            lambda spot: self.body(spot) if spot.y <= 15 else None,
+            outer=True,
+        )
+        sheet.face("chest", "up", self.shoulder_top, outer=True)
+        sheet.wrap(ARM[:1], self.shoulder_cap, outer=True)
+        sheet.face("upper_arm_r", "up", self.arm_top, outer=True)
+        sheet.mirror()
+        return sheet.rows
+
+
+class ChainArmor:
+    """Short-sleeved bronze maille hauberk with leather trim at the collar, sleeves, and lower hem."""
+
+    # Last rows of the hauberk skirt (around the hips) and short upper-arm sleeves.
+    SKIRT_END = 24
+    SLEEVE_END = 10
+
+    def __init__(self, tones: tuple[RGB, RGB, RGB, RGB]) -> None:
+        """Initialize with a four-tone bronze ramp: (dark, shade, mid, hi)."""
+        self.dark, self.shade, self.mid, self.hi = tones
+
+    def _ring_color(self, spot: Spot, light: float) -> RGB:
+        """Weave fine staggered maille links with subtle glint variation and no striping."""
+        # Classic high-frequency checker separates wire nodes from recessed hollows without
+        # creating vertical, horizontal, or diagonal stripes.
+        noise = scatter(spot.around, spot.y, 79)
+        is_wire = (spot.around + spot.y) % 2 == 0
+        if is_wire:
+            if light > -0.15 and noise > 0.72:
+                return self.hi
+            if light < -1.15 and noise < 0.35:
+                return self.shade
+            return self.mid
+        # Recessed ring hollows sit one to two steps darker than the wire.
+        if light > 0.35 and noise > 0.55:
+            return self.shade
+        return self.dark if (light < -0.25 or noise < 0.50) else self.shade
+
+    def trunk(self, spot: Spot) -> RGB | None:
+        """Paint chest and hip skirt in interlocking maille with leather collar and bottom trim."""
+        if spot.y > self.SKIRT_END:
+            return None
+        neck = ARMOR_NECK.get(spot.side, ())
+        if spot.y < len(neck) and spot.half >= 8 - neck[spot.y]:
+            return None
+        light = drape(spot) if spot.y < BELT.start else skirt_light(spot)
+        border = spot.y < len(neck) and spot.half >= 7 - neck[spot.y]
+        if border or spot.y in (self.SKIRT_END - 1, self.SKIRT_END):
+            trim = -0.5 if spot.y == self.SKIRT_END else 0.6
+            return STRAP.at(spot, light + trim)
+        # Subtle dark belt cinch separates chest and skirt without hiding the chain weave.
+        if spot.y == 16:
+            return STRAP.at(spot, light - 0.8)
+        return self._ring_color(spot, light)
+
+    def sleeve(self, spot: Spot) -> RGB | None:
+        """Paint short maille sleeves down to above the elbow with a leather cuff border."""
+        if spot.y > self.SLEEVE_END:
+            return None
+        light = limb_light(spot) + 0.6 - 0.04 * spot.y
+        if spot.y == self.SLEEVE_END:
+            return STRAP.at(spot, light - 0.2)
+        return self._ring_color(spot, light)
+
+    def shoulder_top(self, x: int, y: int) -> RGB | None:
+        """Continue maille and leather collar trim over the top of the shoulders."""
+        spot = Spot("up", x, y, x, 16)
+        if not 0 <= min(x, 15 - x) <= 4:
+            return None
+        if min(x, 15 - x) == 4:
+            return STRAP.at(spot, 0.5)
+        return self._ring_color(spot, 0.4)
+
+    def arm_top(self, x: int, y: int) -> RGB | None:
+        """Close the top face of the upper-arm maille sleeve."""
+        return self._ring_color(Spot("up", x, y, x, 8), 0.4)
+
+    def knit(self) -> Grid:
+        """Assemble the chain armor sheet."""
+        sheet = Sheet()
+        sheet.wrap(TRUNK, self.trunk, outer=True)
+        sheet.face("chest", "up", self.shoulder_top, outer=True)
+        sheet.wrap(ARM[:1], self.sleeve, outer=True)
+        sheet.face("upper_arm_r", "up", self.arm_top, outer=True)
+        sheet.mirror()
+        return sheet.rows
+
+
 def build(out: Output) -> None:
     """Collect the clothes and the armor."""
     for name, rows in {
@@ -477,5 +649,10 @@ def build(out: Output) -> None:
         "wool_coat": WoolCoat().sew(),
         "wool_trousers": WoolTrousers().sew(),
         "wooden_armor": WoodenArmor().carve(),
+        "copper_scale_armor": CopperScaleArmor().forge(),
+        **{
+            f"{metal}_chain_armor": ChainArmor(ramp.tones).knit()
+            for metal, ramp in BRONZE_RAMPS.items()
+        },
     }.items():
         out.picture(f"entity/{name}", rows)

@@ -296,6 +296,7 @@ mod tests {
                 Self::new(HeldUse::throw, HANDS),
                 Self::new(HeldUse::process, HANDS),
                 Self::new(HeldUse::pour, HANDS),
+                Self::new(HeldUse::mend, HANDS),
                 Self::new(HeldUse::shoot, HANDS),
                 Self::new(HeldUse::handle, HANDS),
                 Self::new(HeldUse::pan, HANDS),

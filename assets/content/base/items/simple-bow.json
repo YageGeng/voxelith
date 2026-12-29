@@ -6,6 +6,7 @@
   "bow": {
     "arrows": "arrow",
     "damage": [1.5, 4],
+    "level": 2,
     "speed": [14, 30],
     "spread": [6, 0.5],
     "seconds": 1.2,

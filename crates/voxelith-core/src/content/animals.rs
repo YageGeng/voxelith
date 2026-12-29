@@ -69,6 +69,8 @@ pub struct Gait {
 pub struct Predator {
     /// The health that one bite takes.
     pub damage: f32,
+    /// How well the teeth get through armor.
+    pub level: u8,
     /// The time between two bites of one animal.
     pub seconds: f32,
     /// It gives up after so many seconds without a bite.

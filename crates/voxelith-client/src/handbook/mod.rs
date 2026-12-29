@@ -14,7 +14,7 @@ use bevy::{
     picking::hover::Hovered,
     prelude::*,
     ui::{InteractionDisabled, RelativeCursorPosition},
-    ui_widgets::{Activate, ScrollArea},
+    ui_widgets::{Activate, ScrollArea, ScrollbarDragState},
 };
 use voxelith_core::{Deeds, Page};
 use voxelith_protocol::Progress;
@@ -22,7 +22,7 @@ use voxelith_protocol::Progress;
 pub(crate) use book::Book;
 use book::Press;
 use list::{Contents, List, Rows, SearchBox};
-use page::Sheet;
+use page::{Sheet, Unfinished};
 use scribe::Scribe;
 
 use crate::{
@@ -71,6 +71,7 @@ impl Plugin for HandbookPlugin {
                                 resource_exists_and_changed::<Achieved>,
                             ),
                         ),
+                        Reader::go_on.run_if(any_with_component::<Unfinished>),
                         BackButton::follow
                             .run_if(resource_exists_and_changed::<Reader>),
                         List::fill,
@@ -421,11 +422,71 @@ impl Reader {
                 rows.follow(&mut contents, open, book);
             }
             scroll.y = 0.;
+        } else if matches!(open, Page::Item(_)) {
+            // It has no goals, and a long one would start over.
+            return;
         }
+        let sheet = library.sheet(book, open);
+        commands
+            .entity(entity)
+            .despawn_children()
+            .with_children(|page| sheet.draw(page, open));
+    }
+
+    /// Go on with the lists of a long page, a few entries in each frame, but only as far as the
+    /// reader can soon scroll. A page lays out all of its texts again whenever it grows, and
+    /// that would also shift the scale under a thumb that somebody drags.
+    fn go_on(
+        mut commands: Commands<'_, '_>,
+        reader: Res<'_, Self>,
+        library: Library<'_>,
+        column: Single<
+            '_,
+            '_,
+            (&ComputedNode, &UiGlobalTransform),
+            With<Column>,
+        >,
+        thumbs: Query<'_, '_, &ScrollbarDragState>,
+        mut lists: Query<
+            '_,
+            '_,
+            (Entity, &mut Unfinished, &ComputedNode, &UiGlobalTransform),
+        >,
+    ) {
+        let (Some(book), Some(open)) = (&reader.book, reader.page) else {
+            return;
+        };
+        if thumbs.iter().any(|thumb| thumb.dragging) {
+            return;
+        }
+        let bottom = |node: &ComputedNode, at: &UiGlobalTransform| {
+            at.translation.y + node.size().y / 2.
+        };
+        let (view, at) = *column;
+        // One more view below the visible one.
+        let end = bottom(view, at) + view.size().y;
+        for (entity, mut list, node, at) in &mut lists {
+            if bottom(node, at) > end {
+                continue;
+            }
+            let sheet = library.sheet(book, open);
+            commands
+                .entity(entity)
+                .with_children(|rows| sheet.go_on(rows, &mut list));
+            if list.is_done(book) {
+                commands.entity(entity).remove::<Unfinished>();
+            }
+        }
+    }
+}
+
+impl Library<'_> {
+    /// Collect everything that this page can show.
+    fn sheet<'a>(&'a self, book: &'a Book, open: Page) -> Sheet<'a> {
         let scribe = Scribe {
-            content: &library.content.0,
+            content: &self.content.0,
             words: Words {
-                lang: &library.lang.0,
+                lang: &self.lang.0,
                 code: &book.locale,
             },
             page: match open {
@@ -433,25 +494,19 @@ impl Reader {
                 Page::Guide(_) => None,
             },
         };
-        let sheet = Sheet::builder()
+        Sheet::builder()
             .scribe(scribe)
             .book(book)
-            .assets(&library.assets)
-            .icons(&library.icons)
-            .goals(&library.goals)
-            .font(&library.font)
-            .deeds(&library.achieved.0)
-            .mapped(Chart::exists(library.chart))
-            .nodes(library.prospecting.has_nodes())
-            .build();
-        commands
-            .entity(entity)
-            .despawn_children()
-            .with_children(|page| sheet.draw(page, open));
+            .assets(&self.assets)
+            .icons(&self.icons)
+            .goals(&self.goals)
+            .font(&self.font)
+            .deeds(&self.achieved.0)
+            .mapped(Chart::exists(self.chart.as_ref().map(Res::clone)))
+            .nodes(self.prospecting.has_nodes())
+            .build()
     }
-}
 
-impl Library<'_> {
     /// Put the buttons and the search box above the list.
     fn list(
         &self,
@@ -540,7 +595,7 @@ impl Library<'_> {
                             width: percent(100),
                             height: percent(100),
                             flex_direction: FlexDirection::Column,
-                            row_gap: px(6),
+                            row_gap: px(Sheet::ROWS),
                             padding: UiRect::axes(px(24), px(20)),
                             overflow: Overflow::scroll_y(),
                             ..default()
@@ -664,6 +719,29 @@ mod tests {
             self.0.0.update();
         }
 
+        /// Tell whether a part of the page is still missing.
+        fn waits(&mut self) -> bool {
+            let world = self.0.0.world_mut();
+            let mut lists = world.query::<&Unfinished>();
+            lists.iter(world).next().is_some()
+        }
+
+        /// Read to the end of a long page, and count the frames that it takes.
+        fn finish(&mut self) -> usize {
+            let mut frames = 0;
+            while self.waits() {
+                // The page only grows for somebody who reads on.
+                let world = self.0.0.world_mut();
+                let mut page =
+                    world.query_filtered::<&mut ScrollPosition, With<Column>>();
+                page.single_mut(world).unwrap().y = 1e6;
+                self.0.0.update();
+                frames += 1;
+                assert!(frames < 100, "a page without an end");
+            }
+            frames
+        }
+
         /// Read every text below the only node with this marker.
         pub(super) fn texts<T: Component>(&mut self) -> Vec<String> {
             let world = self.0.0.world_mut();
@@ -709,11 +787,64 @@ mod tests {
             let item = content.items.id(&format!("base:{code}")).unwrap();
             world.resource_mut::<Reader>().visit(Page::Item(item));
             desk.0.0.update();
+            // Nobody waits for all pieces that a hammer makes, and unless somebody reads on,
+            // they stay where they are.
+            for _ in 0..20 {
+                desk.0.0.update();
+            }
+            assert_eq!(desk.waits(), code != "copper-billet", "{code}");
+            desk.finish();
             let texts = desk.texts::<Column>();
             let uses = texts.iter().position(|text| text == "能做什么");
             let uses = &texts[uses.expect("a heading")..];
             assert!(uses.iter().any(|text| text == told), "{code}: {uses:?}");
         }
+    }
+
+    /// A long page waits for the hand on its bar, so the text never runs against the mouse.
+    #[test]
+    fn the_bar_follows_the_mouse() {
+        use bevy::ui_widgets::Scrollbar;
+        let mut desk = Desk::new();
+        desk.tap(KeyCode::KeyH);
+        let world = desk.0.0.world_mut();
+        let content = &world.resource::<ClientContent>().0;
+        let item = content.items.id("base:copper-hammer").unwrap();
+        world.resource_mut::<Reader>().visit(Page::Item(item));
+        for _ in 0..20 {
+            desk.0.0.update();
+        }
+        let world = desk.0.0.world_mut();
+        let mut page = world.query_filtered::<Entity, With<Column>>();
+        let page = page.single(world).unwrap();
+        let mut bars = world.query::<(&Scrollbar, &Children)>();
+        let mut bars = bars.iter(world);
+        let (_, thumb) = bars.find(|(bar, _)| bar.target == page).unwrap();
+        let at = world.get::<UiGlobalTransform>(thumb[0]).unwrap();
+        let at = at.translation;
+        // Where the text stands, and how much of it there is.
+        let look = |desk: &Desk| {
+            let world = desk.0.0.world();
+            let node = world.get::<ComputedNode>(page).unwrap();
+            (node.scroll_position.y as i32, node.content_size().y as i32)
+        };
+        desk.0.press(MouseButton::Left, at);
+        desk.0.drag(at + Vec2::Y * 290.);
+        for _ in 0..5 {
+            desk.0.0.update();
+        }
+        let low = look(&desk);
+        assert!(low.0 > 0);
+        desk.0.drag(at + Vec2::Y * 280.);
+        desk.0.0.update();
+        let up = look(&desk);
+        assert!(up.0 < low.0 && up.1 == low.1, "{low:?} {up:?}");
+        desk.0.release(MouseButton::Left);
+        for _ in 0..5 {
+            desk.0.0.update();
+        }
+        let free = look(&desk);
+        assert!(free.0 == up.0 && free.1 > up.1, "{up:?} {free:?}");
     }
 
     /// Every page of both languages is written out, and tells where its item comes from.
@@ -737,6 +868,7 @@ mod tests {
                 let world = desk.0.0.world_mut();
                 world.resource_mut::<Reader>().visit(page);
                 desk.0.0.update();
+                desk.finish();
                 let texts = desk.texts::<Column>();
                 let name = desk.page().unwrap().to_owned();
                 assert!(!texts[0].is_empty(), "{name} has no title");
@@ -1031,6 +1163,20 @@ mod tests {
         tell(&mut desk, &tools, &[Feat::Fire, Feat::Roof]);
         assert_eq!(done(&mut desk), 4);
         assert_eq!(desk.page(), Some("base:first-day"));
+        // The page of an item has no goals, so its reader notices nothing.
+        let parts = |desk: &mut Desk| {
+            let world = desk.0.0.world_mut();
+            let mut page = world.query_filtered::<&Children, With<Column>>();
+            page.single(world).unwrap().to_vec()
+        };
+        let world = desk.0.0.world_mut();
+        let content = &world.resource::<ClientContent>().0;
+        let item = content.items.id("base:copper-hammer").unwrap();
+        world.resource_mut::<Reader>().visit(Page::Item(item));
+        desk.0.0.update();
+        let before = parts(&mut desk);
+        tell(&mut desk, &["stone-knife"], &[Feat::Sleep]);
+        assert_eq!(parts(&mut desk), before);
     }
 
     /// Nobody can set a waypoint in a world without a map, so no goal asks for one there.

@@ -1,0 +1,22 @@
+{
+  "variants": {
+    "tin": {},
+    "bismuth": {"tool.durability": 660},
+    "black": {"tool.durability": 660},
+    "poor": {"tool.durability": 420, "tool.tier": 2}
+  },
+  "code": "{variant}-bronze-chisel",
+  "tags": ["bronze-tools"],
+  "texture": "item/{variant}_bronze_chisel",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 9, 5, 9], "texture": "item3d/tool_handle"},
+    [7, 5, 7, 9, 11, 8],
+    [6, 11, 7, 10, 12, 8],
+    {"box": [6, 12, 7, 10, 13, 8], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "max_stack": 1,
+  "tool": {"kind": "chisel", "tier": 3, "speed": 1.0, "durability": 600},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

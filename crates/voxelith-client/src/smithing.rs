@@ -196,7 +196,7 @@ impl AnvilMesher<'_> {
     ) -> ChunkMeshData {
         let atlas = &self.assets.atlas;
         let glow = shown.glow.color();
-        let billet = self.content.0.items.def(piece.metal.billet);
+        let billet = self.content.0.items.def(piece.billet);
         let billet = billet.expect("the piece of a metal");
         let uvs = match (glow, &billet.model) {
             (Some(_), _) => [atlas.white(); 6],

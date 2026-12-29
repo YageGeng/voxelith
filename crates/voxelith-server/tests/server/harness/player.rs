@@ -5,7 +5,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::{
     DroppedItem, Interact, ItemPosition, MiningTarget, PlaceBlock, PlayerMove,
-    PlayerName, PlayerPose,
+    PlayerName, PlayerPose, Posture,
 };
 use voxelith_server::{DropSpawn, ItemBody, PlayerInventory, PlayerVitals};
 
@@ -107,13 +107,15 @@ impl Harness {
     pub fn interact(&mut self, client: usize, pos: BlockPos, slot: HeldSlot) {
         let expected_item =
             self.player(client).inventory.held(slot).map(|s| s.item);
+        let careful = self.pose(client).posture == Posture::Sneaking;
         self.send(
             client,
-            Interact {
-                pos,
-                slot,
-                expected_item,
-            },
+            Interact::builder()
+                .pos(pos)
+                .slot(slot)
+                .expected_item(expected_item)
+                .careful(careful)
+                .build(),
         );
     }
 

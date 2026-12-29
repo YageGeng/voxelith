@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockId, BlockPos, BlockRole, BowDef, Container, Content, FireState,
-    FoodDef, GarmentSlot, Gear, Hot, ItemId, ItemRegistry, Lighter, Load, Pot,
-    ProcessId, Quality, ToolKind, WeaponDef, content::Quotable,
+    Armor, BlockId, BlockPos, BlockRole, BowDef, Container, Content, FireState,
+    FoodDef, Force, GarmentSlot, Gear, Hot, ItemId, ItemRegistry, Lighter,
+    Load, Pot, ProcessId, Quality, ToolKind, WeaponDef, content::Quotable,
 };
 
 use area::Area;
@@ -42,6 +42,9 @@ pub struct ItemStack {
     /// The metal in a crucible, or the shape of a piece on its way to something else.
     #[builder(default)]
     pub load: Option<Load<ItemId>>,
+    /// How often somebody has repaired it, which leaves a little less each time.
+    #[builder(default)]
+    pub mends: u8,
 }
 
 /// What is in a bowl or a crock.
@@ -121,6 +124,13 @@ pub enum UseAction {
         pos: BlockPos,
         crucible: ItemStack,
     },
+    /// Repair this tool or armor on an anvil.
+    Mend {
+        pos: BlockPos,
+        worn: ItemStack,
+        /// What the other hand works with.
+        hammer: ItemId,
+    },
     /// Wash what is in this pan, and fill it again and again from the bags.
     Pan {
         pan: ItemStack,
@@ -136,6 +146,7 @@ impl Quotable for UseAction {
             "milks" => Self::MILKING.as_secs_f64(),
             "shears" => Self::SHEARING.as_secs_f64(),
             "pours" => Self::POURING.as_secs_f64(),
+            "mends" => Self::MENDING.as_secs_f64(),
             _ => return None,
         })
     }
@@ -149,6 +160,7 @@ impl UseAction {
     pub const SHEARING: Duration = Duration::from_millis(3000);
     pub const HANGING: Duration = Duration::from_millis(500);
     pub const POURING: Duration = Duration::from_millis(1000);
+    pub const MENDING: Duration = Duration::from_millis(2000);
 
     /// Tell what a hand with this stack does to an animal in sight.
     pub fn handling(stack: &ItemStack, content: &Content) -> Option<Self> {
@@ -199,11 +211,11 @@ impl UseAction {
     }
 
     /// Choose what a hand goes on doing with this stack at a block, whatever state a fire
-    /// or a kiln there is in.
+    /// or a kiln there is in. The other hand can have to help.
     pub fn at(
         pos: BlockPos,
         block: BlockId,
-        stack: &ItemStack,
+        (stack, other): (&ItemStack, Option<&ItemStack>),
         content: &Content,
     ) -> Option<Self> {
         match content.role(block) {
@@ -222,7 +234,12 @@ impl UseAction {
             },
             BlockRole::Mould => {
                 let crucible = *stack;
-                crucible.melt().map(|_| Self::Pour { pos, crucible })
+                crucible.blend().map(|_| Self::Pour { pos, crucible })
+            },
+            BlockRole::Anvil => {
+                let (worn, hammer) = (*stack, other?.item);
+                worn.mended(content)
+                    .map(|_| Self::Mend { pos, worn, hammer })
             },
             BlockRole::Berries
             | BlockRole::Harvest
@@ -233,7 +250,6 @@ impl UseAction {
             | BlockRole::Container
             | BlockRole::Pot
             | BlockRole::Blank
-            | BlockRole::Anvil
             | BlockRole::Field
             | BlockRole::Ground
             | BlockRole::Hive
@@ -249,6 +265,7 @@ impl UseAction {
         match self {
             Self::Ignite { pos, .. }
             | Self::Process { pos, .. }
+            | Self::Mend { pos, .. }
             | Self::Pour { pos, .. } => Some(pos),
             Self::Eat(_)
             | Self::Throw(_)
@@ -289,6 +306,7 @@ impl UseAction {
             Self::Hang(_) => Self::HANGING,
             Self::Process { duration, .. } => duration,
             Self::Pour { .. } => Self::POURING,
+            Self::Mend { .. } => Self::MENDING,
             Self::Pan { stretch, .. } => stretch,
         }
     }
@@ -425,7 +443,7 @@ type Slot = Option<ItemStack>;
 /// A blow with a weapon, teeth or hooves, before anything softens it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Blow {
-    pub damage: f32,
+    pub force: Force,
     /// It comes from where a shield can be.
     pub front: bool,
     /// The player crouches behind the shield.
@@ -453,10 +471,7 @@ impl Wear {
         let Some(after) = after else {
             return Some(Self::Broken(before.item));
         };
-        let is_low = |stack: ItemStack| {
-            Some(def.is_low(stack.durability?, stack.quality))
-        };
-        let news = !is_low(before)? && is_low(after)?;
+        let news = !def.is_low(&before) && def.is_low(&after);
         news.then_some(Self::Low(before.item))
     }
 }
@@ -546,6 +561,8 @@ pub struct SavedStack {
     /// With codes in place of all items.
     #[builder(default)]
     pub load: Option<Load<String>>,
+    #[builder(default)]
+    pub mends: u8,
 }
 
 impl From<(ItemStack, &Content)> for SavedStack {
@@ -565,6 +582,7 @@ impl From<(ItemStack, &Content)> for SavedStack {
             .quality(stack.quality)
             .hot(stack.hot)
             .load(stack.load.and_then(|it| it.map(|item| Some(code(item)))))
+            .mends(stack.mends)
             .build()
     }
 }
@@ -634,14 +652,25 @@ impl SavedStack {
                     None
                 })
         });
+        // Only wear and repairs together tell how much is left.
+        let mends = def.patch().map_or(0, |_| self.mends);
+        let most = def.lasts(self.quality);
+        let most = most.map(|new| ItemStack::worn_down(new, mends));
+        if most == Some(0) {
+            tracing::warn!(
+                "dropping a saved {} after too many repairs",
+                self.item
+            );
+            return None;
+        }
         Some(
             ItemStack::builder()
                 .item(item)
                 .count(self.count)
                 .durability(
-                    def.lasts(self.quality)
-                        .map(|max| self.durability.unwrap_or(max).min(max)),
+                    most.map(|max| self.durability.unwrap_or(max).min(max)),
                 )
+                .mends(mends)
                 .spoil(def.food.map(|_| self.spoil.unwrap_or_default()))
                 .meal(meal)
                 .quality(self.quality)
@@ -759,6 +788,11 @@ impl ItemStack {
         self
     }
 
+    /// Find out what this does as armor.
+    fn armor(&self, content: &Content) -> Option<Armor> {
+        content.items.def(self.item)?.garment.as_ref()?.armor
+    }
+
     /// Lend what this tool is good for, unless it is worn out.
     pub fn usable_gear<'a>(&self, items: &'a ItemRegistry) -> Option<&'a Gear> {
         self.durability.filter(|&uses| uses > 0)?;
@@ -780,6 +814,7 @@ impl ItemStack {
             && self.quality == other.quality
             && self.hot == other.hot
             && self.load == other.load
+            && self.mends == other.mends
             && (self.meal.is_none() || self.spoil == other.spoil)
     }
 
@@ -896,11 +931,22 @@ impl Inventory {
         worn.fold(0., |sum, warmth| sum + warmth)
     }
 
+    /// Find out what the armor on the body does.
+    pub fn armor(&self, content: &Content) -> Option<Armor> {
+        let worn = self.garments.get(GarmentSlot::Armor.index())?;
+        worn.as_ref()?.armor(content)
+    }
+
+    /// Tell which part of the usual speed is left under the weight of the armor.
+    pub fn pace(&self, content: &Content) -> f64 {
+        1. - self.armor(content).map_or(0., |it| it.slows.into())
+    }
+
     /// Weaken a blow first by the shield in the off-hand and then by the armour, which both
     /// wear down. Returns the rest, and whether the shield has met it.
     pub fn parry(&mut self, blow: Blow, content: &Content) -> (f32, bool) {
         let Blow {
-            mut damage,
+            force: Force { mut damage, level },
             front,
             raised,
         } = blow;
@@ -923,11 +969,9 @@ impl Inventory {
         if damage > 0.
             && let Some(cell) =
                 self.garments.get_mut(GarmentSlot::Armor.index())
-            && let Some(armor) = cell
-                .and_then(|stack| content.items.def(stack.item))
-                .and_then(|def| def.garment.as_ref()?.armor)
+            && let Some(armor) = cell.and_then(|it| it.armor(content))
         {
-            damage = armor.soften(damage);
+            damage = armor.soften(Force { damage, level });
             cell.take_if(ItemStack::damage);
         }
         (damage, shield.is_some())
@@ -1075,6 +1119,10 @@ impl Inventory {
                 | UseAction::Butcher(tool)
                 | UseAction::Shear(tool)
                 | UseAction::Tether(tool) => *stack == tool,
+                UseAction::Mend { worn, hammer, .. } => {
+                    let other = self.held(self.other_hand(slot));
+                    *stack == worn && other.is_some_and(|it| it.item == hammer)
+                },
                 // The other hand holds on to the rim.
                 UseAction::Pan { pan, .. } => {
                     slot == self.main_hand() && *stack == pan

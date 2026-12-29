@@ -1,0 +1,26 @@
+{
+  "variants": {
+    "tin": {},
+    "bismuth": {"tool.durability": 880, "tool.speed": 6.5},
+    "black": {"tool.durability": 880, "tool.speed": 7.1},
+    "poor": {"tags": ["bronze-tools"], "tool.durability": 560, "tool.speed": 4.5, "tool.tier": 2}
+  },
+  "code": "{variant}-bronze-pickaxe",
+  "tags": ["bronze-tools", "bronze-pickaxes"],
+  "texture": "item/{variant}_bronze_pickaxe",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 8, 12, 9], "texture": "item3d/tool_handle"},
+    [6, 12, 7, 9, 14, 9],
+    [7, 12, 4, 8, 14, 7],
+    {"box": [7, 11, 2, 8, 13, 4], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [7, 10, 1, 8, 12, 2], "texture": "item3d/tool_{variant}_bronze_edge"},
+    [7, 12, 9, 8, 14, 12],
+    {"box": [7, 11, 12, 8, 13, 14], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [7, 10, 14, 8, 12, 15], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "max_stack": 1,
+  "tool": {"kind": "pickaxe", "tier": 3, "speed": 6.8, "durability": 800},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

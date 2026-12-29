@@ -213,8 +213,9 @@ fn the_choice_is_open_until_the_first_blow() {
     h.pump(2);
     assert_eq!(h.billet(pos).output, knife);
     h.craft(0, pos, Choose(saw.output));
-    // Nobody forges this out of copper.
+    // Nobody forges these out of copper.
     h.craft(0, pos, Choose(h.item("base:stone-axe-head")));
+    h.craft(0, pos, Choose(h.item("base:tin-bronze-axe-head")));
     h.pump(2);
     let (blow, next) = Harness::blow(&saw, Bar::WHOLE).unwrap();
     h.strike(0, pos, blow);
@@ -472,7 +473,8 @@ fn walls_keep_hands_off_the_anvil() {
 #[test]
 fn a_blow_settles_the_shape_for_good() {
     let (mut h, pos) = Harness::smithy(1);
-    let shapes = h.content.smithing.all().to_vec();
+    let copper = h.item("base:copper-ingot");
+    let shapes: Vec<_> = h.content.smithing.of(copper).cloned().collect();
     let pushes = |shape: &Smithing, bar: Bar| -> Vec<(HammerBlow, Bar)> {
         let mode = HammerMode::Push;
         let blows = Bar::columns()

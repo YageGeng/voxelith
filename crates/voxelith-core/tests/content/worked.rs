@@ -212,20 +212,45 @@ fn weapons_are_tools_that_mine_nothing() {
     };
     assert_eq!((weapon.stab, weapon.thrown), (3., 5.));
     for (_, def) in content.items.iter() {
+        if def.tool.is_none() {
+            continue;
+        }
         let spear = matches!(def.gear(), Some(Gear::Spear(_)));
         assert_eq!(spear, def.code.ends_with("-spear"), "{}", def.code);
         let thrust = def.gear().and_then(Gear::thrust);
-        let sword = def.code == "base:copper-sword";
+        let sword = def.code.ends_with("-sword");
         assert_eq!(thrust.is_some(), spear || sword, "{}", def.code);
     }
     let thrust = |code: &str| {
         let gear = Fixtures::item(&content.items, code).gear();
         let it = gear.and_then(Gear::thrust).unwrap();
-        (it.damage, it.reach, it.interval.as_millis())
+        (it.force.damage, it.reach, it.interval.as_millis())
     };
+    let level = |code: &str| {
+        let gear = Fixtures::item(&content.items, code).gear();
+        gear.and_then(Gear::thrust).unwrap().force.level
+    };
+    for (code, expected) in [
+        ("base:stone-spear", 1),
+        ("base:copper-spear", 3),
+        ("base:copper-sword", 3),
+        ("base:tin-bronze-spear", 4),
+        ("base:black-bronze-sword", 4),
+        ("base:poor-bronze-spear", 3),
+        ("base:poor-bronze-sword", 3),
+    ] {
+        assert_eq!(level(code), expected, "{code}");
+    }
+    for (code, expected) in [("base:wolf", 2), ("base:bear", 4)] {
+        let animals = &content.animals;
+        let def = animals.def(animals.id(code).unwrap()).unwrap();
+        assert_eq!(def.predator.unwrap().level, expected, "{code}");
+    }
     assert_eq!(thrust("base:stone-spear"), (3., 3.5, 800));
     assert_eq!(thrust("base:copper-spear"), (4.5, 3.5, 800));
     assert_eq!(thrust("base:copper-sword"), (4., 3., 500));
+    assert_eq!(thrust("base:black-bronze-sword"), (5.5, 3., 500));
+    assert_eq!(thrust("base:tin-bronze-spear"), (5.2, 3.5, 800));
     let dir = Fixtures::crafting();
     for tool in [
         "firestarter",
@@ -243,7 +268,7 @@ fn weapons_are_tools_that_mine_nothing() {
         Fixtures::rejected(&dir, "blocks/rock", "tool", &["cannot mine"]);
     }
     let dir = Fixtures::crafting();
-    let damage = |stab: f32, throw: f32| json!({"stab": stab, "throw": throw});
+    let damage = |stab: f32, throw: f32| json!({"stab": stab, "throw": throw, "level": 1});
     let tool =
         |kind| json!({"kind": kind, "tier": 1, "speed": 1, "durability": 5});
     // No other tool could use the numbers, and a spear without them would hurt nobody.
@@ -392,13 +417,15 @@ fn bows_reward_patience() {
     let shots = held.map(|it| bow.release(it).expect("shot"));
     for pair in shots.windows(2) {
         let [short, long] = pair else { unreachable!() };
-        assert!(short.damage < long.damage && short.speed < long.speed);
+        assert!(
+            short.force.damage < long.force.damage && short.speed < long.speed
+        );
         assert!(short.spread > long.spread);
     }
     let full = bow.release(bow.draw).expect("shot");
     let more = bow.release(bow.draw * 5).expect("shot");
-    assert_eq!(full.damage, bow.damage[1]);
-    assert_eq!((full.damage, full.speed), (more.damage, more.speed));
+    assert_eq!((full.force.damage, full.force.level), (bow.damage[1], 2));
+    assert_eq!((full.force, full.speed), (more.force, more.speed));
     let arrow = content.items.id("base:arrow").expect("arrow");
     let stick = content.items.id("base:stick").expect("stick");
     assert!(bow.fits(

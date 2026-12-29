@@ -1,0 +1,38 @@
+{
+  "variants": {
+    "tin": {},
+    "bismuth": {"tool.durability": 440},
+    "black": {"tool.durability": 440},
+    "poor": {"tool.durability": 280, "tool.tier": 2}
+  },
+  "code": "{variant}-bronze-shears",
+  "tags": ["bronze-tools"],
+  "grip": "handle",
+  "max_stack": 1,
+  "tool": {
+    "kind": "shears",
+    "tier": 3,
+    "speed": 1.0,
+    "durability": 400
+  },
+  "texture": "item/{variant}_bronze_shears",
+  "model": {
+    "boxes": [
+      [6, 0, 7, 10, 1, 8],
+      [5, 1, 7, 6, 4, 8],
+      [10, 1, 7, 11, 4, 8],
+      [6, 4, 7, 7, 7, 8],
+      [9, 4, 7, 10, 7, 8],
+      [5, 7, 7, 6, 12, 8],
+      {"box": [6, 7, 7, 7, 12, 8], "texture": "item3d/tool_{variant}_bronze_edge"},
+      {"box": [5, 12, 7, 6, 14, 8], "texture": "item3d/tool_{variant}_bronze_edge"},
+      [10, 7, 7, 11, 12, 8],
+      {"box": [9, 7, 7, 10, 12, 8], "texture": "item3d/tool_{variant}_bronze_edge"},
+      {"box": [10, 12, 7, 11, 14, 8], "texture": "item3d/tool_{variant}_bronze_edge"}
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_{variant}_bronze"
+  },
+  "contains": {"item": "{variant}-bronze-bits", "count": 10}
+}

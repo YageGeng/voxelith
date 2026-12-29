@@ -1,0 +1,5 @@
+{
+  "variants": ["tin", "zinc", "bismuth", "silver", "gold"],
+  "ingredients": ["{variant}-ingot", {"tool": "chisel", "tier": 2}],
+  "output": {"item": "{variant}-nugget", "count": 20}
+}

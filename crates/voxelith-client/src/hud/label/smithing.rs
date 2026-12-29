@@ -1,5 +1,7 @@
 //! Tell what the metal on an anvil still needs.
-use voxelith_core::{BlockDef, BlockId, HammerMode, ItemStack, Workpiece};
+use voxelith_core::{
+    BlockDef, BlockId, HammerMode, ItemStack, MendStop, Workpiece,
+};
 
 use super::{Insight, Label};
 
@@ -13,7 +15,8 @@ impl Label<'_> {
         let (content, locale) = (self.content, self.locale);
         let text = |key| locale.text(key).to_owned();
         let Some(stack) = stack else {
-            return Some(vec![self.block(block)?, text("anvil.use")]);
+            let hint = self.mending(block).unwrap_or_else(|| text("anvil.use"));
+            return Some(vec![self.block(block)?, hint]);
         };
         let Some(piece) = content.workpiece(&stack) else {
             return Some(vec![self.block(block)?, text("anvil.take")]);
@@ -38,7 +41,8 @@ impl Label<'_> {
                 parts.push(locale.format(key, &[("count", count.to_string())]));
             }
         }
-        if self.player.inventory.can_forge(content, piece.metal) {
+        let bags = &self.player.inventory;
+        if bags.can_forge(bags.main_hand(), content, piece.metal) {
             let mode = text(self.hammering.key());
             parts.push(if self.hammering.mode == HammerMode::Push {
                 let side =
@@ -53,6 +57,30 @@ impl Label<'_> {
         }
         parts.extend(self.heat_of_metal(&piece));
         Some(parts)
+    }
+
+    /// Tell what it takes to repair the worn thing in the main hand, and what is left of it
+    /// afterwards.
+    fn mending(&self, block: BlockId) -> Option<String> {
+        let (content, locale) = (self.content, self.locale);
+        let bags = &self.player.inventory;
+        let held = bags.held(bags.main_hand())?;
+        let def = content.items.def(held.item)?;
+        // Nobody asks about something new.
+        held.durability
+            .filter(|&left| Some(left) < held.lasts(def))?;
+        let tier = content.blocks.def(block)?.anvil()?;
+        let stop = bags.mending((tier, false), content)?;
+        if let Err(stop @ (MendStop::Soft | MendStop::Whole)) = stop {
+            return Some(locale.text(stop.key()).to_owned());
+        }
+        let (bits, count) = def.patch()?;
+        let args = [
+            ("count", count.to_string()),
+            ("bits", locale.item(content.items.def(bits)?).to_owned()),
+            ("uses", held.mended(content)?.durability?.to_string()),
+        ];
+        Some(locale.format("mend.use", &args))
     }
 
     /// Tell how hot the metal is, and how long that lasts or what to do about it.

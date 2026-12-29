@@ -76,15 +76,12 @@ impl ItemLook {
     ) -> Self {
         let item = stack.item;
         let metals = &content.metals;
-        let stage = if let Some(melt) = stack.melt() {
+        let stage = if let Some(blend) = stack.blend() {
             let mut all = metals.all().iter();
-            let kind = all.position(|metal| metal.ingot == melt.metal);
+            let molten = metals.molten(&blend).map(|it| it.metal.ingot);
+            let kind = all.position(|metal| Some(metal.ingot) == molten);
             kind.map_or(0, |kind| Self::melted(kind, Glow::stage(degrees)))
-        } else if metals
-            .get(item)
-            .or_else(|| metals.of_billet(item))
-            .is_some()
-        {
+        } else if metals.of_piece(item).is_some() {
             Glow::stage(degrees)
         } else {
             0
@@ -92,10 +89,10 @@ impl ItemLook {
         Self { item, stage }
     }
 
-    /// Number the looks of a crucible, first by the metal in it and then by its heat. The
-    /// empty one comes before all of them.
+    /// Number the looks of a crucible. The empty one comes first, then one for each heat at
+    /// which every metal glows alike, and then the cold metals.
     fn melted(kind: usize, heat: usize) -> usize {
-        1 + kind * Glow::STAGES + heat
+        if heat > 0 { heat } else { Glow::STAGES + kind }
     }
 
     /// Pick the float of a rod instead of the rod itself.
@@ -231,8 +228,7 @@ impl ItemVisuals {
             for (stage, model) in Self::metal(item, def, content, atlas) {
                 let shape = def.model.as_deref().map(|it| &it.shape);
                 let mut shape = ItemShape::new(def, model, shape, frame);
-                shape.glows =
-                    (stage - 1) % Glow::STAGES > 0 || def.crucible.is_none();
+                shape.glows = stage < Glow::STAGES;
                 shapes.insert(ItemLook { item, stage }, shape);
             }
             // The float is a thing of its own, however long the rod is.
@@ -263,11 +259,7 @@ impl ItemVisuals {
             return Vec::new();
         };
         let metals = &content.metals;
-        if metals
-            .get(item)
-            .or_else(|| metals.of_billet(item))
-            .is_some()
-        {
+        if metals.of_piece(item).is_some() {
             let own = ChunkMeshes::of_item(model, |path| atlas.uv(path));
             let glows = Glow::stages().enumerate();
             let glows = glows.filter_map(|(stage, glow)| Some((stage, glow?)));
@@ -285,7 +277,10 @@ impl ItemVisuals {
             let picture = picture.map_or([atlas.white(); 6], |model| {
                 model.textures.each_ref().map(|it| atlas.uv(it.path()))
             });
-            for (heat, glow) in Glow::stages().enumerate() {
+            let glows = Glow::stages().enumerate();
+            for (heat, glow) in
+                glows.filter(|(heat, _)| kind == 0 || *heat == 0)
+            {
                 let mut mesh =
                     ChunkMeshes::of_item(model, |path| atlas.uv(path));
                 mesh[RenderLayer::Cutout] =
@@ -370,7 +365,7 @@ mod tests {
             let content = &world.resource::<ClientContent>().0;
             let find = |code| content.items.id(code).unwrap();
             let metal = find("base:copper-ingot");
-            let load = Load::Melt(Melt { metal, units });
+            let load = Load::Melt(Melt { metal, units }.into());
             let stack = ItemStack {
                 hot,
                 load: (units > 0).then_some(load),
@@ -695,9 +690,13 @@ mod tests {
         let metal = content.items.id("base:copper-ingot").unwrap();
         let bag = &mut world.resource_mut::<ClientInventory>().inventory;
         let crucible = bag.hotbar[0].as_mut().unwrap();
-        crucible.load = Some(Load::Melt(Melt { metal, units: 100 }));
+        crucible.load = Some(Load::Melt(Melt { metal, units: 100 }.into()));
         crucible.hot = Some(hot);
-        assert_eq!(looks(&mut session), [ItemLook::melted(0, 4); 2]);
+        let world = session.0.world();
+        let metals = &world.resource::<ClientContent>().0.metals;
+        let kind = metals.all().iter().position(|it| it.ingot == metal);
+        let copper = ItemLook::melted(kind.unwrap(), 4);
+        assert_eq!(looks(&mut session), [copper; 2]);
     }
 
     /// A bow bends step by step, and only a full draw shows its last model.

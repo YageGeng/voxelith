@@ -1,6 +1,12 @@
 {
   "mould": "mould-pickaxe",
-  "outputs": {"copper-ingot": "copper-pickaxe-head"},
+  "outputs": {
+    "copper-ingot": "copper-pickaxe-head",
+    "tin-bronze-ingot": "tin-bronze-pickaxe-head",
+    "bismuth-bronze-ingot": "bismuth-bronze-pickaxe-head",
+    "black-bronze-ingot": "black-bronze-pickaxe-head",
+    "poor-bronze-ingot": "poor-bronze-pickaxe-head"
+  },
   "units": 100,
   "uses": 5
 }

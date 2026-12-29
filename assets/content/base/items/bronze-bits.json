@@ -1,0 +1,14 @@
+{
+  "variants": ["tin", "bismuth", "black", "poor"],
+  "code": "{variant}-bronze-bits",
+  "tags": ["ore-goods", "bronze-goods"],
+  "texture": "item/{variant}_bronze_bits",
+  "display_size": 0.24,
+  "model": {"boxes": [
+    [3, 0, 6, 6, 1, 8],
+    {"box": [8, 0, 4, 11, 1, 7], "texture": "item3d/tool_{variant}_bronze_edge"},
+    [7, 0, 9, 10, 1, 12],
+    [11, 0, 9, 13, 1, 11]
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"}
+}

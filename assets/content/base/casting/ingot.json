@@ -1,6 +1,17 @@
 {
   "mould": "mould-ingot",
-  "outputs": {"copper-ingot": "copper-ingot"},
+  "outputs": {
+    "copper-ingot": "copper-ingot",
+    "tin-bronze-ingot": "tin-bronze-ingot",
+    "bismuth-bronze-ingot": "bismuth-bronze-ingot",
+    "black-bronze-ingot": "black-bronze-ingot",
+    "poor-bronze-ingot": "poor-bronze-ingot",
+    "tin-ingot": "tin-ingot",
+    "zinc-ingot": "zinc-ingot",
+    "bismuth-ingot": "bismuth-ingot",
+    "silver-ingot": "silver-ingot",
+    "gold-ingot": "gold-ingot"
+  },
   "units": 100,
   "uses": 5
 }

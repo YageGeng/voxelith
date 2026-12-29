@@ -1,0 +1,6 @@
+{
+  "variants": ["copper", "tin-bronze", "bismuth-bronze", "black-bronze", "poor-bronze"],
+  "shape": ["H", "S"],
+  "keys": {"H": "{variant}-sword-blade", "S": "stick"},
+  "output": {"item": "{variant}-sword", "count": 1}
+}

@@ -1,0 +1,24 @@
+{
+  "variants": {
+    "tin": {},
+    "bismuth": {"tool.durability": 880, "tool.speed": 6.5},
+    "black": {"tool.durability": 880, "tool.speed": 7.1},
+    "poor": {"tool.durability": 560, "tool.speed": 4.5, "tool.tier": 2}
+  },
+  "code": "{variant}-bronze-shovel",
+  "tags": ["bronze-tools"],
+  "texture": "item/{variant}_bronze_shovel",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 9, 10, 9], "texture": "item3d/tool_handle"},
+    [7, 10, 7, 9, 11, 8],
+    [6, 11, 7, 10, 12, 8],
+    [5, 12, 7, 11, 14, 8],
+    {"box": [5, 14, 7, 11, 15, 8], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [6, 15, 7, 10, 16, 8], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "max_stack": 1,
+  "tool": {"kind": "shovel", "tier": 3, "speed": 6.8, "durability": 800},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

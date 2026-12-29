@@ -1,5 +1,6 @@
 mod basket;
 mod keeping;
+mod mending;
 mod menu;
 mod quality;
 

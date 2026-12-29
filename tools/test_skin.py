@@ -29,7 +29,14 @@ class SkinTest(unittest.TestCase):
         self.coats = [coat().sew() for coat in COATS]
         self.trousers = [trousers().sew() for trousers in TROUSERS]
         self.armor = garments.WoodenArmor().carve()
-        self.garments = [*self.coats, *self.trousers, self.armor]
+        self.metal_armors = [
+            garments.CopperScaleArmor().forge(),
+            *(
+                garments.ChainArmor(ramp.tones).knit()
+                for ramp in garments.BRONZE_RAMPS.values()
+            ),
+        ]
+        self.garments = [*self.coats, *self.trousers, self.armor, *self.metal_armors]
 
     @staticmethod
     def face(sheet: Grid, part: str, side: str, outer: bool = False) -> Grid:

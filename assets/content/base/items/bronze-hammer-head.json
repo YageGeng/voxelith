@@ -1,0 +1,15 @@
+{
+  "variants": ["tin", "bismuth", "black", "poor"],
+  "code": "{variant}-bronze-hammer-head",
+  "tags": ["bronze-heads"],
+  "texture": "item/{variant}_bronze_hammer_head",
+  "model": {"boxes": [
+    [4, 1, 6, 7, 5, 10],
+    [7, 2, 6, 9, 4, 10],
+    [9, 1, 6, 12, 5, 10],
+    {"box": [3, 1, 6, 4, 5, 10], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [12, 2, 6, 13, 4, 10], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

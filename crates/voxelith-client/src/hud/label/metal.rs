@@ -119,7 +119,7 @@ impl Label<'_> {
         Some(parts)
     }
 
-    /// Name some metal in a crucible or a mould with its amount.
+    /// Name the metal in a mould with its amount.
     fn metal(
         &self,
         melt: &Melt<voxelith_core::ItemId>,
@@ -162,11 +162,10 @@ impl Label<'_> {
         let def = content.items.def(work.item)?;
         let metals = &content.metals;
         let degrees = [("degrees", forge.degrees.to_string())];
-        let (metal, wanted) = match (work.load, def.crucible) {
-            (Some(Load::Melt(melt)), Some(most)) => {
-                parts.push(self.metal(&melt, most)?);
-                let metal = metals.get(melt.metal)?;
-                (metal, metal.melts)
+        let (wanted, melts) = match (work.load, def.crucible) {
+            (Some(Load::Melt(blend)), Some(most)) => {
+                parts.extend(locale.blend(&blend, most, content)?);
+                (metals.molten(&blend)?.melts, true)
             },
             (_, Some(_)) => {
                 parts.push(locale.item(def).to_owned());
@@ -178,13 +177,10 @@ impl Label<'_> {
             _ => {
                 let name = locale.item(def);
                 parts.push(format!("{name} ×{}", work.count));
-                let metal = metals.get(work.item);
-                let metal = metal.or_else(|| metals.of_billet(work.item))?;
-                (metal, metal.forges())
+                (metals.of_piece(work.item)?.forges(), false)
             },
         };
         parts.push(locale.format("forge.degrees", &degrees));
-        let melts = wanted == metal.melts;
         let pours = wanted.saturating_add(Forge::TO_POUR);
         if !melts && forge.degrees >= wanted {
             parts.push(locale.text("forge.glows").to_owned());
@@ -218,18 +214,26 @@ impl Label<'_> {
         let held = bags.held(bags.main_hand())?;
         content.items.def(held.item)?.crucible?;
         let fire = content.fire.as_ref()?.def(kind)?.degrees;
-        let known = held.melt().and_then(|it| content.metals.get(it.metal));
-        // An empty crucible is there for the metal that melts first.
-        let first =
-            || content.metals.all().iter().min_by_key(|metal| metal.melts);
-        let metal = known.or_else(first)?;
+        let known = held.blend().and_then(|it| content.metals.molten(&it));
+        let known = known.map(|it| (it.metal, it.melts));
+        // An empty crucible is there for the first metal that players make anything of.
+        let first = || {
+            let metals = content.metals.all().iter();
+            let mut pure = metals.filter(|it| {
+                it.billet.is_some()
+                    && it.alloy.is_empty()
+                    && it.spoils.is_none()
+            });
+            pure.next().map(|it| (it, it.melts))
+        };
+        let (metal, melts) = known.or_else(first)?;
         let name = content.items.def(metal.ingot)?;
         let name = self.locale.ingredient(name);
-        (metal.melts > fire).then(|| {
+        (melts > fire).then(|| {
             let args = [
                 ("fire", fire.to_string()),
                 ("metal", name.to_owned()),
-                ("melts", metal.melts.to_string()),
+                ("melts", melts.to_string()),
             ];
             self.locale.format("pit.too_cold", &args)
         })
@@ -402,7 +406,10 @@ mod tests {
             ItemStack::builder()
                 .item(shop.item("crucible"))
                 .count(1)
-                .load((units > 0).then_some(Load::Melt(Melt { metal, units })))
+                .load(
+                    (units > 0)
+                        .then_some(Load::Melt(Melt { metal, units }.into())),
+                )
                 .build()
         };
         let [empty, full] = [0, 100].map(crucible);
@@ -424,7 +431,7 @@ mod tests {
             ),
             (
                 forge(true, 60, Some(empty), 300),
-                "炭还能烧 1.0 小时 · 坩埚 · 300°C · 坩埚是空的，手拿铜粒加进去 · 太烫了，副手拿木钳再夹",
+                "炭还能烧 1.0 小时 · 坩埚 · 300°C · 坩埚是空的，手拿矿粒加进去 · 太烫了，副手拿木钳再夹",
             ),
             (
                 forge(true, 60, Some(full), 900),
@@ -484,7 +491,7 @@ mod tests {
         let block = shop.put(IVec3::ZERO, "mould-axe");
         let metal = shop.item("copper-ingot");
         let aim = Aim::Mould { pos, block };
-        let empty = "斧头模具 · 主手拿装着铜水的坩埚，按住右键倒";
+        let empty = "斧头模具 · 主手拿装着金属液的坩埚，按住右键倒";
         assert_eq!(shop.read(aim), empty);
         let mut pour = |units, degrees, uses| {
             let world = shop.0.0.world_mut();

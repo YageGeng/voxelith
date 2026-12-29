@@ -12,5 +12,6 @@
   "textures": {"all": "item3d/tool_copper"},
   "max_stack": 1,
   "tool": {"kind": "spear", "tier": 2, "speed": 1.0, "durability": 350},
-  "weapon": {"stab": 4.5, "throw": 7.0}
+  "weapon": {"stab": 4.5, "throw": 7.0, "level": 3},
+  "contains": {"item": "copper-bits", "count": 20}
 }

@@ -644,10 +644,14 @@ impl Edits<'_, '_> {
         }
         self.apply_all(&cells);
         let def = self.content().blocks.def(block);
+        let anvil = def.and_then(BlockDef::anvil);
         if def.is_some_and(|def| def.timed().is_some()) {
             self.tend(pos);
         }
         self.sow(player, pos, block);
+        if anvil >= Some(BlockDef::HARD_ANVIL) {
+            self.reports.did(player, Feat::Anvil);
+        }
         if let Some(laid) = laid {
             self.lay_mould(pos, &laid);
         }

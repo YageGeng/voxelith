@@ -75,6 +75,15 @@ impl Tooltip {
             };
             lines.push(locale.text(key).to_owned());
         }
+        if stack.mends > 0
+            && let Some(most) = stack.lasts(def)
+        {
+            let args = [
+                ("count", stack.mends.to_string()),
+                ("most", most.to_string()),
+            ];
+            lines.push(locale.format("mend.tip", &args));
+        }
         // The icon of a piece in work does not tell what becomes of it.
         if let Some((shape, billet)) =
             content.0.workpiece(stack).and_then(|piece| piece.shape)
@@ -117,16 +126,12 @@ impl Tooltip {
         let mut lines = Vec::new();
         let def = content.items.def(stack.item);
         let most = def.and_then(|def| def.crucible);
-        let metal = stack.melt().and_then(|it| content.metals.get(it.metal));
-        let name = metal.and_then(|metal| content.items.def(metal.ingot));
-        if let (Some(melt), Some(name), Some(most)) = (stack.melt(), name, most)
-        {
-            let args = [
-                ("metal", locale.ingredient(name).to_owned()),
-                ("units", melt.units.to_string()),
-                ("most", most.to_string()),
-            ];
-            lines.push(locale.format("metal.units", &args));
+        let blend = stack.blend();
+        let molten = blend.and_then(|it| content.metals.molten(&it));
+        if let (Some(blend), Some(most)) = (blend, most) {
+            lines.extend(
+                locale.blend(&blend, most, content).into_iter().flatten(),
+            );
         }
         let degrees = stack.degrees(hours);
         if degrees > Hot::COLD.into() {
@@ -134,8 +139,8 @@ impl Tooltip {
             let shown = (degrees / 10.).round() * 10.;
             let args = [("degrees", shown.to_string())];
             let mut line = locale.format("metal.degrees", &args);
-            if let Some(metal) = metal {
-                let state = match metal.firmness(degrees) {
+            if let Some(molten) = molten {
+                let state = match molten.firmness(degrees) {
                     Firmness::Liquid => "metal.liquid",
                     Firmness::Soft => "metal.soft",
                     Firmness::Hard => "metal.hard",

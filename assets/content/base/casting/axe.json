@@ -1,6 +1,12 @@
 {
   "mould": "mould-axe",
-  "outputs": {"copper-ingot": "copper-axe-head"},
+  "outputs": {
+    "copper-ingot": "copper-axe-head",
+    "tin-bronze-ingot": "tin-bronze-axe-head",
+    "bismuth-bronze-ingot": "bismuth-bronze-axe-head",
+    "black-bronze-ingot": "black-bronze-axe-head",
+    "poor-bronze-ingot": "poor-bronze-axe-head"
+  },
   "units": 100,
   "uses": 5
 }

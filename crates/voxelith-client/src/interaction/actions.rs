@@ -645,11 +645,13 @@ mod tests {
                     );
                 },
                 1 => {
-                    world.write_message(Interact {
-                        pos,
-                        slot,
-                        expected_item: None,
-                    });
+                    world.write_message(
+                        Interact::builder()
+                            .pos(pos)
+                            .slot(slot)
+                            .expected_item(None)
+                            .build(),
+                    );
                 },
                 2 => {
                     world.write_message(HoldUse::Start(Hold {

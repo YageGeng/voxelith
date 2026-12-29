@@ -86,6 +86,29 @@ fn satiety_drain_and_sprint_multiplier() {
     assert!((player.satiety - 1500.).abs() < 0.001);
 }
 
+/// Heavy armor makes hungrier by what its file says, and good chains do not.
+#[test]
+fn armor_costs_food() {
+    let content = super::Shipped::content();
+    let hunger = |code: &str| {
+        let item = content.items.id(code).unwrap();
+        let garment = content.items.def(item).unwrap().garment.as_ref();
+        garment.unwrap().armor.unwrap().hunger
+    };
+    for (armor, spent) in [
+        ("base:wooden-armor", 5.),
+        ("base:copper-scale-armor", 5.5),
+        ("base:tin-bronze-chain-armor", 5.),
+    ] {
+        let mut player = Vitals::fresh();
+        player.sated_hours = 0.;
+        let input = VitalsInput::builder().dt(10.).now(10.);
+        player.tick(&input.burden(hunger(armor)).build());
+        let left = Vitals::MAX_SATIETY - player.satiety;
+        assert!((left - spent).abs() < 0.01, "{armor}: {left}");
+    }
+}
+
 /// Only time spent at zero counts, including multiple intervals in one tick.
 #[test]
 fn starvation_damage_interval() {

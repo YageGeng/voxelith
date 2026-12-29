@@ -12,6 +12,7 @@ use super::{
     ContentError, FoodDef, ItemDef, ItemId, ItemRegistry, TagId, ToolKind,
     def::Remap,
     pack::{Known, PackBook, PackFile},
+    variants::{Template, Variants},
 };
 use crate::ItemStack;
 
@@ -60,6 +61,10 @@ pub struct Recipe {
     /// The input that lives on in the output with its contents, its age and its wear.
     #[builder(default)]
     pub carries: Option<ItemId>,
+    /// The first input is something of metal that a tool takes apart. The thing itself says
+    /// what comes of it.
+    #[builder(default)]
+    pub salvages: bool,
     pub temporary: bool,
 }
 
@@ -146,6 +151,9 @@ impl OutputFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecipeFile {
+    // Only a missing list denotes a single recipe. Explicit null is malformed.
+    #[serde(default, deserialize_with = "PackFile::present")]
+    variants: Option<Variants>,
     shape: Option<Vec<String>>,
     keys: Option<BTreeMap<char, InputFile>>,
     ingredients: Option<Vec<InputFile>>,
@@ -153,10 +161,36 @@ struct RecipeFile {
     // Each item of the group in the grid gives what a hammer makes of it.
     #[serde(default)]
     crushes: bool,
+    // The tool takes everything apart that says what it contains.
+    #[serde(default)]
+    salvages: bool,
     byproduct: Option<OutputFile>,
     carries: Option<String>,
     #[serde(default)]
     temporary: bool,
+}
+
+impl Template for RecipeFile {
+    /// Borrow the item that comes of it, in place of a code.
+    fn code(&self) -> &str {
+        self.output.as_ref().map_or("", |output| &output.item)
+    }
+
+    /// Lend the variants of the recipe.
+    fn variants(&self) -> Option<&Variants> {
+        self.variants.as_ref()
+    }
+}
+
+impl RecipeFile {
+    /// Tell whether the items themselves say what comes of them.
+    fn is_bare(&self) -> bool {
+        self.shape.is_none()
+            && self.keys.is_none()
+            && self.output.is_none()
+            && self.byproduct.is_none()
+            && self.carries.is_none()
+    }
 }
 
 /// Resolve every nested reference of one file against the items.
@@ -170,6 +204,15 @@ impl RecipeBook {
     pub fn all(&self) -> &[Recipe] {
         &self.recipes
     }
+
+    /// Tell what a tool gets out of something of metal, if a recipe takes it apart.
+    pub fn salvage(&self, item: ItemId) -> Option<(ItemId, u16)> {
+        let piece = Ingredient::Item(item).into();
+        let mut recipes = self.recipes.iter().filter(|it| it.salvages);
+        let recipe =
+            recipes.find(|it| it.shape.inputs().next() == Some(piece))?;
+        Some(recipe.output)
+    }
 }
 
 impl PackBook for RecipeBook {
@@ -182,7 +225,12 @@ impl PackBook for RecipeBook {
         known: Known<'_>,
     ) -> Result<(), ContentError> {
         let items = known.items;
-        for recipe in (RecipeLoader { file, items }).load()? {
+        let mut recipes = Vec::new();
+        for (raw, file) in RecipeFile::read(file.clone())? {
+            let file = &file;
+            recipes.extend(RecipeLoader { file, items }.load(raw)?);
+        }
+        for recipe in recipes {
             let mut others = self.recipes.iter().zip(&self.files);
             if let Some((_, source)) =
                 others.find(|(it, _)| recipe.shape.overlaps(&it.shape, items))
@@ -220,6 +268,7 @@ impl Recipe {
             output: (output, _),
             byproduct,
             carries,
+            salvages: _,
             temporary: _,
         } = &mut recipe;
         *output = (ids.item)(*output)?;
@@ -239,19 +288,17 @@ impl Recipe {
 }
 
 impl RecipeLoader<'_> {
-    /// Resolve the recipe, or one for each thing that a hammer crushes.
-    fn load(&self) -> Result<Vec<Recipe>, ContentError> {
-        let raw: RecipeFile = self.file.read()?;
+    /// Resolve the recipe, or one for each thing that a hammer crushes or a chisel takes
+    /// apart.
+    fn load(&self, raw: RecipeFile) -> Result<Vec<Recipe>, ContentError> {
+        if raw.salvages {
+            return self.salvage(raw);
+        }
         if !raw.crushes {
             return Ok(vec![self.recipe(raw)?]);
         }
-        let plain = raw.shape.is_none()
-            && raw.keys.is_none()
-            && raw.output.is_none()
-            && raw.byproduct.is_none()
-            && raw.carries.is_none();
         let reason = "expected nothing but ingredients beside it";
-        self.file.check([(plain, "crushes", reason)])?;
+        self.file.check([(raw.is_bare(), "crushes", reason)])?;
         let inputs = self.loose(raw.ingredients.unwrap_or_default())?;
         let crushed = |&(_, input): &(usize, &RecipeInput)| {
             let mut pieces = self
@@ -295,6 +342,33 @@ impl RecipeLoader<'_> {
                 .build())
         };
         pieces.map(crush).collect()
+    }
+
+    /// List a recipe for everything with metal in it, which joins the tool that takes it apart.
+    fn salvage(&self, raw: RecipeFile) -> Result<Vec<Recipe>, ContentError> {
+        let bare = raw.is_bare() && !raw.crushes;
+        let inputs = self.loose(raw.ingredients.unwrap_or_default())?;
+        let tool = match inputs.as_slice() {
+            [tool] if matches!(tool.item, Ingredient::Tool(..)) => Some(*tool),
+            _ => None,
+        };
+        let Some(tool) = tool.filter(|_| bare) else {
+            let reason = "expected nothing but one tool beside it";
+            return Err(self.file.invalid("salvages", reason));
+        };
+        let pieces = self.items.iter().filter_map(|(id, def)| {
+            let output = def.salvage()?;
+            let piece = Ingredient::Item(id).into();
+            Some(
+                Recipe::builder()
+                    .shape(RecipeShape::Shapeless(vec![piece, tool]))
+                    .output(output)
+                    .salvages(true)
+                    .temporary(raw.temporary)
+                    .build(),
+            )
+        });
+        Ok(pieces.collect())
     }
 
     /// Resolve ingredients that can lie anywhere in the grid.
@@ -661,6 +735,14 @@ impl<'a> RecipeGrid<'a> {
 }
 
 impl RecipeShape {
+    /// Count the occupied cells.
+    fn len(&self) -> usize {
+        match self {
+            Self::Shaped { occupied_count, .. } => *occupied_count,
+            Self::Shapeless(inputs) => inputs.len(),
+        }
+    }
+
     /// List what goes into the grid, one entry for each occupied cell.
     pub fn inputs(&self) -> impl Iterator<Item = RecipeInput> {
         let (cells, loose): (&[Option<_>], &[_]) = match self {
@@ -760,20 +842,14 @@ impl RecipeShape {
                     _ => a == b,
                 });
         }
-        let inputs = |shape: &Self| match shape {
-            Self::Shaped { cells, .. } => {
-                cells.iter().flatten().copied().collect()
-            },
-            Self::Shapeless(inputs) => inputs.clone(),
-        };
-        let left = inputs(self);
-        let right = inputs(other);
-        if left.len() != right.len() {
+        // Most pairs differ in this, long before anybody has to look at the inputs.
+        if self.len() != other.len() {
             return false;
         }
+        let right: Vec<_> = other.inputs().collect();
         // As in live crafting, overlapping groups rule out a greedy pairing.
         let mut matched = [None; 9];
-        left.into_iter().all(|input| {
+        self.inputs().all(|input| {
             input.assign(&right, &mut matched, &mut 0, &|a, b| {
                 a.item.overlaps(b.item, items)
             })

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    Bar, Billet, BlockPos, Content, Face, Facing, Gear, Inventory, ItemId,
-    ItemStack, Load, Metal, Ray, ShapeBox, VoxelLayer,
+    Bar, Billet, BlockPos, Content, Face, Facing, Gear, HeldSlot, Inventory,
+    ItemId, ItemStack, Load, Metal, Ray, ShapeBox, VoxelLayer,
 };
 
 /// What a hammer does to the metal under it.
@@ -51,7 +51,7 @@ impl HammerBlow {
     pub const INTERVAL: Duration = Duration::from_millis(300);
 }
 
-/// A shape that a hammer can make of one ingot.
+/// A shape that a hammer can make of one ingot of some metal.
 #[derive(Clone, Debug, PartialEq, Eq, TypedBuilder)]
 pub struct Smithing {
     /// The ingot, which names the metal.
@@ -351,6 +351,8 @@ impl Smithing {
 #[derive(Clone, Copy, Debug)]
 pub struct Workpiece<'a> {
     pub metal: &'a Metal,
+    /// What the metal is until it is finished.
+    pub billet: ItemId,
     /// Nothing before the choice of a shape.
     pub shape: Option<(&'a Smithing, Billet<ItemId>)>,
 }
@@ -370,10 +372,16 @@ impl Workpiece<'_> {
 impl Content {
     /// Recognize an ingot or a piece in work, which nothing else can become on an anvil.
     pub fn workpiece(&self, stack: &ItemStack) -> Option<Workpiece<'_>> {
-        if let Some(metal) = self.metals.get(stack.item) {
-            return Some(Workpiece { metal, shape: None });
+        let metal = self.metals.of_piece(stack.item)?;
+        let billet = metal.billet?;
+        if stack.item != billet {
+            let shape = None;
+            return Some(Workpiece {
+                metal,
+                billet,
+                shape,
+            });
         }
-        let metal = self.metals.of_billet(stack.item)?;
         // A pack can have lost the shape since somebody began with it. Then it starts anew.
         let shape = match stack.load {
             Some(Load::Billet(billet)) => self
@@ -383,7 +391,11 @@ impl Content {
                 .map(|shape| (shape, billet)),
             _ => None,
         };
-        Some(Workpiece { metal, shape })
+        Some(Workpiece {
+            metal,
+            billet,
+            shape,
+        })
     }
 }
 
@@ -396,9 +408,14 @@ impl Metal {
 }
 
 impl Inventory {
-    /// Find a hammer in the main hand that is hard enough for a metal.
-    pub fn can_forge(&self, content: &Content, metal: &Metal) -> bool {
-        let held = self.held(self.main_hand());
+    /// Tell whether this hand has a hammer that is hard enough for a metal.
+    pub fn can_forge(
+        &self,
+        slot: HeldSlot,
+        content: &Content,
+        metal: &Metal,
+    ) -> bool {
+        let held = self.held(slot);
         held.is_some_and(|stack| {
             let hammer = stack.usable_gear(&content.items);
             let def = content.items.def(stack.item);
@@ -552,9 +569,15 @@ mod tests {
     fn every_shape_can_be_forged() {
         let content = Content::shipped();
         let shapes = content.smithing.all();
-        assert_eq!(shapes.len(), 14);
+        // Every metal shares its shapes with the others, apart from a few pieces.
+        assert_eq!(shapes.len(), 71);
+        let mut goals = Vec::new();
         let mut most = 0;
         for shape in shapes {
+            if goals.contains(&shape.goal) {
+                continue;
+            }
+            goals.push(shape.goal);
             let code = &content.items.def(shape.output).unwrap().code;
             let blows = shape.solve(shape.start().bar);
             let mut bar = Bar::WHOLE;
@@ -573,6 +596,7 @@ mod tests {
             );
             most = most.max(blows.len());
         }
+        assert_eq!(goals.len(), 16);
         assert!(most <= 80, "{most} blows for one piece");
     }
 
@@ -581,7 +605,12 @@ mod tests {
     fn careless_blows_never_spoil_a_piece() {
         let content = Content::shipped();
         let mut rng = fastrand::Rng::with_seed(7);
+        let mut goals = Vec::new();
         for shape in content.smithing.all() {
+            if goals.contains(&shape.goal) {
+                continue;
+            }
+            goals.push(shape.goal);
             for _ in 0..12 {
                 let mut bar = Bar::WHOLE;
                 for _ in 0..600 {

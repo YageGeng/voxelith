@@ -1,0 +1,25 @@
+{
+  "variants": {
+    "tin": {},
+    "bismuth": {"tool.durability": 770, "sword.stab": 5.0},
+    "black": {"tool.durability": 770, "sword.stab": 5.5},
+    "poor": {"tool.durability": 490, "sword.stab": 3.5, "sword.level": 3, "tool.tier": 2}
+  },
+  "code": "{variant}-bronze-sword",
+  "tags": ["bronze-tools"],
+  "texture": "item/{variant}_bronze_sword",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 8, 1, 9], "texture": "item3d/tool_{variant}_bronze"},
+    {"box": [7, 1, 7, 8, 4, 9], "texture": "item3d/tool_handle"},
+    [7, 4, 5, 8, 5, 11],
+    [7, 5, 7, 8, 14, 8],
+    {"box": [7, 5, 8, 8, 15, 9], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [7, 14, 7, 8, 16, 8], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "max_stack": 1,
+  "tool": {"kind": "sword", "tier": 3, "speed": 1.0, "durability": 700},
+  "sword": {"stab": 5.2, "reach": 3.0, "seconds": 0.5, "level": 4},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

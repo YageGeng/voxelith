@@ -15,8 +15,8 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    AnimalDef, BlockPos, Call, Content, DamageCause, Habit, Night, Plight,
-    Predator,
+    AnimalDef, BlockPos, Call, Content, DamageCause, Force, Habit, Night,
+    Plight, Predator,
 };
 use voxelith_protocol::{AnimalAct, AnimalPose, Noise, PlayerPose};
 
@@ -501,7 +501,10 @@ impl Thought<'_, '_, '_> {
         if near && self.now >= *turn && self.sees(animal, def, quarry) {
             tracing::debug!("a {} bit {}", def.code, hunt.quarry);
             let assault = Assault::builder()
-                .damage(predator.damage)
+                .force(Force {
+                    damage: predator.damage,
+                    level: predator.level,
+                })
                 .cause(DamageCause::Bite(Arc::clone(&def.code)))
                 .from(at)
                 .now(self.now);

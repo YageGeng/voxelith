@@ -26,7 +26,7 @@ pub use session::*;
 pub use terrain::*;
 
 /// Version 36 lets players prospect for ore.
-pub const PROTOCOL_VERSION: u32 = 36;
+pub const PROTOCOL_VERSION: u32 = 37;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

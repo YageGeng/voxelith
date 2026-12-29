@@ -15,8 +15,8 @@ use bevy::{
 use bevy_replicon::prelude::Replicated;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Aabb, BlockPos, CellState, Chunk, ChunkPos, Gear, Hull, ItemDef, SavedItem,
-    WORLD_HEIGHT,
+    Aabb, BlockPos, CellState, Chunk, ChunkPos, Force, Gear, Hull, ItemDef,
+    SavedItem, WORLD_HEIGHT,
 };
 use voxelith_protocol::{DroppedItem, ItemHeading, ItemPosition, PlayerPose};
 
@@ -98,15 +98,18 @@ impl ItemBody {
                 .clamp(Self::HALF.y, f64::from(WORLD_HEIGHT) - Self::HALF.y);
             let def = registry.0.items.def(drop.stack.item);
             let thrown = match def.and_then(ItemDef::gear) {
-                Some(Gear::Spear(weapon)) => Some(weapon.thrown),
+                Some(Gear::Spear(weapon)) => Some(Force {
+                    damage: weapon.thrown,
+                    level: weapon.level,
+                }),
                 _ => None,
             };
-            let damage = drop.damage.or(thrown);
-            let flight = drop.thrower.zip(damage).map(|(thrower, damage)| {
+            let force = drop.force.or(thrown);
+            let flight = drop.thrower.zip(force).map(|(thrower, force)| {
                 Flight::builder()
                     .thrower(Some(thrower))
-                    .damage(damage)
-                    .arrow(drop.damage.is_some())
+                    .force(force)
+                    .arrow(drop.force.is_some())
                     .spent(false)
                     .build()
             });
@@ -151,7 +154,7 @@ impl ItemBody {
         // The first step looks for the block that holds it, so a lost one lets it fall.
         let stuck = saved.stuck.filter(|way| way.is_normalized());
         body.flight = stuck.map(|_| {
-            let flight = Flight::builder().damage(0.);
+            let flight = Flight::builder().force(Force::default());
             flight.spent(true).build()
         });
         let mut item = commands.spawn((

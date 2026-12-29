@@ -14,5 +14,6 @@
   ]},
   "textures": {"all": "item3d/tool_copper"},
   "max_stack": 1,
-  "tool": {"kind": "pickaxe", "tier": 2, "speed": 5.0, "durability": 400}
+  "tool": {"kind": "pickaxe", "tier": 2, "speed": 5.0, "durability": 400},
+  "contains": {"item": "copper-bits", "count": 20}
 }

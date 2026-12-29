@@ -72,6 +72,7 @@ impl Interactions<'_, '_> {
             pos,
             slot,
             expected_item,
+            careful,
         }: Interact,
     ) {
         if self.laden.contains(&id) {
@@ -153,7 +154,7 @@ impl Interactions<'_, '_> {
                 }
             },
             BlockRole::Hearth(Hearth::Forge, _) => {
-                self.edits.forge(id, pos, player, pose, slot);
+                self.edits.forge(id, pos, player, pose, (slot, careful));
             },
             BlockRole::Pile => self.edits.tend_pile(id, pos, slot, player),
             BlockRole::Mould => {

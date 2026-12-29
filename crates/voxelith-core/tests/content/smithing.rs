@@ -1,9 +1,11 @@
 //! Anvils, the shapes for them, and the metal on them in saved chunks.
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 use voxelith_core::{
     Bar, Billet, BlockId, Chunk, CodecError, Content, Facing, FireState, Forge,
-    HammerBlow, HammerMode, Hot, Inventory, ItemStack, Load, LocalIndex,
-    Quality,
+    HammerBlow, HammerMode, Hot, Ingredient, Inventory, ItemId, ItemStack,
+    Load, LocalIndex, Quality,
 };
 
 use super::Fixtures;
@@ -48,7 +50,7 @@ impl Fixtures {
             *rows.get_mut(3).expect("a row") = row.into();
             rows
         };
-        json!({"metal": "ingot", "output": "blade", "count": 2,
+        json!({"outputs": {"ingot": "blade"}, "count": 2,
                "layers": [layer(".########......."), layer("...####.........")]})
     }
 
@@ -117,10 +119,11 @@ fn shape_files_are_checked() {
     let low = rows(&[(3, ".########.......")]);
     let whole = rows(&[3, 4, 5].map(|at| (at, ".....#######....")));
     for (field, value, expected) in [
-        ("metal", json!("nothing"), "metal"),
+        ("outputs", json!({}), "outputs"),
+        ("outputs", json!({"nothing": "blade"}), "outputs.nothing"),
         // The item exists, but it is no ingot.
-        ("metal", json!("bits"), "metal"),
-        ("output", json!("nothing"), "output"),
+        ("outputs", json!({"bits": "blade"}), "outputs.bits"),
+        ("outputs", json!({"ingot": "nothing"}), "outputs.ingot"),
         ("count", json!(0), "count"),
         ("count", json!(65), "count"),
         ("layers", json!([]), "layers"),
@@ -157,7 +160,7 @@ fn shape_files_are_checked() {
     // The finished piece names the shape, so an ingot becomes it in one way only.
     Fixtures::write(&dir, "smithing/blade", Fixtures::blade());
     Fixtures::write(&dir, "smithing/other", Fixtures::blade());
-    Fixtures::rejected(&dir, "smithing/other", "output", &[]);
+    Fixtures::rejected(&dir, "smithing/other", "outputs.ingot", &[]);
 }
 
 /// No way through the crucible makes metal out of nothing or loses a part of it.
@@ -187,7 +190,8 @@ fn metals_add_up() {
 #[test]
 fn moulds_make_no_metal() {
     let content = Fixtures::bundled();
-    let copper = content.metals.all().first().unwrap();
+    let copper = content.items.id("base:copper-ingot").unwrap();
+    let copper = content.metals.get(copper).unwrap();
     assert_eq!((copper.bits_in(99), copper.bits_in(1000)), (19, 200));
     let billet = json!({"copper-ingot": "copper-billet"});
     for (field, value, word) in [
@@ -219,27 +223,193 @@ fn moulds_make_no_metal() {
     let error = Fixtures::shipped_with(&change).unwrap_err().to_string();
     assert!(error.contains("more metal"), "{error}");
     // Nor does copper come out of a mould as something else.
-    let tin = json!({
-        "ingot": "tin-nugget", "bits": "zinc-nugget", "billet": "wooden-shield",
-        "melts": 232, "anvil": 1,
-        "smelts": {"tin-nugget": 100, "zinc-nugget": 5}
-    });
-    let change = [
-        ("metals/tin", "", tin),
-        (
-            "casting/ingot",
-            "outputs",
-            json!({"copper-ingot": "tin-nugget"}),
-        ),
-    ];
+    let tin = json!({"copper-ingot": "tin-ingot"});
+    let change = [("casting/ingot", "outputs", tin)];
     let error = Fixtures::shipped_with(&change).unwrap_err().to_string();
     assert!(error.contains("one metal into another"), "{error}");
+}
+
+/// Alloys that nobody could make are refused, and so are tools that would turn into anything
+/// but metal.
+#[test]
+fn alloys_and_tools_are_checked() {
+    let least = |least: u8| json!([least, 99]);
+    let bronze = "metals/tin-bronze";
+    let crowd = json!({
+        "copper-ingot": least(90), "zinc-ingot": least(90),
+        "silver-ingot": least(90), "tin-ingot": least(90)
+    });
+    let twin = json!({
+        "copper-ingot": [50, 70], "zinc-ingot": [20, 30],
+        "bismuth-ingot": [10, 20]
+    });
+    for (file, field, value, word) in [
+        (bronze, "alloy", crowd, "add up to a whole"),
+        (
+            bronze,
+            "alloy",
+            json!({"copper-ingot": [60, 70], "tin-ingot": [8, 12]}),
+            "add up to a whole",
+        ),
+        (bronze, "alloy", twin, "the place of another one"),
+        (
+            bronze,
+            "alloy",
+            json!({"copper-ingot": [88, 92], "poor-bronze-ingot": [8, 12]}),
+            "no pure metal",
+        ),
+        (
+            bronze,
+            "alloy",
+            json!({"copper-ingot": [92, 88], "tin-ingot": [8, 12]}),
+            "from 1 to 99",
+        ),
+        (
+            bronze,
+            "alloy",
+            json!({"copper-ingot": [88, 92]}),
+            "two to four metals",
+        ),
+        (
+            bronze,
+            "spoils",
+            json!("copper-ingot"),
+            "no alloy of its own",
+        ),
+        (
+            "metals/copper",
+            "spoils",
+            json!("tin-ingot"),
+            "no pure metal",
+        ),
+        ("metals/tin", "anvil", json!(2), "an anvil for a billet"),
+        (bronze, "alloy", json!({}), "two to four metals"),
+        (
+            "metals/tin",
+            "smelts",
+            json!({"tin-nugget": 1, "tin-ingot": 100}),
+            "bits of another size",
+        ),
+        (
+            "items/copper-pickaxe",
+            "contains.item",
+            json!("stick"),
+            "the bits of a metal",
+        ),
+        (
+            "items/copper-pickaxe",
+            "contains.item",
+            json!("copper-ingot"),
+            "the bits of a metal",
+        ),
+        (
+            "items/copper-pickaxe",
+            "contains.count",
+            json!(0),
+            "some bits",
+        ),
+    ] {
+        let change = [(file, field, value.clone())];
+        let error = Fixtures::shipped_with(&change).unwrap_err().to_string();
+        assert!(error.contains(word), "{file} {field} {value}: {error}");
+    }
+}
+
+/// However players cast, forge, craft and chop up what the base pack has, no metal comes from
+/// nowhere. Other packs answer for their own numbers.
+#[test]
+fn metal_goes_round_without_growing() {
+    let content = Fixtures::bundled();
+    let items = &content.items;
+    // What anybody can melt again of one item at most, in tenths of a unit.
+    let mut worth: HashMap<ItemId, (ItemId, u32)> = HashMap::new();
+    for metal in content.metals.all() {
+        for &(item, units) in &metal.smelts {
+            worth.insert(item, (metal.ingot, u32::from(units) * 10));
+        }
+        let billet = metal.billet.map(|it| (it, (metal.ingot, 1000)));
+        worth.extend(billet);
+    }
+    for (id, def) in items.iter() {
+        // A chisel gets seven tenths of something, and a hammer everything out of an ore.
+        let contains = def.contains.map(|it| (it, 7));
+        let crushes = def.crushes.map(|it| (it, 10));
+        if let Some(((given, count), tenths)) = contains.or(crushes)
+            && let Some(&(metal, units)) = worth.get(&given)
+        {
+            worth.insert(id, (metal, units * u32::from(count) * tenths / 10));
+        }
+    }
+    for casting in content.castings.all() {
+        for &(metal, output) in &casting.outputs {
+            let units = u32::from(casting.units) * 10;
+            let made = *worth.entry(output).or_insert((metal, units));
+            assert!(made.0 == metal && made.1 <= units, "{output:?}");
+        }
+    }
+    for shape in content.smithing.all() {
+        let metal = content.metals.get(shape.metal).unwrap();
+        let split = Bar::INGOT - shape.goal.count();
+        let scrap = metal.scrap(split as u8) * metal.bit();
+        let (of, units) = worth[&shape.output];
+        let all = units * u32::from(shape.count) + u32::from(scrap) * 10;
+        let name = &items.def(shape.output).unwrap().code;
+        assert!(of == shape.metal && all <= 1000, "{name}: {all}");
+    }
+    let mut checked = 0;
+    for recipe in content.recipes.all() {
+        let sum = |parts: &mut dyn Iterator<Item = (ItemId, u16)>| {
+            let mut sums = HashMap::<ItemId, u32>::new();
+            for (item, count) in parts {
+                if let Some(&(metal, units)) = worth.get(&item) {
+                    *sums.entry(metal).or_default() += units * u32::from(count);
+                }
+            }
+            sums
+        };
+        let taken = sum(&mut recipe.shape.inputs().filter_map(|input| {
+            let Ingredient::Item(item) = input.item else {
+                return None;
+            };
+            Some((item, input.count))
+        }));
+        let made = [Some(recipe.output), recipe.byproduct];
+        for (metal, units) in sum(&mut made.into_iter().flatten()) {
+            let most = taken.get(&metal).copied().unwrap_or_default();
+            assert!(units <= most, "{:?}: {units} of {most}", recipe.output);
+            checked += 1;
+        }
+    }
+    assert!(checked > 200, "{checked}");
+}
+
+/// A pack with several metals has to say what comes of a blend that fails.
+#[test]
+fn blends_always_become_something() {
+    let dir = Fixtures::smithy();
+    for code in ["tin", "tin-nugget"] {
+        let item = json!({"code": code, "texture": "rock"});
+        Fixtures::write(&dir, &format!("items/{code}"), item);
+    }
+    let mut tin = json!({
+        "ingot": "tin", "bits": "tin-nugget", "melts": 232,
+        "smelts": {"tin": 100, "tin-nugget": 5}
+    });
+    Fixtures::write(&dir, "metals/tin", tin.clone());
+    let error = Content::load(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("for blends that fail"), "{error}");
+    tin["spoils"] = json!("ingot");
+    Fixtures::write(&dir, "metals/tin", tin);
+    Content::load(dir.path()).unwrap();
 }
 
 /// The coals hold as many ingots as the forge says, also when fewer of them make a stack.
 #[test]
 fn ingots_stay_in_the_coals() {
-    let change = [("items/copper-ingot", "max_stack", json!(2))];
+    let change = [
+        ("items/copper-ingot", "max_stack", json!(2)),
+        ("recipes/metal-anvil-salvage", "output.count", json!(2)),
+    ];
     let content = Fixtures::shipped_with(&change).unwrap();
     let ingot = content.items.id("base:copper-ingot").unwrap();
     let four = ItemStack::fresh(ingot, 4, &content);

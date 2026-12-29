@@ -1,0 +1,9 @@
+{
+  "ingot": "poor-bronze-ingot",
+  "bits": "poor-bronze-bits",
+  "billet": "poor-bronze-billet",
+  "melts": 1000,
+  "anvil": 2,
+  "smelts": {"poor-bronze-bits": 5, "poor-bronze-ingot": 100},
+  "spoils": "copper-ingot"
+}

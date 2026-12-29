@@ -924,6 +924,9 @@ impl BlockDef {
         self.craft.as_ref()?.work
     }
 
+    /// An anvil of this tier is hard enough for iron.
+    pub const HARD_ANVIL: u8 = 3;
+
     /// Tell the tier of this block as an anvil, if it is one.
     pub fn anvil(&self) -> Option<u8> {
         self.craft.as_ref()?.anvil.map(NonZeroU8::get)

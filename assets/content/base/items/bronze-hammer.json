@@ -1,0 +1,22 @@
+{
+  "variants": {
+    "tin": {},
+    "bismuth": {"tool.durability": 880},
+    "black": {"tool.durability": 880},
+    "poor": {"tool.durability": 560, "tool.tier": 2}
+  },
+  "code": "{variant}-bronze-hammer",
+  "tags": ["bronze-tools"],
+  "texture": "item/{variant}_bronze_hammer",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 9, 11, 9], "texture": "item3d/tool_handle"},
+    [6, 11, 5, 10, 14, 11],
+    {"box": [6, 11, 4, 10, 14, 5], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [6, 12, 11, 10, 13, 12], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "max_stack": 1,
+  "tool": {"kind": "hammer", "tier": 3, "speed": 1.0, "durability": 800},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

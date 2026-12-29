@@ -1,0 +1,21 @@
+{
+  "layers": [
+    [
+      "................",
+      "...####..####...",
+      "..##..####..##..",
+      "..#....##....#..",
+      "..##..####..##..",
+      "...####..####...",
+      "................",
+      "................"
+    ]
+  ],
+  "outputs": {
+    "tin-bronze-ingot": "tin-bronze-rings",
+    "bismuth-bronze-ingot": "bismuth-bronze-rings",
+    "black-bronze-ingot": "black-bronze-rings",
+    "poor-bronze-ingot": "poor-bronze-rings"
+  },
+  "count": 4
+}

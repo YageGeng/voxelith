@@ -1,0 +1,16 @@
+{
+  "variants": ["tin", "bismuth", "black", "poor"],
+  "code": "{variant}-bronze-prospecting-pick-head",
+  "tags": ["bronze-heads"],
+  "texture": "item/{variant}_bronze_prospecting_pick_head",
+  "model": {"boxes": [
+    [5, 2, 7, 8, 4, 9],
+    [3, 2, 7, 5, 4, 9],
+    {"box": [2, 2, 7, 3, 4, 9], "texture": "item3d/tool_{variant}_bronze_edge"},
+    [8, 2, 7, 11, 3, 8],
+    {"box": [11, 1, 7, 13, 2, 8], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [13, 0, 7, 14, 1, 8], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

@@ -182,11 +182,13 @@ impl Interaction<'_, '_> {
         let main = inventory.main_hand();
         // These need no item, so an empty main hand can do them as well.
         let interact = |pos| {
-            Verdict::Act(RightClick::Interact(Interact {
-                pos,
-                slot: main,
-                expected_item: inventory.held(main).map(|stack| stack.item),
-            }))
+            Verdict::Act(RightClick::Interact(
+                Interact::builder()
+                    .pos(pos)
+                    .slot(main)
+                    .expected_item(inventory.held(main).map(|stack| stack.item))
+                    .build(),
+            ))
         };
         // No wildcard here, so that a new kind of target has to choose.
         match *self.target.aim {
@@ -296,11 +298,13 @@ impl Interaction<'_, '_> {
     /// Ask the server to do something to a block with whatever this hand holds.
     fn interact(&self, pos: BlockPos, slot: HeldSlot) -> RightClick {
         let held = self.player.inventory.held(slot);
-        RightClick::Interact(Interact {
-            pos,
-            slot,
-            expected_item: held.map(|stack| stack.item),
-        })
+        RightClick::Interact(
+            Interact::builder()
+                .pos(pos)
+                .slot(slot)
+                .expected_item(held.map(|stack| stack.item))
+                .build(),
+        )
     }
 
     /// Tend the aimed pit with this hand, if its stack is good for anything there.
@@ -604,7 +608,8 @@ impl Interaction<'_, '_> {
             Verdict::Stop(None) | Verdict::Pass => return,
         };
         match action {
-            RightClick::Interact(request) => {
+            RightClick::Interact(mut request) => {
+                request.careful = using == Action::UseItem;
                 self.requests.interactions.write(request);
             },
             RightClick::OpenChest(pos) => {
@@ -752,6 +757,8 @@ mod tests {
             let mut effects = Vec::new();
             for request in world.resource_mut::<Messages<Interact>>().drain() {
                 assert_eq!(request.pos, pos);
+                // The key decides, since the body crouches only with its next move.
+                assert_eq!(request.careful, action == Action::UseItem);
                 effects.push(Instant(request.slot));
             }
             for request in world.resource_mut::<Messages<PlaceBlock>>().drain()
@@ -885,7 +892,7 @@ mod tests {
         // Liquid copper runs out of the main hand, and only with tongs in the other one.
         let full = |degrees| ItemStack {
             hot: Some(Hot::new(degrees, 1e6)),
-            load: Some(Load::Melt(Melt { metal, units: 50 })),
+            load: Some(Load::Melt(Melt { metal, units: 50 }.into())),
             ..ItemStack::fresh(
                 content.items.id("base:crucible").unwrap(),
                 1,
@@ -1835,16 +1842,16 @@ mod tests {
                 .drain()
                 .collect::<Vec<_>>(),
             [
-                Interact {
-                    pos,
-                    slot: Hotbar(0),
-                    expected_item: planks,
-                },
-                Interact {
-                    pos,
-                    slot: Hotbar(1),
-                    expected_item: berries,
-                }
+                Interact::builder()
+                    .pos(pos)
+                    .slot(Hotbar(0))
+                    .expected_item(planks)
+                    .build(),
+                Interact::builder()
+                    .pos(pos)
+                    .slot(Hotbar(1))
+                    .expected_item(berries)
+                    .build()
             ]
         );
         assert_eq!(
@@ -2444,11 +2451,13 @@ mod tests {
                 world.resource_mut::<Messages<BedNotice>>().clear();
                 // Ask the server for the click whether or not the client would.
                 let before = Harness::traces(&mut server, pos);
-                world.write_message(Interact {
-                    pos,
-                    slot,
-                    expected_item: item,
-                });
+                world.write_message(
+                    Interact::builder()
+                        .pos(pos)
+                        .slot(slot)
+                        .expected_item(item)
+                        .build(),
+                );
                 app.update();
                 server.update();
                 app.update();

@@ -476,7 +476,9 @@ impl Movement<'_, '_> {
             }
             let in_water = wet && world.soaks(&pose);
             // A body in the cold is slower, and nobody can make up for it with many moves.
-            let pace = state.vitals.pace();
+            // So is one in heavy armor.
+            let pace =
+                state.vitals.pace() * inventory.inventory.pace(world.content());
             let speed = Allowance::speed(
                 inventory.mode,
                 pace,

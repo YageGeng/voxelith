@@ -26,6 +26,29 @@ pub(super) struct Sheet<'a> {
     nodes: bool,
 }
 
+/// The uses of an item, whose list still grows so that no long page stops the game.
+#[derive(Component)]
+pub(super) struct Unfinished {
+    item: ItemId,
+    /// How many of them the page has so far.
+    shown: usize,
+}
+
+impl Unfinished {
+    /// More than one screen holds.
+    const STEP: usize = 10;
+
+    /// List what is still missing.
+    fn rest<'a>(&self, book: &'a Book) -> impl Iterator<Item = &'a Way> {
+        book.ways.uses(self.item).skip(self.shown)
+    }
+
+    /// Tell whether nothing is missing any more.
+    pub(super) fn is_done(&self, book: &Book) -> bool {
+        self.rest(book).next().is_none()
+    }
+}
+
 impl Sheet<'_> {
     const TITLE: f32 = 24.;
     const HEADING: f32 = 17.;
@@ -36,6 +59,8 @@ impl Sheet<'_> {
     const TABLE: f32 = 588.;
     const TEXT: Color = Color::srgb_u8(0xE8, 0xEC, 0xEE);
     const LINK: Color = Color::srgb_u8(0xE2, 0xB9, 0x6E);
+    /// The space between two parts of a page.
+    pub(super) const ROWS: f32 = 6.;
     /// The space between two ways to get an item.
     const GAP: f32 = 10.;
     /// Captions narrower than this move below their cells.
@@ -317,21 +342,49 @@ impl Sheet<'_> {
             let only = LocalizedText::from("handbook.creative");
             self.line(parent, only, body);
         }
+        // These are few, and later ones would push away what the reader looks at below them.
         for way in self.book.ways.sources(id) {
             self.way(parent, way);
         }
         self.heading(parent, LocalizedText::from("handbook.uses"));
-        let mut uses = self.book.ways.uses(id).peekable();
-        if uses.peek().is_none() {
+        if self.book.ways.uses(id).next().is_none() {
             let idle = Text::new(self.scribe.idle(id));
             self.line(parent, idle, body);
-        }
-        for way in uses {
-            self.way(parent, way);
+        } else {
+            self.uses(parent, id);
         }
         let about = [def.code.clone()].into();
         let related: Vec<_> = content.handbook.related(&about).collect();
         self.links(parent, &related);
+    }
+
+    /// Begin the list of ways that start from an item. What is beyond the first screen follows
+    /// in later frames.
+    fn uses(&self, parent: &mut ChildSpawnerCommands<'_>, item: ItemId) {
+        let mut list = Unfinished { item, shown: 0 };
+        let node = Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: px(Self::ROWS),
+            flex_shrink: 0.,
+            ..default()
+        };
+        let mut rows = parent.spawn(node);
+        rows.with_children(|rows| self.go_on(rows, &mut list));
+        if !list.is_done(self.book) {
+            rows.insert(list);
+        }
+    }
+
+    /// Add the next few ways to a list.
+    pub(super) fn go_on(
+        &self,
+        rows: &mut ChildSpawnerCommands<'_>,
+        list: &mut Unfinished,
+    ) {
+        for way in list.rest(self.book).take(Unfinished::STEP) {
+            self.way(rows, way);
+        }
+        list.shown += Unfinished::STEP;
     }
 
     /// Lead to other guides.

@@ -341,13 +341,13 @@ A block takes 8 rounds of 3.75 seconds, and each costs one point of satiety. In 
 | Sand, red sand, gravel | Copper nugget 10%, stone 12%, flint 6%, quartz shard 5%, tin nugget 0.2%, gold nugget 0.1% |
 | Bony soil | Bone 20%, flax fiber 8%, arrow 4% |
 
-A step, a blow, or another item in your hand ends the round, but the rest stays in the pan. Damage from hunger and cold does not. All water is the same. Flint makes arrows in place of a stone. [Copper nuggets melt](#casting). The other nuggets and the quartz have no use yet.
+A step, a blow, or another item in your hand ends the round, but the rest stays in the pan. Damage from hunger and cold does not. All water is the same. Flint makes arrows in place of a stone. [Copper nuggets melt](#casting). Tin and gold nuggets go into [bronze](#bronze). The quartz has no use yet.
 
 ## Ruins and cracked vessels
 
 On land there is a **ruin** about every 300 blocks. There are 11 kinds, from the corner of a wall to a house with a yard. The walls are of the local rock. In shallow water only they are left, and dense forests hardly have any. A stone pickaxe takes the **worn bricks** home, which nobody can make.
 
-A **cracked vessel** breaks at a touch and drops a few things of its kind, none of them twice. The color of its seal tells which: seeds, grain, gathered goods, ore, tools, farm goods, or, where the yearly mean is 0 °C or less, arctic goods. An ore vessel holds 5 copper nuggets at most. Food starts to spoil when the vessel breaks, and tools and clothes have 30 to 80 percent of their use left. The **bony soil** beside them can be panned.
+A **cracked vessel** breaks at a touch and drops a few things of its kind, none of them twice. The color of its seal tells which: seeds, grain, gathered goods, ore, tools, farm goods, or, where the yearly mean is 0 °C or less, arctic goods. An ore vessel holds 5 copper nuggets at most. Food starts to spoil when the vessel breaks, and tools and clothes have 30 to 80 percent of their use left. Once in a long while a vessel with tools holds a knife or an axe of tin bronze. The **bony soil** beside them can be panned.
 
 ## Making charcoal
 
@@ -388,7 +388,39 @@ A tool with a forged head lasts 50 percent longer and works 10 percent faster th
 3. Press R to change the way you strike. **Flatten** presses an area down, so that the metal flows to the sides. **Push** moves a voxel ahead, the way you face, and a right-click turns that by 90 degrees. **Split** cuts one off, and you get it back as bits in the end. Metal that is where it belongs does not move, so you cannot spoil the work.
 4. A hammer only moves copper above 542 °C, for about a minute and a half. Heat it again when it is cold. The shape stays as it is.
 
-An ingot makes one piece, or 4 horseshoes. You can choose another shape until the first blow. After that, only a chisel helps, which turns it into 20 bits.
+An ingot makes one piece, or 4 horseshoes, scales, or rings. You can choose another shape until the first blow. After that, only a chisel helps, which turns it into 20 bits.
+
+## Bronze
+
+Copper with other metals in it is bronze. Each of the three kinds leads to a bronze anvil, so take the one whose ores are close.
+
+| Bronze | Shares | Least for one ingot | Melts again at |
+| --- | --- | --- | --- |
+| Tin bronze | Copper 88–92%, tin 8–12% | 18 copper and 2 tin nuggets | 950 °C |
+| Bismuth bronze | Copper 50–70%, zinc 20–30%, bismuth 10–20% | 14 copper, 4 zinc, and 2 bismuth nuggets | 850 °C |
+| Black bronze | Copper 68–84%, silver 8–16%, gold 8–16% | 16 copper, 2 silver, and 2 gold nuggets | 1020 °C |
+
+- **Mix** it in a crucible in the forge. A right-click adds all the nuggets in your hand, and with Shift a single one. Begin with the metals that you need less of, and add the copper last. For a whole crucible of two ingots, fill it up with copper, but for a single ingot count the copper first. The label tells the share of each metal and which bronze it makes.
+- **The first time** it has to get as hot as the hardest of its metals needs, 1084 °C for copper. Molds, pouring, and forging work as with copper.
+- **Took too much?** Shift and right-click a cold crucible with an empty hand to take back what you added last.
+- **Poor bronze** is every other mixture. Its tools are slow and no harder than copper. When it melts again it only counts as copper, so add what is missing.
+- **To save metal**, forget about whole ingots: 23 copper and 2 tin nuggets, or 21 copper, 2 silver, and 2 gold ones, make 125 units. The rest stays in the crucible.
+- Nuggets of tin, zinc, bismuth, silver, and gold melt into ingots of their own, but nobody can forge those.
+
+| | Tier | Speed | Uses | Stab of a sword or spear | Throw |
+| --- | --- | --- | --- | --- | --- |
+| Tin bronze | 3 | 6.8 | 800 | 5.2 | 8.3 |
+| Bismuth bronze | 3 | 6.5 | 880 | 5 | 8 |
+| Black bronze | 3 | 7.1 | 880 | 5.5 | 8.8 |
+| Poor bronze | 2 | 4.5 | 560 | 3.5 | 5.6 |
+
+The uses are those of pickaxes, axes, shovels, knives, hammers, hoes, and sickles. All other tools of good bronze last at least twice as long as those of copper, too. A **bronze anvil** takes 1000 units of one and the same bronze. A copper anvil is hard enough for copper and bronze. Iron, which is not in the game yet, takes a bronze one.
+
+## Repairs and scrap
+
+- **Repair**: hold a worn tool or armor of metal in your main hand and a hammer of copper or bronze in the other one, aim at an empty anvil, and hold right-click for 2 seconds. It takes bits of the same metal, or copper nuggets: 5 for a tool, 3 for shears, and 20 for armor.
+- It is as good as it gets then, which is 5 percent of a new one less each time. What was forged stays forged.
+- **Take apart**: put it into the crafting grid with a chisel to get 70 percent back, new or worn. A tool gives 14 bits, armor 56, and an anvil 7 ingots. No chisel takes a chisel apart.
 
 ## Copper tools and weapons
 
@@ -402,7 +434,7 @@ Put the head on top of a stick, as with stone. These are the uses of cast tools.
 | Copper hoe | 400 | Tills a row of 3 blocks |
 | Copper sickle | 400 | Right-click harvests ripe crops and left-click cuts grass, 3×3 blocks at a time |
 | Copper saw | 300 | 6 planks from a log instead of 4 |
-| Copper chisel | 300 | Turns an ingot or a workpiece into 20 bits, and a head into 14 |
+| Copper chisel | 300 | Turns an ingot or a workpiece into 20 bits, and see [repairs and scrap](#repairs-and-scrap) for the rest |
 | Copper shears | 200 | Take the wool off sheep. They are always forged, which makes 300 uses. They need no handle and only half an ingot. The rest comes back as bits |
 | Copper sword | 350 | Stabs for 4 points every 0.5 seconds, within 3 blocks. Nobody throws it |
 | Copper spear | 350 | Stabs for 4.5 points, and hits for 7 when thrown |
@@ -440,7 +472,7 @@ From top to bottom there are sandstone, limestone, slate, and a lot of granite, 
 
 - **Stones with ore** lie on the ground and give 1 to 3 nuggets at a touch, once. Right below them, at most 10 blocks deep in the rock, is the same ore. Orange means native copper and green malachite, and both give copper nuggets. Nearly every spawn has some within 500 blocks, and on a copper field there is a group about every 200 blocks.
 - The four **grades** give 3, 4, 6, and 9 nuggets a block, and 2, 2, 3, and 5 of tin, silver, and gold. About 2 percent of the blocks have crystals and give twice as much. Metal ores drop chunks, which have to be [crushed](#mining). Most lodes of copper have 20 to 60 blocks.
-- A stone pickaxe breaks coal and quartz. All other ores need a pickaxe of tier 2, which means a [copper one](#copper-tools-and-weapons). Only hematite and magnetite are too hard for that.
+- A stone pickaxe breaks coal and quartz. All other ores need a pickaxe of tier 2, which means a [copper one](#copper-tools-and-weapons). Only hematite and magnetite are too hard for that and take a [bronze one](#bronze).
 
 On land there is a **cave** about every 200 blocks. You can walk into more than half of them, and the others begin with a shaft. The way to the first hall needs no climbing, and in many caves an easy passage leads to a lode that lies open. Beyond that you need ropes and ladders. There is no daylight, some caves have fresh water at the bottom, and wolves or bears live in some halls. They fear a torch on the ground. Stalactites hang in sandstone and limestone, and **saltpeter** at the foot of dry walls is found nowhere else.
 
@@ -599,7 +631,7 @@ Put clothes into the first two slots on the left of your backpack.
 | Wool coat | 4 wool cloth, 1 yarn | 7 °C | 600 game hours |
 | Wool trousers | 4 wool cloth, 1 yarn | 4 °C | 600 game hours |
 
-**Wooden armor and a shield** help against spears, arrows, wolves, and kicks, but not against falls, fire, cold, or hunger. Armor goes into the third slot. It takes 0.5 off every hit and then a fifth of the rest, lasts for 80 hits, and gets a quarter back with 2 planks. Press X to take a shield into the off-hand. It takes 1 point off each hit from the front, or 3 while you sneak, and lasts for 60. You cannot hold a torch at the same time.
+**Armor and shields** help against spears, arrows, wolves, and kicks, but not against falls, fire, cold, or hunger. Armor goes into the third slot. It takes 0.5 off every hit and then a fifth of the rest, lasts for 80 hits, and gets a quarter back with 2 planks. Press X to take a shield into the off-hand. It takes 1 point off each hit from the front, or 3 while you sneak, and lasts for 60. You cannot hold a torch at the same time.
 
 ```text
 armor         shield
@@ -607,6 +639,19 @@ armor         shield
 2P 2F 2P      2P 2F 2P
 2P 2F 2P      .  2P .
 ```
+
+**Metal armor** stops more, but you walk a tenth slower in it. It goes over a hide vest (3 raw hides and a linen thread) with two scales or rings in each of the eight cells around it. An ingot on an anvil makes 4 of them.
+
+| Armor | Level | First | Then | Hits |
+| --- | --- | --- | --- | --- |
+| Wood | 1 | 0.5 | 20% | 80 |
+| Copper scales | 3 | 1 | 30% | 160, and you get hungry a tenth faster |
+| Tin bronze chains | 4 | 1.5 | 37% | 320 |
+| Bismuth bronze chains | 4 | 1.5 | 35% | 352 |
+| Black bronze chains | 4 | 1.6 | 38% | 352 |
+| Poor bronze chains | 3 | 1.05 | 25% | 224 |
+
+Blows have levels as well: 1 for stone spears and kicks, 2 for bows and wolves, 3 for copper and poor bronze, and 4 for good bronze and bears. For each level above that of the armor, a quarter of the share is gone, but never the last quarter. A hit still takes at least 0.5, or all that it had if that is less. Whatever a shield stops completely takes nothing. [Repair](#repairs-and-scrap) metal armor on an anvil.
 
 Clothes only wear while you have them on. Below half of their durability they get less warm. To mend them by a quarter, craft them together with a piece of the same cloth, 3 reeds for the reed coat, 2 reeds for the leggings, or a raw hide for the hide coat.
 
@@ -728,7 +773,7 @@ A **room** is closed on all sides and at most 14 blocks long, wide, and high. Fu
 
 Press **H** to open the handbook. It opens the page about the block you aim at or the item under the mouse, or else the goals of the first day. A guide about things that the server does not have stays hidden. H, E, or Esc closes it. A singleplayer world pauses while you read.
 
-- 61 **guides** lead from the first day to farming, keeping food, the winter, the processing of crops, hunting, raising animals, bees, fishing, the map, panning, rocks, ruins, caves, prospecting, mining, charcoal, casting, forging, copper tools, and channels. "The Second Spring" lists what it takes to be settled in this age, and "Finding Copper" tells where the next one begins. The first one compares the two starting seasons. Fifteen of them list goals. They are ticked off by themselves, without a deadline or a reward.
+- 63 **guides** lead from the first day to farming, keeping food, the winter, the processing of crops, hunting, raising animals, bees, fishing, the map, panning, rocks, ruins, caves, prospecting, mining, charcoal, casting, forging, copper tools, bronze, repairs, and channels. "The Second Spring" lists what it takes to be settled in this age, and "Finding Copper" tells where the next one begins. The first one compares the two starting seasons. Eighteen of them list goals. They are ticked off by themselves, without a deadline or a reward.
 - The guide "How Long Food Keeps" has a table with the days that each food lasts in a chest, a granary, a storage vessel, and a cellar.
 - **Item pages** come from the game data. They show how to get an item, what it is for, and which guides mention it. Click an item in a recipe to open its page.
 - The search field looks through titles and texts. Everything is open from the start. The handbook remembers the last search and the place in the list. If you open it at a page that the search leaves out, the search ends.
@@ -856,9 +901,9 @@ A finished block takes its form from the pattern with `"shape": {"pattern": "flo
 
 | Directory | What a file describes |
 | --- | --- |
-| `metals/` | A metal, like [copper](assets/content/base/metals/copper.json). `ingot`, `bits`, and `billet` are its forms, `melts` its melting point, and `anvil` the tier that an anvil and a hammer need. `smelts` lists what a crucible takes and the units in each piece. An ingot has 100 |
+| `metals/` | A metal, like [copper](assets/content/base/metals/copper.json). `ingot`, `bits`, and `billet` are its forms, `melts` its melting point, and `anvil` the tier that an anvil and a hammer need. `smelts` lists what a crucible takes and the units in each piece. An ingot has 100. A metal that nobody can forge has no `billet` and no `anvil`, like [tin](assets/content/base/metals/tin.json). `alloy` lists two to four pure metals with the least and the most percent of each, like [tin bronze](assets/content/base/metals/tin-bronze.json). Only one metal can have `spoils`: every other blend becomes it, and it only counts as the named metal when it melts again, like [poor bronze](assets/content/base/metals/poor-bronze.json). A pack with several metals needs one with `spoils`, and the bits of all of them have to be of one size |
 | `casting/` | A mold, like the one of a [pickaxe](assets/content/base/casting/pickaxe.json). `mould` is the block. Its hollow is every gap in its [clay pattern](#clay-patterns-in-content-packs) that clay surrounds, layer by layer. A gap that reaches the edge does not count. `outputs` names the piece for each metal, `units` the metal it takes, and `uses` how often the mold can be filled |
-| `smithing/` | A shape to forge, like an [axe head](assets/content/base/smithing/copper-axe-head.json). `layers` has up to 3 layers from the bottom up, each with 8 rows of 16 characters, where `#` is metal. All of them have at most 42 voxels, rest on the layer below, and form one piece. `count` is how many come of one ingot, 1 by default |
+| `smithing/` | A shape to forge, like an [axe head](assets/content/base/smithing/axe-head.json). `outputs` names the piece of each metal. `layers` has up to 3 layers from the bottom up, each with 8 rows of 16 characters, where `#` is metal. All of them have at most 42 voxels, rest on the layer below, and form one piece. `count` is how many come of one ingot, 1 by default |
 
 A crucible is an item with `crucible`, like [this one](assets/content/base/items/crucible.json). Items with the tag `tongs` grip hot things from the off-hand. A block with `craft.anvil` is an anvil of that tier. Its shape needs a flat top of 16 by 8 pixels, no higher than 13.
 
@@ -894,15 +939,15 @@ All fields but the last three belong to blocks, like [lean soil](assets/content/
 | `"support": "hang"` | It hangs from a full bottom face, from its own kind, or on a wall. A right-click with another one adds to the lower end of the column, up to 32. See the [rope](assets/content/base/blocks/rope-hanging.json) |
 | `"support": {"above": [...]}` | It hangs from a full bottom face or from one of these blocks. See the [stalactite](assets/content/base/blocks/stalactite.json) |
 | `"ore_trace": true` | Whoever picks it up for the first time gets the hint to set an ore waypoint |
-| `weapon` | The damage, such as `{"stab": 3.0, "throw": 5.0}`. Both numbers are required and must be positive. The item also needs `tool`, because weapons wear down |
-| `sword` | A weapon that nobody throws, such as `{"stab": 4.0, "reach": 3.0, "seconds": 0.5}`. `seconds` is the shortest time between two stabs |
+| `weapon` | The damage, such as `{"stab": 3.0, "throw": 5.0, "level": 1}`. Both numbers must be positive. Above the level of an armor, more gets through it. All three are required. The item also needs `tool`, because weapons wear down |
+| `sword` | A weapon that nobody throws, such as `{"stab": 4.0, "reach": 3.0, "seconds": 0.5, "level": 3}`. `seconds` is the shortest time between two stabs |
 | `tool.sweep` | How many blocks a hoe tills in a row, or the edge of the square that a sickle cuts: 1, 3, or 5 |
 
 `craft.worked` uses the names of `tool.kind`. The block and its result must be two different solid, full blocks without a facing, a partner, `toggles`, `support`, a container, or the `soil` of a flowerpot, and neither can be a blank. The work is refused if whatever stands on top could not stay there, unless a new block could replace it anyway, like grass.
 
 Text always appears in the same place: on the south side of the look that faces north, from X 1 to 15 and Y 6.5 to 14.5 in sixteenths of a block, right in front of Z = 9. The loader does not check this, so put the board of your own sign there.
 
-`tool.kind` also accepts `hoe`, `hammer`, `spear`, `sword`, `saw`, `chisel`, `sickle`, `shears`, and `prospector`. A recipe can ask for a `tier` next to the `tool`. A block cannot name these as its `tool`, but a prospector breaks what asks for a `pickaxe`, and a sickle what asks for a `knife`. `crushes` on an item says what one piece gives, such as `{"item": "copper-nugget", "count": 3}`.
+`tool.kind` also accepts `hoe`, `hammer`, `spear`, `sword`, `saw`, `chisel`, `sickle`, `shears`, and `prospector`. A recipe can ask for a `tier` next to the `tool`. A block cannot name these as its `tool`, but a prospector breaks what asks for a `pickaxe`, and a sickle what asks for a `knife`. `crushes` on an item says what one piece gives, such as `{"item": "copper-nugget", "count": 3}`. `contains` tells how many bits of metal a new one takes, such as `{"item": "copper-bits", "count": 20}`. A repair on an anvil takes a quarter of them, and a chisel gets 70% back.
 
 ## Berries in content packs
 
@@ -989,7 +1034,7 @@ Each file in `animals/` defines one species, like the [deer](assets/content/base
 
 | Field | Meaning |
 | --- | --- |
-| `damage`, `seconds` | The damage of a bite, and the time between two |
+| `damage`, `level`, `seconds` | The damage of a bite, how well it gets through armor (2 for wolves, 4 for bears), and the time between two |
 | `patience` | It gives up after so many seconds without a bite |
 | `rests` | For how many hours it then leaves everybody alone |
 | `habit` | One of the two below, with distances in blocks and times in seconds |
@@ -1022,7 +1067,7 @@ A file in `bees/`, like the one of the [skep](assets/content/base/bees/skep.json
 
 An item with `angling` is a [fishing rod](assets/content/base/items/fishing-rod.json), and its tool kind is `rod`. `seconds` is the average time in water full of fish with a bait of speed 1. `fish` names the items for the small, medium, and large catch, which have to be the same for every rod, and `bare` holds the speed of an empty hook and its shares of the three sizes. `junk` holds the chance of something else and the shares of each item. `float` is the model of the float. Items with `bait` go on the hook, with the same fields as `bare`, like [grain](assets/content/base/items/grain.json).
 
-An item with `bow` shoots, like the [simple bow](assets/content/base/items/simple-bow.json). `arrows` is the tag of what it shoots. `damage`, `speed`, and `spread` each give the value of the shortest and of the full draw, `seconds` the time for a full one, and `drawn` the models in the hand from slack to full.
+An item with `bow` shoots, like the [simple bow](assets/content/base/items/simple-bow.json). `arrows` is the tag of what it shoots. `damage`, `speed`, and `spread` each give the value of the shortest and of the full draw, `level` how well an arrow gets through armor (2 for the simple bow), `seconds` the time for a full one, and `drawn` the models in the hand from slack to full.
 
 ## Processing in content packs
 
@@ -1036,7 +1081,7 @@ Each file in `processing/*.json` describes one thing to do at a block, like [mil
 | `outputs` | What the player gets, if anything |
 | `becomes` | Optional. What the block turns into. An empty hand needs it |
 | `tool` | Optional. What the other hand has to hold, as in a recipe, such as `{"tool": "hammer", "tier": 2}`. Each batch wears it once |
-| `crushes` | Optional. With `true` the output is what the input itself `crushes` into, like [ore](assets/content/base/processing/crush-ore.json). A recipe can say so too and then has no `output` |
+| `crushes` | Optional. With `true` the output is what the input itself `crushes` into, like [ore](assets/content/base/processing/crush-ore.json). A recipe can say so too and then has no `output`. With `salvages`, a recipe stands for one of each item with `contains`, next to a single tool, like [this](assets/content/base/recipes/salvage.json). Recipes can have `variants` as well, with the placeholder in the output |
 | `exposed` | Optional. With `true` nobody gets there through a wall, like a trough or a nest |
 
 Two of them cannot take the same item at the same block. Steps that take days belong into `becomes` of the block in between, like the [fermenting compost bin](assets/content/base/blocks/compost-bin-full.json).
@@ -1080,7 +1125,7 @@ Some fields stand beside `food` on the item. `cooks_into` is what a fire pit or 
 
 What holds a meal says so with `holds`, such as `{"meal": "crock-meal", "portions": 4}` on the [crock](assets/content/base/items/crock.json).
 
-An item with `garment` can be worn, like the [flax shirt](assets/content/base/items/flax-shirt.json). `slot` is `upper` or `lower`, `warmth` the degrees that a new one adds, `hours` how long it lasts, and `texture` the picture over the skin of the player. With `armor` as its `slot`, like the [wooden armor](assets/content/base/items/wooden-armor.json), it has `blows` and `armor` in place of `warmth` and `hours`: `flat` comes off every hit first, and then the `share` of the rest. A shield is a tool of the kind `shield` with `shield`, which tells how much it stops while it is `lowered` and `raised`, like the [wooden shield](assets/content/base/items/wooden-shield.json).
+An item with `garment` can be worn, like the [flax shirt](assets/content/base/items/flax-shirt.json). `slot` is `upper` or `lower`, `warmth` the degrees that a new one adds, `hours` how long it lasts, and `texture` the picture over the skin of the player. With `armor` as its `slot`, like the [wooden armor](assets/content/base/items/wooden-armor.json), it has `blows` and `armor` in place of `warmth` and `hours`: `flat` comes off every hit first, and then the `share` of the rest. For each `level` that a blow is above that of the armor, a quarter of the share is gone, but never all of it, and every blow takes at least 0.5. `slows` and `hunger` are optional and tell what it costs to wear it, like [copper scales](assets/content/base/items/copper-scale-armor.json). A shield is a tool of the kind `shield` with `shield`, which tells how much it stops while it is `lowered` and `raised`, like the [wooden shield](assets/content/base/items/wooden-shield.json).
 
 Each file in `meals/` defines one meal, like the [porridge](assets/content/base/meals/porridge.json). `base` lists the groups for the first two slots in any order, `extras` the groups that the last two accept, and `output` the item that comes out. `seasonings` lists the seasonings that the last two slots accept as well, each by its name or as `{"tag": "fat"}` for all seasonings with that tag. Every seasoning needs at least one meal that accepts it. A meal with `requires` needs that seasoning, like [jam](assets/content/base/meals/jam.json), and `preserve` names what a crock holds of it, whose `rots_into` must be a vessel with `holds`, so that players get it back. Meals come out of a pot only: no recipe, station, fire, or pot that boils dry can make one. Two meals with the same `base` must differ in `requires`. The ingredients decide what a meal restores. Its name is the text `meal.<pack>.<code>`, with `{items}` for the ingredients. `ingredient.<pack>.<code>` can give an ingredient a shorter name there.
 
@@ -1093,7 +1138,7 @@ The game writes the item pages by itself. Guides are files in `handbook/`, like 
 | `code`, `order` | The name of the guide and its place in the list |
 | `icon`, `image` | The item shown in the list, and an optional picture |
 | `about` | The items and blocks it explains. `{"tag": "roasted"}` stands for all items with that tag |
-| `goals` | Optional goals. `obtain` lists what the player must have had. `feat` is `fire` (light a fire pit or an oven, not a kiln), `roof` (be under a roof in the dark), `sleep` (sleep until morning), `preserve` (put food into a container that keeps it longer), `sow` (sow a seed), `harvest` (harvest a crop that somebody sowed), `meal` (eat a meal), `cellar` (put food into a container in a cellar), `dress` (put on clothes), `feed` (spread fertilizer), `rotate` (sow a crop on used soil that spares what is missing), `ambush` (hit an animal from hiding), `butcher`, `capture` (lift an animal out of a trap), `lead` (tie one to a rope), `birth` (be near when an animal in a pen has young), `milk`, `block` (stop a blow with a shield), `pan` (finish a round of panning), `mark` (set a waypoint), `forge` (forge a piece), `char` (open a kiln with charcoal), `cast` (take a piece out of a mold), `prospect` (take three samples), or `probe` (find ore as a node) |
+| `goals` | Optional goals. `obtain` lists what the player must have had. `feat` is `fire` (light a fire pit or an oven, not a kiln), `roof` (be under a roof in the dark), `sleep` (sleep until morning), `preserve` (put food into a container that keeps it longer), `sow` (sow a seed), `harvest` (harvest a crop that somebody sowed), `meal` (eat a meal), `cellar` (put food into a container in a cellar), `dress` (put on clothes), `feed` (spread fertilizer), `rotate` (sow a crop on used soil that spares what is missing), `ambush` (hit an animal from hiding), `butcher`, `capture` (lift an animal out of a trap), `lead` (tie one to a rope), `birth` (be near when an animal in a pen has young), `milk`, `block` (stop a blow with a shield), `pan` (finish a round of panning), `mark` (set a waypoint), `forge` (forge a piece), `char` (open a kiln with charcoal), `cast` (take a piece out of a mold), `alloy` (pour a good alloy), `mend` (repair something on an anvil), `anvil` (put down an anvil of tier 3), `armor` (put on metal armor), `prospect` (take three samples), or `probe` (find ore as a node) |
 | `table` | Optional. The stores to compare in a table that the game works out for all food, like [this one](assets/content/base/handbook/keeping.json) |
 
 The language files in `lang/` hold the texts under `guide.<pack>.<code>.title`, `.text`, and `.goal.<goal>`. Lines that start with `# ` are headings. Write numbers and keys as placeholders, such as `{bolete.satiety}`, `{kiln.hours}`, or `{key.use}`, and the game fills in the current values. [`GuideWriter`](crates/voxelith-core/src/content/handbook/text.rs) explains all of them.
@@ -1147,8 +1192,8 @@ On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--
 
 Every save goes to a journal first, so a crash never leaves half of one. Drops on land that is not loaded are in `drops.bin`. All of these files have checksums. Damaged files of animals, drops, and maps are kept under another name, and the world still opens. A damaged chunk appears as a gap that stops you and that nobody can edit, and its file stays as it is. You cannot enter while your body is inside of the gap, or with a position outside of the border.
 
-**Only saves in format 32 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, `start_season`, `map`, `panning`, `ore`, and `nodes`, without which prospecting picks only read the density. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. Files in `wildlife/` hold the animals of a column with their sex, age, generation, traits, weight, pregnancy, care, health, and place. Files in `maps/` hold the map of one player, 256 by 256 blocks in each. If you delete them, the land has to be explored again, but the waypoints stay, because they are in the player file. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
+**Only saves in format 33 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, `start_season`, `map`, `panning`, `ore`, and `nodes`, without which prospecting picks only read the density. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. Files in `wildlife/` hold the animals of a column with their sex, age, generation, traits, weight, pregnancy, care, health, and place. Files in `maps/` hold the map of one player, 256 by 256 blocks in each. If you delete them, the land has to be explored again, but the waypoints stay, because they are in the player file. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
 
 The server records farmland when a player changes something in its column, when a crop reaches a new stage, and every 12 game hours. After a crash it works out the hours since that record again.
 
-The client and built-in server must both use **protocol v36** and the same rules in their content packs. `Welcome` carries a fingerprint of the JSON files, except for translations, the handbook, the motions of the character, world generation, and the animal models that only the client reads, and a different one is refused. The order of the packs counts. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.cells.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear, washes a pan, and works at a quern or a press, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed. Animals are entities with `AnimalLook`, `AnimalPose`, and `AnimalAct`, those that people can keep also with `AnimalCare`, and each client hears only of those within 6 columns. The same goes for drops, fires, and other players. The server handles at most 64 actions and 256 moves of a client per tick, and refuses the rest. Too many actions bring the inventory again, and too many moves bring one correction of the position. `PlayerPose.posture` reports a crouch, `HoldUse` draws a bow, butchers, ties a rope, and milks, where `Release` means that the button went up and shoots while `Cancel` only ends the action, `Interact` picks an animal up, `SetDown` puts it down, and `Pat` strokes it. The server judges all of these by position and line of sight. `AnimalCall` tells nearby clients which sound comes from where. The client draws the map and the server keeps it: `Survey` hands in one column near the player, `SheetRequest` asks for a sheet that `SheetData` brings, `WaypointRequest` adds, changes, or removes a waypoint, and `WaypointList` sends all of them back. All of that goes on during a pause. `ReadingList` brings the earlier readings of a prospecting pick on arrival. Taking samples needs a running world: `MiningTarget` says how the pick works, and `ProspectNews` tells the player what each sample has shown.
+The client and built-in server must both use **protocol v37** and the same rules in their content packs. `Welcome` carries a fingerprint of the JSON files, except for translations, the handbook, the motions of the character, world generation, and the animal models that only the client reads, and a different one is refused. The order of the packs counts. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.cells.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear, washes a pan, and works at a quern or a press, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed. Animals are entities with `AnimalLook`, `AnimalPose`, and `AnimalAct`, those that people can keep also with `AnimalCare`, and each client hears only of those within 6 columns. The same goes for drops, fires, and other players. The server handles at most 64 actions and 256 moves of a client per tick, and refuses the rest. Too many actions bring the inventory again, and too many moves bring one correction of the position. `PlayerPose.posture` reports a crouch, `HoldUse` draws a bow, butchers, ties a rope, and milks, where `Release` means that the button went up and shoots while `Cancel` only ends the action, `Interact` picks an animal up, `SetDown` puts it down, and `Pat` strokes it. The server judges all of these by position and line of sight. `AnimalCall` tells nearby clients which sound comes from where. The client draws the map and the server keeps it: `Survey` hands in one column near the player, `SheetRequest` asks for a sheet that `SheetData` brings, `WaypointRequest` adds, changes, or removes a waypoint, and `WaypointList` sends all of them back. All of that goes on during a pause. `ReadingList` brings the earlier readings of a prospecting pick on arrival. Taking samples needs a running world: `MiningTarget` says how the pick works, and `ProspectNews` tells the player what each sample has shown.

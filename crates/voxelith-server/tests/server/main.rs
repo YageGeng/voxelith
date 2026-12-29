@@ -24,6 +24,8 @@ mod channels;
 mod chest;
 // Hang ladders and ropes up, climb them and fall onto them.
 mod climbing;
+// Mix bronze, cast an anvil of it, and repair tools.
+mod bronze;
 // Till, reap and fight with copper.
 mod copper;
 // Build pots out of clay, and get every piece of it back.

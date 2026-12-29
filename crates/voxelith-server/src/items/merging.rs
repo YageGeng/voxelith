@@ -15,8 +15,8 @@ pub(crate) struct Loose {
 /// [`ItemStack::compatible`], but a map can look it up.
 type Kind = (ItemId, Option<u16>, Option<Served>, Made);
 
-/// How well something is made, how hot it is and what metal is in it.
-type Made = (Quality, Option<Hot>, Option<Load<ItemId>>);
+/// How well something is made, how often it was repaired, how hot it is and what metal is in it.
+type Made = (Quality, u8, Option<Hot>, Option<Load<ItemId>>);
 
 /// The ingredients of a meal, its portions and its age.
 type Served = ([Option<ItemId>; Pot::SLOTS], u8, Option<u32>);
@@ -35,11 +35,12 @@ impl Loose {
             quality,
             hot,
             load,
+            mends,
             count: _,
         } = self.stack;
         let served =
             meal.map(|Meal { items, portions }| (items, portions, spoil));
-        (item, durability, served, (quality, hot, load))
+        (item, durability, served, (quality, mends, hot, load))
     }
 
     /// Sort the centres along the axis on which they lie farthest apart, and name it.

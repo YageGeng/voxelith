@@ -1,6 +1,12 @@
 {
   "mould": "mould-shovel",
-  "outputs": {"copper-ingot": "copper-shovel-head"},
+  "outputs": {
+    "copper-ingot": "copper-shovel-head",
+    "tin-bronze-ingot": "tin-bronze-shovel-head",
+    "bismuth-bronze-ingot": "bismuth-bronze-shovel-head",
+    "black-bronze-ingot": "black-bronze-shovel-head",
+    "poor-bronze-ingot": "poor-bronze-shovel-head"
+  },
   "units": 100,
   "uses": 5
 }

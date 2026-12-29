@@ -1,0 +1,6 @@
+{
+  "variants": ["copper", "tin-bronze", "bismuth-bronze", "black-bronze", "poor-bronze"],
+  "shape": ["H", "S"],
+  "keys": {"H": "{variant}-pickaxe-head", "S": "stick"},
+  "output": {"item": "{variant}-pickaxe", "count": 1}
+}

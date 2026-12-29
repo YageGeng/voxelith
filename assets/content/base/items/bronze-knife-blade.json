@@ -1,0 +1,14 @@
+{
+  "variants": ["tin", "bismuth", "black", "poor"],
+  "code": "{variant}-bronze-knife-blade",
+  "tags": ["bronze-heads"],
+  "texture": "item/{variant}_bronze_knife_blade",
+  "model": {"boxes": [
+    [7, 0, 7, 9, 2, 8],
+    [8, 2, 7, 9, 9, 8],
+    {"box": [7, 2, 7, 8, 9, 8], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [8, 9, 7, 9, 10, 8], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

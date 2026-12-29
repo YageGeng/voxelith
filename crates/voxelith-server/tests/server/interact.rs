@@ -262,11 +262,11 @@ fn stale_rack_click_corrects_the_hand_and_accepts_aged_food() {
     let replies = h.received::<InventorySnapshot>(0).len();
     h.send(
         0,
-        Interact {
-            pos,
-            slot,
-            expected_item: None,
-        },
+        Interact::builder()
+            .pos(pos)
+            .slot(slot)
+            .expected_item(None)
+            .build(),
     );
     h.pump(2);
     assert_eq!(h.pit(pos), (1., None));

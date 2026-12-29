@@ -1,0 +1,41 @@
+{
+  "code": "bronze",
+  "order": 41,
+  "icon": "tin-bronze-ingot",
+  "about": [
+    {
+      "tag": "bronze-goods"
+    },
+    {
+      "tag": "pure-ingots"
+    },
+    {
+      "tag": "bronze-tools"
+    },
+    {
+      "tag": "bronze-heads"
+    },
+    {
+      "tag": "bronze-anvils"
+    },
+    "poor-bronze-anvil"
+  ],
+  "goals": [
+    {
+      "code": "alloy",
+      "feat": "alloy"
+    },
+    {
+      "code": "pickaxe",
+      "obtain": [
+        {
+          "tag": "bronze-pickaxes"
+        }
+      ]
+    },
+    {
+      "code": "anvil",
+      "feat": "anvil"
+    }
+  ]
+}

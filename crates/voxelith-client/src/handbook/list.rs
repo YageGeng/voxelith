@@ -160,7 +160,7 @@ impl Rows<'_, '_> {
 }
 
 impl List {
-    pub(super) const WIDTH: f32 = 270.;
+    pub(super) const WIDTH: f32 = 328.;
     pub(super) const PADDING: f32 = 12.;
     const ROW: f32 = 30.;
     const GAP: f32 = 2.;

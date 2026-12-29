@@ -13,7 +13,7 @@ use voxelith_core::{
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose, Posture};
 
 use crate::{
-    ClientSet, ClientState, Settings,
+    ClientContent, ClientInventory, ClientSet, ClientState, Settings,
     animals::Arms,
     chunks::TerrainQuery,
     input::{Action, Input},
@@ -699,17 +699,22 @@ impl Motion {
 
     /// Wait for real terrain before integrating, but always send the first pose.
     fn simulate(
-        mut motion: ResMut<'_, Self>,
-        mut input: ResMut<'_, MoveInput>,
+        (mut motion, mut input): (ResMut<'_, Self>, ResMut<'_, MoveInput>),
         time: Res<'_, Time<Fixed>>,
-        (terrain, vitals): (TerrainQuery<'_>, Res<'_, LocalVitals>),
+        terrain: TerrainQuery<'_>,
+        (vitals, player, content): (
+            Res<'_, LocalVitals>,
+            Res<'_, ClientInventory>,
+            Res<'_, ClientContent>,
+        ),
         mut last: ResMut<'_, LastSent>,
         mut moves: MessageWriter<'_, PlayerMove>,
     ) {
         // Even a stalled tick must retire the previous movement interval.
         motion.previous = Some(motion.pose.position);
-        // The server allows a body in the cold no more than this.
-        motion.pace = vitals.meters.as_ref().map_or(1., |vitals| vitals.pace());
+        // The server allows a body in the cold or in heavy armor no more than this.
+        motion.pace = vitals.meters.as_ref().map_or(1., |vitals| vitals.pace())
+            * player.inventory.pace(&content.0);
         // Whoever comes back beside a seam can already reach into a layer that is still on
         // its way, and has to wait for whatever is there to stand on.
         let feet = motion.pose.position;
@@ -764,7 +769,8 @@ mod tests {
     };
 
     use voxelith_core::{
-        BlockId, CHUNK_LAYERS, ChunkCells, ChunkStorage, WORLD_HEIGHT,
+        BlockId, CHUNK_LAYERS, ChunkCells, ChunkStorage, ItemStack,
+        WORLD_HEIGHT,
     };
 
     /// Verify the projection on the gameplay camera after spawning it.
@@ -1128,6 +1134,7 @@ mod tests {
             .init_resource::<MoveInput>()
             // Use the block table produced by normal client startup.
             .insert_resource(ClientContent(crate::tests::Harness::pack()))
+            .insert_resource(ClientInventory::builder().mode(default()).build())
             .init_resource::<crate::blanks::Blanks>()
             .init_resource::<crate::smithing::Anvils>()
             .insert_resource(time)
@@ -1170,6 +1177,9 @@ mod tests {
             let mut app = App::new();
             app.insert_resource(chunks)
                 .insert_resource(ClientContent(content))
+                .insert_resource(
+                    ClientInventory::builder().mode(default()).build(),
+                )
                 .init_resource::<crate::blanks::Blanks>()
                 .init_resource::<crate::smithing::Anvils>()
                 .insert_resource(WorldBounds {
@@ -1463,6 +1473,33 @@ mod tests {
         for flying in [false, true] {
             let [warm, frozen] = [0., 3.1].map(|hours| distance(hours, flying));
             assert!((frozen / warm - 0.75).abs() < 1e-6, "{frozen} {warm}");
+        }
+    }
+
+    /// Metal on the body slows it down as much as the server expects, wood does not.
+    #[test]
+    fn heavy_armor_slows_every_step() {
+        let distance = |armor: Option<&str>| {
+            let mut pool = Pool::new("base:water-fresh", DVec3::NEG_X);
+            let world = pool.0.world_mut();
+            let content =
+                std::sync::Arc::clone(&world.resource::<ClientContent>().0);
+            let worn = armor.and_then(|code| {
+                let item = content.items.id(code).unwrap();
+                ItemStack::fresh(item, 1, &content)
+            });
+            let mut player = world.resource_mut::<ClientInventory>();
+            player.inventory.garments[2] = worn;
+            8. - pool.advance(20).x
+        };
+        let bare = distance(None);
+        for (armor, share) in [
+            ("base:wooden-armor", 1.),
+            ("base:copper-scale-armor", 0.9),
+            ("base:tin-bronze-chain-armor", 0.9),
+        ] {
+            let slow = distance(Some(armor)) / bare;
+            assert!((slow - share).abs() < 1e-6, "{armor}: {slow}");
         }
     }
 

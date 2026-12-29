@@ -58,6 +58,7 @@ from flora.crops import (
     sunflower,
 )
 from items import (
+    bronze,
     chunks,
     food,
     gear,
@@ -101,6 +102,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
             minerals,
             chunks,
             metal,
+            bronze,
             textiles,
         ),
         *(rabbit, chicken, pig, deer, wolf, sheep, goat, cow, bear),

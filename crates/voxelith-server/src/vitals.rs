@@ -9,7 +9,7 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, Blow, Content, DamageCause, Exposure, FallTracker, Feat,
+    BlockPos, Blow, Content, DamageCause, Exposure, FallTracker, Feat, Force,
     GameMode, Hearth, ShapeBox, Shield, UseAction, Vitals, VitalsInput,
 };
 use voxelith_protocol::{
@@ -37,7 +37,7 @@ use crate::{
 /// A blow on its way to a player, from wherever the attacker stands.
 #[derive(Clone, Debug, TypedBuilder)]
 pub(crate) struct Assault {
-    pub(crate) damage: f32,
+    pub(crate) force: Force,
     pub(crate) cause: DamageCause,
     pub(crate) from: DVec3,
     pub(crate) now: Duration,
@@ -107,12 +107,15 @@ impl DamageEffects<'_, '_> {
         inventory: &mut PlayerInventory,
         state: &mut PlayerVitals,
     ) {
-        // Nobody keeps a pan or a crucible level through a blow. What is in there stays there.
+        // Nobody keeps a pan or a crucible level through a blow, nor a tool on an anvil. What
+        // is in there stays there.
         if state.pending_hits.iter().any(DamageCause::is_blow)
             && let Ok(hold) = self.holds.get(player)
             && matches!(
                 hold.action,
-                UseAction::Pan { .. } | UseAction::Pour { .. }
+                UseAction::Pan { .. }
+                    | UseAction::Pour { .. }
+                    | UseAction::Mend { .. }
             )
         {
             self.stops.write(hold.stopped(client.into(), false));
@@ -191,7 +194,7 @@ impl PlayerVitals {
         content: &Content,
     ) -> bool {
         let Assault {
-            damage,
+            force,
             cause,
             from,
             now,
@@ -205,7 +208,7 @@ impl PlayerVitals {
         let ahead = pose.look().xz().normalize_or_zero();
         let way = (*from - pose.position).xz().normalize_or(ahead);
         let blow = Blow {
-            damage: *damage,
+            force: *force,
             front: ahead.dot(way) >= Shield::ARC,
             raised: low,
         };
@@ -222,14 +225,14 @@ impl PlayerVitals {
     /// Take a blow by the weapon of another player, if this world allows that at all.
     pub(crate) fn strike(
         &mut self,
-        (damage, from): (f32, DVec3),
+        (force, from): (Force, DVec3),
         now: Duration,
         body: (&PlayerPose, bool),
         inventory: &mut PlayerInventory,
         world: &Terrain<'_>,
     ) -> bool {
         let assault = Assault::builder()
-            .damage(damage)
+            .force(force)
             .cause(DamageCause::Spear)
             .from(from)
             .now(now)
@@ -279,6 +282,7 @@ impl PlayerVitals {
                     at,
                 });
                 state.sample = Some(sample);
+                let armor = inventory.inventory.armor(world.content());
                 let hits = state.vitals.tick(
                     &VitalsInput::builder()
                         .dt(time.delta_secs())
@@ -287,6 +291,7 @@ impl PlayerVitals {
                         .eye_underwater(underwater)
                         .asleep(sleep.0.is_some())
                         .hours(hours)
+                        .burden(armor.map_or(0., |it| it.hunger))
                         .exposure(sample.exposure)
                         .build(),
                 );

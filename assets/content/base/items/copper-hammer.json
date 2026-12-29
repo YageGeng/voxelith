@@ -10,5 +10,6 @@
   ]},
   "textures": {"all": "item3d/tool_copper"},
   "max_stack": 1,
-  "tool": {"kind": "hammer", "tier": 2, "speed": 1.0, "durability": 400}
+  "tool": {"kind": "hammer", "tier": 2, "speed": 1.0, "durability": 400},
+  "contains": {"item": "copper-bits", "count": 20}
 }

@@ -1,0 +1,24 @@
+{
+  "variants": {
+    "tin": {},
+    "bismuth": {"tool.durability": 880},
+    "black": {"tool.durability": 880},
+    "poor": {"tool.durability": 560, "tool.tier": 2}
+  },
+  "code": "{variant}-bronze-sickle",
+  "tags": ["bronze-tools"],
+  "texture": "item/{variant}_bronze_sickle",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 8, 5, 9], "texture": "item3d/tool_handle"},
+    [7, 5, 7, 8, 11, 8],
+    [7, 11, 6, 8, 12, 9],
+    {"box": [7, 10, 5, 8, 11, 7], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [7, 8, 4, 8, 10, 6], "texture": "item3d/tool_{variant}_bronze_edge"},
+    {"box": [7, 6, 3, 8, 8, 5], "texture": "item3d/tool_{variant}_bronze_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_{variant}_bronze"},
+  "max_stack": 1,
+  "tool": {"kind": "sickle", "tier": 3, "speed": 1.0, "durability": 800, "sweep": 3},
+  "contains": {"item": "{variant}-bronze-bits", "count": 20}
+}

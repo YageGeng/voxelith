@@ -1,6 +1,12 @@
 {
   "mould": "mould-prospecting-pick",
-  "outputs": {"copper-ingot": "copper-prospecting-pick-head"},
+  "outputs": {
+    "copper-ingot": "copper-prospecting-pick-head",
+    "tin-bronze-ingot": "tin-bronze-prospecting-pick-head",
+    "bismuth-bronze-ingot": "bismuth-bronze-prospecting-pick-head",
+    "black-bronze-ingot": "black-bronze-prospecting-pick-head",
+    "poor-bronze-ingot": "poor-bronze-prospecting-pick-head"
+  },
   "units": 100,
   "uses": 5
 }
