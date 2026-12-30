@@ -345,6 +345,11 @@ impl Leash {
     /// close to a fence leaves a trail in the cells of the fence, where no animal fits in.
     const REACHED: f64 = 0.75;
 
+    /// Tell whether the animal has fought its way out by now.
+    fn is_fought_off(&self, now: Duration) -> bool {
+        self.until.is_some_and(|until| now >= until)
+    }
+
     /// Tell where to go next. The animal follows in the steps of the holder, because the
     /// straight way ends at the fence beside a gate.
     fn lead(&mut self, holder: DVec2, at: DVec2) -> DVec2 {
@@ -429,6 +434,12 @@ impl Animal {
     /// Tell whether it can go where it wants.
     fn is_free(&self) -> bool {
         matches!(self.own.plight, Plight::Free)
+    }
+
+    /// Tell whether this player can lay hands on it, because no trap has it and nobody else
+    /// leads it.
+    fn allows(&self, who: Entity) -> bool {
+        self.is_free() && self.leash.as_ref().is_none_or(|it| it.holder == who)
     }
 }
 

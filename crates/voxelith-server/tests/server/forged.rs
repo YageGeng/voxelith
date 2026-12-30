@@ -24,7 +24,14 @@ impl Harness {
             self.place(0, pos, slot);
             self.interact(0, pos, slot);
             let target = Some(pos);
-            self.send(0, HoldUse::Start(Hold { slot, target }));
+            self.send(
+                0,
+                HoldUse::Start(Hold {
+                    slot,
+                    target,
+                    press: 1,
+                }),
+            );
             self.pump(1);
         }
         self.send(0, MiningTarget::from(Some(pos)));
@@ -132,7 +139,14 @@ fn poses_beyond_the_numbers_do_no_harm() {
             h.send(0, Stab);
             let target = None;
             let slot = Hotbar(0);
-            h.send(0, HoldUse::Start(Hold { slot, target }));
+            h.send(
+                0,
+                HoldUse::Start(Hold {
+                    slot,
+                    target,
+                    press: 1,
+                }),
+            );
             h.pump(3);
             h.send(0, HoldUse::Release);
             // The deep below the world is open, so a fall may have been allowed.

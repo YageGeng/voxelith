@@ -1,7 +1,10 @@
 //! Repair tools and armor, and take them apart.
 use voxelith_core::{
-    Blow, Force, HeldSlot::Hotbar, Inventory, ItemStack, Load, Melt, MendStop,
-    Quality, SavedStack, UseAction,
+    AnvilAction::Lay,
+    AnvilStop, Blow, ClickButton, ContainerMenu, Force, GameMode,
+    HeldSlot::{self, Hotbar},
+    Hot, Inventory, InventoryAction, ItemStack, Load, Melt, MendStop, PourStop,
+    Quality, SavedStack, SlotRef, UseAction,
 };
 
 use super::Pack;
@@ -23,6 +26,122 @@ impl Pack {
         inventory.offhand = Some(self.stack("copper-hammer", 1));
         inventory.backpack[7] = Some(self.stack(bits.0, bits.1));
         inventory
+    }
+}
+
+/// Both ends of a session ask the same questions about an anvil in the same order.
+#[test]
+fn anvils_have_one_answer_for_everybody() {
+    let pack = Pack::load();
+    let content = &pack.0;
+    let hot = |code: &str| ItemStack {
+        hot: Some(Hot::new(1000, 1.)),
+        ..pack.stack(code, 1)
+    };
+    let shaped = |ingot: &str, output: &str| {
+        let [metal, output] = [ingot, output].map(|it| pack.stack(it, 1).item);
+        let shape = content.smithing.get(metal, output).unwrap();
+        ItemStack {
+            item: content.metals.get(metal).unwrap().billet.unwrap(),
+            load: Some(Load::Billet(shape.start())),
+            ..hot(ingot)
+        }
+    };
+    let block = |code: &str| content.blocks.id(&format!("base:{code}"));
+    let view = |metal| {
+        let block = block("copper-anvil").unwrap();
+        content.anvil(block, metal).unwrap()
+    };
+    assert!(content.anvil(block("granite").unwrap(), None).is_none());
+    let saw = shaped("copper-ingot", "copper-saw-blade");
+    let cold = ItemStack { hot: None, ..saw };
+    let hammer = pack.stack("copper-hammer", 1);
+    let stick = pack.stack("stick", 1);
+    let tongs = pack.stack("wooden-tongs", 1);
+    let hands = |main, offhand| {
+        let mut bags = Inventory::default();
+        bags.hotbar[0] = main;
+        bags.offhand = offhand;
+        bags
+    };
+    let ingot = Some(hot("copper-ingot"));
+    for (main, off, metal, expected) in [
+        (ingot, Some(tongs), None, Some(Ok(true))),
+        (ingot, None, None, Some(Err(AnvilStop::Tongs))),
+        (Some(cold), None, None, Some(Ok(true))),
+        (Some(stick), None, None, None),
+        (None, None, None, None),
+        (None, Some(tongs), ingot, Some(Ok(false))),
+        (None, None, ingot, Some(Err(AnvilStop::Tongs))),
+        (None, None, Some(cold), Some(Ok(false))),
+        // Whatever a changed pack has made of the metal comes off as well.
+        (None, None, Some(stick), Some(Ok(false))),
+        (ingot, Some(tongs), ingot, Some(Err(AnvilStop::Taken))),
+        (Some(stick), None, ingot, Some(Err(AnvilStop::Taken))),
+    ] {
+        let used = view(metal).used_by(&hands(main, off), 1.);
+        let used = used.map(|it| it.map(|it| matches!(it, Lay(_))));
+        assert_eq!(used, expected, "{main:?} {off:?} {metal:?}");
+    }
+    // Nothing about the hands matters on an anvil that is too soft anyway.
+    let on_soft = |metal| {
+        let mut soft = view(metal);
+        soft.tier = 1;
+        soft
+    };
+    let used = on_soft(None).used_by(&hands(ingot, None), 1.);
+    assert_eq!(used.unwrap().unwrap_err(), AnvilStop::Soft);
+    let weak = pack.stack("stone-hammer", 1);
+    for (metal, main, now, expected) in [
+        (Some(saw), Some(hammer), 1., None),
+        (None, Some(hammer), 1., Some(AnvilStop::Empty)),
+        (Some(stick), Some(hammer), 1., Some(AnvilStop::Useless)),
+        (ingot, None, 9., Some(AnvilStop::Shape)),
+        (Some(saw), Some(weak), 9., Some(AnvilStop::Hammer(2))),
+        (Some(saw), None, 1., Some(AnvilStop::Hammer(2))),
+        (Some(saw), Some(hammer), 9., Some(AnvilStop::Cold)),
+    ] {
+        let struck = view(metal).struck_by(&hands(main, None), now);
+        assert_eq!(struck.err(), expected, "{metal:?} {main:?}");
+    }
+    // The hammer keeps its use while the metal goes back into the fire.
+    let bags = hands(Some(hammer), None);
+    view(Some(saw)).in_work(&bags).unwrap();
+    let stop = on_soft(Some(saw)).in_work(&bags).unwrap_err();
+    assert_eq!(stop, AnvilStop::Soft);
+}
+
+/// Both ends look for the reasons not to pour in the same order.
+#[test]
+fn moulds_have_one_answer_for_everybody() {
+    let pack = Pack::load();
+    let content = &pack.0;
+    let mould = content.blocks.id("base:mould-axe").unwrap();
+    let casting = content.castings.get(mould).unwrap();
+    let metal = pack.stack("copper-ingot", 1).item;
+    let units = 100;
+    let crucible = |degrees| ItemStack {
+        hot: Some(Hot::new(degrees, 1.)),
+        load: Some(Load::Melt(Melt { metal, units }.into())),
+        ..pack.stack("crucible", 1)
+    };
+    let tongs = pack.stack("wooden-tongs", 1);
+    let ask = |main, offhand, slot| {
+        let mut bags = Inventory::default();
+        bags.hotbar[0] = main;
+        bags.offhand = offhand;
+        casting.pouring(&casting.fresh(), (&bags, slot), 1., content)
+    };
+    let (liquid, hard) = (Some(crucible(1200)), Some(crucible(200)));
+    let flows = Some(Ok(Melt { metal, units }));
+    assert_eq!(ask(liquid, Some(tongs), Hotbar(0)), flows);
+    // Whoever lacks everything first hears about what takes the longest.
+    assert_eq!(ask(hard, None, Hotbar(0)), Some(Err(PourStop::Cold)));
+    assert_eq!(ask(liquid, None, Hotbar(0)), Some(Err(PourStop::Tongs)));
+    let other = ask(None, hard, HeldSlot::Offhand);
+    assert_eq!(other, Some(Err(PourStop::Hand)));
+    for other in [None, Some(tongs)] {
+        assert_eq!(ask(other, Some(tongs), Hotbar(0)), None);
     }
 }
 
@@ -140,10 +259,22 @@ fn only_the_chisel_wears_down() {
     let mut bags = Inventory::default();
     bags.craft[4] = Some(pack.stack("tin-bronze-pickaxe", 1));
     bags.craft[2] = Some(pack.stack("copper-chisel", 1));
-    let tools = bags.craft_tools(&pack.0);
-    assert_eq!(tools, std::array::from_fn(|cell| cell == 2));
-    bags.craft[2] = None;
-    assert_eq!(bags.craft_tools(&pack.0), [false; 9]);
+    let mut tools = || {
+        let mut menu = ContainerMenu::builder()
+            .inventory(&mut bags)
+            .content(&pack.0)
+            .build();
+        let take = InventoryAction::Click {
+            slot: SlotRef::CraftOutput,
+            button: ClickButton::Left,
+            shift: false,
+        };
+        menu.apply(&take, GameMode::Survival).unwrap();
+        menu.tools
+    };
+    assert_eq!(tools(), std::array::from_fn(|cell| cell == 2));
+    // Nothing is left to take apart.
+    assert_eq!(tools(), [false; 9]);
 }
 
 /// Nothing out of a damaged file lasts for no use at all, or holds a part of a bit.

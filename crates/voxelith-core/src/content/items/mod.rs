@@ -36,7 +36,18 @@ use super::{
 use crate::{BlockId, Fertilizer, ItemStack, Quality, ShapeBox};
 
 /// One-based runtime ID. Zero is reserved for air and never resolves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+)]
 pub struct ItemId(pub u16);
 
 /// An item group shared across packs and independent of negotiated item IDs.
@@ -61,6 +72,15 @@ pub struct Heat {
     pub bakes_into: Option<ItemId>,
     /// What a pot makes of it if nothing else is in there.
     pub boils_into: Option<ItemId>,
+}
+
+/// A pot in which metal melts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Crucible {
+    /// How many units of metal it holds.
+    pub units: u16,
+    /// The room that the metal fills, in the cell of the model. Without it nobody sees any.
+    pub metal: Option<ShapeBox>,
 }
 
 #[derive(Debug, Clone, TypedBuilder)]
@@ -91,12 +111,8 @@ pub struct ItemDef {
     /// How long one piece keeps a forge hot, which only coal does.
     #[builder(default)]
     pub forge_hours: Option<f32>,
-    /// How many units of metal melt in this crucible.
     #[builder(default)]
-    pub crucible: Option<u16>,
-    /// The room that the metal in this crucible fills, in the cell of its model.
-    #[builder(default)]
-    pub metal: Option<ShapeBox>,
+    pub crucible: Option<Crucible>,
     /// How often this mould can be filled.
     #[builder(default)]
     pub uses: Option<u16>,
@@ -133,14 +149,24 @@ pub struct ItemDef {
 }
 
 impl Quotable for ItemDef {
+    /// Tell in percent how much of its metal something needs for a repair, and how much of it
+    /// a chisel gets out again.
+    fn rule(field: &str) -> Option<f64> {
+        Some(match field {
+            "patch" => Self::percent(1. / f32::from(Self::PATCHES)),
+            "salvage" => Self::SALVAGED.into(),
+            _ => return None,
+        })
+    }
+
     /// Tell a property of the item itself, or else of what it is good for.
     fn quote(&self, field: &str) -> Option<String> {
         match field {
             "seasoning" => Some(self.seasoning?.to_string()),
             "fuel" => Some(self.fuel_hours?.to_string()),
             "coal" => Some(self.forge_hours?.to_string()),
-            "holds" => Some(self.crucible?.to_string()),
-            "ingots" => Some((self.crucible? / Metal::INGOT).to_string()),
+            "holds" => Some(self.crucible?.units.to_string()),
+            "ingots" => Some((self.crucible?.units / Metal::INGOT).to_string()),
             // Tools and garments count theirs on their own.
             "crushed" => Some(self.crushes?.1.to_string()),
             "patch" => Some(self.patch()?.1.to_string()),
@@ -162,6 +188,10 @@ impl Quotable for ItemDef {
 impl ItemDef {
     /// Something with this share of its life left is about to break.
     const LOW: f32 = 0.15;
+    /// The percent of its metal that a chisel gets out of something.
+    const SALVAGED: u16 = 70;
+    /// So many repairs take as much metal as a new one.
+    const PATCHES: u16 = 4;
 
     /// Tell how long a new one lasts, in uses of a tool or a mould, in the life of a garment or
     /// in the stretches that wash a pan clean.
@@ -190,20 +220,18 @@ impl ItemDef {
 
     /// Tell which bits a chisel gets out of it, whatever state it is in. The rest is lost.
     pub fn salvage(&self) -> Option<(ItemId, u16)> {
-        const PERCENT: u16 = 70;
         let (bits, count) = self.contains?;
         // No chisel takes itself apart, nor another one that the same recipe could hold.
-        let chisel = matches!(self.gear(), Some(Gear::Chisel));
-        let left = count.saturating_mul(PERCENT) / 100;
+        let chisel = self.gear().map(Gear::kind) == Some(ToolKind::Chisel);
+        let left = count.saturating_mul(Self::SALVAGED) / 100;
         (!chisel && left > 0).then_some((bits, left))
     }
 
     /// Tell how many bits one repair takes, if anything like this wears down.
     pub fn patch(&self) -> Option<(ItemId, u16)> {
-        const PART: u16 = 4;
         let (bits, count) = self.contains?;
         self.durability()?;
-        Some((bits, count.div_ceil(PART)))
+        Some((bits, count.div_ceil(Self::PATCHES)))
     }
 
     /// Find out what a bite of this does, unless it is only good for a pot.
@@ -261,7 +289,6 @@ impl ItemDef {
             fuel_hours: _,
             forge_hours: _,
             crucible: _,
-            metal: _,
             uses: _,
             seasoning: _,
             fertilizer: _,

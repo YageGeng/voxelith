@@ -20,7 +20,7 @@ pub(super) enum Pointed {
     /// A shape for the open blank.
     Shape(ItemId),
     /// A line in the list of a trader.
-    Offer(TradeSide, u8),
+    Offer(TradeSide, ItemId),
     /// The panel around its slots, where clicks do nothing.
     Frame,
     /// Beyond the panel, where a click throws the carried stack.

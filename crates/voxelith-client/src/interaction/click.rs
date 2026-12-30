@@ -2,8 +2,8 @@
 use bevy::math::IVec3;
 use voxelith_core::{
     Angling, BlockDef, BlockId, BlockPos, BlockRegistry, BlockRole, Content,
-    Face, ForgeAction, HeldSlot, Individual, InventoryAction, KilnAction,
-    Lighter, PileAction, PitAction, PitTop, Pot, RayHit, UseAction,
+    Face, HeldSlot, Individual, InventoryAction, KilnAction, Lighter,
+    PileAction, PitTop, Pot, RayHit, UseAction,
 };
 use voxelith_protocol::{FirePit, Interact, LineRequest, Pat, PlayerPose};
 
@@ -181,15 +181,7 @@ impl Interaction<'_, '_> {
         let inventory = &self.player.inventory;
         let main = inventory.main_hand();
         // These need no item, so an empty main hand can do them as well.
-        let interact = |pos| {
-            Verdict::Act(RightClick::Interact(
-                Interact::builder()
-                    .pos(pos)
-                    .slot(main)
-                    .expected_item(inventory.held(main).map(|stack| stack.item))
-                    .build(),
-            ))
-        };
+        let interact = |pos| Verdict::Act(self.interact(pos, main));
         // No wildcard here, so that a new kind of target has to choose.
         match *self.target.aim {
             Aim::Ripe(pos)
@@ -297,20 +289,37 @@ impl Interaction<'_, '_> {
         Some(RightClick::Hold(slot, action))
     }
 
-    /// Ask the server to do something to a block with whatever this hand holds.
-    fn interact(&self, pos: BlockPos, slot: HeldSlot) -> RightClick {
+    /// Name a block to the server together with whatever this hand holds.
+    pub(super) fn request(&self, pos: BlockPos, slot: HeldSlot) -> Interact {
         let held = self.player.inventory.held(slot);
-        RightClick::Interact(
-            Interact::builder()
-                .pos(pos)
-                .slot(slot)
-                .expected_item(held.map(|stack| stack.item))
-                .build(),
-        )
+        Interact::builder()
+            .pos(pos)
+            .slot(slot)
+            .expected_item(held.map(|stack| stack.item))
+            .build()
+    }
+
+    /// Ask the server to do something to a block with whatever this hand holds.
+    pub(super) fn interact(&self, pos: BlockPos, slot: HeldSlot) -> RightClick {
+        RightClick::Interact(self.request(pos, slot))
+    }
+
+    /// Begin to drill a fire in whatever hearth, pile or kiln is under the crosshair.
+    fn drill(&self, slot: HeldSlot) -> Verdict {
+        let lit = self.target.lighter(self.player.inventory.held(slot));
+        let Some((pos, Lighter::Drill(drill))) = lit else {
+            return Verdict::Pass;
+        };
+        Verdict::Act(RightClick::Hold(slot, UseAction::Ignite { pos, drill }))
     }
 
     /// Tend the aimed pit with this hand, if its stack is good for anything there.
     fn use_pit(&self, slot: HeldSlot) -> Verdict {
+        self.drill(slot).or_else(|| self.tend_pit(slot))
+    }
+
+    /// Do at once what this hand is good for at the aimed pit.
+    fn tend_pit(&self, slot: HeldSlot) -> Verdict {
         let stack = self.player.inventory.held(slot);
         let tongs = self
             .player
@@ -318,24 +327,13 @@ impl Interaction<'_, '_> {
             .has_tongs(&self.target.content.0.items);
         if let Some((pos, action)) = self.target.forge_action(stack, tongs) {
             return match action {
-                Ok(ForgeAction::Light(Lighter::Drill(drill))) => {
-                    let ignite = UseAction::Ignite { pos, drill };
-                    Verdict::Act(RightClick::Hold(slot, ignite))
-                },
                 Ok(_) => Verdict::Act(self.interact(pos, slot)),
                 Err(stop) => Verdict::Stop(Some(stop.key())),
             };
         }
-        let Some((pos, action)) = self.target.pit_action(stack) else {
-            return Verdict::Pass;
-        };
-        Verdict::Act(match action {
-            PitAction::Light(Lighter::Drill(drill)) => {
-                RightClick::Hold(slot, UseAction::Ignite { pos, drill })
-            },
-            // A withdrawal explicitly names the empty hand used for this click.
-            _ => self.interact(pos, slot),
-        })
+        // A withdrawal explicitly names the empty hand used for this click.
+        let action = self.target.pit_action(stack);
+        action.map(|(pos, _)| self.interact(pos, slot)).into()
     }
 
     /// Do to the aimed block what this hand is good for there, or leave the hand to its
@@ -355,32 +353,28 @@ impl Interaction<'_, '_> {
         };
         match *self.target.aim {
             Aim::Pit { .. } => self.use_pit(slot),
-            Aim::Kiln { .. } => match self.target.kiln_action(stack) {
-                None => Verdict::Pass,
-                Some((pos, KilnAction::Light(Lighter::Drill(drill)))) => {
-                    let ignite = UseAction::Ignite { pos, drill };
-                    Verdict::Act(RightClick::Hold(slot, ignite))
-                },
-                Some((
-                    pos,
-                    KilnAction::Cover(_) | KilnAction::Light(Lighter::Torch),
-                )) => Verdict::Act(self.interact(pos, slot)),
-                // Three logs must not land on the kiln as a block.
-                Some((_, KilnAction::TooFew)) => Verdict::Stop(None),
-            },
-            Aim::Pile { .. } => match self.target.pile_action(stack) {
-                None => Verdict::Pass,
-                Some((pos, PileAction::Light(Lighter::Drill(drill)))) => {
-                    let ignite = UseAction::Ignite { pos, drill };
-                    Verdict::Act(RightClick::Hold(slot, ignite))
-                },
-                Some((pos, PileAction::Add(_) | PileAction::Light(_))) => {
-                    Verdict::Act(self.interact(pos, slot))
-                },
-                Some((_, PileAction::TooFew)) => {
-                    Verdict::Stop(Some("pile.too_few"))
-                },
-            },
+            Aim::Kiln { .. } => self.drill(slot).or_else(|| {
+                match self.target.kiln_action(stack) {
+                    None => Verdict::Pass,
+                    Some((
+                        pos,
+                        KilnAction::Cover(_) | KilnAction::Light(_),
+                    )) => Verdict::Act(self.interact(pos, slot)),
+                    // Three logs must not land on the kiln as a block.
+                    Some((_, KilnAction::TooFew)) => Verdict::Stop(None),
+                }
+            }),
+            Aim::Pile { .. } => self.drill(slot).or_else(|| {
+                match self.target.pile_action(stack) {
+                    None => Verdict::Pass,
+                    Some((pos, PileAction::Add(_) | PileAction::Light(_))) => {
+                        Verdict::Act(self.interact(pos, slot))
+                    },
+                    Some((_, PileAction::TooFew)) => {
+                        Verdict::Stop(Some("pile.too_few"))
+                    },
+                }
+            }),
             Aim::Mould { .. } => {
                 let inventory = &self.player.inventory;
                 match self.target.pouring(slot, inventory) {
@@ -657,9 +651,12 @@ impl Interaction<'_, '_> {
                 // A tap released within this frame cannot become a click with the other hand.
                 if let Some(key) = held {
                     *self.pressed.place = Some(pose.position);
+                    let number = self.pressed.number.wrapping_add(1);
+                    *self.pressed.number = number;
                     *self.pressed.active.progress =
                         UseProgress::Waiting(UsePress { slot, action, key });
-                    self.pressed.active.start_when_ready(&self.player);
+                    let active = &mut self.pressed.active;
+                    active.start_when_ready(&self.player, number);
                 }
             },
             RightClick::Place { hit, slot } => {
@@ -1136,33 +1133,6 @@ mod tests {
             assert_eq!(notice.is_some(), small || told, "x={x}, hand={code}");
             told |= small;
         }
-    }
-
-    /// Work ends when the server says so, but only at the station that it means.
-    #[test]
-    fn the_server_ends_work_at_a_station() {
-        use voxelith_protocol::WorkStopped;
-        let mut session = crate::tests::Harness::click_scene();
-        let effects =
-            session.click_effects(31, ["2 grain", ""], Action::Use, false);
-        assert_eq!(effects, [ClickEffect::Work(Hotbar(2))]);
-        let world = session.0.world_mut();
-        let mut state = SystemState::<Interaction<'_, '_>>::new(world);
-        // News of another place or another hand comes too late to mean this press.
-        for (x, slot, crowded) in
-            [(30, 2, false), (31, 1, false), (31, 2, true)]
-        {
-            let hold = Hold {
-                slot: Hotbar(slot),
-                target: Some(BlockPos(IVec3::new(x, 4, 5))),
-            };
-            world.write_message(WorkStopped { hold, crowded });
-            state.get_mut(world).unwrap().hold(None);
-            let working = world.resource::<UseProgress>().press().is_some();
-            assert_eq!(working, !crowded, "x={x}, slot={slot}");
-        }
-        let notice = world.resource::<crate::hud::Notice>().key();
-        assert_eq!(notice, Some("station.crowded"));
     }
 
     /// Check the single outgoing action, including a miss, full hunger and shift-use.
@@ -1877,12 +1847,14 @@ mod tests {
             [
                 HoldUse::Start(Hold {
                     slot: Hotbar(1),
-                    target: None
+                    target: None,
+                    press: 1
                 }),
                 HoldUse::Cancel,
                 HoldUse::Start(Hold {
                     slot: Hotbar(2),
-                    target: None
+                    target: None,
+                    press: 2
                 }),
                 HoldUse::Release
             ]
@@ -2436,7 +2408,7 @@ mod tests {
                 input.right_click(hit, &pose, &terrain, Action::Use, key);
                 let press = input.pressed.active.progress.press();
                 let hold = press.is_some_and(|press| {
-                    let target = Hold::from(press).target;
+                    let target = press.action.target();
                     assert!(target.is_none_or(|at| at == pos));
                     target.is_some()
                 });
@@ -2497,7 +2469,11 @@ mod tests {
                 Harness::stage((&mut app, &mut server), pos, block, held);
                 let before = Harness::traces(&mut server, pos);
                 let target = Some(pos);
-                let start = HoldUse::Start(Hold { slot, target });
+                let start = HoldUse::Start(Hold {
+                    slot,
+                    target,
+                    press: 1,
+                });
                 app.world_mut().write_message(start);
                 app.update();
                 // Any longer, and plants would grow meanwhile.

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    Blend, BlockId, Content, Hot, ItemId, ItemStack, Load, Melt, Metal, Molten,
-    VoxelLayer, content::Quotable,
+    Blend, BlockId, Content, HeldSlot, Hot, Inventory, ItemId, ItemStack, Load,
+    Melt, Metal, Molten, VoxelLayer, content::Quotable,
 };
 
 /// What is in a mould, and how often it can still be filled.
@@ -81,30 +81,32 @@ impl PourStop {
     }
 }
 
+impl Firmness {
+    /// Tell how firm something is that a hammer moves from one temperature on, and that flows
+    /// from another one on.
+    fn new(degrees: f64, [forges, melts]: [u16; 2]) -> Self {
+        if degrees >= melts.into() {
+            Self::Liquid
+        } else if degrees >= forges.into() {
+            Self::Soft
+        } else {
+            Self::Hard
+        }
+    }
+}
+
 impl Molten<'_> {
     /// Tell how firm everything in the crucible is at this temperature. Without enough heat for
     /// all of it, nothing flows.
     pub fn firmness(&self, degrees: f64) -> Firmness {
-        if degrees >= self.melts.into() {
-            Firmness::Liquid
-        } else if degrees >= self.metal.forges().into() {
-            Firmness::Soft
-        } else {
-            Firmness::Hard
-        }
+        Firmness::new(degrees, [self.metal.forges(), self.melts])
     }
 }
 
 impl Metal {
     /// Tell how firm it is at this temperature.
     pub fn firmness(&self, degrees: f64) -> Firmness {
-        if degrees >= self.melts.into() {
-            Firmness::Liquid
-        } else if degrees >= self.forges().into() {
-            Firmness::Soft
-        } else {
-            Firmness::Hard
-        }
+        Firmness::new(degrees, [self.forges(), self.melts])
     }
 
     /// Break some metal up into stacks of bits. Less than a whole one is lost.
@@ -207,6 +209,29 @@ impl Casting {
             0 => Err(PourStop::Full),
             units => Ok(Melt { metal, units }),
         }
+    }
+
+    /// Decide whether a hand can pour into the mould, by the same rule on both ends. Without a
+    /// crucible in it there is no answer.
+    pub fn pouring(
+        &self,
+        cast: &Cast,
+        (bags, slot): (&Inventory, HeldSlot),
+        hours: f64,
+        content: &Content,
+    ) -> Option<Result<Melt<ItemId>, PourStop>> {
+        let crucible = bags.held(slot)?;
+        content.items.def(crucible.item)?.crucible?;
+        if slot != bags.main_hand() {
+            return Some(Err(PourStop::Hand));
+        }
+        let flows = self.takes(cast, crucible, hours, content);
+        let gripped = bags.has_tongs(&content.items);
+        Some(
+            flows.and_then(|melt| {
+                gripped.then_some(melt).ok_or(PourStop::Tongs)
+            }),
+        )
     }
 
     /// Let as much metal flow as there is room for or left. Whatever one side loses the other

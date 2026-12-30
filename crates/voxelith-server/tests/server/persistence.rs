@@ -96,7 +96,14 @@ fn a_whole_camp_survives_a_restart() {
     h.in_hand(0, "base:stone-spear", 1);
     h.move_to(home);
     let (slot, target) = (Hotbar(0), None);
-    h.send(0, HoldUse::Start(Hold { slot, target }));
+    h.send(
+        0,
+        HoldUse::Start(Hold {
+            slot,
+            target,
+            press: 1,
+        }),
+    );
     h.pump(40);
     h.in_hand(0, "base:planks", 9);
 
@@ -183,7 +190,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 34,
+            "format_version": 35,
             "stalls": [],
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 1518.0,
@@ -236,7 +243,7 @@ fn incompatible_world_files_remain_untouched() {
     save.wait_for_writer();
     // A complete header alone cannot guarantee that all chunk tables are present.
     fs::write(save.chunk_path(ChunkPos(IVec3::ZERO)), b"old chunk").unwrap();
-    assert_eq!(Chunk::SAVE_FORMAT, 34);
+    assert_eq!(Chunk::SAVE_FORMAT, 35);
     let dir = &save.0.world_dir;
     let files = || -> BTreeMap<_, _> {
         let dirs = [dir.clone(), dir.join("chunks"), dir.join("players")];
@@ -836,6 +843,24 @@ fn damaged_files_are_named() {
         err.contains("1_2_-3.bin") && err.contains("checksum"),
         "{err}"
     );
+}
+
+/// Something else in the place of the maps costs the maps, but neither the world nor what an
+/// interrupted save still has to bring to the disk.
+#[test]
+fn a_file_in_the_place_of_the_maps_stops_nothing() {
+    let dir = TestWorld::new();
+    dir.files().unwrap();
+    let maps = dir.0.world_dir.join("maps");
+    fs::remove_dir(&maps).unwrap();
+    fs::write(&maps, "no directory").unwrap();
+    let files = [("chunks/0_0_0.bin", b"chunk".to_vec())];
+    fs::write(dir.journal(), TestWorld::batch(&files)).unwrap();
+    dir.files().unwrap();
+    assert!(!dir.journal().exists());
+    let chunk = dir.0.world_dir.join("chunks/0_0_0.bin");
+    assert_eq!(fs::read(chunk).unwrap(), b"chunk");
+    assert_eq!(fs::read(&maps).unwrap(), b"no directory");
 }
 
 /// Nothing that the server writes may leave the world through a link.

@@ -2,13 +2,16 @@
 use std::sync::Arc;
 
 use bevy::{
-    ecs::{entity::EntityHashMap, system::SystemParam},
+    ecs::{entity::EntityHashSet, system::SystemParam},
     platform::collections::HashMap,
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use bevy_replicon::prelude::*;
-use voxelith_core::{BlockPos, Dealings, Feat, ItemStack, Stall, TradeStop};
+use voxelith_core::{
+    BlockPos, Content, Dealings, Feat, ItemStack, SavedDealings, Stall,
+    TradeStop, WorldBorder,
+};
 use voxelith_protocol::{
     LandTaken, PlayerPose, StallView, TradeRequest, VillageHint,
 };
@@ -27,50 +30,87 @@ use crate::{
 #[derive(Resource, Clone, Default)]
 pub(crate) struct Stalls(HashMap<BlockPos, Dealings>);
 
-impl From<Vec<(BlockPos, Dealings)>> for Stalls {
-    /// Take over what the last session knew.
-    fn from(saved: Vec<(BlockPos, Dealings)>) -> Self {
-        Self(saved.into_iter().collect())
-    }
-}
-
 impl Stalls {
+    /// Take over what the last session knew at this hour. Whatever cannot come from any trade
+    /// is left out, because the world goes on without it: the trader begins the week anew.
+    pub(crate) fn restore(
+        saved: &[(BlockPos, SavedDealings)],
+        (content, border, hours): (&Content, WorldBorder, f64),
+    ) -> Self {
+        let mut all = HashMap::new();
+        for (foot, dealings) in saved {
+            let reason = if !foot.in_world() || !border.contains_block(*foot) {
+                "the place is outside of the world"
+            } else if dealings.week != Stall::week(*foot, hours) {
+                "that week is over"
+            } else if !dealings.is_valid() {
+                "impossible numbers"
+            } else if all.contains_key(foot) {
+                "the place is already known"
+            } else {
+                all.insert(*foot, dealings.clone().resolve(content));
+                continue;
+            };
+            tracing::warn!("dropping the trades at {foot:?}: {reason}");
+        }
+        Self(all)
+    }
+
     /// Forget what is over at some hour, and list the rest, which is worth saving.
-    pub(crate) fn current(&mut self, hours: f64) -> Vec<(BlockPos, Dealings)> {
+    pub(crate) fn current(
+        &mut self,
+        hours: f64,
+        content: &Content,
+    ) -> Vec<(BlockPos, SavedDealings)> {
         self.0
             .retain(|foot, it| it.week == Stall::week(*foot, hours));
         let all = self.0.iter();
-        let mut all: Vec<_> =
-            all.map(|(foot, it)| (*foot, it.clone())).collect();
+        let mut all: Vec<_> = all
+            .map(|(foot, it)| (*foot, SavedDealings::from((it, content))))
+            .collect();
         // The file does not change without a reason.
         all.sort_unstable_by_key(|(foot, _)| foot.0.to_array());
         all
     }
 
     /// Look up the present week of a trader, which begins untouched.
-    fn dealings(&self, foot: BlockPos, stall: &Stall<'_>) -> Dealings {
-        let known = self.0.get(&foot).filter(|it| it.week == stall.week);
-        known.cloned().unwrap_or_else(|| stall.untouched())
+    fn dealings(&self, stall: &Stall) -> Dealings {
+        stall.book(self.0.get(&stall.foot)).into_owned()
     }
 }
 
-/// The traders who think about the way to the nearest village, by the player who has asked.
+/// What the traders know about the way to the nearest village.
 ///
-/// Nobody else can wait for that, because it may take looks at land far away.
+/// Nobody else can wait for that, because it may take looks at land far away. The answer
+/// follows from the place and the seed alone, so every trader only thinks about it once.
 #[derive(Resource, Default)]
-pub(crate) struct Hints(EntityHashMap<(BlockPos, Task<Option<IVec2>>)>);
+pub(crate) struct Hints {
+    /// One small entry for each trader that somebody has ever clicked on in this session.
+    known: HashMap<BlockPos, Option<IVec2>>,
+    /// Those who still think, with everybody who waits for the answer.
+    sought: HashMap<BlockPos, (Task<Option<IVec2>>, EntityHashSet)>,
+}
 
 impl Hints {
-    /// Begin to think, unless that player has asked this trader just now.
-    fn ask(&mut self, player: Entity, foot: BlockPos, land: &Arc<Generator>) {
-        if self.0.get(&player).is_some_and(|it| it.0 == foot) {
-            return;
+    /// Return what a trader knows already, or let the player wait for it.
+    fn ask(
+        &mut self,
+        player: Entity,
+        foot: BlockPos,
+        land: &Arc<Generator>,
+    ) -> Option<VillageHint> {
+        if let Some(&village) = self.known.get(&foot) {
+            return Some(VillageHint { foot, village });
         }
-        let land = Arc::clone(land);
-        let from = foot.0.xz();
-        let job = async move { land.nearest_village(from) };
-        let task = AsyncComputeTaskPool::get().spawn(job);
-        self.0.insert(player, (foot, task));
+        let (_, waiting) = self.sought.entry(foot).or_insert_with(|| {
+            let land = Arc::clone(land);
+            let from = foot.0.xz();
+            let job = async move { land.nearest_village(from) };
+            let task = AsyncComputeTaskPool::get().spawn(job);
+            (task, EntityHashSet::default())
+        });
+        waiting.insert(player);
+        None
     }
 
     /// Tell every way that has been found since the last tick.
@@ -79,21 +119,22 @@ impl Hints {
         peers: Peers<'_, '_>,
         mut answers: MessageWriter<'_, ToClients<VillageHint>>,
     ) {
-        if hints.0.is_empty() {
+        if hints.sought.is_empty() {
             return;
         }
-        hints.0.retain(|&player, (foot, task)| {
-            let Some(client) = peers.client(player) else {
-                return false;
-            };
+        let Self { known, sought } = &mut *hints;
+        sought.retain(|&foot, (task, waiting)| {
             let Some(village) = check_ready(task) else {
                 return true;
             };
-            let foot = *foot;
-            answers.write(ToClients {
-                targets: SendTargets::Single(client),
-                message: VillageHint { foot, village },
-            });
+            known.insert(foot, village);
+            // Whoever has left in the meantime does not wait any longer.
+            for client in waiting.iter().filter_map(|&it| peers.client(it)) {
+                answers.write(ToClients {
+                    targets: SendTargets::Single(client),
+                    message: VillageHint { foot, village },
+                });
+            }
             false
         });
     }
@@ -106,6 +147,7 @@ pub(crate) struct Market<'w> {
     hints: ResMut<'w, Hints>,
     save: Res<'w, WorldSave>,
     views: MessageWriter<'w, ToClients<StallView>>,
+    answers: MessageWriter<'w, ToClients<VillageHint>>,
 }
 
 impl Market<'_> {
@@ -116,9 +158,10 @@ impl Market<'_> {
         pos: BlockPos,
         edits: &Edits<'_, '_>,
     ) -> Result<(), &'static str> {
-        let (foot, stall) = Self::stall(edits, pos)?;
+        let stall = Self::stall(edits, pos)?;
+        let foot = stall.foot;
         Self::meet(&edits.reach(), player, foot)?;
-        let dealings = self.stalls.dealings(foot, &stall);
+        let dealings = self.stalls.dealings(&stall);
         self.views.write(ToClients {
             targets: SendTargets::Single(client),
             message: StallView {
@@ -127,23 +170,30 @@ impl Market<'_> {
                 opens: true,
             },
         });
-        self.hints.ask(player, foot, &self.save.generator);
+        if let Some(message) =
+            self.hints.ask(player, foot, &self.save.generator)
+        {
+            self.answers.write(ToClients {
+                targets: SendTargets::Single(client),
+                message,
+            });
+        }
         Ok(())
     }
 
     /// Find the trader who stands in a block right now.
-    fn stall<'a>(
-        edits: &'a Edits<'_, '_>,
+    fn stall(
+        edits: &Edits<'_, '_>,
         pos: BlockPos,
-    ) -> Result<(BlockPos, Stall<'a>), &'static str> {
+    ) -> Result<Stall, &'static str> {
         let content = edits.content();
         let block = edits.terrain.cell(pos).ok_or("chunk not loaded")?;
         let block = content.blocks.target(block);
         let foot = Stall::foot(pos, block, content).ok_or("no trader")?;
         let below = edits.terrain.block(foot).ok_or("chunk not loaded")?;
         let hours = edits.clock.time().total_hours;
-        let stall = Stall::at(foot, below, hours, content);
-        Ok((foot, stall.ok_or("nobody has any goods here")?))
+        Stall::at(foot, below, hours, content)
+            .ok_or("nobody has any goods here")
     }
 
     /// Serve the bargains in the order of their arrival, so that nobody gets the last piece
@@ -169,7 +219,7 @@ impl Market<'_> {
                 continue;
             };
             let by = (client, player);
-            let result = market.strike(by, *message, &mut inventory, &edits);
+            let result = market.strike(by, message, &mut inventory, &edits);
             // The goods on the screen can be out of date either way.
             inventory.queue_snapshot();
             match result {
@@ -182,7 +232,7 @@ impl Market<'_> {
                     }
                 },
                 Err(reason) => {
-                    let pos = Some(message.foot);
+                    let pos = Some(message.visit.foot);
                     edits.reports.refuse(player, "trade", pos, reason);
                 },
             }
@@ -213,24 +263,21 @@ impl Market<'_> {
     fn strike(
         &mut self,
         (client, player): (ClientId, Entity),
-        TradeRequest {
-            foot,
-            week,
-            bargain,
-        }: TradeRequest,
+        TradeRequest { visit, bargain }: &TradeRequest,
         inventory: &mut PlayerInventory,
         edits: &Edits<'_, '_>,
     ) -> Result<Vec<ItemStack>, &'static str> {
+        let foot = visit.foot;
         Self::meet(&edits.reach(), player, foot)?;
-        let (known, stall) = Self::stall(edits, foot)?;
-        if known != foot {
+        let stall = Self::stall(edits, foot)?;
+        if stall.foot != foot {
             return Err("this is not the place of the trader");
         }
-        let mut dealings = self.stalls.dealings(foot, &stall);
-        let result = if stall.week == week {
+        let mut dealings = self.stalls.dealings(&stall);
+        let result = if stall.is_at(visit) {
             stall
                 .strike(
-                    bargain,
+                    *bargain,
                     &mut dealings,
                     &mut inventory.inventory,
                     edits.content(),

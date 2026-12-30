@@ -2,6 +2,8 @@
 //!
 //! The generator knows every cell of every tree, so whatever players build is safe from an
 //! axe that works on the tree beside it.
+use std::sync::Arc;
+
 use bevy::{platform::collections::HashMap, prelude::*};
 use voxelith_core::{
     BlockId, BlockPos, CellState, GameMode, Gear, ItemDef, ItemStack, ToolKind,
@@ -9,7 +11,7 @@ use voxelith_core::{
 use voxelith_protocol::{TerrainEvent, TreeFelled};
 use voxelith_worldgen::{Generator, GrownTree};
 
-use crate::{Edits, Interest, PlayerInventory, edits::Reach};
+use crate::{ColumnLoader, Edits, Interest, PlayerInventory, edits::Reach};
 
 /// The natural tree under an axe, looked up once when the work begins.
 pub(crate) struct Felling {
@@ -31,6 +33,7 @@ impl Felling {
     /// logs of a player fell anything.
     pub(crate) fn at(
         generator: &Generator,
+        land: &ColumnLoader,
         (notch, block): (BlockPos, BlockId),
         held: Option<&ItemDef>,
     ) -> Option<Self> {
@@ -38,7 +41,9 @@ impl Felling {
         if kind != Some(ToolKind::Axe) || !generator.is_wood(block) {
             return None;
         }
-        let tree = generator.tree_at(notch)?;
+        // A tree that reaches into a column out of memory cannot come down anyway.
+        let known = |column| land.native(column).map(Arc::clone);
+        let tree = generator.tree_at(notch, known)?;
         let own = tree.cells.contains(&(notch, block));
         own.then_some(Self { tree, notch })
     }

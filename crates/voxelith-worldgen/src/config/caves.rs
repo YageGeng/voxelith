@@ -101,11 +101,8 @@ impl Caves {
 }
 
 impl ConfigFile<'_> {
-    /// Check the numbers and resolve the blocks. A pack without the file has no caves.
-    pub(super) fn caves(&self) -> Result<Option<Caves>, WorldGenError> {
-        if !self.file.exists() {
-            return Ok(None);
-        }
+    /// Check the numbers and resolve the blocks.
+    pub(super) fn caves(&self) -> Result<Caves, WorldGenError> {
         let data: CavesFile = self.read()?;
         for (name, value, range) in [
             ("spacing", data.spacing, Caves::SPACING),
@@ -126,19 +123,17 @@ impl ConfigFile<'_> {
         }
         let dripstone = data.dripstone.map(|rule| self.dripstone(&rule));
         let crust = data.crust.map(|rule| self.crust(&rule));
-        Ok(Some(
-            Caves::builder()
-                .spacing(data.spacing)
-                .chance(data.chance)
-                .shafts(data.shafts)
-                .halls(least..=most)
-                .depth(data.depth)
-                .water(data.water)
-                .dens(data.dens)
-                .dripstone(dripstone.transpose()?)
-                .crust(crust.transpose()?)
-                .build(),
-        ))
+        Ok(Caves::builder()
+            .spacing(data.spacing)
+            .chance(data.chance)
+            .shafts(data.shafts)
+            .halls(least..=most)
+            .depth(data.depth)
+            .water(data.water)
+            .dens(data.dens)
+            .dripstone(dripstone.transpose()?)
+            .crust(crust.transpose()?)
+            .build())
     }
 
     /// Resolve dripstone, all of which has to hold wherever the generator puts it.

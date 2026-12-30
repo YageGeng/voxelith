@@ -1,65 +1,30 @@
 //! Put metal on anvils, hammer it into shape, and take it off again.
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    Bar, BlockDef, BlockPos, Content, Feat, GameMode, HammerBlow, HeldSlot,
-    ItemId, ItemStack, Load, MendStop, Mending, Quality, Smithing, Workpiece,
+    AnvilAction, AnvilStop, AnvilView, Bar, BlockPos, Content, Feat, GameMode,
+    HammerBlow, HeldSlot, ItemId, ItemStack, Load, MendStop, Mending, Quality,
+    Smithing,
 };
 
-use crate::{DropSpawn, Edits, PlayerInventory, ServerPlugin};
+use crate::{DropSpawn, Edits, PlayerInventory, budget::Cooldown};
 
-/// When the arm of a player is ready for another blow, by the clock that stops with the
-/// world.
+/// When the arm of a player is ready for another blow.
 #[derive(Component, Default)]
-pub(crate) struct HammerArm {
-    ready: Duration,
-}
-
-impl HammerArm {
-    /// Messages that a client sends at its pace can still arrive a little closer together.
-    const JITTER: Duration = ServerPlugin::TICK.saturating_mul(2);
-
-    /// Tell whether the last blow is long enough ago.
-    fn is_ready(&self, now: Duration) -> bool {
-        now + Self::JITTER >= self.ready
-    }
-
-    /// Begin the pause after a blow. Early blows make it longer, so they win nothing.
-    fn rest(&mut self, now: Duration) {
-        self.ready = self.ready.max(now) + HammerBlow::INTERVAL;
-    }
-}
-
-/// The metal on a loaded anvil, checked for whoever wants to work on it.
-struct Anvil<'a> {
-    stack: ItemStack,
-    piece: Workpiece<'a>,
-    /// How high its working face is, in pixels.
-    face: u8,
-}
+pub(crate) struct HammerArm(Cooldown);
 
 impl Edits<'_, '_> {
-    /// Look at the metal on an anvil that a player reaches and that can take its blows.
+    /// Look at an anvil that a player reaches, together with what lies on it.
     fn anvil<'a>(
         &self,
         player: Entity,
         pos: BlockPos,
         content: &'a Content,
-    ) -> Result<Anvil<'a>, &'static str> {
-        let block = self.reach().target(player, pos)?;
-        self.reach().unhidden(pos)?;
-        self.reach().exposed(player, pos)?;
-        let def = content.blocks.def(block);
-        let anvil =
-            def.and_then(|def| Some((def.anvil()?, def.working_face())));
-        let (tier, face) = anvil.ok_or("not an anvil")?;
-        let stack = *self.terrain.chunks.anvil(pos).ok_or("an empty anvil")?;
-        let piece = content.workpiece(&stack).ok_or("no metal to forge")?;
-        if tier < piece.metal.anvil {
-            return Err("the anvil is too soft for this metal");
-        }
-        Ok(Anvil { stack, piece, face })
+    ) -> Result<AnvilView<'a>, &'static str> {
+        let block = self.reach().station(player, pos)?;
+        let metal = self.terrain.chunks.anvil(pos).copied();
+        content.anvil(block, metal).ok_or("not an anvil")
     }
 
     /// Choose what becomes of the metal on an anvil, which is open until the first blow.
@@ -70,7 +35,8 @@ impl Edits<'_, '_> {
         output: ItemId,
     ) -> Result<(), &'static str> {
         let content = Arc::clone(&self.terrain.registry.0);
-        let Anvil { stack, piece, .. } = self.anvil(player, pos, &content)?;
+        let anvil = self.anvil(player, pos, &content)?;
+        let piece = anvil.piece().map_err(AnvilStop::key)?;
         if !piece.is_open() {
             return Err("already in work");
         }
@@ -78,12 +44,12 @@ impl Edits<'_, '_> {
         let shape = shape.ok_or("not a shape of this metal")?;
         let code = &content.items.def(output).expect("known item").code;
         tracing::debug!("{player} chose {code} for the metal at {pos:?}");
-        let billet = ItemStack {
+        let billet = anvil.metal.map(|stack| ItemStack {
             item: piece.billet,
             load: Some(Load::Billet(shape.start())),
             ..stack
-        };
-        self.terrain.set_anvil(pos, Some(billet));
+        });
+        self.terrain.set_anvil(pos, billet);
         Ok(())
     }
 
@@ -98,40 +64,35 @@ impl Edits<'_, '_> {
         arm: &mut HammerArm,
     ) -> Result<DVec3, &'static str> {
         let content = Arc::clone(&self.terrain.registry.0);
-        let Anvil { stack, piece, face } = self.anvil(player, pos, &content)?;
-        let (shape, mut billet) = piece.shape.ok_or("no shape chosen")?;
-        let main = inventory.inventory.main_hand();
-        if !inventory.inventory.can_forge(main, &content, piece.metal) {
-            return Err("no hammer that is hard enough in the main hand");
+        // Whoever sends too many blows gets none of them worked out.
+        let now = self.clock.elapsed;
+        if arm.0.due(now).is_none() {
+            return Err("too soon after the last one");
         }
+        let anvil = self.anvil(player, pos, &content)?;
         let hours = self.clock.time().total_hours;
-        if !piece.metal.is_soft(&stack, hours) {
-            return Err("too cold");
-        }
+        let work = anvil.struck_by(&inventory.inventory, hours);
+        let (metal, shape, mut billet) = work.map_err(AnvilStop::key)?;
         let bar = shape.strike(billet.bar, blow);
         let bar = bar.ok_or("nothing to do at this voxel")?;
         // Only metal can be hit, so the column has a voxel.
-        let hit = Bar::voxel(face, blow.at, billet.bar.height(blow.at));
-        let hit = hit.to_aabb(pos);
-        let now = self.clock.elapsed;
-        if !arm.is_ready(now) {
-            return Err("too soon after the last one");
-        }
-        arm.rest(now);
+        let height = billet.bar.height(blow.at);
+        let hit = Bar::voxel(anvil.face, blow.at, height).to_aabb(pos);
+        arm.0.rest(now, HammerBlow::INTERVAL);
         inventory.wear(inventory.inventory.main_hand(), &content);
         billet.split += (billet.bar.count() - bar.count()) as u8;
         billet.bar = bar;
         billet.struck = true;
         if bar == shape.goal {
-            let scrap = piece.metal.scrap(billet.split);
-            let scrap = ItemStack::fresh(piece.metal.bits, scrap, &content);
+            let scrap = metal.scrap(billet.split);
+            let scrap = ItemStack::fresh(metal.bits, scrap, &content);
             self.finish_forging(player, pos, shape, scrap, inventory);
         } else {
-            let stack = ItemStack {
+            let stack = anvil.metal.map(|stack| ItemStack {
                 load: Some(Load::Billet(billet)),
                 ..stack
-            };
-            self.terrain.set_anvil(pos, Some(stack));
+            });
+            self.terrain.set_anvil(pos, stack);
         }
         Ok((hit.min + hit.max) / 2.)
     }
@@ -171,14 +132,10 @@ impl Edits<'_, '_> {
         pos: BlockPos,
         inventory: &PlayerInventory,
     ) -> Result<Mending<'_>, &'static str> {
-        let block = self.reach().target(player, pos)?;
-        self.reach().unhidden(pos)?;
-        self.reach().exposed(player, pos)?;
         let content = self.content();
-        let def = content.blocks.def(block);
-        let tier = def.and_then(BlockDef::anvil).ok_or("not an anvil")?;
-        let taken = self.terrain.chunks.anvil(pos).is_some();
-        let mending = inventory.inventory.mending((tier, taken), content);
+        let AnvilView { tier, metal, .. } = self.anvil(player, pos, content)?;
+        let anvil = (tier, metal.is_some());
+        let mending = inventory.inventory.mending(anvil, content);
         mending
             .ok_or("nothing to repair in the main hand")?
             .map_err(MendStop::key)
@@ -203,70 +160,40 @@ impl Edits<'_, '_> {
         self.reports.did(player, Feat::Mend);
     }
 
-    /// Put metal from the main hand on an empty anvil, or take it off with an empty one.
-    pub(crate) fn tend_anvil(
-        &mut self,
-        player: Entity,
-        pos: BlockPos,
-        slot: HeldSlot,
-        inventory: &mut PlayerInventory,
-    ) {
-        if let Err(reason) = self.swap_anvil(player, pos, slot, inventory) {
-            self.reports.refuse(player, "anvil", Some(pos), reason);
-        }
-    }
-
-    /// Move one piece of metal between the caller's hand and the anvil that it has targeted.
-    fn swap_anvil(
+    /// Move one piece of metal between the main hand and an anvil.
+    pub(crate) fn swap_anvil(
         &mut self,
         player: Entity,
         pos: BlockPos,
         slot: HeldSlot,
         inventory: &mut PlayerInventory,
     ) -> Result<(), &'static str> {
-        const BARE: &str = "it takes tongs to hold something so hot";
         if slot != inventory.inventory.main_hand() {
             return Err("only the main hand reaches the anvil");
         }
-        self.reach().exposed(player, pos)?;
         let content = Arc::clone(&self.terrain.registry.0);
+        let anvil = self.anvil(player, pos, &content)?;
         let hours = self.clock.time().total_hours;
-        let held = inventory.inventory.held(slot).copied();
-        let on_anvil = self.terrain.chunks.anvil(pos).copied();
-        match (held, on_anvil) {
-            (Some(held), None) => {
-                let piece = content.workpiece(&held);
-                let piece = piece.ok_or("nothing to forge in the hand")?;
-                let block = self.reach().target(player, pos)?;
-                let def = content.blocks.def(block);
-                if def.and_then(BlockDef::anvil) < Some(piece.metal.anvil) {
-                    return Err("the anvil is too soft for this metal");
-                }
-                if !inventory.inventory.can_touch(&held, hours, &content.items)
-                {
-                    return Err(BARE);
-                }
+        let used = anvil.used_by(&inventory.inventory, hours);
+        let used =
+            used.ok_or("neither the hand nor the anvil has any metal")?;
+        match used.map_err(AnvilStop::key)? {
+            AnvilAction::Lay(_) => {
                 let stack = inventory.spend(slot, 1).ok_or("empty hand")?;
                 tracing::debug!("{player} put metal on the anvil at {pos:?}");
                 self.terrain.set_anvil(pos, Some(stack));
             },
-            (None, Some(stack)) => {
-                if !inventory.inventory.can_touch(&stack, hours, &content.items)
-                {
-                    return Err(BARE);
-                }
+            AnvilAction::Take => {
                 tracing::debug!("{player} took metal off the anvil at {pos:?}");
                 self.terrain.set_anvil(pos, None);
                 let bags = &mut inventory.inventory;
-                let rest = bags.put_back(slot, stack, &content);
+                let rest = anvil
+                    .metal
+                    .and_then(|stack| bags.put_back(slot, stack, &content));
                 if let Some(rest) = rest {
                     self.drop_above(player, pos, rest);
                 }
                 inventory.queue_snapshot();
-            },
-            (Some(_), Some(_)) => return Err("there is metal on it already"),
-            (None, None) => {
-                return Err("neither the hand nor the anvil has any");
             },
         }
         Ok(())

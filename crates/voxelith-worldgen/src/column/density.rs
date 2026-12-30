@@ -3,8 +3,8 @@ use voxelith_core::{CHUNK_SIZE, WORLD_HEIGHT};
 
 use super::{ColumnPass, ColumnTerrain};
 use crate::{
-    Landform, climate::CellClimate, config::Curve, region::BlendedLandform,
-    seed::Field3,
+    Landform, area::IRect, climate::CellClimate, config::Curve,
+    region::BlendedLandform, seed::Field3,
 };
 
 /// How a landform sinks and flattens on its way out to sea.
@@ -106,29 +106,43 @@ impl Lattice {
 }
 
 impl ColumnPass<'_> {
-    /// Reuse in-column blends and sample only the active vertical range.
-    pub(super) fn lattice(&self, profiles: &[Profile<'_>]) -> Lattice {
+    /// Reuse the blends of a part of the column, whose lines the profiles follow, and sample only
+    /// the corners around it over the active vertical range.
+    pub(super) fn lattice(
+        &self,
+        part: IRect,
+        profiles: &[Profile<'_>],
+    ) -> Lattice {
         let rules = self.world.rules();
         // Include the lower face of the first partially solid span.
         let first =
             profiles.iter().map(|p| p.floor).min().unwrap_or(0) / Lattice::RISE;
         let limit = profiles.iter().map(|p| p.limit).max().unwrap_or(0);
         let levels = limit.div_ceil(Lattice::RISE) + 1;
+        let step = Lattice::STEP as i32;
+        let width = part.max.x - part.min.x + 1;
         Lattice(std::array::from_fn(|i| {
-            let x = (i % Lattice::SIDE) * Lattice::STEP;
-            let z = (i / Lattice::SIDE) * Lattice::STEP;
-            let p = self.origin + IVec2::new(x as i32, z as i32);
+            let x = (i % Lattice::SIDE) as i32 * step;
+            let z = (i / Lattice::SIDE) as i32 * step;
+            let p = self.origin + IVec2::new(x, z);
+            let mut samples = [0.; Lattice::LEVELS];
+            // Nobody asks for the corners of spans outside of the part.
+            if (p + step).cmple(part.min).any()
+                || (p - step).cmpge(part.max).any()
+            {
+                return samples;
+            }
+            let own = p - part.min;
+            let own = part.contains(p).then(|| own.y * width + own.x);
+            let own =
+                own.and_then(|at| profiles.get(at.cast_unsigned() as usize));
             let edge;
-            let form = if x == CHUNK_SIZE as usize || z == CHUNK_SIZE as usize {
+            let form = if let Some(own) = own {
+                &own.form
+            } else {
                 edge = self.region.landform(&rules.landforms, p);
                 &edge
-            } else {
-                &profiles
-                    .get(z * CHUNK_SIZE as usize + x)
-                    .expect("interior vertex")
-                    .form
             };
-            let mut samples = [0.; Lattice::LEVELS];
             for (j, n) in
                 samples.iter_mut().take(levels).enumerate().skip(first)
             {
@@ -351,12 +365,12 @@ mod tests {
             pack.config.land_cover = cover;
             let world = pack.world(1);
             let pass = ColumnPass::new(&world, IVec2::NEG_ONE);
-            let mut profiles = pass.profiles();
+            let mut profiles = pass.profiles(pass.area());
             assert!(profiles.iter().all(|p| p.limit < ColumnTerrain::HEIGHT));
             let first =
                 profiles.iter().map(|p| p.floor).min().unwrap() / Lattice::RISE;
             assert!(first > 0);
-            let bounded = pass.lattice(&profiles);
+            let bounded = pass.lattice(pass.area(), &profiles);
             // The lower faces must stay untouched, not just unused during interpolation.
             assert!(bounded.0.iter().all(|samples| {
                 samples[..first].iter().all(|n| n.to_bits() == 0)
@@ -377,7 +391,7 @@ mod tests {
                 p.floor = 0;
                 p.limit = ColumnTerrain::HEIGHT;
             }
-            let full = pass.lattice(&profiles);
+            let full = pass.lattice(pass.area(), &profiles);
             for (i, p) in profiles.iter().enumerate() {
                 assert_eq!(
                     lines[i],

@@ -1,7 +1,12 @@
 //! The small map in the corner.
 use bevy::prelude::*;
 
-use super::canvas::{Arrow, Canvas, Frame, Layers, MapArt, Plotter, Zoom};
+use super::{
+    art::MapArt,
+    canvas::{Arrow, Canvas, Plotter},
+    easel::Layers,
+    frame::{Frame, Zoom},
+};
 use crate::{
     AppState, DataDir, Settings,
     input::{Action, Input},
@@ -13,17 +18,22 @@ type Shell<'a> = (&'a mut Visibility, &'a Children);
 
 /// The frame around the small map.
 #[derive(Component)]
-pub(super) struct Minimap;
+pub(crate) struct Minimap;
 
 impl Minimap {
     /// The edge of the picture, which shows as many cells.
     const SIZE: u32 = 160;
-    const MARGIN: f32 = 14.;
+    /// The room to the edges of the window, and to whatever comes below.
+    pub(crate) const MARGIN: f32 = 14.;
     const BORDER: f32 = 2.;
+    /// Everything of the map with its frame.
+    const EDGE: f32 = Self::SIZE as f32 + 2. * Self::BORDER;
+    /// Where there is room again below the map.
+    pub(crate) const BELOW: f32 = Self::EDGE + 2. * Self::MARGIN;
 
     /// Put the map into the upper right corner, where nothing else ever is.
     pub(super) fn spawn(mut commands: Commands<'_, '_>, art: Res<'_, MapArt>) {
-        let edge = px(Self::SIZE as f32 + 2. * Self::BORDER);
+        let edge = px(Self::EDGE);
         commands
             .spawn((
                 Self,

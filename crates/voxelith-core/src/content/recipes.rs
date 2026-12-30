@@ -11,7 +11,8 @@ use typed_builder::TypedBuilder;
 use super::{
     ContentError, FoodDef, ItemDef, ItemId, ItemRegistry, TagId, ToolKind,
     def::Remap,
-    pack::{Known, PackBook, PackFile},
+    index::Index,
+    pack::{Known, PackBook, PackFile, PackLoader},
     variants::{Template, Variants},
 };
 use crate::ItemStack;
@@ -75,6 +76,9 @@ pub struct RecipeBook {
     /// The file of each recipe, to name both if another one contradicts it. Only the
     /// loader needs them, so a book for a server has none.
     files: Vec<PathBuf>,
+    /// Finds the recipes by everything that can go into them, as a member of a group or as a
+    /// tool as well.
+    index: Index,
 }
 
 /// One input: an item code alone, or an object that names an item, a group or a tool.
@@ -171,6 +175,8 @@ struct RecipeFile {
 }
 
 impl Template for RecipeFile {
+    const CODE: &str = "output.item";
+
     /// Borrow the item that comes of it, in place of a code.
     fn code(&self) -> &str {
         self.output.as_ref().map_or("", |output| &output.item)
@@ -208,10 +214,27 @@ impl RecipeBook {
     /// Tell what a tool gets out of something of metal, if a recipe takes it apart.
     pub fn salvage(&self, item: ItemId) -> Option<(ItemId, u16)> {
         let piece = Ingredient::Item(item).into();
-        let mut recipes = self.recipes.iter().filter(|it| it.salvages);
+        let mut recipes = self.with(item).filter(|it| it.salvages);
         let recipe =
             recipes.find(|it| it.shape.inputs().next() == Some(piece))?;
         Some(recipe.output)
+    }
+
+    /// List the recipes that take an item, whatever else goes into them.
+    fn with(&self, item: ItemId) -> impl Iterator<Item = &Recipe> {
+        let places = self.index.places(item.0).iter();
+        places.filter_map(|&place| self.recipes.get(place))
+    }
+
+    /// List the only recipes that this grid could suit, which are those that take the rarest
+    /// ingredient in it.
+    pub(crate) fn suited(
+        &self,
+        cells: &[Option<ItemStack>; 9],
+    ) -> impl Iterator<Item = &Recipe> {
+        let items = cells.iter().flatten().map(|stack| stack.item);
+        let rarest = items.min_by_key(|item| self.index.places(item.0).len());
+        rarest.into_iter().flat_map(|item| self.with(item))
     }
 }
 
@@ -251,11 +274,47 @@ impl PackBook for RecipeBook {
 
     /// Omit recipes with anything that the server does not know.
     fn remapped(&self, ids: &Remap<'_>) -> Self {
-        let recipes = self.recipes.iter().filter_map(|it| it.remapped(ids));
+        let mut recipes = Vec::new();
+        let known = self.recipes.iter().map(|recipe| {
+            recipes.push(recipe.remapped(ids)?);
+            Some(recipes.len() - 1)
+        });
+        let places: Vec<_> = known.collect();
+        // Groups and kinds of tools have the same members everywhere.
+        let index = self.index.remapped(
+            |item| (ids.item)(ItemId(item)).map(|item| item.0),
+            |place| places.get(place).copied().flatten(),
+        );
         Self {
-            recipes: recipes.collect(),
+            recipes,
             files: Vec::new(),
+            index,
         }
+    }
+
+    /// Read every recipe, and then sort them by what goes into them.
+    fn load(
+        packs: &[PackLoader],
+        known: Known<'_>,
+    ) -> Result<Self, ContentError> {
+        let mut book = Self::default();
+        for file in PackLoader::files(packs, Self::DIRECTORY)? {
+            book.read(&file, known)?;
+        }
+        for (place, recipe) in book.recipes.iter().enumerate() {
+            for input in recipe.shape.inputs() {
+                if let Ingredient::Item(item) = input.item {
+                    book.index.add(item.0, place);
+                    continue;
+                }
+                for (item, def) in known.items.iter() {
+                    if input.item.matches(item, def) {
+                        book.index.add(item.0, place);
+                    }
+                }
+            }
+        }
+        Ok(book)
     }
 }
 
@@ -300,14 +359,11 @@ impl RecipeLoader<'_> {
         let reason = "expected nothing but ingredients beside it";
         self.file.check([(raw.is_bare(), "crushes", reason)])?;
         let inputs = self.loose(raw.ingredients.unwrap_or_default())?;
-        let crushed = |&(_, input): &(usize, &RecipeInput)| {
-            let mut pieces = self
-                .items
-                .iter()
-                .filter(|&(id, it)| input.item.matches(id, it));
-            pieces.any(|(_, it)| it.crushes.is_some())
-        };
-        let mut places = inputs.iter().enumerate().filter(crushed);
+        // Whatever a hammer crushes a part of is what the file means, right or wrong.
+        let mut places = inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| it.item.crushes(self.items) != Ok(false));
         let (
             Some((
                 place,
@@ -322,26 +378,22 @@ impl RecipeLoader<'_> {
             let reason = "expected exactly one piece that a hammer can crush";
             return Err(self.file.invalid("ingredients", reason));
         };
-        let pieces = self
-            .items
-            .iter()
-            .filter(|&(id, def)| piece.matches(id, def));
-        let crush = |(id, def): (_, &ItemDef)| {
-            let output = def.crushes.ok_or_else(|| {
-                let reason = format!("no hammer can crush {}", def.code);
-                self.file.invalid("crushes", reason)
-            })?;
+        if let Err(whole) = piece.crushes(self.items) {
+            let reason = format!("no hammer can crush {whole}");
+            return Err(self.file.invalid("crushes", reason));
+        }
+        let pieces = piece.members(self.items).filter_map(|(id, def)| {
             let mut inputs = inputs.clone();
-            if let Some(input) = inputs.get_mut(place) {
-                *input = Ingredient::Item(id).into();
-            }
-            Ok(Recipe::builder()
-                .shape(RecipeShape::Shapeless(inputs))
-                .output(output)
-                .temporary(raw.temporary)
-                .build())
-        };
-        pieces.map(crush).collect()
+            *inputs.get_mut(place)? = Ingredient::Item(id).into();
+            Some(
+                Recipe::builder()
+                    .shape(RecipeShape::Shapeless(inputs))
+                    .output(def.crushes?)
+                    .temporary(raw.temporary)
+                    .build(),
+            )
+        });
+        Ok(pieces.collect())
     }
 
     /// List a recipe for everything with metal in it, which joins the tool that takes it apart.
@@ -368,7 +420,11 @@ impl RecipeLoader<'_> {
                     .build(),
             )
         });
-        Ok(pieces.collect())
+        let pieces: Vec<_> = pieces.collect();
+        let reason = "nothing contains any metal that a chisel gets out";
+        self.file
+            .check([(!pieces.is_empty(), "salvages", reason)])?;
+        Ok(pieces)
     }
 
     /// Resolve ingredients that can lie anywhere in the grid.
@@ -530,6 +586,22 @@ impl RecipeLoader<'_> {
                 "expected a count that fits one nonempty stack",
             ));
         }
+        if matches!(item, Ingredient::Tool(..)) {
+            let mut tools = item.members(self.items).peekable();
+            self.file.check([
+                (
+                    tools.peek().is_some(),
+                    format!("{path}.tool"),
+                    "no item is a tool of this kind and tier",
+                ),
+                // A batch wears one tool down, and the others of its stack with it.
+                (
+                    tools.all(|(_, def)| def.max_stack == 1),
+                    format!("{path}.tool"),
+                    "expected a kind of tool that never stacks",
+                ),
+            ])?;
+        }
         Ok(RecipeInput { item, count })
     }
 
@@ -619,13 +691,31 @@ impl Ingredient {
         }
     }
 
+    /// List everything that it accepts.
+    fn members(
+        self,
+        items: &ItemRegistry,
+    ) -> impl Iterator<Item = (ItemId, &ItemDef)> {
+        let all = items.iter();
+        all.filter(move |&(id, def)| self.matches(id, def))
+    }
+
     /// Check that every matching stack can hold this many items.
     pub(super) fn stacks(self, count: u16, items: &ItemRegistry) -> bool {
-        count > 0
-            && items
-                .iter()
-                .filter(|&(id, def)| self.matches(id, def))
-                .all(|(_, def)| count <= def.max_stack)
+        let mut stacks = self.members(items);
+        count > 0 && stacks.all(|(_, def)| count <= def.max_stack)
+    }
+
+    /// Tell whether a hammer crushes what goes in here, whichever it is. A group of which it
+    /// leaves some whole is neither, and then this names the first of those.
+    fn crushes(self, items: &ItemRegistry) -> Result<bool, &str> {
+        let whole = |def: &ItemDef| def.crushes.is_none();
+        let mut spared = self.members(items).filter(|(_, def)| whole(def));
+        let any = self.members(items).any(|(_, def)| !whole(def));
+        match spared.next() {
+            Some((_, def)) if any => Err(&def.code),
+            _ => Ok(any),
+        }
     }
 
     /// Only tool predicates charge wear and therefore require a usable tool.
@@ -658,9 +748,7 @@ impl Ingredient {
 impl RecipeInput {
     /// Tell whether it is one piece of something that a hammer crushes, whichever it is.
     pub(super) fn is_crushed(self, items: &ItemRegistry) -> bool {
-        let mut pieces =
-            items.iter().filter(|&(id, def)| self.item.matches(id, def));
-        self.count == 1 && pieces.all(|(_, def)| def.crushes.is_some())
+        self.count == 1 && self.item.crushes(items) == Ok(true)
     }
 
     /// Translate what goes in. The count stays.

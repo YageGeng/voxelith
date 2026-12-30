@@ -1,10 +1,16 @@
 //! What the handbook and the notes on play know.
 use voxelith_core::{Deeds, InventoryAction};
-use voxelith_protocol::{InventoryRequest, Progress};
+use voxelith_protocol::{InventoryRequest, Noise, Progress, WorldNoise};
 
 use super::Harness;
 
 impl Harness {
+    /// Count the noises of one kind that the first player has heard.
+    pub fn heard(&self, noise: Noise) -> usize {
+        let noises = self.received::<WorldNoise>(0).iter();
+        noises.filter(|it| it.noise == noise).count()
+    }
+
     /// Read the last news about the deeds of the first player.
     pub fn deeds(&self) -> Deeds {
         let news = self.received::<Progress>(0);

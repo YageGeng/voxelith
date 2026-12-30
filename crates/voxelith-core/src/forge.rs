@@ -129,8 +129,7 @@ impl Forge {
         if lit {
             return self.heat;
         }
-        let lost = (hours - self.at).max(0.) * 60. * Hot::COOLING;
-        (self.heat - lost).max(Hot::COLD.into())
+        Hot::cooled(self.heat, (hours - self.at) * 60.)
     }
 
     /// Let it cool down up to this hour, before something happens to it.
@@ -229,9 +228,17 @@ impl Forge {
         }
     }
 
-    /// Lay something into the coals, which the rules have allowed. Pieces of one kind share
-    /// their heat.
-    pub fn put(&mut self, mut stack: ItemStack, lit: bool, hours: f64) {
+    /// Lay something into the coals. Pieces of one kind share their heat, and beside anything
+    /// else there is no room.
+    pub fn put(
+        &mut self,
+        mut stack: ItemStack,
+        lit: bool,
+        hours: f64,
+    ) -> Result<(), ForgeStop> {
+        if self.work.is_some_and(|work| work.item != stack.item) {
+            return Err(ForgeStop::Taken);
+        }
         self.settle(lit, hours);
         let heat = stack.degrees(hours);
         stack.hot = None;
@@ -246,26 +253,32 @@ impl Forge {
                 heat
             },
         };
+        Ok(())
     }
 
-    /// Put cold pieces of a metal into the crucible, which the rules have allowed.
+    /// Put cold pieces of a metal into the crucible, unless there is none or it already has too
+    /// many others in it.
     ///
     /// Several handfuls leave it as hot as one of the same weight.
-    pub fn fill(&mut self, melt: Melt<crate::ItemId>, lit: bool, hours: f64) {
+    pub fn fill(
+        &mut self,
+        melt: Melt<crate::ItemId>,
+        lit: bool,
+        hours: f64,
+    ) -> Result<(), ForgeStop> {
         self.settle(lit, hours);
-        let Some(work) = &mut self.work else { return };
+        let work = self.work.as_mut().ok_or(ForgeStop::Taken)?;
         let before = work.blend();
-        let Some(after) = before
+        let after = before
             .map_or_else(|| Some(Blend::from(melt)), |blend| blend.with(melt))
-        else {
-            return;
-        };
+            .ok_or(ForgeStop::Mixed)?;
         work.load = Some(Load::Melt(after));
         let [old, new] = [before.map_or(0, |it| it.units()), after.units()];
         let [old, new] = [old, new].map(Self::mass);
         // Nothing but the metal is cold.
         let cold = f64::from(Hot::COLD) * (new - old);
         self.heat = (self.heat * old + cold) / new;
+        Ok(())
     }
 
     /// Take the metal that went in last out of a crucible again, in bits. Fingers only reach
@@ -363,7 +376,8 @@ impl FireContent {
             return Some(Ok(ForgeAction::Light(lighter)));
         }
         if let Some(hours) = def.forge_hours {
-            return Some(if fuel + hours > self.forge_fuel {
+            let most = self.forge.map_or(0., |forge| forge.fuel_hours);
+            return Some(if fuel + hours > most {
                 Err(ForgeStop::Stoked)
             } else {
                 Ok(ForgeAction::AddFuel(hours))
@@ -387,7 +401,8 @@ impl FireContent {
             if blend.is_some_and(|blend| blend.with(more).is_none()) {
                 return Some(Err(ForgeStop::Mixed));
             }
-            let room = room.saturating_sub(blend.map_or(0, |it| it.units()));
+            let room =
+                room.units.saturating_sub(blend.map_or(0, |it| it.units()));
             let count = stack.count.min(room / units);
             return Some(if count == 0 {
                 Err(ForgeStop::Taken)

@@ -17,6 +17,7 @@ impl Harness {
         HoldUse::Start(Hold {
             slot: HeldSlot::Hotbar(slot),
             target: None,
+            press: 1,
         })
     }
 
@@ -104,6 +105,7 @@ fn eating_from_the_offhand() {
         HoldUse::Start(Hold {
             slot: HeldSlot::Offhand,
             target: None,
+            press: 1,
         }),
     );
     let bite = Harness::ticks(FoodDef::BITE_DURATION);
@@ -160,6 +162,7 @@ fn hold_follows_its_own_hand() {
     let eat = HoldUse::Start(Hold {
         slot: HeldSlot::Offhand,
         target: None,
+        press: 1,
     });
     let swap = InventoryAction::Swap {
         slot: SlotRef::Backpack(0),

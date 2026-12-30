@@ -13,8 +13,8 @@ use voxelith_core::{
     Waypoints, WorldBorder,
 };
 use voxelith_protocol::{
-    PlayerName, PlayerPose, SheetData, SheetRequest, Survey, WaypointList,
-    WaypointRequest,
+    PlayerName, PlayerPose, SheetData, SheetRequest, Survey, SurveyReceipt,
+    WaypointList, WaypointRequest,
 };
 
 use crate::{
@@ -124,7 +124,7 @@ impl Marks {
 
 /// The sheets of the own map that a client waits for while workers read their files.
 #[derive(Component, Default)]
-pub(crate) struct Cartographer(Vec<(IVec2, Task<MapSheet>)>);
+pub(crate) struct Cartographer(Vec<(IVec2, Task<SheetData>)>);
 
 impl Cartographer {
     /// So many sheets of one client can be on their way. A client that knows its place never
@@ -138,13 +138,14 @@ impl Cartographer {
         rules.map != MapRule::Off
     }
 
-    /// Take over what the players have seen around themselves.
+    /// Take over what the players have seen around themselves, and tell them when that is done.
+    /// Even whoever is refused hears of it, so that no client waits for ever.
     pub(crate) fn survey(
         mut surveys: MessageReader<'_, '_, FromClient<Survey>>,
         peers: Peers<'_, '_>,
         players: Query<'_, '_, (&PlayerName, &PlayerPose)>,
-        rules: Res<'_, WorldRules>,
-        mut queue: ResMut<'_, SaveQueue>,
+        (mut queue, rules): (ResMut<'_, SaveQueue>, Res<'_, WorldRules>),
+        mut receipts: MessageWriter<'_, ToClients<SurveyReceipt>>,
         mut quota: Local<'_, Quota>,
     ) {
         quota.0.clear();
@@ -153,12 +154,16 @@ impl Cartographer {
             let Some(player) = peers.player(survey.client_id) else {
                 continue;
             };
+            let Survey { column, tile } = &survey.message;
+            receipts.write(ToClients {
+                targets: SendTargets::Single(survey.client_id),
+                message: SurveyReceipt(*column),
+            });
             let (true, Ok((name, pose))) =
                 (quota.grants(survey.client_id), players.get(player))
             else {
                 continue;
             };
-            let Survey { column, tile } = &survey.message;
             let [x, _, z] = pose.position.to_array();
             let distance = MapTile::distance_squared(*column, x, z);
             if distance > Self::REACH.powi(2)
@@ -173,32 +178,55 @@ impl Cartographer {
         }
     }
 
-    /// Let workers look for the sheets that somebody wants to see.
+    /// Let workers look for the sheets that somebody wants to see. A request that nobody works
+    /// on gets its answer at once.
     pub(crate) fn look_up(
         mut requests: MessageReader<'_, '_, FromClient<SheetRequest>>,
         mut clients: Query<'_, '_, (&Session, &mut Self)>,
         players: Query<'_, '_, &PlayerName>,
-        queue: Res<'_, SaveQueue>,
+        (queue, rules): (Res<'_, SaveQueue>, Res<'_, WorldRules>),
+        mut sheets: MessageWriter<'_, ToClients<SheetData>>,
+        mut quota: Local<'_, Quota>,
     ) {
+        quota.0.clear();
+        let border = WorldBorder(rules.border);
         for request in requests.read() {
-            let client = request.client_id.entity();
-            let Some((session, mut own)) =
-                client.and_then(|it| clients.get_mut(it).ok())
-            else {
+            let client = request.client_id;
+            let found = client.entity().map(|it| clients.get_mut(it));
+            let Some(Ok((session, mut own))) = found else {
                 continue;
             };
+            let granted = quota.grants(client);
             let SheetRequest(pos) = request.message;
-            if own.0.len() >= Self::PENDING {
-                let player = session.player;
-                tracing::debug!("{player} waits for enough sheets already");
+            // The answer that is on its way will do for this one as well.
+            if own.0.iter().any(|(other, _)| *other == pos) {
                 continue;
             }
-            let Ok(name) = players.get(session.player) else {
-                continue;
+            let player = session.player;
+            let task = if !MapSheet::is_inside(pos, border) {
+                Err("the sheet is outside of the world".to_owned())
+            } else if !granted || own.0.len() >= Self::PENDING {
+                Err("too many sheets at once".to_owned())
+            } else {
+                let name = players.get(player).map_err(|it| it.to_string());
+                name.and_then(|name| {
+                    let task = queue.sheet(&name.0, pos);
+                    task.map_err(|err| err.to_string())
+                })
             };
-            match queue.sheet(&name.0, pos) {
+            match task {
                 Ok(task) => own.0.push((pos, task)),
-                Err(err) => tracing::error!("cannot read a map: {err}"),
+                Err(reason) => {
+                    tracing::debug!("no map for {player}: {reason}");
+                    sheets.write(ToClients {
+                        targets: SendTargets::Single(client),
+                        message: SheetData {
+                            pos,
+                            sheet: MapSheet::default(),
+                            whole: false,
+                        },
+                    });
+                },
             }
         }
     }
@@ -209,13 +237,13 @@ impl Cartographer {
         mut sheets: MessageWriter<'_, ToClients<SheetData>>,
     ) {
         for (client, mut own) in &mut clients {
-            own.0.retain_mut(|(pos, task)| {
-                let Some(sheet) = check_ready(task) else {
+            own.0.retain_mut(|(_, task)| {
+                let Some(message) = check_ready(task) else {
                     return true;
                 };
                 sheets.write(ToClients {
                     targets: SendTargets::Single(client.into()),
-                    message: SheetData { pos: *pos, sheet },
+                    message,
                 });
                 false
             });

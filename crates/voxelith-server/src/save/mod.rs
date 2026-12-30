@@ -21,15 +21,16 @@ use std::{
 
 use bevy::{
     math::{DVec3, IVec2},
+    platform::collections::HashMap,
     prelude::Resource,
 };
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockPos, BlockRegistry, Chunk, ChunkPos, Content, Dealings, Deeds, Fauna,
-    GameMode, Herd, MapSheet, Plight, Readings, SavedInventory, SavedItem,
-    Vitals, Waypoints, WorldBorder,
+    BlockPos, BlockRegistry, Chunk, ChunkPos, CodecError, Content, Deeds,
+    Fauna, GameMode, Herd, MapSheet, Plight, Readings, SavedDealings,
+    SavedInventory, SavedItem, Vitals, Waypoints, WorldBorder,
 };
 use voxelith_protocol::PlayerPose;
 use voxelith_worldgen::{Generator, WorldGenConfig};
@@ -95,7 +96,7 @@ struct Metadata {
     rules: WorldRules,
     /// What has changed hands with traders in the week of each of them.
     #[serde(default)]
-    stalls: Vec<(BlockPos, Dealings)>,
+    stalls: Vec<(BlockPos, SavedDealings)>,
 }
 
 // Read the version independently because other formats have different fields.
@@ -159,7 +160,7 @@ impl Metadata {
     fn new(
         rules: WorldRules,
         time: GameTime,
-        stalls: Vec<(BlockPos, Dealings)>,
+        stalls: Vec<(BlockPos, SavedDealings)>,
     ) -> Self {
         // Wall time orders saves even when the simulated clock is paused.
         let last_played = SystemTime::now()
@@ -209,7 +210,7 @@ pub struct OpenWorld {
     pub(crate) save: WorldSave,
     pub(crate) rules: WorldRules,
     pub(crate) time: GameTime,
-    pub(crate) stalls: Vec<(BlockPos, Dealings)>,
+    pub(crate) stalls: Vec<(BlockPos, SavedDealings)>,
 }
 
 impl OpenWorld {
@@ -292,7 +293,7 @@ impl OpenWorld {
         } else {
             fs::create_dir_all(dir).map_err(|e| ServerError::at(dir, e))?;
             let lock = WorldLock::acquire(dir)?;
-            WorldSave::check_dirs(dir)?;
+            WorldSave::check_links(dir)?;
             let path = dir.join("world.json");
             // Another process may have created the same world in the meantime.
             if path.exists() {
@@ -306,6 +307,11 @@ impl OpenWorld {
         for subdir in Journal::DIRS.map(|name| dir.join(name)) {
             fs::create_dir_all(&subdir)
                 .map_err(|e| ServerError::at(&subdir, e))?;
+        }
+        // Whatever is in the place of the maps, the next save tries again.
+        let maps = dir.join(WorldSave::MAPS);
+        if let Err(e) = fs::create_dir_all(&maps) {
+            tracing::warn!("no map can be saved in {}: {e}", maps.display());
         }
         // Report the persisted identity only after the world is usable.
         tracing::info!(
@@ -324,26 +330,37 @@ impl OpenWorld {
 impl WorldSave {
     /// The drops that lie where no land is in memory.
     pub(super) const STRAYS: &str = "drops.bin";
+    /// The sheets of all maps. The game goes on without them.
+    const MAPS: &str = "maps";
     /// The longest name of a player. Every file system takes one of this length.
     const NAME: usize = 32;
 
     /// Refuse a world with a link in the place of one of its own directories. Whatever goes
     /// in there would end up somewhere else. The notes on the players look after their own
-    /// place, because the game goes on without them.
-    fn check_dirs(dir: &Path) -> Result<(), ServerError> {
-        for name in Journal::DIRS {
+    /// place, because the game goes on without them. The caller reports the error.
+    fn check_dirs(dir: &Path, names: &[&str]) -> Result<(), ServerError> {
+        for name in names {
             let path = dir.join(name);
             match path.symlink_metadata() {
                 Ok(meta) if meta.is_dir() => {},
                 // The next write creates it.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {},
                 Ok(_) => {
-                    tracing::error!("{} is no directory", path.display());
                     let reason = "expected a real directory inside the world";
                     return Err(ServerError::at(&path, reason));
                 },
                 Err(e) => return Err(ServerError::at(&path, e)),
             }
+        }
+        Ok(())
+    }
+
+    /// Do the same before a world opens. Only a link in the place of the maps is a reason to
+    /// refuse it, because the game goes on without them if there is something else.
+    fn check_links(dir: &Path) -> Result<(), ServerError> {
+        Self::check_dirs(dir, &Journal::DIRS)?;
+        if dir.join(Self::MAPS).is_symlink() {
+            Self::check_dirs(dir, &[Self::MAPS])?;
         }
         Ok(())
     }
@@ -377,8 +394,26 @@ impl WorldSave {
         }
     }
 
+    /// Make renames in a directory survive a power failure.
+    fn sync(dir: &Path) -> Result<(), ServerError> {
+        // Only Unix can open a directory as a file.
+        if cfg!(unix) {
+            fs::File::open(dir)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|e| ServerError::at(dir, e))?;
+        }
+        Ok(())
+    }
+
     /// Replace one file atomically, preserving the previous save on failure.
     fn write(path: &Path, data: &[u8]) -> Result<(), ServerError> {
+        Self::replace(path, data)
+            .inspect_err(|e| tracing::error!("save failed: {e}"))
+    }
+
+    /// Replace one file like [`WorldSave::write`], and leave it to the caller to report
+    /// failures.
+    fn replace(path: &Path, data: &[u8]) -> Result<(), ServerError> {
         let temp = path.with_added_extension("tmp");
         // Never follow a stale temporary link outside the world during a catalog rename.
         // Discard an interrupted write before atomically claiming its temporary name.
@@ -399,7 +434,6 @@ impl WorldSave {
             .map_err(|e| ServerError::at(path, e))
             // Report bulk writes once per flush, keeping file paths for debugging.
             .inspect(|()| tracing::debug!("saved {}", path.display()))
-            .inspect_err(|e| tracing::error!("save failed: {e}"))
     }
 
     /// Serialize metadata and player snapshots before touching the temporary file.
@@ -482,7 +516,7 @@ impl WorldSave {
         column: IVec2,
     ) -> Result<(), ServerError> {
         // Somebody can have replaced a directory since the world was opened.
-        Self::check_dirs(&self.dir)?;
+        Self::check_dirs(&self.dir, &Journal::DIRS)?;
         Self::put_aside(&self.fauna_path(column))
     }
 
@@ -495,8 +529,9 @@ impl WorldSave {
             .map(|name| path.with_added_extension(format!("damaged-{name}")))
             .find(|kept| !kept.exists())
             .expect("a name that is free");
-        tracing::warn!("moving {} to {}", path.display(), kept.display());
-        fs::rename(path, kept).map_err(|e| ServerError::at(path, e))
+        fs::rename(path, &kept).map_err(|e| ServerError::at(path, e))?;
+        tracing::warn!("moved {} to {}", path.display(), kept.display());
+        Ok(())
     }
 
     /// Read the drops that lay outside of all layers in memory at the last save.
@@ -555,41 +590,73 @@ impl WorldSave {
         IVec2 { x, y: z }: IVec2,
     ) -> Result<PathBuf, ServerError> {
         let name = Self::file_name(name)?;
-        Ok(self.dir.join("maps").join(format!("{name}.{x}.{z}.bin")))
+        Ok(self
+            .dir
+            .join(Self::MAPS)
+            .join(format!("{name}.{x}.{z}.bin")))
     }
 
     /// Read one sheet of a map, which is empty where the player has never been.
     ///
-    /// Returns nothing if the file is damaged, and an error if nobody can read it right now.
-    fn load_sheet(path: &Path) -> Result<Option<MapSheet>, ServerError> {
-        let Some(bytes) = Self::read(path)? else {
-            return Ok(Some(MapSheet::default()));
-        };
-        let sheet = MapSheet::from_saved_bytes(&bytes);
-        Ok(sheet
-            .inspect_err(|err| {
-                tracing::error!("damaged {}: {err}", path.display());
-            })
-            .ok())
+    /// Returns the damage if there is any, and an error if nobody can read the file right now.
+    fn load_sheet(
+        path: &Path,
+    ) -> Result<Result<MapSheet, CodecError>, ServerError> {
+        let bytes = Self::read(path)?;
+        Ok(bytes.map_or_else(
+            || Ok(MapSheet::default()),
+            |bytes| MapSheet::from_saved_bytes(&bytes),
+        ))
     }
 
     /// Add what a player has seen to the file of a sheet. A damaged file makes room, and the
     /// player draws that sheet anew.
-    fn merge_sheet(
-        &self,
-        path: &Path,
-        newer: &MapSheet,
-    ) -> Result<MapSheet, ServerError> {
-        let mut sheet = if let Some(sheet) = Self::load_sheet(path)? {
-            sheet
-        } else {
-            // Somebody can have replaced a directory since the world was opened.
-            Self::check_dirs(&self.dir)?;
-            Self::put_aside(path)?;
-            MapSheet::default()
+    fn merge_sheet(path: &Path, newer: &MapSheet) -> Result<(), ServerError> {
+        let mut sheet = match Self::load_sheet(path)? {
+            Ok(sheet) => sheet,
+            Err(err) => {
+                Self::put_aside(path)?;
+                tracing::error!("damaged {}: {err}", path.display());
+                MapSheet::default()
+            },
         };
         sheet.overlay(newer);
-        Ok(sheet)
+        Self::replace(path, &sheet.to_saved_bytes())
+    }
+
+    /// Bring the sheets of some maps to the disk, each on its own. Nobody loses a world over a
+    /// map, so whatever cannot get there only leaves the list.
+    ///
+    /// Returns the first thing that has gone wrong, and leaves the report to the caller.
+    fn write_maps(
+        &self,
+        maps: &mut HashMap<PathBuf, Arc<MapSheet>>,
+    ) -> Result<(), ServerError> {
+        if maps.is_empty() {
+            return Ok(());
+        }
+        let dir = self.dir.join(Self::MAPS);
+        // Somebody can have replaced the directory since the world was opened.
+        let ready = Self::check_dirs(&self.dir, &[Self::MAPS]).and_then(|()| {
+            fs::create_dir_all(&dir).map_err(|e| ServerError::at(&dir, e))
+        });
+        let mut trouble = ready.err();
+        if trouble.is_none() {
+            maps.retain(|path, newer| {
+                let result = Self::merge_sheet(path, newer);
+                let saved = result.is_ok();
+                trouble = trouble.take().or(result.err());
+                saved
+            });
+            if let Err(err) = Self::sync(&dir) {
+                // Any of them could be gone after a power failure.
+                maps.clear();
+                trouble = trouble.or(Some(err));
+            }
+        } else {
+            maps.clear();
+        }
+        trouble.map_or(Ok(()), Err)
     }
 
     /// Locate the notes on a player, which are no part of the save format.

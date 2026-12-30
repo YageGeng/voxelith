@@ -4,8 +4,7 @@ use std::collections::HashSet;
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
     BlockId, BlockPos, Cast, Charring, ChunkPos, Feat, FireState, Forge,
-    GameMode, HeldSlot, HeldSlot::Offhand, Hot, ItemStack, Load, Melt,
-    Smoulder,
+    HeldSlot::Offhand, Hot, ItemStack, Load, Melt, Smoulder,
 };
 use voxelith_protocol::{
     CastChanged, FirePit, Hold, HoldUse, Pause, WorkStopped,
@@ -15,39 +14,10 @@ use voxelith_server::{ChunkMap, ServerConfig};
 use super::harness::Harness;
 
 impl Harness {
-    /// The slot in which these tests hold their things.
-    const MAIN: HeldSlot = HeldSlot::Hotbar(0);
-
-    /// Let some hours pass in one step.
-    pub fn pass(&mut self, hours: f64) {
-        let hour = self.hours() + hours;
-        self.player(0).mode = GameMode::Creative;
-        self.jump_to(hour - 0.25);
-        self.player(0).mode = GameMode::Survival;
-        self.pump(2);
-    }
-
     /// Leave nothing in a cell, with all consequences.
     fn clear(&mut self, pos: BlockPos) {
         let world = self.server.world_mut();
         assert!(ChunkMap::set_block(world, pos, BlockId::AIR));
-    }
-
-    /// Click with a stack in the main hand, and tell what is left of it.
-    pub fn click_with(&mut self, pos: BlockPos, code: &str, count: u16) -> u16 {
-        self.in_hand(0, code, count);
-        self.interact(0, pos, Self::MAIN);
-        self.pump(2);
-        let left = self.player(0).inventory.hotbar[0].take();
-        left.map_or(0, |stack| stack.count)
-    }
-
-    /// Click with an empty main hand and return what it holds then.
-    pub fn grab(&mut self, pos: BlockPos) -> Option<ItemStack> {
-        self.player(0).inventory.hotbar[0] = None;
-        self.interact(0, pos, Self::MAIN);
-        self.pump(2);
-        self.player(0).inventory.hotbar[0].take()
     }
 
     /// Bury some full piles in earth, light them through a hole, and close that at once.
@@ -111,17 +81,6 @@ impl Harness {
         }
     }
 
-    /// Look at the metal in a mould.
-    pub fn poured(&self, pos: BlockPos) -> Option<Cast> {
-        self.layer(pos).casts.get(&pos.local()).copied()
-    }
-
-    /// Count the metal in a mould.
-    pub fn units(&self, pos: BlockPos) -> u16 {
-        let melt = self.poured(pos).and_then(|cast| cast.melt);
-        melt.map_or(0, |melt| melt.units)
-    }
-
     /// Make a crucible with so much liquid copper.
     fn ladle(&mut self, player: usize, units: u16) -> ItemStack {
         let metal = self.item("base:copper-ingot");
@@ -141,15 +100,6 @@ impl Harness {
     fn carried(&mut self, player: usize) -> u16 {
         let held = self.player(player).inventory.hotbar[0];
         held.and_then(|it| it.blend()).map_or(0, |it| it.units())
-    }
-
-    /// Hold the crucible over a mould.
-    pub fn tilt(&mut self, player: usize, pos: BlockPos) {
-        let hold = Hold {
-            slot: Self::MAIN,
-            target: Some(pos),
-        };
-        self.send(player, HoldUse::Start(hold));
     }
 }
 
@@ -278,6 +228,27 @@ fn the_first_copper_heads() {
     }
     assert!(h.deeds().feats.contains(&Feat::Cast));
     assert!((6..=9).contains(&coal), "{coal} pieces of charcoal");
+}
+
+/// The seconds of an old world do not fit into 32 bits, and its fires work all the same.
+#[test]
+fn old_worlds_still_char_and_cast() {
+    let mut h = Harness::yard(1);
+    h.pass(1_200_000.);
+    let kiln = [h.near(2, 1, 1)];
+    h.shelter(&kiln);
+    h.bury(&kiln);
+    h.pass(18.);
+    let charred = h.smoulder(kiln[0]);
+    assert!((charred.hours() - 18.).abs() < 0.1, "{charred:?}");
+    let mould = h.near(1, 0, -2);
+    h.erect(mould, "base:mould-axe");
+    h.ladle(0, 100);
+    h.tilt(0, mould);
+    h.pump(25);
+    assert_eq!(h.units(mould), 100);
+    let cast = h.poured(mould).unwrap();
+    assert!(cast.degrees(h.hours()) > 900., "{cast:?}");
 }
 
 /// Hours in the open cost charcoal, and rain slows down whatever has no second roof.
@@ -567,7 +538,7 @@ fn a_flame_runs_through_the_piles() {
     let world = h.clients[0].world_mut();
     let mut pits = world.query::<&FirePit>();
     let shown = pits.iter(world).find(|pit| pit.pos == start).unwrap();
-    assert_eq!(shown.pile, Some(Smoulder { at: 0, ..pile }));
+    assert_eq!(shown.pile, Some(pile.rounded()));
     // Right after the fire has begun all of the wood is still there.
     h.break_down(start);
     assert_eq!(h.spilled(), [("base:firewood", 16)]);
@@ -738,6 +709,7 @@ fn moulds_refuse_what_the_rules_forbid() {
         let hold = Hold {
             slot: Offhand,
             target: Some(target),
+            press: 1,
         };
         h.send(0, HoldUse::Start(hold));
         h.pump(25);

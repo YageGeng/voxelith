@@ -37,8 +37,9 @@ impl Entry {
 
 impl Journal {
     const FILE: &str = "journal.bin";
-    pub(super) const DIRS: [&str; 4] =
-        ["chunks", "maps", "players", "wildlife"];
+    /// The maps are missing here on purpose. A sheet that nobody can write must not keep all
+    /// the rest from being finished.
+    pub(super) const DIRS: [&str; 3] = ["chunks", "players", "wildlife"];
     /// The files beside them.
     const FILES: [&str; 2] = ["world.json", WorldSave::STRAYS];
 
@@ -51,11 +52,15 @@ impl Journal {
         });
     }
 
-    /// Commit the group, replace its files, then retire the journal.
+    /// Commit the group, replace its files, then retire the journal. Without any files there is
+    /// nothing to do.
     pub(super) fn write(&self, dir: &Path) -> Result<(), ServerError> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
         let path = dir.join(Self::FILE);
         // Somebody can have replaced a directory since the world was opened.
-        WorldSave::check_dirs(dir)?;
+        WorldSave::check_dirs(dir, &Self::DIRS)?;
         let bytes =
             postcard::to_stdvec(self).map_err(|e| ServerError::at(&path, e))?;
         WorldSave::write(&path, &bytes)?;
@@ -69,7 +74,7 @@ impl Journal {
     /// The caller must hold the world lock. Nobody may write to the world after an error.
     pub(super) fn recover(dir: &Path) -> Result<(), ServerError> {
         let path = dir.join(Self::FILE);
-        WorldSave::check_dirs(dir)?;
+        WorldSave::check_links(dir)?;
         let Some(bytes) = WorldSave::read(&path)? else {
             return Ok(());
         };
@@ -149,15 +154,6 @@ impl Journal {
 
     /// Make renames and removals in a directory survive a power failure.
     fn sync(dir: &Path) -> Result<(), ServerError> {
-        // Only Unix can open a directory as a file.
-        if cfg!(unix) {
-            fs::File::open(dir).and_then(|dir| dir.sync_all()).map_err(
-                |e| {
-                    tracing::error!("cannot sync {}: {e}", dir.display());
-                    ServerError::at(dir, e)
-                },
-            )?;
-        }
-        Ok(())
+        WorldSave::sync(dir).inspect_err(|e| tracing::error!("cannot sync {e}"))
     }
 }

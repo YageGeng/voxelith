@@ -5,6 +5,7 @@ use super::{
     ClickButton, HeldSlot, Inventory, InventoryAction, ItemStack, Slot,
     SlotRef,
     area::{Area, Cells},
+    craft::Journal,
 };
 use crate::{Container, Content, GameMode, GarmentSlot, ItemId, Pot};
 
@@ -24,6 +25,10 @@ pub struct ContainerMenu<'a> {
     #[builder(default)]
     pub container: Option<Container>,
     pub content: &'a Content,
+    /// The cells of the crafting grid whose tools the last action has worn down, while
+    /// everything else in there went into the product.
+    #[builder(default, setter(skip))]
+    pub tools: [bool; 9],
 }
 
 /// What may go into the cells of a screen, whatever lies in them already.
@@ -215,14 +220,32 @@ impl<'c> ContainerMenu<'c> {
     }
 
     /// Send a stack away from an area and return whatever finds no room.
-    pub(super) fn store(&mut self, from: Area, stack: ItemStack) -> Slot {
+    ///
+    /// The journal takes down every cell that changes, for whoever may want to take it back.
+    pub(super) fn store(
+        &mut self,
+        from: Area,
+        stack: ItemStack,
+        mut journal: Option<&mut Journal>,
+    ) -> Slot {
         let (rules, targets) = (self.rules(), self.targets(from));
-        stack.store(&mut self.destinations(from), |group, index| {
+        let room = |group, index| {
             let room = targets
                 .get(group)
                 .map_or(Ok(0), |to| rules.room(*to, index, stack.item));
             room.unwrap_or_default()
-        })
+        };
+        stack.store(
+            &mut self.destinations(from),
+            room,
+            |group, index, before| {
+                if let Some(journal) = &mut journal
+                    && let Some(&area) = targets.get(group)
+                {
+                    journal.note((area, index), before);
+                }
+            },
+        )
     }
 
     /// Name the areas that receive stacks sent away from this one.
@@ -319,7 +342,7 @@ impl<'c> ContainerMenu<'c> {
             return self.craft(true);
         }
         if let Some(stack) = self.cell(slot)?.take() {
-            let rest = self.store(slot.place().0, stack);
+            let rest = self.store(slot.place().0, stack, None);
             *self.cell(slot)? = rest;
         }
         Ok(())
@@ -427,7 +450,7 @@ impl<'c> ContainerMenu<'c> {
     /// Send some of a stack away and return whatever finds no room.
     fn push(&mut self, slot: SlotRef, count: u16) -> Result<(), &'static str> {
         if let Some(part) = ItemStack::take(self.cell(slot)?, count)
-            && let Some(rest) = self.store(slot.place().0, part)
+            && let Some(rest) = self.store(slot.place().0, part, None)
         {
             // The rest has the source's own age, so merging it back changes nothing.
             rest.put(self.cell(slot)?, u16::MAX);
@@ -518,7 +541,7 @@ impl<'c> ContainerMenu<'c> {
         if self.chest.is_some() {
             return Err("no crafting grid");
         }
-        self.inventory.craft_batches(self.content, all);
+        self.tools = self.inventory.craft_batches(self.content, all);
         Ok(())
     }
 
@@ -545,7 +568,7 @@ impl<'c> ContainerMenu<'c> {
             }
         }
         left.into_iter()
-            .filter_map(|(area, stack)| menu.store(area, stack))
+            .filter_map(|(area, stack)| menu.store(area, stack, None))
             .chain(basket)
             .collect()
     }

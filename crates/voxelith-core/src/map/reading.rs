@@ -2,12 +2,13 @@
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
 };
 
 use glam::{IVec2, IVec3};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
-use crate::{BlockPos, CHUNK_BITS, Samples, WorldBorder, content::Quotable};
+use crate::{BlockPos, CHUNK_BITS, WorldBorder, content::Quotable};
 
 /// What one place tells about one ore.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,32 +65,15 @@ impl Reading {
             && self.signs.is_sorted_by_key(|it| Reverse(it.density))
             && self.signs.iter().all(OreSign::is_valid)
     }
-
-    /// Keep what so few samples can tell: one of them only names the richer ores, and two
-    /// give away how rich the land is, but no numbers.
-    pub fn blurred(mut self, samples: u8) -> Self {
-        let step = 100 / OreSign::LEVELS;
-        if samples < Samples::WHOLE {
-            let least = if samples < 2 { 2 * step } else { step };
-            self.signs.retain(|sign| sign.density >= least);
-            for sign in &mut self.signs {
-                let level = if samples < 2 { 2 } else { sign.level() };
-                sign.density = level * step;
-                sign.odds = 0;
-            }
-        }
-        if samples < 2 {
-            // Even their order would tell more.
-            self.signs.sort_by(|a, b| a.ore.cmp(&b.ore));
-        }
-        self
-    }
 }
 
 /// The readings of one player, one for each column of the world.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Vec<Reading>", into = "Vec<Reading>")]
-pub struct Readings(BTreeMap<[i32; 2], Reading>);
+///
+/// Copies share all of them until one of the copies gets another reading, so a save takes them
+/// along for nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "Vec<Reading>")]
+pub struct Readings(Arc<BTreeMap<[i32; 2], Reading>>);
 
 impl Quotable for Readings {
     /// Tell how much there is room for.
@@ -113,9 +97,14 @@ impl Readings {
         let key = Self::key(reading.pos);
         let room = self.0.len() < Self::MAX || self.0.contains_key(&key);
         if room {
-            self.0.insert(key, reading);
+            Arc::make_mut(&mut self.0).insert(key, reading);
         }
         room
+    }
+
+    /// Look up the reading of the column that a cell is in.
+    pub fn get(&self, pos: IVec2) -> Option<&Reading> {
+        self.0.get(&Self::key(pos))
     }
 
     /// List all readings.
@@ -147,17 +136,17 @@ impl TryFrom<Vec<Reading>> for Readings {
         let all = all.into_iter().map(|it| (Self::key(it.pos), it));
         let all: BTreeMap<_, _> = all.collect();
         if all.len() == count {
-            Ok(Self(all))
+            Ok(Self(all.into()))
         } else {
             Err("two readings of the same column")
         }
     }
 }
 
-impl From<Readings> for Vec<Reading> {
+impl Serialize for Readings {
     /// Write a plain list, because the places name themselves.
-    fn from(readings: Readings) -> Self {
-        readings.0.into_values().collect()
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_seq(self.iter())
     }
 }
 
@@ -176,29 +165,37 @@ mod tests {
         }
     }
 
-    /// Fewer samples tell less, and nothing in the message gives the rest away.
+    /// The steps from poor to rich are equally wide.
     #[test]
-    fn few_samples_blur_a_reading() {
-        let signs = [("tin", 93), ("coal", 55), ("iron", 39), ("zinc", 7)];
-        let whole = Reading {
-            pos: IVec2::new(3, -4),
-            signs: signs.map(|(ore, it)| OreSign::new(ore, it)).into(),
-        };
-        let told = |samples| {
-            let signs = whole.clone().blurred(samples).signs;
-            let signs = signs.into_iter();
-            signs
-                .map(|it| (it.ore, it.density, it.odds))
-                .collect::<Vec<_>>()
-        };
-        let is = |ore: &str, density, odds| (ore.to_owned(), density, odds);
-        assert_eq!(told(1), [is("coal", 40, 0), is("tin", 40, 0)]);
-        let two = [is("tin", 80, 0), is("coal", 40, 0), is("iron", 20, 0)];
-        assert_eq!(told(2), two);
-        assert_eq!(whole.clone().blurred(3), whole);
+    fn land_is_rich_by_steps() {
         for (density, level) in [(0, 0), (19, 0), (20, 1), (99, 4), (100, 4)] {
             assert_eq!(OreSign::new("tin", density).level(), level);
         }
+    }
+
+    /// A save shares the readings with the player until there is a new one, which the save does
+    /// not get. The text stays the plain list that it has always been.
+    #[test]
+    fn copies_share_their_readings() {
+        let at = |x| Reading {
+            pos: IVec2::new(x, 0),
+            signs: vec![OreSign::new("tin", 50)],
+        };
+        let mut own = Readings::default();
+        assert!(own.insert(at(64)) && own.insert(at(0)));
+        let saved = own.clone();
+        assert!(Arc::ptr_eq(&own.0, &saved.0));
+        assert!(own.insert(at(128)));
+        assert_eq!((own.iter().count(), saved.iter().count()), (3, 2));
+        assert_eq!(own.get(IVec2::new(70, 31)), Some(&at(64)));
+        assert_eq!(own.get(IVec2::new(70, 32)), None);
+        let list = vec![at(0), at(64)];
+        let text = serde_json::to_string(&list).unwrap();
+        assert_eq!(serde_json::to_string(&saved).unwrap(), text);
+        // The messages need to know the length in advance.
+        let bytes = postcard::to_stdvec(&saved).unwrap();
+        assert_eq!(bytes, postcard::to_stdvec(&list).unwrap());
+        assert_eq!(postcard::from_bytes::<Readings>(&bytes).unwrap(), saved);
     }
 
     /// A column has one reading, the newest, and a full map only takes new ones for old.
@@ -235,7 +232,7 @@ mod tests {
         }
         assert!(all.is_valid(border) && !all.is_valid(WorldBorder(20)));
         assert!(!all.insert(at(0, 6400, 1)) && all.insert(at(3, 3, 1)));
-        all.0.insert([9, 9], at(0, 0, 101));
+        Arc::make_mut(&mut all.0).insert([9, 9], at(0, 0, 101));
         assert!(!all.is_valid(border));
     }
 }

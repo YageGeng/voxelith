@@ -136,19 +136,9 @@ impl ToolDef {
 /// The kind of a tool, with everything that only this kind has.
 #[derive(Debug, Clone)]
 pub enum Gear {
-    Pickaxe,
-    Axe,
-    Shovel,
-    Knife,
-    Firestarter,
-    Hoe,
-    Hammer,
-    Rope,
-    Saw,
-    Chisel,
-    Sickle,
-    Shears,
-    Prospector,
+    /// A tool about which its kind says everything. The loader, which alone makes any gear,
+    /// never puts one of the kinds below in here.
+    Plain(ToolKind),
     Spear(WeaponDef),
     Sword(SwordDef),
     Bow {
@@ -164,19 +154,7 @@ impl Gear {
     /// Name the kind for whatever only asks for one, such as a block or a recipe.
     pub fn kind(&self) -> ToolKind {
         match self {
-            Self::Pickaxe => ToolKind::Pickaxe,
-            Self::Axe => ToolKind::Axe,
-            Self::Shovel => ToolKind::Shovel,
-            Self::Knife => ToolKind::Knife,
-            Self::Firestarter => ToolKind::Firestarter,
-            Self::Hoe => ToolKind::Hoe,
-            Self::Hammer => ToolKind::Hammer,
-            Self::Rope => ToolKind::Rope,
-            Self::Saw => ToolKind::Saw,
-            Self::Chisel => ToolKind::Chisel,
-            Self::Sickle => ToolKind::Sickle,
-            Self::Shears => ToolKind::Shears,
-            Self::Prospector => ToolKind::Prospector,
+            Self::Plain(kind) => *kind,
             Self::Spear(_) => ToolKind::Spear,
             Self::Sword(_) => ToolKind::Sword,
             Self::Bow { .. } => ToolKind::Bow,
@@ -192,19 +170,7 @@ impl Gear {
     ) -> Result<(), ContentError> {
         match self {
             Self::Rod(rod) => rod.remap(product)?,
-            Self::Pickaxe
-            | Self::Axe
-            | Self::Shovel
-            | Self::Knife
-            | Self::Firestarter
-            | Self::Hoe
-            | Self::Hammer
-            | Self::Rope
-            | Self::Saw
-            | Self::Chisel
-            | Self::Sickle
-            | Self::Shears
-            | Self::Prospector
+            Self::Plain(_)
             | Self::Spear(_)
             | Self::Sword(_)
             | Self::Bow { .. }

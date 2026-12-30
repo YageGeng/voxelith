@@ -12,7 +12,7 @@ use bevy::{
 use voxelith_core::{Waypoint, WaypointIcon, WaypointName};
 use voxelith_protocol::WaypointRequest;
 
-use super::canvas::MapArt;
+use super::art::{Kit, MapArt};
 use crate::{
     MenuScreen,
     i18n::LocalizedText,
@@ -38,11 +38,11 @@ struct Placeholder;
 
 /// Chooses an icon.
 #[derive(Component, Clone, Copy, PartialEq)]
-pub(super) struct IconPick(pub(super) WaypointIcon);
+struct IconPick(WaypointIcon);
 
 /// Pins the waypoint or lets it go.
 #[derive(Component, PartialEq)]
-pub(super) struct PinToggle;
+struct PinToggle;
 
 /// What a button of the editor makes of the waypoint.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
@@ -217,7 +217,7 @@ impl MarkEditor {
     /// Lay the editor out over the map.
     pub(super) fn open(
         commands: &mut Commands<'_, '_>,
-        (art, font): (&MapArt, &UiFont),
+        kit: &Kit<'_>,
         id: Option<u32>,
         point: Waypoint,
     ) {
@@ -258,21 +258,23 @@ impl MarkEditor {
                     };
                     panel.spawn((
                         LocalizedText::from(title),
-                        font.at(22.),
+                        kit.font.at(22.),
                         TextColor(palette::GOLD),
                     ));
-                    Self::field(panel, font, &name, icon);
-                    Self::icons(panel, art, icon);
-                    PinToggle::spawn(panel, font, pinned);
-                    Self::buttons(panel, font, id.is_some());
+                    kit.field(panel, &name, icon);
+                    kit.icons(panel, icon);
+                    kit.pin(panel, pinned);
+                    kit.buttons(panel, id.is_some());
                 });
             });
     }
+}
 
+impl Kit<'_> {
     /// Add the field for the name.
     fn field(
+        &self,
         panel: &mut ChildSpawnerCommands<'_>,
-        font: &UiFont,
         name: &str,
         icon: WaypointIcon,
     ) {
@@ -287,14 +289,14 @@ impl MarkEditor {
                 .spawn((
                     NameField(EditableText::new(name)),
                     TabIndex(0),
-                    font.editor(name, UiFont::BODY, node),
+                    self.font.editor(name, UiFont::BODY, node),
                 ))
-                .observe(Self::check);
+                .observe(MarkEditor::check);
             frame.spawn((
                 Placeholder,
                 Pickable::IGNORE,
                 LocalizedText::from(MapArt::label(icon)),
-                font.at(UiFont::BODY),
+                self.font.at(UiFont::BODY),
                 TextColor(palette::MUTED.with_alpha(0.6)),
                 Visibility::shown(name.is_empty()),
                 Node {
@@ -309,8 +311,8 @@ impl MarkEditor {
 
     /// Put all icons side by side.
     fn icons(
+        &self,
         panel: &mut ChildSpawnerCommands<'_>,
-        art: &MapArt,
         chosen: WaypointIcon,
     ) {
         let row = Node {
@@ -320,8 +322,8 @@ impl MarkEditor {
         panel.spawn(row).with_children(|row| {
             for icon in WaypointIcon::ALL {
                 let node = Node {
-                    width: px(Self::PICK),
-                    height: px(Self::PICK),
+                    width: px(MarkEditor::PICK),
+                    height: px(MarkEditor::PICK),
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
                     border: UiRect::all(px(1)),
@@ -331,7 +333,7 @@ impl MarkEditor {
                 let bundle = (pick, TabIndex(0));
                 Style::button(row, bundle, true, node, |button| {
                     button.spawn((
-                        art.icon(icon),
+                        ImageNode::new(self.art.icon(icon).clone()),
                         Pickable::IGNORE,
                         Node {
                             width: px(24),
@@ -341,17 +343,33 @@ impl MarkEditor {
                     ));
                 })
                 .insert(pick.style(chosen))
-                .observe(Self::pick);
+                .observe(MarkEditor::pick);
             }
         });
     }
 
+    /// Add the button that pins the waypoint, with its present state.
+    fn pin(&self, panel: &mut ChildSpawnerCommands<'_>, pinned: bool) {
+        let node = Node {
+            height: px(34),
+            border: UiRect::all(px(1)),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..default()
+        };
+        Style::button(panel, (PinToggle, TabIndex(0)), true, node, |button| {
+            button.spawn((
+                PinToggle::label(pinned),
+                self.font.at(UiFont::DETAIL),
+                Pickable::IGNORE,
+            ));
+        })
+        .insert(PinToggle::style(pinned))
+        .observe(MarkEditor::pin);
+    }
+
     /// Add the ways out. Only a waypoint that exists can go.
-    fn buttons(
-        panel: &mut ChildSpawnerCommands<'_>,
-        font: &UiFont,
-        exists: bool,
-    ) {
+    fn buttons(&self, panel: &mut ChildSpawnerCommands<'_>, exists: bool) {
         let row = Node {
             column_gap: px(8),
             ..default()
@@ -378,7 +396,7 @@ impl MarkEditor {
                 Style::button(row, bundle, true, node, |button| {
                     button.spawn((
                         LocalizedText::from(label),
-                        font.at(UiFont::BODY),
+                        self.font.at(UiFont::BODY),
                         Pickable::IGNORE,
                     ));
                 })
@@ -417,28 +435,167 @@ impl PinToggle {
             "waypoint.unpinned"
         })
     }
+}
 
-    /// Add the button with its present state.
-    fn spawn(
-        panel: &mut ChildSpawnerCommands<'_>,
-        font: &UiFont,
-        pinned: bool,
-    ) {
-        let node = Node {
-            height: px(34),
-            border: UiRect::all(px(1)),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            ..default()
+#[cfg(test)]
+mod tests {
+    use bevy::window::Ime;
+    use voxelith_core::MapRule;
+
+    use super::*;
+    use crate::{map::tests::Desk, tests::Harness};
+
+    /// The right button makes a waypoint where the pointer is. Its letters are no keys.
+    #[test]
+    fn a_new_waypoint_gets_a_name() {
+        // The window reports Enter to the button under it as well.
+        let enter = |desk: &mut Desk| {
+            desk.0.write(KeyCode::Enter, "\n");
+            Harness::release_key(&mut desk.0.0, KeyCode::Enter);
+            desk.0.0.update();
         };
-        Style::button(panel, (Self, TabIndex(0)), true, node, |button| {
-            button.spawn((
-                Self::label(pinned),
-                font.at(UiFont::DETAIL),
-                Pickable::IGNORE,
-            ));
-        })
-        .insert(Self::style(pinned))
-        .observe(MarkEditor::pin);
+        let mut desk = Desk::new(MapRule::Full);
+        desk.tap(KeyCode::KeyM);
+        let at = desk.over(20.5, 30.5);
+        desk.click(MouseButton::Left, at);
+        assert_eq!(desk.count::<MarkEditor>(), 0);
+        desk.click(MouseButton::Right, at);
+        assert_eq!(desk.count::<MarkEditor>(), 1);
+        // The placeholder names the icon.
+        assert!(desk.texts().contains(&"营地".to_owned()));
+        for (key, letter) in [
+            (KeyCode::KeyM, "m"),
+            (KeyCode::KeyE, "e"),
+            (KeyCode::KeyH, "h"),
+            (KeyCode::KeyN, "n"),
+            (KeyCode::Space, " "),
+        ] {
+            desk.0.write(key, letter);
+        }
+        assert_eq!(desk.screen(), MenuScreen::Map);
+        assert_eq!(desk.count::<MarkEditor>(), 1);
+        // They are none beside the field either.
+        let world = desk.0.0.world_mut();
+        let mut picks = world.query::<(Entity, &IconPick)>();
+        let cave = |it: &(_, &IconPick)| it.1.0 == WaypointIcon::Cave;
+        let (pick, _) = picks.iter(world).find(cave).unwrap();
+        let mut focus = world.resource_mut::<InputFocus>();
+        focus.set(pick, FocusCause::Pressed);
+        for key in [KeyCode::KeyM, KeyCode::KeyE] {
+            desk.tap(key);
+            assert_eq!(desk.screen(), MenuScreen::Map);
+            assert_eq!(desk.count::<MarkEditor>(), 1, "{key:?}");
+        }
+        // Enter belongs to the button that it is on, and the next one keeps everything.
+        for button in ["icon", "pin"] {
+            let world = desk.0.0.world_mut();
+            let mut pins = world.query_filtered::<Entity, With<PinToggle>>();
+            let pin = pins.single(world).unwrap();
+            let on = if button == "pin" { pin } else { pick };
+            let mut focus = world.resource_mut::<InputFocus>();
+            focus.set(on, FocusCause::Navigated);
+            enter(&mut desk);
+            assert_eq!(desk.count::<MarkEditor>(), 1, "{button}");
+        }
+        enter(&mut desk);
+        assert_eq!(desk.count::<MarkEditor>(), 0);
+        let sent = desk.asked();
+        let [WaypointRequest::Add(new)] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        // Nobody can see a gap at the end.
+        assert_eq!(new.name.as_str(), "mehn");
+        assert_eq!(new.pos, IVec2::new(20, 30));
+        assert_eq!((new.icon, new.pinned), (WaypointIcon::Cave, true));
+        // The letters are keys again.
+        desk.tap(KeyCode::KeyM);
+        assert_eq!(desk.screen(), MenuScreen::None);
+    }
+
+    /// Escape closes only the window over the map. An input method keeps it for itself.
+    #[test]
+    fn escape_leaves_one_step_at_a_time() {
+        let mut desk = Desk::new(MapRule::Full);
+        desk.tap(KeyCode::KeyM);
+        let at = desk.over(0.5, 30.5);
+        desk.click(MouseButton::Right, at);
+        let window = desk.0.window();
+        let cursor = None;
+        let write = |desk: &mut Desk, ime: Ime| {
+            desk.0.0.world_mut().write_message(ime.clone());
+            desk.0.event(bevy::window::WindowEvent::Ime(ime));
+            desk.0.0.update();
+        };
+        let value = "kuang".into();
+        write(
+            &mut desk,
+            Ime::Preedit {
+                window,
+                value,
+                cursor,
+            },
+        );
+        desk.tap(KeyCode::Escape);
+        desk.tap(KeyCode::Enter);
+        assert_eq!(desk.count::<MarkEditor>(), 1);
+        let value = String::new();
+        write(
+            &mut desk,
+            Ime::Preedit {
+                window,
+                value,
+                cursor,
+            },
+        );
+        let value = "矿洞".into();
+        write(&mut desk, Ime::Commit { window, value });
+        let world = desk.0.0.world_mut();
+        let mut fields =
+            world.query_filtered::<&EditableText, With<NameField>>();
+        let text = fields.single(world).unwrap().value().to_string();
+        assert_eq!(text, "矿洞");
+        // A name that is too long goes back to the last one that fits.
+        for _ in 0..40 {
+            desk.0.write(KeyCode::KeyA, "a");
+        }
+        let world = desk.0.0.world_mut();
+        let text = fields.single(world).unwrap().value().to_string();
+        assert_eq!(text.chars().count(), WaypointName::MAX_CHARS);
+        desk.tap(KeyCode::Escape);
+        assert_eq!(desk.count::<MarkEditor>(), 0);
+        assert_eq!(desk.screen(), MenuScreen::Map);
+        assert_eq!(desk.asked(), []);
+        desk.tap(KeyCode::Escape);
+        assert_eq!(desk.screen(), MenuScreen::None);
+    }
+
+    /// A click on an icon edits its waypoint.
+    #[test]
+    fn waypoints_can_be_changed() {
+        let mut desk = Desk::new(MapRule::Full);
+        desk.give([
+            Desk::point("a", 0, 30, false),
+            Desk::point("", 40, 60, false),
+        ]);
+        desk.tap(KeyCode::KeyM);
+        let at = desk.over(43.5, 58.5);
+        desk.0.drag(at);
+        desk.0.0.update();
+        // Without a name the icon speaks.
+        assert_eq!(desk.caption(), "矿  49 格");
+        desk.click(MouseButton::Left, at);
+        assert_eq!(desk.count::<MarkEditor>(), 1);
+        desk.activate(IconPick(WaypointIcon::Ruin));
+        desk.activate(PinToggle);
+        desk.tap(KeyCode::Enter);
+        let changed = Waypoint {
+            icon: WaypointIcon::Ruin,
+            ..Desk::point("", 40, 60, true)
+        };
+        assert_eq!(desk.asked(), [WaypointRequest::Change(1, changed)]);
+        desk.click(MouseButton::Left, at);
+        desk.activate(Outcome::Delete);
+        assert_eq!(desk.asked(), [WaypointRequest::Remove(1)]);
+        assert_eq!(desk.count::<MarkEditor>(), 0);
     }
 }

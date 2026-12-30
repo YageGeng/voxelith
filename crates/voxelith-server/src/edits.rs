@@ -87,6 +87,32 @@ impl Reach<'_> {
         Ok(block)
     }
 
+    /// Run every check for the work on a block, and return the one that a player aims at.
+    ///
+    /// Only what the role of the block asks for needs a free sight as well.
+    pub(crate) fn station(
+        &self,
+        player: Entity,
+        pos: BlockPos,
+    ) -> Result<BlockId, &'static str> {
+        let block = self.whole(player, pos)?;
+        if self.content.role(block).needs_sight() {
+            self.exposed(player, pos)?;
+        }
+        Ok(block)
+    }
+
+    /// Look at a block within reach that no unloaded half keeps from being changed.
+    pub(crate) fn whole(
+        &self,
+        player: Entity,
+        pos: BlockPos,
+    ) -> Result<BlockId, &'static str> {
+        let block = self.target(player, pos)?;
+        self.unhidden(pos)?;
+        Ok(block)
+    }
+
     /// Require land that belongs to nobody.
     pub(crate) fn unclaimed(&self, pos: BlockPos) -> Result<(), &'static str> {
         if self.land.is_claimed(pos) {
@@ -161,6 +187,12 @@ impl Reach<'_> {
                 .filter(|&id| blocks.def(id).is_some_and(BlockDef::stands));
         }
         Ok(())
+    }
+
+    /// Tell whether work that goes on to the cells beside it may change this one too. That
+    /// leaves out the land of others, the edge of the world and whatever is not in memory.
+    pub(crate) fn is_free(&self, pos: BlockPos) -> bool {
+        self.unclaimed(pos).is_ok() && self.unhidden(pos).is_ok()
     }
 
     /// Read a cell that players may change, wherever they stand.
@@ -683,6 +715,7 @@ impl Edits<'_, '_> {
         }
         if let Some(laid) = laid {
             self.lay_mould(pos, &laid);
+            self.terrain.lay_rope(pos, &laid);
         }
         if let Some(contents) = contents {
             self.store(player, pos, contents);
@@ -763,11 +796,7 @@ impl Edits<'_, '_> {
                 break;
             }
             let at = BlockPos(pos.0 + across * step);
-            if done.contains(&at)
-                || self.reach().cell(at).is_err()
-                || self.reach().unclaimed(at).is_err()
-                || self.reach().unhidden(at).is_err()
-            {
+            if done.contains(&at) || !self.reach().is_free(at) {
                 continue;
             }
             let Some((above, into)) = worked(at) else {

@@ -59,11 +59,11 @@ pub use handbook::{
     Ways,
 };
 pub use items::{
-    Angling, Armor, Bait, BowDef, DropEntry, FishSize, FoodCategory, FoodDef,
-    FoodKind, Force, Garment, GarmentSlot, Gear, Heat, ItemDef, ItemGrip,
-    ItemId, ItemRegistry, Junk, Loot, LootEntry, MealVessel, Pan, Panful,
-    PlainFood, Shield, Shot, Sickness, SwordDef, TagId, Thrust, ToolDef,
-    ToolKind, WeaponDef,
+    Angling, Armor, Bait, BowDef, Crucible, DropEntry, FishSize, FoodCategory,
+    FoodDef, FoodKind, Force, Garment, GarmentSlot, Gear, Heat, ItemDef,
+    ItemGrip, ItemId, ItemRegistry, Junk, Loot, LootEntry, MealVessel, Pan,
+    Panful, PlainFood, Shield, Shot, Sickness, SwordDef, TagId, Thrust,
+    ToolDef, ToolKind, WeaponDef,
 };
 pub use lang::Translations;
 pub use meals::{MealBook, MealRecipe, MixError};
@@ -215,10 +215,8 @@ impl Content {
         let meals = MealBook::load(&packs, known)?;
         meals.check_seasonings(&items)?;
         let metals = MetalBook::load(&packs, known)?;
-        metals.check(&items)?;
         let smithing = SmithingBook::load(&packs, &items, &metals)?;
-        let mut castings = CastBook::load(&packs, known)?;
-        castings.link(known, &patterns, &metals)?;
+        let castings = CastBook::load(&packs, known, &patterns, &metals)?;
         let processing = ProcessBook::load(&packs, known)?;
         let animals = AnimalBook::load(&packs, known)?;
         let traps = TrapBook::load(&packs, known)?;

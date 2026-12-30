@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must read the same messages and work out the same weather.
-    assert_eq!(hello.protocol_version, 39);
+    assert_eq!(hello.protocol_version, 40);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }

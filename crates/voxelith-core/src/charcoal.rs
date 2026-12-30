@@ -203,7 +203,7 @@ pub struct Smoulder {
     pub logs: u8,
     /// The whole second of world time up to which the rest holds. Zero waits for a clock.
     #[builder(default)]
-    pub at: u32,
+    pub at: u64,
     /// How long it has smouldered, in tenths of a second. Rain on the roof slows this down.
     #[builder(default)]
     pub charred: u32,
@@ -293,13 +293,14 @@ impl Smoulder {
     /// rains there in a whole hour.
     pub fn pass(
         &mut self,
-        until: u32,
-        aired: u32,
-        mut rain: impl FnMut(u32) -> bool,
+        until: u64,
+        aired: u64,
+        mut rain: impl FnMut(u64) -> bool,
     ) {
         let gap = until.saturating_sub(self.at);
         let aired = aired.min(gap);
-        self.aired = self.aired.saturating_add(aired);
+        let more = u32::try_from(aired).unwrap_or(u32::MAX);
+        self.aired = self.aired.saturating_add(more);
         let mut from = self.at;
         self.at += gap;
         let end = self.at - aired;
@@ -311,7 +312,8 @@ impl Smoulder {
             } else {
                 Self::DRY
             };
-            let more = (to - from) * rate;
+            // Nobody looks beyond the next whole hour at once.
+            let more = (to - from) as u32 * rate;
             self.charred = (self.charred + more).min(Self::SPENT);
             from = to;
         }
@@ -321,10 +323,10 @@ impl Smoulder {
     ///
     /// The air gets to all of them or to none, so whatever the other one has more of it came
     /// in while this one was not loaded.
-    pub fn follow(&mut self, other: &Self, rain: impl FnMut(u32) -> bool) {
+    pub fn follow(&mut self, other: &Self, rain: impl FnMut(u64) -> bool) {
         if other.at > self.at {
             let aired = other.aired.saturating_sub(self.aired);
-            self.pass(other.at, aired, rain);
+            self.pass(other.at, aired.into(), rain);
             self.open = other.open;
         }
     }
@@ -369,6 +371,28 @@ impl Smoulder {
         left.filter(|(_, count)| *count > 0).map(|(item, count)| {
             ItemStack::builder().item(item).count(count).build()
         })
+    }
+
+    /// Drop the digits that no player sees, so that a replica changes only now and then.
+    ///
+    /// Nobody needs the clock either, which moves on when nothing else does. Where the rest
+    /// would promise something else than what comes out, all digits stay.
+    pub fn rounded(self) -> Self {
+        /// A tenth of an hour, in seconds.
+        const STEP: u32 = 360;
+        const CHARRED: u32 = STEP * Smoulder::DRY;
+        let exact = Self { at: 0, ..self };
+        let rounded = Self {
+            charred: self.charred / CHARRED * CHARRED,
+            aired: self.aired / STEP * STEP,
+            ..exact
+        };
+        let news = |it: &Self| (it.stage(), it.yields());
+        if news(&rounded) == news(&exact) {
+            rounded
+        } else {
+            exact
+        }
     }
 
     /// Refuse what no pile can hold, before a save is trusted.

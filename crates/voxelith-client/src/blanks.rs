@@ -1,13 +1,10 @@
 //! Mirror the blanks of the loaded world and draw each one voxel by voxel.
 use std::{collections::BTreeMap, ops::DerefMut};
 
-use bevy::{
-    ecs::system::SystemParam, math::U8Vec3, platform::collections::HashSet,
-    prelude::*,
-};
+use bevy::{ecs::system::SystemParam, math::U8Vec3, prelude::*};
 use voxelith_core::{
     Blank, BlockDef, BlockId, BlockPos, CELL_COUNT, ChunkCells, Content,
-    LocalIndex, Pattern, RenderLayer, ShapeBox, VoxelFace, VoxelLayer, Work,
+    LocalIndex, Pattern, ShapeBox, VoxelFace, VoxelLayer, Work,
 };
 use voxelith_mesh::{ChunkMeshData, PackedTint};
 use voxelith_protocol::BlankChanged;
@@ -16,7 +13,8 @@ use crate::{
     ClientAssets, ClientContent, ClientLight, ClientSet, ClientState,
     WorldCamera,
     chunks::Notes,
-    render::{RenderOrigin, Terrain},
+    models::{CellMesher, CellModel},
+    render::Terrain,
 };
 
 pub(crate) struct BlankPlugin;
@@ -26,7 +24,7 @@ impl Plugin for BlankPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (BlankModel::sync, Framed::fade)
+            (CellModel::<BlankMesher<'static>>::sync, Framed::fade)
                 .chain()
                 .after(ClientSet::Present)
                 .run_if(in_state(ClientState::Playing)),
@@ -152,17 +150,11 @@ impl Notes<LiveBlank> {
 #[derive(Component)]
 pub(crate) struct Framed(pub(crate) f32);
 
-/// The model of one blank together with the state that it shows.
-#[derive(Component)]
-struct BlankModel {
-    pos: BlockPos,
-    shown: (LiveBlank, u8),
-}
-
 /// Draw a blank and what is left to do: waste in orange, missing clay as empty frames.
 #[derive(SystemParam)]
 pub(crate) struct BlankMesher<'w> {
     content: Res<'w, ClientContent>,
+    light: Res<'w, ClientLight>,
     assets: Res<'w, ClientAssets>,
     meshes: ResMut<'w, Assets<Mesh>>,
     frames: ResMut<'w, Assets<GizmoAsset>>,
@@ -172,56 +164,6 @@ impl BlankMesher<'_> {
     // Linear factors for the pale texture of a stone. Two tones make the voxels countable.
     const KEPT: [[f32; 3]; 2] = [[0.47; 3], [0.57; 3]];
     const WASTE: [[f32; 3]; 2] = [[1., 0.32, 0.05], [0.83, 0.26, 0.04]];
-
-    /// Upload the work so far and the frames of all that is still missing.
-    ///
-    /// A pack without the pattern cannot tell what is left to do.
-    fn draw(
-        &mut self,
-        (live, level): (LiveBlank, u8),
-    ) -> (Handle<Mesh>, Handle<GizmoAsset>) {
-        let content = &self.content.0;
-        let def = content.blocks.def(live.block).expect("registered blank");
-        let uvs = def
-            .art
-            .textures
-            .each_ref()
-            .map(|t| self.assets.atlas.uv(t.path()));
-        let shaped = live.pattern(content);
-        let mut frames = Handle::default();
-        let data = if def.work() == Some(Work::Clay) {
-            let sides = if let Some((blank, pattern)) = shaped {
-                let todo = pattern.todo(&blank);
-                let mut missing = GizmoAsset::new();
-                let color = Color::BLACK;
-                Self::outline(&mut missing, blank.layer, &todo, color);
-                frames = self.frames.add(missing);
-                live.sides(content)
-            } else {
-                // Until somebody chooses a shape, the clay is the lump of its block.
-                def.shape.boxes().iter().flat_map(ShapeBox::faces).collect()
-            };
-            let sides = sides.into_iter().map(|side| (side, PackedTint::WHITE));
-            ChunkMeshData::of_faces(sides, &uvs, level)
-        } else {
-            let todo = shaped.map(|(blank, pattern)| pattern.todo(&blank));
-            let voxels =
-                live.progress.map_or(Pattern::WHOLE, |blank| blank.voxels);
-            ChunkMeshData::of_layer(&voxels, &uvs, level, |x, z| {
-                let waste = todo.is_some_and(|todo| todo.has(x, z));
-                let tones = if waste { Self::WASTE } else { Self::KEPT };
-                let [even, odd] = tones;
-                PackedTint::from(if (x + z) % 2 == 0 { even } else { odd })
-            })
-        };
-        // Between the choice of a shape and the first dab there is no clay to show.
-        let mesh = if data.positions.is_empty() {
-            Handle::default()
-        } else {
-            self.meshes.add(Terrain::mesh(data))
-        };
-        (mesh, frames)
-    }
 
     /// Draw a thin frame around every one of these voxels of a layer, each edge only once.
     ///
@@ -262,50 +204,87 @@ impl BlankMesher<'_> {
     }
 }
 
-impl BlankModel {
-    /// Keep one model on every blank and rebuild it only for a visible change.
-    fn sync(
-        mut commands: Commands<'_, '_>,
-        blanks: Res<'_, Blanks>,
-        (light, origin, terrain): (
-            Res<'_, ClientLight>,
-            Res<'_, RenderOrigin>,
-            Res<'_, Terrain>,
-        ),
-        mut mesher: BlankMesher<'_>,
-        mut models: Query<'_, '_, (Entity, &mut Self, &mut Mesh3d, &mut Gizmo)>,
-        mut missing: Local<'_, HashSet<BlockPos>>,
-    ) {
-        missing.extend(blanks.iter().map(|(pos, _)| pos));
-        for (entity, mut model, mut mesh, mut frames) in &mut models {
-            let pos = model.pos;
-            let Some(&blank) = blanks.get(pos) else {
-                commands.entity(entity).despawn();
-                continue;
+impl CellMesher for BlankMesher<'static> {
+    type Note = LiveBlank;
+    type Look = (LiveBlank, u8);
+
+    const FRAMED: Option<f32> = Some(1.);
+
+    /// Every known blank shows, whatever state it is in.
+    fn look(
+        this: &BlankMesher<'_>,
+        pos: BlockPos,
+        &live: &LiveBlank,
+    ) -> Option<Self::Look> {
+        Some((live, this.light.sample(pos)))
+    }
+
+    /// Upload the work so far.
+    ///
+    /// A pack without the pattern cannot tell what is left to do.
+    fn draw(
+        this: &mut BlankMesher<'_>,
+        &(live, level): &Self::Look,
+    ) -> Handle<Mesh> {
+        let content = &this.content.0;
+        let def = content.blocks.def(live.block).expect("registered blank");
+        let uvs = def
+            .art
+            .textures
+            .each_ref()
+            .map(|t| this.assets.atlas.uv(t.path()));
+        let shaped = live.pattern(content);
+        let data = if def.work() == Some(Work::Clay) {
+            let sides = if shaped.is_some() {
+                live.sides(content)
+            } else {
+                // Until somebody chooses a shape, the clay is the lump of its block.
+                def.shape.boxes().iter().flat_map(ShapeBox::faces).collect()
             };
-            missing.remove(&pos);
-            let next = (blank, light.sample(pos));
-            if model.shown != next {
-                model.shown = next;
-                (mesh.0, frames.handle) = mesher.draw(next);
-            }
+            let sides = sides.into_iter().map(|side| (side, PackedTint::WHITE));
+            ChunkMeshData::of_faces(sides, &uvs, level)
+        } else {
+            let todo = shaped.map(|(blank, pattern)| pattern.todo(&blank));
+            let voxels =
+                live.progress.map_or(Pattern::WHOLE, |blank| blank.voxels);
+            ChunkMeshData::of_layer(&voxels, &uvs, level, |x, z| {
+                let waste = todo.is_some_and(|todo| todo.has(x, z));
+                let tones = if waste {
+                    BlankMesher::WASTE
+                } else {
+                    BlankMesher::KEPT
+                };
+                let [even, odd] = tones;
+                PackedTint::from(if (x + z) % 2 == 0 { even } else { odd })
+            })
+        };
+        // Between the choice of a shape and the first dab there is no clay to show.
+        if data.positions.is_empty() {
+            return Handle::default();
         }
-        for pos in missing.drain() {
-            let blank = *blanks.get(pos).expect("listed blank");
-            let shown = (blank, light.sample(pos));
-            let (mesh, handle) = mesher.draw(shown);
-            let mesh = Mesh3d(mesh);
-            let layer = RenderLayer::Opaque;
-            let model = terrain.spawn(&mut commands, &origin, pos, layer, mesh);
-            let frames = Gizmo {
-                handle,
-                // Many lines share a plane with the clay or the ground.
-                depth_bias: -0.001,
-                ..default()
-            };
-            let this = Self { pos, shown };
-            commands.entity(model).insert((this, frames, Framed(1.)));
+        this.meshes.add(Terrain::mesh(data))
+    }
+
+    /// Upload the frames of all clay that is still missing.
+    fn frame(
+        this: &mut BlankMesher<'_>,
+        (live, _): &Self::Look,
+        last: Option<&Self::Look>,
+    ) -> Option<Handle<GizmoAsset>> {
+        if last.is_some_and(|(last, _)| last == live) {
+            return None;
         }
+        let content = &this.content.0;
+        let clay = content.blocks.work(live.block) == Some(Work::Clay);
+        let shaped = live.pattern(content).filter(|_| clay);
+        let Some((blank, pattern)) = shaped else {
+            return Some(Handle::default());
+        };
+        let mut missing = GizmoAsset::new();
+        let todo = pattern.todo(&blank);
+        let color = Color::BLACK;
+        BlankMesher::outline(&mut missing, blank.layer, &todo, color);
+        Some(this.frames.add(missing))
     }
 }
 
@@ -333,7 +312,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::tests::Harness;
+    use crate::{render::RenderOrigin, tests::Harness};
     use bevy::ecs::system::RunSystemOnce;
     use voxelith_core::{ChunkPos, ChunkStorage, ItemId};
     use voxelith_protocol::{ChunkData, ColumnUnload, TerrainEvent};
@@ -460,8 +439,12 @@ mod tests {
         ) -> Option<(Entity, Handle<Mesh>, usize, Vec3)> {
             let pos = Self::CHUNK.block(index);
             let world = self.session.0.world_mut();
-            let mut models =
-                world.query::<(Entity, &BlankModel, &Mesh3d, &Transform)>();
+            let mut models = world.query::<(
+                Entity,
+                &CellModel<BlankMesher<'static>>,
+                &Mesh3d,
+                &Transform,
+            )>();
             let mut found = models
                 .iter(world)
                 .filter(|(_, model, ..)| model.pos == pos)

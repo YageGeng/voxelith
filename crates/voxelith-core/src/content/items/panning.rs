@@ -1,4 +1,23 @@
 //! A pan, what can be washed in it, and what the water leaves behind.
+//!
+//! Washing goes through several hands:
+//!
+//! - This file tells what goes into a pan, how long it lasts and what comes to light.
+//! - [`crate::UseAction::Pan`] is the hold. It names the pan as it is right now, so that every
+//!   stretch and every load moves the hold along.
+//! - [`crate::Inventory::feeds`], [`fill_pan`](crate::Inventory::fill_pan) and
+//!   [`rinse_pan`](crate::Inventory::rinse_pan) change the pan in the hand, on both ends.
+//! - `HeldUse::pan` of the server checks the water, takes the satiety and draws the finds. The
+//!   client only shows them.
+//!
+//! These rules hold everywhere:
+//!
+//! - An empty pan and its full ones name each other, which the loader checks. So the same pan
+//!   always comes back, and a full pan never goes into another one.
+//! - The wear of a full pan counts the stretches that are left. The last one leaves the empty
+//!   pan, and so does a save with none left.
+//! - Each find has a chance of its own in each stretch, whatever else comes to light. Only the
+//!   riches of the world change it.
 use std::{collections::BTreeMap, time::Duration};
 
 use fastrand::Rng;

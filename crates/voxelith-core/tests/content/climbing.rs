@@ -2,7 +2,8 @@
 use glam::IVec3;
 use serde_json::json;
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CellState, Climb, Facing, Ingredient,
+    BlockId, BlockPos, BlockRegistry, CellState, Chunk, Climb, Facing,
+    Ingredient, LocalIndex,
 };
 
 use super::Fixtures;
@@ -197,4 +198,36 @@ fn a_wall_needs_a_facing() {
         Fixtures::write_block(&dir, "ladder", block);
         Fixtures::rejected(&dir, "blocks/ladder", "support", &["facing"]);
     }
+}
+
+/// The disk keeps how worn a part of a rope is, for as long as one hangs there. No rope is
+/// left without any use.
+#[test]
+fn worn_ropes_survive_the_disk() {
+    let content = Fixtures::bundled();
+    let rope = content.blocks.id("base:rope-hanging-east").unwrap();
+    let water = content.blocks.id("base:water-fresh").unwrap();
+    let wet = CellState {
+        block: water,
+        inner: Some(rope),
+    };
+    let [dry, sunk, gone] = [1, 2, 3].map(LocalIndex);
+    let load = |ropes: &[(LocalIndex, u16)]| {
+        let mut chunk = Chunk::uniform(BlockId::AIR);
+        chunk.set_edited(dry, rope);
+        chunk.set_edited(sunk, wet);
+        chunk.ropes.extend(ropes.iter().copied());
+        let bytes = chunk.to_saved_bytes(&content);
+        Chunk::from_saved_bytes(&bytes, &content)
+    };
+    let worn = [(dry, 5), (sunk, 1)];
+    let chunk = load(&[worn[0], worn[1], (gone, 9)]).unwrap();
+    assert_eq!(chunk.ropes, worn.into());
+    load(&[(dry, 0)]).unwrap_err();
+    // Another block in its place forgets it, but frozen water does not.
+    let mut chunk = chunk;
+    let ice = content.blocks.id("base:lake-ice").unwrap();
+    chunk.set_edited(sunk, CellState { block: ice, ..wet });
+    chunk.set_edited(dry, BlockId::AIR);
+    assert_eq!(chunk.ropes, [worn[1]].into());
 }

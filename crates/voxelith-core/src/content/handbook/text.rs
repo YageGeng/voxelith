@@ -5,9 +5,9 @@ use typed_builder::TypedBuilder;
 
 use super::{Guide, Larder, Quotable};
 use crate::{
-    Angling, BlockDef, BowDef, Call, CellarFlaw, Charring, Content,
-    ContentError, Exposure, Farm, Flow, FoodDef, Forge, Garment, Hive,
-    Individual, Ingredient, ItemDef, ItemStack, MapTile, Metal, Night,
+    Angling, Armor, BlockDef, BlockId, BowDef, Call, CellarFlaw, Charring,
+    Content, ContentError, Exposure, Farm, Flow, FoodDef, Forge, Garment, Hive,
+    Individual, Ingredient, ItemDef, ItemId, ItemStack, MapTile, Night,
     Nutrition, Pen, Quality, Readings, RecipeInput, Room, Samples, SignText,
     Stall, Territory, Translations, UseAction, Vitals, Waypoints, WeaponDef,
 };
@@ -46,6 +46,17 @@ impl GuideText {
 /// - `{chest.planks}`: how much of an item or a group goes into it, or comes out of a block
 /// - `{flour.makes}`, `{flour.seconds}`: how much one batch gives, and how long it takes
 /// - `{copper-bits.from.copper-ingot}`: how much a batch gives that takes an item or a group
+/// - `{copper-axe.salvage}`: how many bits a chisel gets out of something of metal
+/// - `{tin-bronze-ingot.least.tin-ingot}`, `{tin-bronze-ingot.most.tin-ingot}`: the limits of a
+///   metal in an alloy, in percent
+/// - `{tin-bronze-ingot.batch.3.tin-ingot}`: how many nuggets of a metal go into so many ingots
+///   of an alloy
+/// - `{black-bronze-ingot.thrift.gold-ingot}`: how many nuggets of a metal are in the filling
+///   of a crucible that saves the most of everything but the main metal
+/// - `{crop-carrot-1.chance.carrot-seeds}`: how often a break gives something, or how often one
+///   stretch of washing brings it out of a full pan, in percent
+/// - `{skep-full.take.honeycomb}`: how much an empty hand takes out of a block
+/// - `{berry-bush-acerola.first}`, `{berry-bush-acerola.last}`: the months in which a bush bears fruit
 /// - `{trough-hay-1.layers}`, `{trough-hay-1.portions}`: how many layers fit into a store for
 ///   animals, and what one of them is worth
 /// - `{crop-grain-1.nitrogen}`: how much of a nutrient a crop or a fertilizer changes
@@ -53,6 +64,8 @@ impl GuideText {
 /// - `{kiln.hours}`, `{pot.hours}`, `{farm.reach}`, `{night.from}`, `{player.satiety}`: rules of
 ///   the game
 /// - `{cellar.limit}`, `{cold.grace}`: how rooms and the cold work
+/// - `{armor.least}`, `{mend.lost}`, `{mend.salvage}`: how armor stops blows, and what repairs
+///   and a chisel leave of the metal
 /// - `{hour.seconds}`, `{night.hunger}`: what depends on the length of a day in this world
 /// - `{winter.days}`, `{winter.sheep}`: how long the winter is in this world, and the portions
 ///   that an animal eats in it
@@ -256,10 +269,7 @@ impl GuideWriter<'_> {
         let quoted = fire.and_then(|fire| match subject {
             "fire" => fire.quote(field),
             "oven" => fire.oven.quote(field),
-            "forge" => match field {
-                "fuel" => Some(fire.forge_fuel.to_string()),
-                _ => fire.forge.quote(field),
-            },
+            "forge" => fire.forge.quote(field),
             "pot" => fire.pot.quote(field),
             "brine" => fire.pot?.brine.quote(field),
             _ => None,
@@ -326,6 +336,8 @@ impl GuideWriter<'_> {
             ("quality", field) => Quality::rule(field),
             ("trade", field) => Stall::rule(field),
             ("mend", "lost") => Some(ItemStack::LOST.into()),
+            ("mend", field) => ItemDef::rule(field),
+            ("armor", field) => Armor::rule(field),
             ("map", field) => {
                 MapTile::rule(field).or_else(|| Waypoints::rule(field))
             },
@@ -437,92 +449,91 @@ impl GuideWriter<'_> {
                     .find(|(it, _)| Some(*it) == item)
                     .map(|(_, count)| count.to_string())
             },
-            _ => {
-                match field {
-                    "layers" => {
-                        return Some(stables.stock(block?)?.most.to_string());
-                    },
-                    "portions" => {
-                        let store = stables.stock(block?)?;
-                        return Some(store.portions.to_string());
-                    },
-                    _ => {},
-                }
-                // Several recipes for the same thing can give different amounts.
-                if let Some(input) = field.strip_prefix("from.") {
-                    let wanted = self.ingredient(pack, input);
-                    let takes =
-                        |it: RecipeInput| wanted.contains(&Some(it.item));
-                    let recipe = recipes.all().iter().find(|it| {
-                        Some(it.output.0) == item
-                            && it.shape.inputs().any(takes)
-                    })?;
-                    return Some(recipe.output.1.to_string());
-                }
-                // The least or the most percent of a metal in an alloy, or how much of it goes
-                // into so many ingots.
-                let share = |end: usize, metal: &str| {
-                    let metal = items.id(&Self::code(pack, metal))?;
-                    let mut shares = metals.get(item?)?.alloy.iter();
-                    let (_, share) = shares.find(|it| it.0 == metal)?;
-                    share.get(end).map(u8::to_string)
-                };
-                if let Some(metal) = field.strip_prefix("least.") {
-                    return share(0, metal);
-                }
-                if let Some(metal) = field.strip_prefix("most.") {
-                    return share(1, metal);
-                }
-                // Guides count nuggets, so all pieces have to be of one size.
-                let mix = || {
-                    let mut crucibles = items.iter();
-                    let room = crucibles.find_map(|(_, def)| def.crucible)?;
-                    let alloy = metals.get(item?)?;
-                    let mut parts = alloy.alloy.iter();
-                    let even =
-                        |&(it, _)| metals.get(it).is_some_and(Metal::is_even);
-                    parts.all(even).then_some((alloy, room))
-                };
-                if let Some(batch) = field.strip_prefix("batch.") {
-                    let (ingots, metal) = batch.split_once('.')?;
-                    let metal = items.id(&Self::code(pack, metal))?;
-                    let (alloy, room) = mix()?;
-                    let takes = alloy.batch(ingots.parse().ok()?, room)?;
-                    let mut takes = takes.into_iter();
-                    let (_, count) = takes.find(|it| it.0 == metal)?;
-                    return Some(count.to_string());
-                }
-                if let Some(metal) = field.strip_prefix("thrift.") {
-                    let metal = items.id(&Self::code(pack, metal))?;
-                    let (alloy, room) = mix()?;
-                    let filling = alloy.thrift(room)?;
-                    let (_, count) = filling.iter().find(|it| it.0 == metal)?;
-                    return Some(count.to_string());
-                }
-                // How likely a break gives at least the first of something, or how often a
-                // pan brings it up.
-                if let Some(given) = field.strip_prefix("chance.") {
-                    let given = items.id(&Self::code(pack, given))?;
-                    let load = item
-                        .and_then(|it| items.def(it)?.panful.as_ref())
-                        .and_then(|load| load.chance(given));
-                    let dropped = || {
-                        let mut drops = blocks.def(block?)?.mining.drops.iter();
-                        Some(drops.find(|it| it.item == given)?.chance)
-                    };
-                    let chance = load.or_else(dropped)?;
-                    return Some(Self::chance(chance));
-                }
-                // An empty hand takes out what is ready, and a break can give something else.
-                if let Some(taken) = field.strip_prefix("take.") {
-                    let item = items.id(&Self::code(pack, taken))?;
-                    let process = processing.find(block?, None, items)?;
-                    let mut outputs = process.outputs.iter();
-                    let (_, count) = outputs.find(|it| it.0 == item)?;
-                    return Some(count.to_string());
-                }
-                self.amount(code, self.ingredient(pack, field))
+            "layers" => Some(stables.stock(block?)?.most.to_string()),
+            "portions" => Some(stables.stock(block?)?.portions.to_string()),
+            _ => match field.split_once('.') {
+                Some((relation, name)) => {
+                    self.relation(pack, (item, block), (relation, name))
+                },
+                None => self.amount(code, self.ingredient(pack, field)),
             },
+        }
+    }
+
+    /// Tell how an item or a block stands to another item, which the field names behind the
+    /// kind of their relation.
+    fn relation(
+        &self,
+        pack: &str,
+        (item, block): (Option<ItemId>, Option<BlockId>),
+        (relation, name): (&str, &str),
+    ) -> Option<String> {
+        let Content {
+            items,
+            blocks,
+            metals,
+            processing,
+            recipes,
+            ..
+        } = self.content;
+        // Only a batch says how large it is before it names the other item.
+        let (ingots, name) = match relation {
+            "batch" => name.split_once('.')?,
+            _ => ("", name),
+        };
+        let other = || items.id(&Self::code(pack, name));
+        let share = |end: usize| {
+            let (metal, mut shares) =
+                (other()?, metals.get(item?)?.alloy.iter());
+            let (_, share) = shares.find(|it| it.0 == metal)?;
+            share.get(end).map(u8::to_string)
+        };
+        match relation {
+            // Several recipes for the same thing can give different amounts.
+            "from" => {
+                let wanted = self.ingredient(pack, name);
+                let takes = |it: RecipeInput| wanted.contains(&Some(it.item));
+                let recipe = recipes.all().iter().find(|it| {
+                    Some(it.output.0) == item && it.shape.inputs().any(takes)
+                })?;
+                Some(recipe.output.1.to_string())
+            },
+            "least" => share(0),
+            "most" => share(1),
+            "batch" => {
+                let (_, crucible) = items.crucible()?;
+                let ingots = ingots.parse().ok()?;
+                let pair = [item?, other()?];
+                let count = metals.in_batch(pair, ingots, crucible.units)?;
+                Some(count.to_string())
+            },
+            "thrift" => {
+                let (_, crucible) = items.crucible()?;
+                let count =
+                    metals.in_thrift([item?, other()?], crucible.units)?;
+                Some(count.to_string())
+            },
+            // A pan brings it up now and then, and a break gives at least the first of it.
+            "chance" => {
+                let given = other()?;
+                let load = item
+                    .and_then(|it| items.def(it)?.panful.as_ref())
+                    .and_then(|load| load.chance(given));
+                let dropped = || {
+                    let mut drops = blocks.def(block?)?.mining.drops.iter();
+                    Some(drops.find(|it| it.item == given)?.chance)
+                };
+                load.or_else(dropped).map(Self::chance)
+            },
+            // An empty hand takes out what is ready, and a break can give something else.
+            "take" => {
+                let taken = other()?;
+                let process = processing.find(block?, None, items)?;
+                let mut outputs = process.outputs.iter();
+                let (_, count) = outputs.find(|it| it.0 == taken)?;
+                Some(count.to_string())
+            },
+            _ => None,
         }
     }
 

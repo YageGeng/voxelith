@@ -5,11 +5,13 @@ use std::collections::VecDeque;
 
 use bevy::{
     math::Vec3Swizzles,
-    platform::collections::{HashMap, hash_map::Entry},
+    platform::collections::{HashMap, HashSet, hash_map::Entry},
     prelude::*,
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, CellState, ChunkPos, Flow, Span};
+use voxelith_core::{
+    BlockId, BlockPos, COLUMN_CELLS, CellState, Chunk, ChunkPos, Flow, Span,
+};
 
 use crate::{
     ChunkMap, environment::Environment, terrain::TerrainWriter, world::Registry,
@@ -57,9 +59,9 @@ impl Course {
 pub(crate) struct Channels {
     /// What each block of this session means to the water, by its ID.
     courses: Box<[Course]>,
-    /// Cells in or beside a channel that somebody has changed in this tick.
+    /// Cells in or beside a channel that somebody has changed in this tick, however often.
     #[builder(default)]
-    edits: Vec<BlockPos>,
+    edits: HashSet<BlockPos>,
     /// Channels that have been published lately, in the order of their layers. Those without
     /// a doubt any more are only still in here because nobody has got to them.
     #[builder(default)]
@@ -126,14 +128,18 @@ impl Channels {
         }
     }
 
+    /// Tell whether only the water in a channel has come or gone.
+    pub(crate) fn is_flip(&self, old: BlockId, new: BlockId) -> bool {
+        matches!(self.course(old), Course::Channel { other, .. } if other == new)
+    }
+
     /// Remember an edit that can change the water in the channels around it. Water that
     /// comes or goes is no such edit.
     pub(crate) fn note(&mut self, pos: BlockPos, old: BlockId, new: BlockId) {
-        let course = self.course(old);
-        let flips =
-            matches!(course, Course::Channel { other, .. } if other == new);
-        if !flips && !course.is_like(self.course(new)) {
-            self.edits.push(pos);
+        if !self.is_flip(old, new)
+            && !self.course(old).is_like(self.course(new))
+        {
+            self.edits.insert(pos);
         }
     }
 
@@ -173,12 +179,26 @@ impl Channels {
         let TerrainWriter {
             channels, chunks, ..
         } = &mut terrain;
-        let (mut cells, left) = channels.follow_edits(chunks);
+        let edits = channels.edits.len();
+        let (cells, left) = channels.follow_edits(chunks);
+        let written = cells.len();
+        if written > 0 {
+            tracing::debug!(
+                "{edits} edits changed the water in {written} channels"
+            );
+            terrain.commit(&mut environment, &cells);
+        }
+        let TerrainWriter {
+            channels, chunks, ..
+        } = &mut terrain;
         channels.search(chunks, left);
-        channels.take_flips(chunks, &mut cells);
+        let cells = channels.take_flips(chunks, written);
         if !cells.is_empty() {
-            tracing::debug!("the water in {} channels changed", cells.len());
-            let cells: Vec<_> = cells.into_iter().collect();
+            let rest = channels.queue.len();
+            tracing::debug!(
+                "the water in {} published channels changed, and {rest} wait",
+                cells.len()
+            );
             terrain.commit(&mut environment, &cells);
         }
     }
@@ -191,17 +211,17 @@ impl Channels {
     fn follow_edits(
         &mut self,
         chunks: &ChunkMap,
-    ) -> (HashMap<BlockPos, CellState>, usize) {
+    ) -> (Vec<(BlockPos, CellState)>, usize) {
         let edits = std::mem::take(&mut self.edits);
         let mut survey = Surveyor::new(self, chunks);
         for edit in edits {
             for step in std::iter::once(IVec3::ZERO).chain(Self::SIDES) {
-                survey.visit(BlockPos(edit.0 + step), 0);
+                survey.start(BlockPos(edit.0 + step));
             }
         }
         survey.follow(Self::WAY, usize::MAX);
         let survey = survey.finish();
-        let mut cells = HashMap::new();
+        let mut cells = Vec::new();
         for (reach, fills) in self.learn(&survey) {
             // Whatever is wrong farther away has been so before, and can wait for its turn.
             if reach.steps < Flow::LENGTH {
@@ -231,7 +251,7 @@ impl Channels {
             starts.push(start);
             // One look settles all doubts near each other.
             if self.doubts.contains_key(&start) && !survey.knows(start) {
-                survey.visit(start, 0);
+                survey.start(start);
                 survey.follow(usize::MAX, most);
             }
         }
@@ -263,10 +283,10 @@ impl Channels {
             if !survey.is_sure(place, reach.steps) {
                 continue;
             }
-            if let Entry::Occupied(doubt) = self.doubts.entry(reach.pos)
-                && survey.is_sure(place, reach.steps + *doubt.get())
+            if let Some(doubt) = self.doubts.get(&reach.pos)
+                && survey.is_sure(place, reach.steps + doubt)
             {
-                doubt.remove();
+                self.doubts.remove(&reach.pos);
             }
             if let Some(flips) = self.flips.get_mut(&reach.pos.column()) {
                 flips.remove(&reach.pos);
@@ -298,18 +318,20 @@ impl Channels {
         }
     }
 
-    /// Add as many of the other changes as this tick still has time for, column by column,
-    /// because each of them has all of its fields looked at.
+    /// Take as many of the other changes as this tick still has time for after those of its
+    /// edits, column by column, because each of them has all of its fields looked at.
     fn take_flips(
         &mut self,
         chunks: &ChunkMap,
-        cells: &mut HashMap<BlockPos, CellState>,
-    ) {
+        written: usize,
+    ) -> Vec<(BlockPos, CellState)> {
+        let most = Self::WRITES.saturating_sub(written);
+        let mut cells = Vec::new();
         let mut all = std::mem::take(&mut self.flips);
         all.retain(|_, flips| {
-            if cells.len() < Self::WRITES {
+            if cells.len() < most {
                 flips.retain(|&pos, &mut fills| {
-                    let waits = cells.len() >= Self::WRITES;
+                    let waits = cells.len() >= most;
                     if !waits {
                         cells.extend(self.flipped(pos, fills, chunks));
                     }
@@ -319,6 +341,7 @@ impl Channels {
             !flips.is_empty()
         });
         self.flips = all;
+        cells
     }
 }
 
@@ -338,11 +361,72 @@ struct Survey {
 }
 
 /// A channel on the way of a survey.
+#[derive(TypedBuilder)]
 struct Reach {
     pos: BlockPos,
     block: BlockId,
     /// The cells between here and the beginning.
     steps: usize,
+    /// The level that it is in.
+    level: usize,
+    /// Where the channels beside it are in the list, as far as somebody has looked.
+    #[builder(default)]
+    beside: [Option<usize>; 4],
+}
+
+/// One level of a chunk. Water never leaves its height, so that nearly all of its steps stay
+/// in here, and only those over the rim have to look for the next chunk.
+struct Level<'a> {
+    /// Nothing if it is not in memory.
+    chunk: Option<&'a Chunk>,
+    /// Where the channels in its cells are in the list, if somebody has been there.
+    places: Places,
+}
+
+/// The channels of a level by the numbers of their cells. Most levels only have a few of them,
+/// while others are full.
+enum Places {
+    Few(Vec<(usize, u32)>),
+    /// One entry for every cell. [`Places::NONE`] stands for no channel.
+    Many(Box<[u32]>),
+}
+
+impl Places {
+    const NONE: u32 = u32::MAX;
+    /// As many entries as it takes no longer to go through than to look one up.
+    const FEW: usize = 16;
+
+    /// Look up the channel in a cell.
+    fn get(&self, cell: usize) -> Option<usize> {
+        let place = match self {
+            Self::Few(all) => all.iter().find(|it| it.0 == cell)?.1,
+            Self::Many(all) => *all.get(cell)?,
+        };
+        (place != Self::NONE).then_some(place as usize)
+    }
+
+    /// Remember the channel in a cell without any so far.
+    fn insert(&mut self, cell: usize, place: usize) {
+        let place = u32::try_from(place).expect("fewer channels than cells");
+        if let Self::Few(all) = self {
+            if all.len() < Self::FEW {
+                all.push((cell, place));
+                return;
+            }
+            let mut many = vec![Self::NONE; COLUMN_CELLS];
+            for &(cell, place) in &*all {
+                if let Some(slot) = many.get_mut(cell) {
+                    *slot = place;
+                }
+            }
+            *self = Self::Many(many.into());
+        }
+        if let Self::Many(all) = self
+            && let Some(slot) = all.get_mut(cell)
+        {
+            *slot = place;
+        }
+    }
 }
 
 /// Somebody who follows the channels, one place after the other.
@@ -351,7 +435,10 @@ struct Surveyor<'a> {
     courses: &'a [Course],
     chunks: &'a ChunkMap,
     #[builder(default)]
-    known: HashMap<BlockPos, usize>,
+    levels: Vec<Level<'a>>,
+    /// Which level is which, by the chunk and the height in it.
+    #[builder(default)]
+    known: HashMap<(ChunkPos, u8), usize>,
     #[builder(default)]
     reached: Vec<Reach>,
     /// Channels beside a lake.
@@ -377,44 +464,87 @@ impl<'a> Surveyor<'a> {
 
     /// Tell whether somebody has already been in a cell.
     fn knows(&self, pos: BlockPos) -> bool {
-        self.known.contains_key(&pos)
+        let index = pos.local();
+        let level = self.known.get(&(pos.chunk(), index.xyz().1));
+        let level = level.and_then(|&level| self.levels.get(level));
+        level.is_some_and(|it| it.places.get(index.column()).is_some())
     }
 
-    /// Look into a cell so many steps from the beginning, and go on from there later if it
-    /// has a channel. Tell what else there is.
-    fn visit(&mut self, pos: BlockPos, steps: usize) -> Option<Beside> {
-        let Some(block) = self.chunks.block(pos) else {
-            return Some(Beside::Unknown);
+    /// Find the level of a cell.
+    fn level(&mut self, pos: BlockPos) -> usize {
+        let (chunk, (_, y, _)) = (pos.chunk(), pos.local().xyz());
+        *self.known.entry((chunk, y)).or_insert_with(|| {
+            self.levels.push(Level {
+                chunk: self.chunks.0.get(&chunk),
+                places: Places::Few(Vec::new()),
+            });
+            self.levels.len() - 1
+        })
+    }
+
+    /// Look into a cell of a level so many steps from the beginning, and go on from there
+    /// later if it has a channel. Tell what there is.
+    fn visit(&mut self, pos: BlockPos, level: usize, steps: usize) -> Beside {
+        let index = pos.local();
+        let Some(Level {
+            chunk: Some(chunk),
+            places,
+        }) = self.levels.get_mut(level)
+        else {
+            return Beside::Unknown;
         };
+        if let Some(place) = places.get(index.column()) {
+            return Beside::Channel(place);
+        }
+        let block = chunk.get(index);
         match Course::of(block, self.courses) {
-            Course::Dam => None,
-            Course::Lake => Some(Beside::Lake),
+            Course::Dam => Beside::Dam,
+            Course::Lake => Beside::Lake,
             Course::Channel { .. } => {
-                if let Entry::Vacant(place) = self.known.entry(pos) {
-                    place.insert(self.reached.len());
-                    self.reached.push(Reach { pos, block, steps });
-                }
-                None
+                let reach = Reach::builder().pos(pos).block(block);
+                let next = self.reached.len();
+                self.reached.push(reach.steps(steps).level(level).build());
+                places.insert(index.column(), next);
+                Beside::Channel(next)
             },
         }
+    }
+
+    /// Begin at a cell, if it has a channel.
+    fn start(&mut self, pos: BlockPos) {
+        let level = self.level(pos);
+        self.visit(pos, level, 0);
     }
 
     /// Follow the channels from the places that are new, up to so many steps and until about
     /// so many channels are known.
     fn follow(&mut self, way: usize, most: usize) {
         let first = self.next;
-        while let Some(&Reach { pos, steps, .. }) = self.reached.get(self.next)
+        while let Some(&Reach {
+            pos, steps, level, ..
+        }) = self.reached.get(self.next)
         {
             if steps >= way || self.reached.len() >= most {
                 self.depth = Some((first, steps));
                 break;
             }
-            for side in Channels::SIDES {
-                match self.visit(BlockPos(pos.0 + side), steps + 1) {
-                    Some(Beside::Lake) => self.fed.push(self.next),
-                    Some(Beside::Unknown) => self.open.push(self.next),
-                    None => {},
+            let beside = Channels::SIDES.map(|side| {
+                let at = BlockPos(pos.0 + side);
+                let level = if at.chunk() == pos.chunk() {
+                    level
+                } else {
+                    self.level(at)
+                };
+                match self.visit(at, level, steps + 1) {
+                    Beside::Channel(place) => return Some(place),
+                    Beside::Lake => self.fed.push(self.next),
+                    Beside::Unknown => self.open.push(self.next),
+                    Beside::Dam => {},
                 }
+                None
+            });
+            if let Some(reach) = self.reached.get_mut(self.next) {
+                reach.beside = beside;
             }
             self.next += 1;
         }
@@ -428,7 +558,6 @@ impl<'a> Surveyor<'a> {
     /// Work out where the water goes.
     fn finish(self) -> Survey {
         let Self {
-            known,
             reached,
             fed,
             open,
@@ -436,8 +565,8 @@ impl<'a> Surveyor<'a> {
             ..
         } = self;
         let builder = Survey::builder()
-            .fed(Survey::spread(fed, &reached, &known))
-            .open(Survey::spread(open, &reached, &known));
+            .fed(Survey::spread(fed, &reached))
+            .open(Survey::spread(open, &reached));
         builder.reached(reached).depth(depth).build()
     }
 }
@@ -453,11 +582,7 @@ impl Survey {
 
     /// Follow the channels from these on, as far as the water of a lake goes, and mark all
     /// that it gets to.
-    fn spread(
-        from: Vec<usize>,
-        reached: &[Reach],
-        known: &HashMap<BlockPos, usize>,
-    ) -> Vec<bool> {
+    fn spread(from: Vec<usize>, reached: &[Reach]) -> Vec<bool> {
         let mut found = vec![false; reached.len()];
         let mut ring = from;
         for length in 0..Flow::LENGTH {
@@ -471,10 +596,7 @@ impl Survey {
                 if std::mem::replace(mark, true) || length + 1 == Flow::LENGTH {
                     continue;
                 }
-                next.extend(Channels::SIDES.iter().filter_map(|side| {
-                    let beside = known.get(&BlockPos(from.pos.0 + side));
-                    beside.copied()
-                }));
+                next.extend(from.beside.iter().flatten());
             }
             ring = next;
         }
@@ -482,9 +604,12 @@ impl Survey {
     }
 }
 
-/// What a channel touches besides other channels.
+/// What a channel touches.
 enum Beside {
+    /// Another channel, and its place in the list.
+    Channel(usize),
     Lake,
+    Dam,
     /// Land that is not in memory.
     Unknown,
 }
@@ -492,7 +617,7 @@ enum Beside {
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
-    use voxelith_core::{CHUNK_SIZE, Chunk, Farm, FarmWater, Fertility};
+    use voxelith_core::{CHUNK_SIZE, Farm, FarmWater, Fertility};
 
     use super::*;
     use crate::{fire::Fires, tests::Harness};
@@ -659,6 +784,41 @@ mod tests {
         }
     }
 
+    /// However many edits there are in one tick, and however often in the same cell, each
+    /// channel around them is looked at only once.
+    #[test]
+    fn a_crowd_of_edits_looks_once() {
+        let mut plane = Plane::new("channel-crowd", 2);
+        let [dry, rock] =
+            ["water-channel-nesw", "granite"].map(|it| plane.id(it));
+        let wide = 2 * CHUNK_SIZE;
+        for (x, z) in (0..wide).flat_map(|x| (0..wide).map(move |z| (x, z))) {
+            for y in 1..3 {
+                plane.put(BlockPos(Plane::at(x, z).0 + IVec3::Y * y), dry);
+            }
+        }
+        for count in [1, 40] {
+            for (step, floor) in
+                (0..count).flat_map(|step| (0..3).map(move |y| (step, y)))
+            {
+                let at = Plane::at(20 + step % 8, 20 + step / 8).0;
+                let at = BlockPos(at + IVec3::Y * floor);
+                for block in [rock, dry, rock, dry] {
+                    plane.set(at, block);
+                }
+            }
+            let world = plane.0.app.world_mut();
+            world.resource_scope(|world, mut channels: Mut<'_, Channels>| {
+                let edits = usize::try_from(3 * count).unwrap();
+                assert_eq!(channels.edits.len(), edits);
+                let map = world.resource::<ChunkMap>();
+                let (_, left) = channels.follow_edits(map);
+                let all = usize::try_from(3 * wide * wide).unwrap();
+                assert_eq!(Channels::SEARCH - left, all, "{count} edits");
+            });
+        }
+    }
+
     /// Whoever shuts a gate below more channels than one tick can look at has dry channels
     /// behind it in the same tick, while the backlog of a new land still waits.
     #[test]
@@ -721,6 +881,43 @@ mod tests {
         assert!(left(&plane).is_empty());
     }
 
+    /// A lone channel takes no room for a whole level, and neither does land out of memory.
+    #[test]
+    fn sparse_levels_stay_small() {
+        let mut plane = Plane::new("channel-sparse", 1);
+        let dry = plane.id("water-channel");
+        let corner = Plane::at(0, 0).0;
+        let places: Vec<_> = (1..60)
+            .map(|y| BlockPos(corner + IVec3::Y * 2 * y))
+            .filter(|at| at.chunk() == Plane::at(0, 0).chunk())
+            .collect();
+        for &at in &places {
+            plane.put(at, dry);
+        }
+        let world = plane.0.app.world();
+        let channels = world.resource::<Channels>();
+        let map = world.resource::<ChunkMap>();
+        let mut surveyor = Surveyor::new(channels, map);
+        for &at in &places {
+            surveyor.start(at);
+        }
+        surveyor.follow(usize::MAX, usize::MAX);
+        assert_eq!(surveyor.reached.len(), places.len());
+        for level in &surveyor.levels {
+            let Places::Few(all) = &level.places else {
+                panic!("a whole level for one channel");
+            };
+            assert_eq!(all.capacity() > 0, level.chunk.is_some());
+        }
+        // A full level still finds every single one again.
+        surveyor.start(Plane::at(3, 3));
+        surveyor.follow(usize::MAX, usize::MAX);
+        let all = COLUMN_CELLS + places.len();
+        assert_eq!(surveyor.reached.len(), all);
+        assert!((0..CHUNK_SIZE).all(|x| surveyor.knows(Plane::at(x, 31))));
+        assert!(!surveyor.knows(Plane::at(32, 31)));
+    }
+
     /// Thousands of channels that do not touch each other are only looked at once.
     #[test]
     fn lone_channels_settle_together() {
@@ -769,12 +966,13 @@ mod tests {
             let chunk = chunks.0.get_mut(&field.chunk()).unwrap();
             let dirty = std::mem::take(&mut chunk.dirty);
             let mut fires = world.resource_mut::<Fires>();
-            let kilns = std::mem::take(&mut fires.disturbed);
+            let kilns = fires.take_disturbed();
             assert_eq!(kilns.is_empty(), !dirty);
             dirty
         };
         let mut fires = plane.0.app.world_mut().resource_mut::<Fires>();
-        fires.piles.insert(BlockPos(field.0 + IVec3::X));
+        let pile = BlockPos(field.0 + IVec3::X);
+        fires.piles.entry(pile.column()).or_default().insert(pile);
         plane.set(Plane::at(4, 4), lake);
         dirty(&mut plane);
         assert_eq!(plane.settle(), 0);
@@ -807,9 +1005,9 @@ mod tests {
             let mut plane = Plane::new(&format!("plane-{fields}"), 6);
             let mut fires = plane.0.app.world_mut().resource_mut::<Fires>();
             let piles = (0..kilns).map(|it| Plane::at(it % 90, 2 * (it / 90)));
-            fires
-                .piles
-                .extend(piles.map(|at| BlockPos(at.0 - IVec3::Y * 30)));
+            for at in piles.map(|at| BlockPos(at.0 - IVec3::Y * 30)) {
+                fires.piles.entry(at.column()).or_default().insert(at);
+            }
             let [lake, rock, dry] =
                 ["water-fresh", "granite", "water-channel-nesw"]
                     .map(|it| plane.id(it));
@@ -845,5 +1043,35 @@ mod tests {
         let middle = 3 * CHUNK_SIZE / 2;
         plane.set(Plane::at(middle, middle), rock);
         plane.measure("an edit in a backlog");
+    }
+
+    /// Print how long it takes when sixteen players each change a lake on three floors in the
+    /// same tick: as far apart as their water goes, and all of them side by side.
+    #[test]
+    #[ignore = "a measurement for release builds"]
+    fn measure_a_crowd_at_the_channels() {
+        let wide = 12 * CHUNK_SIZE;
+        for (scene, step) in [("sixteen lakes", 96), ("one crowd", 4)] {
+            let mut plane = Plane::new(&format!("plane-crowd-{step}"), 12);
+            let [lake, rock, dry] =
+                ["water-fresh", "granite", "water-channel-nesw"]
+                    .map(|it| plane.id(it));
+            for (x, z) in (0..wide).flat_map(|x| (0..wide).map(move |z| (x, z)))
+            {
+                for y in 1..3 {
+                    plane.put(BlockPos(Plane::at(x, z).0 + IVec3::Y * y), dry);
+                }
+            }
+            for _ in 0..3 {
+                for block in [lake, rock] {
+                    for place in 0..48 {
+                        let at = IVec3::new(place % 4, 0, place / 4 % 4) * step;
+                        let at = at + IVec3::new(48, place / 16, 48);
+                        plane.set(BlockPos(Plane::at(0, 0).0 + at), block);
+                    }
+                    plane.measure(scene);
+                }
+            }
+        }
     }
 }

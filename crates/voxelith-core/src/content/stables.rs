@@ -4,7 +4,7 @@ use serde::Deserialize;
 use super::{
     BlockRegistry, ContentError,
     def::Remap,
-    index::BlockIndex,
+    index::Index,
     pack::{Known, PackBook, PackFile},
 };
 use crate::{BlockId, Store};
@@ -50,7 +50,7 @@ struct Stable {
 pub struct StableBook {
     stables: Vec<Stable>,
     /// Finds the stores by each of their levels.
-    index: BlockIndex,
+    index: Index,
 }
 
 #[derive(Deserialize)]
@@ -149,15 +149,15 @@ impl StableBook {
     /// Add a store along with all of its levels.
     fn push(&mut self, stable: Stable) {
         for &level in &stable.levels {
-            self.index.add(level, self.stables.len());
+            self.index.add(level.0, self.stables.len());
         }
         self.stables.push(stable);
     }
 
     /// List every store that this block is a level of, and which one.
     fn forms(&self, block: BlockId) -> impl Iterator<Item = (&Stable, usize)> {
-        let places = self.index.places(block);
-        places.filter_map(move |place| {
+        let places = self.index.places(block.0).iter();
+        places.filter_map(move |&place| {
             let stable = self.stables.get(place)?;
             let level = stable.levels.iter().position(|&id| id == block)?;
             Some((stable, level))

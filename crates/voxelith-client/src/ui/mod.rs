@@ -144,8 +144,8 @@ pub(crate) enum Slot {
     /// A line in the list of a trader, with what changes hands at once.
     Offer {
         side: TradeSide,
-        index: u8,
-        stack: (ItemId, u16),
+        item: ItemId,
+        count: u16,
     },
     Cursor,
 }
@@ -207,7 +207,9 @@ impl Slot {
                     .spoil(content.0.items.def(item)?.food.map(|_| 0))
                     .build(),
             ),
-            Self::Offer { stack, .. } => Self::goods(stack, content),
+            Self::Offer { item, count, .. } => {
+                Self::goods((item, count), content)
+            },
             Self::Cursor => player.inventory.cursor,
         }
     }

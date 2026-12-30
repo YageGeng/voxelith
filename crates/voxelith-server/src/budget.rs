@@ -1,9 +1,11 @@
 //! How much one client may ask of the server within a tick.
+use std::time::Duration;
+
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 
 use crate::{
-    PlayerInventory,
+    PlayerInventory, ServerPlugin,
     reports::Reports,
     session::{Peers, Session},
 };
@@ -51,6 +53,31 @@ impl Budget {
     }
 }
 
+/// When a hand may strike again, by the clock that stops with the world.
+#[derive(Default)]
+pub(crate) struct Cooldown {
+    ready: Duration,
+}
+
+impl Cooldown {
+    /// Blows that a client sends at its pace can still arrive a little closer together.
+    const JITTER: Duration = ServerPlugin::TICK.saturating_mul(2);
+
+    /// Tell for which moment a blow at this one counts, unless the last one is too recent.
+    ///
+    /// An early one counts for the end of the pause, so that it wins nothing, and whoever it
+    /// hits is not still safe from the last.
+    pub(crate) fn due(&self, now: Duration) -> Option<Duration> {
+        let due = self.ready.max(now);
+        (due <= now + Self::JITTER).then_some(due)
+    }
+
+    /// Begin the pause after a blow. An early one makes it longer.
+    pub(crate) fn rest(&mut self, now: Duration, pause: Duration) {
+        self.ready = self.ready.max(now) + pause;
+    }
+}
+
 /// Something that the player of a client asks for.
 pub(crate) struct Request<'a, T> {
     pub(crate) client: ClientId,
@@ -90,5 +117,30 @@ impl<T: Message> Requests<'_, '_, T> {
             };
             Some((budget.charge(), request))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Blows that come a little early count for the end of the pause, so nobody gains any
+    /// time over a longer while.
+    #[test]
+    fn early_blows_win_nothing() {
+        let pause = Duration::from_millis(500);
+        let early = Cooldown::JITTER;
+        let start = Duration::from_secs(9);
+        let mut hand = Cooldown::default();
+        assert_eq!(hand.due(start), Some(start));
+        hand.rest(start, pause);
+        let second = start + pause;
+        let sooner = second.saturating_sub(early);
+        assert_eq!(hand.due(sooner), Some(second));
+        let too_soon = sooner.saturating_sub(Duration::from_nanos(1));
+        assert_eq!(hand.due(too_soon), None);
+        hand.rest(sooner, pause);
+        assert_eq!(hand.due(second), None);
+        assert_eq!(hand.due(second + pause), Some(second + pause));
     }
 }

@@ -188,8 +188,6 @@ impl Surroundings<'_, '_> {
         reason = "temperatures and times are never negative"
     )]
     fn mould(&self, pos: BlockPos, block: BlockId) -> Option<MouldNews> {
-        /// The degrees between two readings.
-        const STEP: f64 = 10.;
         let content = &self.content.0;
         let casting = content.castings.get(block)?;
         let cast = self.casts.at(pos, casting);
@@ -205,7 +203,7 @@ impl Surroundings<'_, '_> {
                 .uses(cast.uses)
                 .most(casting.uses)
                 .melt(cast.melt)
-                .degrees(((degrees / STEP).round() * STEP) as u16)
+                .degrees(Hot::shown(degrees))
                 .firmness(firmness)
                 .tenths((minutes / 6.).ceil() as u16)
                 .build(),
@@ -245,8 +243,6 @@ impl Surroundings<'_, '_> {
     /// Measure hot metal, and foretell when it gets too hard.
     #[expect(clippy::cast_sign_loss, reason = "nothing is below zero")]
     fn heat(&self, stack: &ItemStack) -> Option<Insight> {
-        // Finer steps would only make the label flicker.
-        const STEP: f64 = 10.;
         let content = &self.content.0;
         let metal = content.workpiece(stack)?.metal;
         let hours = self.clock.now().total_hours;
@@ -255,7 +251,7 @@ impl Surroundings<'_, '_> {
         let left = left / Hot::COOLING / 60.;
         let pace = self.climate.fields.calendar().game_hours_per_real_second();
         Some(Insight::Heat {
-            degrees: ((degrees / STEP).floor() * STEP) as u16,
+            degrees: Hot::shown(degrees),
             seconds: (left / pace).ceil() as u16,
         })
     }

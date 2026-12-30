@@ -19,6 +19,7 @@ from canvas import (
     shift,
 )
 from common import TEXTURES, Output
+from items.bronze import BRONZE_BLOCK_PALETTES
 from pottery import CHAR_ASH, CHAR_DARK, EMBER_FRAMES
 
 # Solid forged copper block palette aligned with tool_copper.
@@ -27,39 +28,6 @@ COPPER_MID: RGB = (176, 94, 54)
 COPPER_LIT: RGB = (218, 142, 90)
 COPPER_RIM: RGB = (232, 168, 114)
 COPPER_PATINA: RGB = (92, 142, 120)
-
-# Bronze anvil block palettes aligned with items/bronze.py ramps:
-# (dark, mid, lit, rim, subtle corner patina).
-BRONZE_BLOCK_PALETTES: dict[str, tuple[RGB, RGB, RGB, RGB, RGB]] = {
-    "tin_bronze": (
-        (102, 72, 30),
-        (168, 128, 60),
-        (218, 180, 100),
-        (238, 210, 130),
-        (90, 132, 108),
-    ),
-    "bismuth_bronze": (
-        (114, 86, 80),
-        (180, 148, 134),
-        (222, 196, 180),
-        (240, 222, 208),
-        (102, 136, 132),
-    ),
-    "black_bronze": (
-        (50, 34, 44),
-        (90, 64, 76),
-        (148, 118, 86),
-        (190, 154, 96),
-        (94, 82, 116),
-    ),
-    "poor_bronze": (
-        (60, 54, 44),
-        (104, 96, 80),
-        (140, 132, 114),
-        (160, 152, 132),
-        (96, 104, 84),
-    ),
-}
 
 # Stacked split firewood palette aligned with kiln_logs.
 WOOD_BARK_DARK: RGB = (70, 48, 30)

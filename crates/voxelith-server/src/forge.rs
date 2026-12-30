@@ -49,20 +49,31 @@ impl Edits<'_, '_> {
                 None
             },
             (Some(Ok(ForgeAction::Put(count))), Some(held)) => {
-                forge.put(ItemStack { count, ..held }, lit, hours);
-                player.spend(slot, count);
-                None
+                match forge.put(ItemStack { count, ..held }, lit, hours) {
+                    Ok(()) => {
+                        player.spend(slot, count);
+                        None
+                    },
+                    Err(stop) => Some(stop.key()),
+                }
             },
             (Some(Ok(ForgeAction::Fill(count))), Some(held)) => {
                 // Whoever crouches measures an alloy out piece by piece.
                 let count = if careful { 1 } else { count };
-                if let Some((metal, each)) = content.metals.smelting(held.item)
-                {
+                let known = content.metals.smelting(held.item);
+                let filled = known.map(|(metal, each)| {
                     let (metal, units) = (metal.ingot, each * count);
-                    forge.fill(Melt { metal, units }, lit, hours);
-                    player.spend(slot, count);
+                    forge.fill(Melt { metal, units }, lit, hours)
+                });
+                // The hand keeps whatever has not found its way into the crucible.
+                match filled {
+                    Some(Ok(())) => {
+                        player.spend(slot, count);
+                        None
+                    },
+                    Some(Err(stop)) => Some(stop.key()),
+                    None => Some("no metal in the hand"),
                 }
-                None
             },
             // Only an empty main hand takes anything out.
             (Some(Ok(ForgeAction::Take)), None)

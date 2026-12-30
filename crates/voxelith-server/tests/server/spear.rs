@@ -8,7 +8,7 @@ use voxelith_core::{
     InventoryAction, ItemStack, Vitals, WeaponDef, Wear,
 };
 use voxelith_protocol::*;
-use voxelith_server::{ChunkMap, DeathPenalty, ItemBody, PlayerVitals};
+use voxelith_server::{ChunkMap, DeathPenalty, ItemBody};
 
 use super::harness::{Harness, TestWorld};
 
@@ -28,18 +28,9 @@ impl Harness {
         (h, spear)
     }
 
-    /// Reach the live meters of any player.
-    fn fighter(&mut self, player: usize) -> Mut<'_, PlayerVitals> {
-        let world = self.server.world_mut();
-        let name = format!("Player{player}");
-        let mut players = world.query::<(&PlayerName, &mut PlayerVitals)>();
-        let found = players.iter_mut(world).find(|(it, _)| it.0 == name);
-        found.expect("admitted player").1
-    }
-
     /// Read how much health a player has lost, in whole points because it grows back.
     fn wounds(&mut self, player: usize) -> f32 {
-        (Vitals::BASE_HEALTH - self.fighter(player).vitals.health).round()
+        (Vitals::BASE_HEALTH - self.vitals(player).health).round()
     }
 
     /// Build a wall three blocks high, this far to the north of the first player.
@@ -54,7 +45,14 @@ impl Harness {
 
     /// Hold the use button with a hand and without any target.
     fn aim(&mut self, slot: HeldSlot) {
-        self.send(0, HoldUse::Start(Hold { slot, target: None }));
+        self.send(
+            0,
+            HoldUse::Start(Hold {
+                slot,
+                target: None,
+                press: 1,
+            }),
+        );
     }
 
     /// Throw what the first player holds and wait until it leaves the hand.
@@ -203,7 +201,14 @@ fn forged_throws_are_refused() {
     h.player(0).inventory.selected = 1;
     let target = Some(h.plot());
     let slot = Hotbar(1);
-    h.send(0, HoldUse::Start(Hold { slot, target }));
+    h.send(
+        0,
+        HoldUse::Start(Hold {
+            slot,
+            target,
+            press: 1,
+        }),
+    );
     h.pump(2 * Harness::AIM);
     assert!(h.drops().is_empty());
     // The spear would land in a chunk that nobody can save.
@@ -319,7 +324,7 @@ fn the_last_throw_breaks_the_spear() {
 #[test]
 fn a_thrown_spear_hits_the_first_player() {
     let (mut h, mut spear) = Harness::duel(&[3., 5., 8.]);
-    h.fighter(1).vitals.dead = Some(DamageCause::Fall);
+    h.vitals(1).dead = Some(DamageCause::Fall);
     h.throw();
     h.pump(10);
     let wounds = [0, 1, 2, 3].map(|i| h.wounds(i));
@@ -429,7 +434,7 @@ fn stabs_that_hurt_nobody() {
     assert_eq!(h.wounds(1), 0., "creative");
     assert_eq!(h.player(0).inventory.hotbar[0], Some(spear));
     let (mut h, _) = Harness::duel(&[2., 3.]);
-    h.fighter(1).vitals.dead = Some(DamageCause::Fall);
+    h.vitals(1).dead = Some(DamageCause::Fall);
     h.stab();
     assert_eq!([h.wounds(1), h.wounds(2)], [0., 3.], "over a body");
     // Creative attackers hurt others, but keep their spear as it is.
@@ -454,10 +459,10 @@ fn forged_stabs_are_refused() {
         assert_eq!(h.wounds(1), 0., "{held:?}");
     }
     h.player(0).inventory.hotbar[0] = Some(spear);
-    h.fighter(0).vitals.dead = Some(DamageCause::Fall);
+    h.vitals(0).dead = Some(DamageCause::Fall);
     h.stab();
     assert_eq!(h.wounds(1), 0., "a dead attacker");
-    h.fighter(0).vitals.dead = None;
+    h.vitals(0).dead = None;
     let eye = BlockPos(h.spawn.floor().as_ivec3() + IVec3::Y);
     let mut chunks = h.server.world_mut().resource_mut::<ChunkMap>();
     let layer = chunks.0.remove(&eye.chunk()).unwrap();
@@ -475,7 +480,7 @@ fn forged_stabs_are_refused() {
 #[test]
 fn stabs_can_kill() {
     let (mut h, _) = Harness::duel(&[2.]);
-    h.fighter(1).vitals.health = 1.;
+    h.vitals(1).health = 1.;
     let stick = h.stack("base:stick", 3);
     h.player(1).inventory.hotbar[0] = Some(stick);
     // The body must not get up before its things have dropped.
@@ -496,7 +501,7 @@ fn stabs_can_kill() {
 fn deadly_spears_leave_no_time_to_disconnect() {
     for thrown in [false, true] {
         let (mut h, _) = Harness::duel(&[3.]);
-        h.fighter(1).vitals.health = 1.;
+        h.vitals(1).health = 1.;
         h.in_hand(1, "base:stick", 3);
         if thrown {
             h.aim(Hotbar(0));
@@ -504,12 +509,12 @@ fn deadly_spears_leave_no_time_to_disconnect() {
             h.send(0, Stab);
         }
         for _ in 0..30 {
-            if h.fighter(1).vitals.dead.is_some() {
+            if h.vitals(1).dead.is_some() {
                 break;
             }
             h.pump(1);
         }
-        assert_eq!(h.fighter(1).vitals.dead, Some(DamageCause::Spear));
+        assert_eq!(h.vitals(1).dead, Some(DamageCause::Spear));
         // The final save of a server writes the items that lie in the world by now.
         let stick = h.item("base:stick");
         let lying = |h: &mut Harness| {
@@ -643,15 +648,22 @@ fn a_new_life_does_not_finish_the_throw() {
     h.face(0, h.spawn, 0.);
     h.in_hand(0, "base:stone-spear", 1);
     let spear = h.in_hand(1, "base:stone-spear", 1);
-    h.fighter(1).vitals.health = 1.;
+    h.vitals(1).health = 1.;
     let (slot, target) = (Hotbar(0), None);
-    h.send(1, HoldUse::Start(Hold { slot, target }));
+    h.send(
+        1,
+        HoldUse::Start(Hold {
+            slot,
+            target,
+            press: 1,
+        }),
+    );
     h.pump(Harness::AIM - 3);
     h.send(0, Stab);
     h.send(1, Respawn);
     h.pump(2);
     assert_eq!(h.received::<Hurt>(1).len(), 1);
-    assert_eq!(h.fighter(1).vitals.dead, None);
+    assert_eq!(h.vitals(1).dead, None);
     h.pump(Harness::AIM);
     assert_eq!(h.player(1).inventory.hotbar[0], Some(spear));
 }
@@ -708,7 +720,7 @@ fn a_deadly_stab_beats_the_closing_chest() {
     player.inventory.hotbar.fill(stone);
     player.inventory.backpack.fill(stone);
     player.inventory.cursor = Some(gift);
-    h.fighter(1).vitals.health = 1.;
+    h.vitals(1).health = 1.;
     let action = InventoryAction::OpenChest(chest);
     let chest = None;
     h.send(
@@ -723,7 +735,7 @@ fn a_deadly_stab_beats_the_closing_chest() {
     let reply = h.received::<InventorySnapshot>(1).last().expect("a reply");
     assert!(reply.chest.is_some());
     h.stab();
-    assert_eq!(h.fighter(1).vitals.dead, Some(DamageCause::Spear));
+    assert_eq!(h.vitals(1).dead, Some(DamageCause::Spear));
     assert!(h.drops().iter().any(|drop| drop.stack.item == gift.item));
     assert!(h.drops().iter().all(|drop| drop.keep_separate));
 }

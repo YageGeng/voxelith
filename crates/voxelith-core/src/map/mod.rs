@@ -15,7 +15,8 @@ use serde::{
 };
 
 use crate::{
-    CHUNK_BITS, COLUMN_CELLS, CodecError, chunk::Checksummed, content::Quotable,
+    CHUNK_BITS, COLUMN_CELLS, CodecError, WorldBorder, chunk::Checksummed,
+    content::Quotable,
 };
 
 /// How much the players of a world may know about where they are.
@@ -176,9 +177,22 @@ impl MapSheet {
         (sheet << Self::BITS) + place
     }
 
+    /// Tell whether any column of a sheet lies between the walls of the world.
+    pub fn is_inside(sheet: IVec2, border: WorldBorder) -> bool {
+        let (first, last) = border.chunk_range().into_inner();
+        // The columns themselves could be too far out for a number.
+        let range = first >> Self::BITS..=last >> Self::BITS;
+        range.contains(&sheet.x) && range.contains(&sheet.y)
+    }
+
     /// Tell whether nothing on the sheet is known.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Count the bytes that the pixels of the sheet take in memory.
+    pub fn size(&self) -> usize {
+        self.0.len() * size_of::<[u16; COLUMN_CELLS]>()
     }
 
     /// Look up a column, which has to be on this sheet.
@@ -263,6 +277,26 @@ mod tests {
         let slots = 0..MapSheet::TILES;
         let places = slots.map(|slot| MapSheet::column(IVec2::ONE, slot));
         assert!(places.map(MapSheet::slot).eq(0..MapSheet::TILES));
+    }
+
+    /// A sheet counts as soon as one of its columns has a cell in the world, and no number is
+    /// too large to ask about.
+    #[test]
+    fn sheets_end_with_the_world() {
+        let border = WorldBorder(257);
+        for (x, z, inside) in [
+            (0, 0, true),
+            (1, -2, true),
+            (2, 0, false),
+            (0, -3, false),
+            (i32::MAX, 0, false),
+            (0, i32::MIN, false),
+            // Its columns would wrap around into the middle of the world.
+            (1 << 29, 1 << 29, false),
+        ] {
+            let sheet = IVec2::new(x, z);
+            assert_eq!(MapSheet::is_inside(sheet, border), inside, "{sheet}");
+        }
     }
 
     /// A sheet comes back from its file. Any flipped bit and any wrong size are found out.

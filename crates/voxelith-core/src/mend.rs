@@ -93,23 +93,26 @@ impl Inventory {
         let Some(mended) = worn.mended(content) else {
             return Some(Err(MendStop::Whole));
         };
-        let loose = self.stacks().filter(|it| metal.is_loose(it));
-        let there: u32 = loose.map(|it| u32::from(it.count)).sum();
-        let there = u16::try_from(there).unwrap_or(u16::MAX);
         let stop = if taken {
             MendStop::Taken
-        } else if tier < metal.anvil {
+        } else if !metal.yields_to(tier) {
             MendStop::Soft
         } else if !self.can_forge(HeldSlot::Offhand, content, metal) {
             MendStop::Hammer
-        } else if there < count {
-            MendStop::Bits(count - there)
         } else {
-            return Some(Ok(Mending {
-                mended,
-                metal,
-                bits: count,
-            }));
+            // Nothing else has to look through all of the bags.
+            let loose = self.stacks().filter(|it| metal.is_loose(it));
+            let there = loose.map(|it| it.count).fold(0, u16::saturating_add);
+            match count.checked_sub(there) {
+                Some(missing @ 1..) => MendStop::Bits(missing),
+                _ => {
+                    return Some(Ok(Mending {
+                        mended,
+                        metal,
+                        bits: count,
+                    }));
+                },
+            }
         };
         Some(Err(stop))
     }
@@ -123,14 +126,9 @@ impl Inventory {
             bits,
         } = mending;
         self.swap_held(self.main_hand(), *mended);
-        let mut left = if pays { *bits } else { 0 };
-        for cell in self.slots_mut() {
-            if let Some(stack) = cell.filter(|it| metal.is_loose(it)) {
-                let taken = stack.count.min(left);
-                left -= taken;
-                let count = stack.count - taken;
-                *cell = (count > 0).then_some(ItemStack { count, ..stack });
-            }
+        if pays {
+            let count = (*bits).into();
+            ItemStack::draw(self.slots_mut(), count, |it| metal.is_loose(it));
         }
     }
 }

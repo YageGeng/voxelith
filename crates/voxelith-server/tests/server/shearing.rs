@@ -3,9 +3,7 @@ use std::num::NonZeroU16;
 
 use bevy::prelude::*;
 use voxelith_core::{DamageCause, GameMode, HeldSlot::Hotbar, Traits};
-use voxelith_protocol::{
-    AnimalCare, Hold, HoldUse, Noise, WorkStopped, WorldNoise,
-};
+use voxelith_protocol::{AnimalCare, Hold, HoldUse, Noise, WorkStopped};
 
 use super::harness::{Harness, NOON};
 
@@ -29,16 +27,9 @@ impl Harness {
             .hardiness(0.5)
             .resistance(0.5)
             .build();
-        let herds = [(code, &[Harness::PEN][..])];
-        let mut h = Self::meadow_of(hour, 1, &herds, |herd| {
-            if kept {
-                (herd.room, herd.stock) = (0, 0.);
-            }
-            for own in &mut herd.animals {
-                (own.generation, own.traits) = (generation, traits);
-            }
+        let mut h = Self::beside(hour, (code, kept), |own| {
+            (own.generation, own.traits) = (generation, traits);
         });
-        h.player(0).mode = GameMode::Survival;
         h.in_hand(0, Self::SHEARS, 1);
         h
     }
@@ -48,27 +39,11 @@ impl Harness {
         self.hold_at(0, Self::SHEARING, 1.5, 0.5);
     }
 
-    /// Tie the only animal to a rope, which then goes into the other hand beside the shears.
-    fn tie_up(&mut self) {
-        let shears = self.stack(Self::SHEARS, 1);
-        let rope = self.stack("base:rope", 1);
-        self.player(0).inventory.hotbar[0] = Some(rope);
-        self.hold_at(0, 25, 1.5, 0.5);
-        let mut bags = self.player(0);
-        bags.inventory.offhand = bags.inventory.hotbar[0].replace(shears);
-        self.follow(0, 20, 1.5, 0.5);
-    }
-
     /// Tell whether everybody sees the only animal without its wool, and how it fares.
     fn shorn(&self) -> (bool, AnimalCare) {
         let cares = self.cares();
-        let (look, care, _) = cares.first().expect("one animal");
-        (look.shorn, *care)
-    }
-
-    /// Count the uses that are left in the shears.
-    fn cuts(&mut self) -> Option<u16> {
-        self.player(0).inventory.hotbar[0]?.durability
+        let (look, ..) = cares.first().expect("one animal");
+        (look.shorn, self.care())
     }
 }
 
@@ -86,19 +61,17 @@ fn only_owned_sheep_give_wool() {
         let mut h = Harness::shearer(code, generation, kept);
         assert!(!h.shorn().0, "{context}");
         assert_eq!(h.shorn().1.shear, gives, "{context}");
-        let uses = h.cuts().expect("shears");
+        let uses = h.uses(0).expect("shears");
         h.shear();
         let wool = u16::from(gives) * 3;
         assert_eq!(h.owned(0, "base:wool"), wool, "{context}");
         assert_eq!(h.shorn().0, gives, "{context}");
-        assert_eq!(h.cuts(), Some(uses - u16::from(gives)), "{context}");
-        let noises = h.received::<WorldNoise>(0).iter();
-        let snips = noises.filter(|it| it.noise == Noise::Shearing).count();
-        assert_eq!(snips, usize::from(gives), "{context}");
+        assert_eq!(h.uses(0), Some(uses - u16::from(gives)), "{context}");
+        assert_eq!(h.heard(Noise::Shearing), usize::from(gives), "{context}");
         // There is nothing left to take, whatever the client claims.
         h.shear();
         assert_eq!(h.owned(0, "base:wool"), wool, "{context}");
-        assert_eq!(h.cuts(), Some(uses - u16::from(gives)), "{context}");
+        assert_eq!(h.uses(0), Some(uses - u16::from(gives)), "{context}");
     }
 }
 
@@ -161,7 +134,7 @@ fn full_bags_lose_no_wool() {
             assert_eq!(h.owned(0, "base:wool"), 3);
             assert!(h.spilled().is_empty());
         } else {
-            assert_eq!(h.cuts(), Some(1));
+            assert_eq!(h.uses(0), Some(1));
             assert_eq!(h.owned(0, "base:wool"), 0);
             assert_eq!(h.spilled(), [("base:wool", 3)]);
         }
@@ -181,13 +154,27 @@ fn nobody_shears_ahead() {
     h.player(0).mode = GameMode::Survival;
     assert!(!h.shorn().1.shear);
     let slot = Hotbar(0);
-    h.send(0, HoldUse::Start(Hold { slot, target: None }));
+    h.send(
+        0,
+        HoldUse::Start(Hold {
+            slot,
+            target: None,
+            press: 1,
+        }),
+    );
     h.follow(0, Harness::SHEARING * 2, 1.5, 0.5);
     assert_eq!(h.owned(0, "base:wool"), wool);
     assert!(!h.received::<WorkStopped>(0).is_empty());
     // A sheep that gets out of sight here can still be in sight there.
     let mut h = Harness::shearer("base:sheep", 10, true);
-    h.send(0, HoldUse::Start(Hold { slot, target: None }));
+    h.send(
+        0,
+        HoldUse::Start(Hold {
+            slot,
+            target: None,
+            press: 1,
+        }),
+    );
     h.follow(0, 20, 1.5, 0.5);
     assert!(h.received::<WorkStopped>(0).is_empty());
     let spawn = h.spawn;
@@ -196,8 +183,15 @@ fn nobody_shears_ahead() {
     assert_eq!(h.received::<WorkStopped>(0).len(), 1);
     // The rope goes away right before the end.
     let mut h = Harness::shearer("base:sheep", 0, true);
-    h.tie_up();
-    h.send(0, HoldUse::Start(Hold { slot, target: None }));
+    h.lead();
+    h.send(
+        0,
+        HoldUse::Start(Hold {
+            slot,
+            target: None,
+            press: 1,
+        }),
+    );
     h.follow(0, 40, 1.5, 0.5);
     h.player(0).inventory.offhand = None;
     h.follow(0, 40, 1.5, 0.5);
@@ -218,7 +212,7 @@ fn wild_sheep_kick() {
         }
         let hour = NOON + f64::from(minutes) / 60.;
         let mut h = Harness::shearer_at(hour, "base:sheep", 0, true);
-        h.tie_up();
+        h.lead();
         let (_, care) = h.shorn();
         assert!(care.led && care.shear, "{care:?}");
         h.shear();

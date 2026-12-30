@@ -1,7 +1,7 @@
 //! What the players hold, do and leave behind.
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockId, BlockPos, Face, HeldSlot, Inventory, ItemId, ItemStack,
+    BlockId, BlockPos, Face, HeldSlot, Inventory, ItemId, ItemStack, Vitals,
 };
 use voxelith_protocol::{
     DroppedItem, Interact, ItemPosition, MiningTarget, PlaceBlock, PlayerMove,
@@ -31,6 +31,21 @@ impl Harness {
             .query::<&mut PlayerVitals>()
             .single_mut(world)
             .expect("one survival player")
+    }
+
+    /// Reach the vitals of a player by its number.
+    pub fn vitals(&mut self, player: usize) -> &mut Vitals {
+        let name = format!("Player{player}");
+        let world = self.server.world_mut();
+        let mut players = world.query::<(&PlayerName, &mut PlayerVitals)>();
+        let mut found = players.iter_mut(world);
+        let (_, state) = found.find(|(it, _)| it.0 == name).expect("player");
+        &mut state.into_inner().vitals
+    }
+
+    /// Read how many uses the tool in the first slot of a player has left.
+    pub fn uses(&mut self, player: usize) -> Option<u16> {
+        self.player(player).inventory.hotbar[0]?.durability
     }
 
     /// Look up an item of the pack under test.

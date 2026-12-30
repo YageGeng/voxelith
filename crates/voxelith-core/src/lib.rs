@@ -75,20 +75,20 @@ pub use content::{
     BlockAttachments, BlockCraft, BlockDef, BlockMining, BlockModel,
     BlockPlant, BlockRegistry, BlockRole, BlockState, BlockSupport, BlockTint,
     BowDef, Call, CastBook, Climate, Climb, Colormap, ColormapId, Container,
-    Content, ContentError, Crop, DisplayScale, DisplaySize, DropEntry,
-    FishSize, Flow, FoodCategory, FoodDef, FoodKind, Force, Furniture, Gait,
-    Garment, GarmentSlot, Gear, Goal, Guide, GuideText, GuideWriter, Habit,
-    Habitat, Handbook, Heat, Husbandry, Ingredient, ItemDef, ItemDisplay,
-    ItemGrip, ItemId, ItemModel, ItemRegistry, Junk, Laying, Loot, LootEntry,
-    MealBook, MealRecipe, MealVessel, Metal, MetalBook, Milk, MixError,
-    ModelCard, Molten, MotionBook, Page, Pan, Panful, Paragraph, ParticleColor,
-    Particles, Partner, PatternBook, PlainFood, Predator, Process, ProcessBook,
-    ProcessId, Prowl, Recipe, RecipeBook, RecipeInput, RecipeShape, Regrowth,
-    RenderLayer, SeasonTint, Shield, Shot, Sickness, SmithingBook, StableBook,
-    Step, StoreKind, SwordDef, TagId, Territory, TextureRef, Thrust,
-    TintSample, ToolDef, ToolKind, Trader, TraderBook, Translations, Trap,
-    TrapBook, Ware, Wares, WaterUse, Way, Ways, WeaponDef, WildCrop, WindMode,
-    Wool, Yield,
+    Content, ContentError, Crop, Crucible, DisplayScale, DisplaySize,
+    DropEntry, FishSize, Flow, FoodCategory, FoodDef, FoodKind, Force,
+    Furniture, Gait, Garment, GarmentSlot, Gear, Goal, Guide, GuideText,
+    GuideWriter, Habit, Habitat, Handbook, Heat, Husbandry, Ingredient,
+    ItemDef, ItemDisplay, ItemGrip, ItemId, ItemModel, ItemRegistry, Junk,
+    Laying, Loot, LootEntry, MealBook, MealRecipe, MealVessel, Metal,
+    MetalBook, Milk, MixError, ModelCard, Molten, MotionBook, Page, Pan,
+    Panful, Paragraph, ParticleColor, Particles, Partner, PatternBook,
+    PlainFood, Predator, Process, ProcessBook, ProcessId, Prowl, Recipe,
+    RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer, SeasonTint,
+    Shield, Shot, Sickness, SmithingBook, StableBook, Step, StoreKind,
+    SwordDef, TagId, Territory, TextureRef, Thrust, TintSample, ToolDef,
+    ToolKind, Trader, TraderBook, Translations, Trap, TrapBook, Ware, Wares,
+    WaterUse, Way, Ways, WeaponDef, WildCrop, WindMode, Wool, Yield,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -102,9 +102,9 @@ pub use farm::{
 pub use fauna::Fauna;
 // Share the same negotiated fire IDs and click priorities on both peers.
 pub use fire::{
-    Ash, Brine, CookingPot, FireContent, FireEvents, FireState, Hearth,
-    HearthDef, HearthView, KilnFire, Lamp, Lighter, PitAction, PitTop, Pot,
-    Rack,
+    Ash, Brine, CookingPot, FireContent, FireEvents, FireState, ForgeDef,
+    Hearth, HearthDef, HearthView, KilnFire, Lamp, Lighter, PitAction, PitTop,
+    Pot, Rack,
 };
 pub use forge::{Forge, ForgeAction, ForgeStop, ForgeView};
 pub use herd::{
@@ -126,7 +126,7 @@ pub use metal::{Bar, Billet, Blend, Hot, Load, Melt, Quality};
 pub use night::Night;
 pub use pen::{Neighbour, Outcome, Pen, Spell, Store};
 // Sample rock by the same rules that the handbook quotes.
-pub use prospect::{Amount, ProspectMode, SampleFit, Samples};
+pub use prospect::{Amount, Findings, ProspectMode, SampleFit, Samples};
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};
 pub use room::{AirSide, CellarFlaw, Draft, Leak, Room, Rooms, Space, Survey};
@@ -134,9 +134,14 @@ pub use school::{Plenty, School};
 // Share the same cell geometry with physics and rendering.
 pub use shape::{BlockShape, ShapeBox, VoxelFace};
 pub use sign::{SignText, SignTextError};
-pub use smithing::{HammerBlow, HammerMode, Smithing, Workpiece};
+pub use smithing::{
+    AnvilAction, AnvilStop, AnvilView, Forgework, HammerBlow, HammerMode,
+    Smithing, Workpiece,
+};
 // Let both ends work out the same goods and prices.
-pub use trade::{Bargain, Dealings, Offer, Stall, TradeSide, TradeStop};
+pub use trade::{
+    Bargain, Dealings, Offer, SavedDealings, Stall, TradeSide, TradeStop, Visit,
+};
 // Expose the same vitals types to simulation, saves and replication.
 pub use vitals::{
     DamageCause, Exposure, FallTracker, Nourishment, Nutrition, Vitals,

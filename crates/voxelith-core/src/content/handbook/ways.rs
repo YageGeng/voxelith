@@ -29,6 +29,8 @@ pub enum Step {
     /// Get it from a trader for coins, in a week in which this one has it.
     Buy {
         trader: String,
+        /// The least and the most coins, while the input names the usual number.
+        price: RangeInclusive<u16>,
     },
     /// Give it to a trader for coins, in a week in which this one takes it.
     Sell {
@@ -210,6 +212,20 @@ impl Ways {
         self.of(&self.uses, item)
     }
 
+    /// List every way, most of which belong to several items.
+    pub fn all(&self) -> &[Way] {
+        &self.all
+    }
+
+    /// List the places in [`all`](Self::all) of every way that ends in this item or begins with
+    /// it.
+    pub fn places(&self, item: ItemId) -> impl Iterator<Item = usize> {
+        let ends = [&self.sources, &self.uses].into_iter();
+        ends.filter_map(move |side| side.get(&item))
+            .flatten()
+            .copied()
+    }
+
     /// Look up one side of the index.
     fn of<'a>(
         &'a self,
@@ -271,10 +287,15 @@ impl Ways {
             let Some(billet) = metal.billet else {
                 continue;
             };
-            let anvils = content.blocks.iter().filter(|(_, def)| {
-                def.anvil().is_some_and(|tier| tier >= metal.anvil)
+            let blocks = content.blocks.iter().map(|(id, _)| id);
+            let anvils = blocks.filter(|&id| {
+                let anvil = content.anvil(id, None);
+                anvil.is_some_and(|anvil| metal.yields_to(anvil.tier))
             });
-            let anvils: Vec<_> = anvils.map(|(id, _)| id).collect();
+            let anvils: Vec<_> = anvils.collect();
+            if anvils.is_empty() {
+                continue;
+            }
             let hammer = Ingredient::Tool(ToolKind::Hammer, metal.anvil);
             let hammer = RecipeInput::from(hammer);
             let shapes = content.smithing.of(metal.ingot).map(|shape| {
@@ -470,9 +491,7 @@ impl Ways {
         let Some(forge) = fire.forge else {
             return;
         };
-        let mut items = content.items.iter();
-        let Some((crucible, _)) = items.find(|(_, it)| it.crucible.is_some())
-        else {
+        let Some((crucible, _)) = content.items.crucible() else {
             return;
         };
         for metal in content.metals.all() {
@@ -807,8 +826,8 @@ impl Ways {
                 |held| def.mining_seconds(held, GameMode::Survival).is_some();
             mines(None)
                 || content.items.iter().any(|(_, item)| {
-                    let gear = item.gear();
-                    !matches!(gear, Some(Gear::Prospector)) && mines(Some(item))
+                    let kind = item.gear().map(Gear::kind);
+                    kind != Some(ToolKind::Prospector) && mines(Some(item))
                 })
         };
         for (id, def) in content.blocks.iter() {
@@ -903,16 +922,18 @@ impl Ways {
                 vec![Some(RecipeInput { item, count })]
             };
             let price = |ware: &Ware| ware.haggled(0.)..=ware.haggled(1.);
-            let buys = trader.sells.all.iter().map(|ware| {
+            // A player buys what the trader sells, and the other way round.
+            let bought = trader.sells.all.iter().map(|ware| {
                 Way::builder()
                     .step(Step::Buy {
                         trader: trader.code.clone(),
+                        price: price(ware),
                     })
                     .inputs(input(trader.coin, ware.price))
                     .output((ware.item, ware.count..=ware.count))
                     .build()
             });
-            let sells = trader.buys.all.iter().map(|ware| {
+            let sold = trader.buys.all.iter().map(|ware| {
                 Way::builder()
                     .step(Step::Sell {
                         trader: trader.code.clone(),
@@ -921,7 +942,7 @@ impl Ways {
                     .output((trader.coin, price(ware)))
                     .build()
             });
-            self.all.extend(buys.chain(sells));
+            self.all.extend(bought.chain(sold));
         }
     }
 

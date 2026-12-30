@@ -504,20 +504,16 @@ impl PlayerInventory {
             .is_some_and(|pos| edits.terrain.chunks.pot(pos).is_some());
         let mut slots = before;
         let grid = self.inventory.craft;
-        let tools = if action.crafts() {
-            self.inventory.craft_tools(edits.content())
-        } else {
-            [false; 9]
-        };
         let garments = self.inventory.garments;
-        let thrown = ContainerMenu::builder()
+        let mut menu = ContainerMenu::builder()
             .inventory(&mut self.inventory)
             .chest(slots.as_mut().map(|slots| slots.offered(container)))
             .pot(pot)
             .container(container)
             .content(edits.content())
-            .build()
-            .apply(action, self.mode)?;
+            .build();
+        let thrown = menu.apply(action, self.mode)?;
+        let tools = menu.tools;
         if action.crafts() {
             // Whatever went into the product did not wear out.
             let cells = grid.into_iter().zip(self.inventory.craft).zip(tools);
@@ -535,10 +531,10 @@ impl PlayerInventory {
                 edits.reports.did(id, Feat::Dress);
             }
             let armor = self.inventory.garments.get(GarmentSlot::Armor.index());
-            let armor = armor.copied().flatten().and_then(|stack| {
-                edits.content().items.def(stack.item)?.contains
-            });
-            if armor.is_some() {
+            let items = &edits.content().items;
+            let armor = armor.copied().flatten();
+            let armor = armor.and_then(|stack| items.def(stack.item));
+            if armor.is_some_and(|def| items.is_metal_armor(def)) {
                 edits.reports.did(id, Feat::Armor);
             }
         }

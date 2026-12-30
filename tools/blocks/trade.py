@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from blocks.ruins import (
     OLD_WOOD_DARK,
@@ -26,6 +28,7 @@ from canvas import (
     stamp,
 )
 from common import TEXTURES, Card, Output
+from items.coins import COIN_EMBLEM, COIN_EMBLEM_PALETTE
 from pottery import (
     CLAY_FIRED_BASE,
     CLAY_FIRED_DARK,
@@ -46,13 +49,10 @@ LANTERN_GLOW_EDGE: RGB = (188, 118, 48)
 LANTERN_IRON: RGB = (54, 52, 54)
 LANTERN_IRON_LIT: RGB = (96, 92, 88)
 
-# Ochre-red merchant banner cloth, bone trim and square-holed coin emblem.
+# Ochre-red merchant banner cloth and bone trim.
 BANNER_RED_DARK: RGB = (104, 42, 32)
 BANNER_RED_MID: RGB = (142, 58, 42)
 BANNER_TRIM: RGB = (210, 192, 154)
-BANNER_COIN_DARK: RGB = (138, 92, 40)
-BANNER_COIN_MID: RGB = (206, 154, 68)
-BANNER_COIN_LIT: RGB = (242, 206, 112)
 BANNER_POLE_BASE: RGB = (108, 76, 48)
 BANNER_POLE_DARK: RGB = (68, 46, 28)
 BANNER_POLE_LIT: RGB = (144, 104, 66)
@@ -113,26 +113,6 @@ VESSEL_BONE: RGB = (232, 222, 198)
 VESSEL_INDIGO: RGB = (48, 76, 112)
 VESSEL_INDIGO_LIT: RGB = (74, 106, 144)
 
-# Crisp square-holed coin emblem stamped across the merchant banner (16x16 pixels centered inside x=4..27, y=6..31).
-BANNER_COIN_EMBLEM: tuple[str, ...] = (
-    ".....oooooo.....",
-    "...ooLLLLLLoo...",
-    "..oLLCCCCCCLLo..",
-    ".oLCLCCCCCCLCLo.",
-    ".oLCLCCCCCCLCLo.",
-    "oLCLCCooooCCLCLo",
-    "oLCLCCo..oCCLCLo",
-    "oLCLCCo..oCCLCLo",
-    "oLCLCCo..oCCLCLo",
-    "oLCLCCo..oCCLCLo",
-    "oLCLCCooooCCLCLo",
-    ".oLCLCCCCCCLCLo.",
-    ".oLCLCCCCCCLCLo.",
-    "..oLLCCCCCCLLo..",
-    "...ooCCCCCCoo...",
-    ".....oooooo.....",
-)
-
 # 16-pixel geometric frieze repeated twice around the painted vessel belly.
 PAINTED_FRIEZE: tuple[str, ...] = (
     "RRRRRRRRRRRRRRRR",
@@ -147,6 +127,71 @@ PAINTED_FRIEZE: tuple[str, ...] = (
     "W.W.W.W.W.W.W.W.",
     "RRRRRRRRRRRRRRRR",
 )
+
+
+@dataclass(frozen=True)
+class CrateFace:
+    """One face of a crate: four boards inside of a frame, with a nail in each corner."""
+
+    # The noise on the boards, and how strong it is
+    octaves: tuple[tuple[int, float], ...]
+    depth: float
+    # How much lighter or darker each board is
+    boards: tuple[int, int, int, int]
+    grain: Callable[[int, int], float]
+    # The light below each seam
+    light: int
+    # The shade of the outermost pixels of the frame, and how uneven the rest of it is
+    rim: int
+    wear: int
+    # Whether a batten runs across the boards
+    braced: bool = False
+
+    def paint(self, rng: random.Random) -> Grid:
+        """Paint the boards, the brace, the frame and the nails."""
+        rows = blank_canvas()
+        field = periodic_field(rng, self.octaves)
+        inside = range(4, SIZE - 4)
+        for y in range(SIZE):
+            for x in range(SIZE):
+                col = shift(
+                    CRATE_MID,
+                    self.boards[y // 8]
+                    + round(self.grain(x, y))
+                    + round(field[y][x] * self.depth)
+                    + rng.randint(-4, 4),
+                )
+                if y % 8 == 0:
+                    col = shift(CRATE_SEAM, rng.randint(-4, 4))
+                elif y % 8 == 1:
+                    col = shift(col, self.light)
+                framed = x not in inside or y not in inside
+                if self.braced and not framed:
+                    col = self.brace(x - y, col, rng)
+                if framed:
+                    edge = x in (0, 31) or y in (0, 31)
+                    inner = (x in (3, 28) and 3 <= y <= 28) or (
+                        y in (3, 28) and 3 <= x <= 28
+                    )
+                    col = shift(
+                        CRATE_DARK if (edge or inner) else CRATE_LIT,
+                        self.rim if edge else rng.randint(-self.wear, self.wear),
+                    )
+                paint_pixel(rows, x, y, col)
+        for nx, ny in ((2, 2), (29, 2), (2, 29), (29, 29)):
+            paint_pixel(rows, nx, ny, NAIL_HEAD)
+        return rows
+
+    @staticmethod
+    def brace(off: int, col: RGB, rng: random.Random) -> RGB:
+        """Lay the batten over a board, so far off its middle, with a shadow on both sides."""
+        if abs(off) == 3:
+            return shift(col, -20)
+        if abs(off) > 3:
+            return col
+        if off == -2:
+            return shift(CRATE_LIT, 6)
+        return shift(CRATE_LIT, (-10 if off == 2 else 0) + rng.randint(-4, 4))
 
 
 class TradeBlockPainter:
@@ -236,14 +281,9 @@ class TradeBlockPainter:
                     col = shift(BANNER_TRIM, -12 + rng.randint(-4, 4))
                 paint_pixel(rows, x, y, col)
 
-        palette = {
-            "o": BANNER_COIN_DARK,
-            "C": BANNER_COIN_MID,
-            "L": BANNER_COIN_LIT,
-        }
-        ox = (SIZE - len(BANNER_COIN_EMBLEM[0])) // 2
+        ox = (SIZE - len(COIN_EMBLEM[0])) // 2
         oy = 10
-        for dy, line in enumerate(BANNER_COIN_EMBLEM):
+        for dy, line in enumerate(COIN_EMBLEM):
             for dx, ch in enumerate(line):
                 if ch != ".":
                     here = color_at(rows, ox + dx, oy + dy + 1)
@@ -253,94 +293,39 @@ class TradeBlockPainter:
                         oy + dy + 1,
                         blend_rgb(here, BANNER_RED_DARK, 0.72),
                     )
-        stamp(rows, ox, oy, BANNER_COIN_EMBLEM, palette)
+        stamp(rows, ox, oy, COIN_EMBLEM, COIN_EMBLEM_PALETTE)
         return rows
 
     def crate_side(self, rng: random.Random) -> Grid:
         """Paint nailed wooden shipping-crate boards with outer frame battens and diagonal brace."""
-        rows = blank_canvas()
-        field = periodic_field(rng, ((8, 0.75), (4, 0.45), (2, 0.2)))
-        for y in range(SIZE):
-            board = y // 8
-            board_bias = (-6, 5, -3, 7)[board]
-            for x in range(SIZE):
-                grain = round(
-                    math.sin(y * 0.9 + math.sin(x * 0.25 + board) * 1.4) * 5.0
-                )
-                col = shift(
-                    CRATE_MID,
-                    board_bias + grain + round(field[y][x] * 7.0) + rng.randint(-4, 4),
-                )
-                if y % 8 == 0:
-                    col = shift(CRATE_SEAM, rng.randint(-4, 4))
-                elif y % 8 == 1:
-                    col = shift(col, 10)
-                # Diagonal reinforcement batten across the recessed slat field.
-                if abs(x - y) <= 2 and 4 <= x <= 27 and 4 <= y <= 27:
-                    col = shift(
-                        CRATE_LIT,
-                        6
-                        if x - y == -2
-                        else (-10 if x - y == 2 else 0) + rng.randint(-4, 4),
-                    )
-                elif abs(x - y) == 3 and 4 <= x <= 27 and 4 <= y <= 27:
-                    col = shift(col, -20)
-                # Thick outer shipping frame battens on all four edges.
-                frame = x < 4 or x >= SIZE - 4 or y < 4 or y >= SIZE - 4
-                if frame:
-                    edge = x in (0, 31) or y in (0, 31)
-                    inner = (x in (3, 28) and 3 <= y <= 28) or (
-                        y in (3, 28) and 3 <= x <= 28
-                    )
-                    col = shift(
-                        CRATE_DARK if (edge or inner) else CRATE_LIT,
-                        -6 if edge else rng.randint(-4, 4),
-                    )
-                paint_pixel(rows, x, y, col)
-        # Iron nails at corners and along the brace ends.
-        for nx, ny in (
-            (2, 2),
-            (29, 2),
-            (2, 29),
-            (29, 29),
-            (2, 15),
-            (29, 15),
-            (5, 5),
-            (26, 26),
-        ):
+        rows = CrateFace(
+            octaves=((8, 0.75), (4, 0.45), (2, 0.2)),
+            boards=(-6, 5, -3, 7),
+            grain=lambda x, y: (
+                math.sin(y * 0.9 + math.sin(x * 0.25 + y // 8) * 1.4) * 5.0
+            ),
+            depth=7.0,
+            light=10,
+            rim=-6,
+            wear=4,
+            braced=True,
+        ).paint(rng)
+        # Iron nails along the brace ends.
+        for nx, ny in ((2, 15), (29, 15), (5, 5), (26, 26)):
             paint_pixel(rows, nx, ny, NAIL_HEAD)
         return rows
 
     def crate_top(self, rng: random.Random) -> Grid:
         """Paint the framed plank lid of a shipping crate with corner iron nails."""
-        rows = blank_canvas()
-        field = periodic_field(rng, ((8, 0.7), (4, 0.4)))
-        for y in range(SIZE):
-            board = y // 8
-            board_bias = (5, -5, 4, -6)[board]
-            for x in range(SIZE):
-                grain = round(math.sin(y * 1.1 + x * 0.16) * 4.0)
-                col = shift(
-                    CRATE_MID,
-                    board_bias + grain + round(field[y][x] * 6.0) + rng.randint(-4, 4),
-                )
-                if y % 8 == 0:
-                    col = shift(CRATE_SEAM, rng.randint(-4, 4))
-                elif y % 8 == 1:
-                    col = shift(col, 9)
-                if x < 4 or x >= SIZE - 4 or y < 4 or y >= SIZE - 4:
-                    edge = x in (0, 31) or y in (0, 31)
-                    inner = (x in (3, 28) and 3 <= y <= 28) or (
-                        y in (3, 28) and 3 <= x <= 28
-                    )
-                    col = shift(
-                        CRATE_DARK if (edge or inner) else CRATE_LIT,
-                        -5 if edge else rng.randint(-3, 3),
-                    )
-                paint_pixel(rows, x, y, col)
-        for nx, ny in ((2, 2), (29, 2), (2, 29), (29, 29)):
-            paint_pixel(rows, nx, ny, NAIL_HEAD)
-        return rows
+        return CrateFace(
+            octaves=((8, 0.7), (4, 0.4)),
+            boards=(5, -5, 4, -6),
+            grain=lambda x, y: math.sin(y * 1.1 + x * 0.16) * 4.0,
+            depth=6.0,
+            light=9,
+            rim=-5,
+            wear=3,
+        ).paint(rng)
 
     def sacks_body(self, rng: random.Random) -> Grid:
         """Paint coarse woven burlap fabric with vertical gathered folds and shaded bottom slump."""

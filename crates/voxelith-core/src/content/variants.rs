@@ -123,6 +123,8 @@ impl<'de> Visitor<'de> for VariantsVisitor {
 pub(super) trait Template: DeserializeOwned {
     const VARIANT: &str = "{variant}";
     const ROCK: &str = "{rock}";
+    /// The key of the code that has to differ between the variants.
+    const CODE: &str = "code";
 
     /// Borrow the code, which has to differ between the variants.
     fn code(&self) -> &str;
@@ -146,7 +148,8 @@ pub(super) trait Template: DeserializeOwned {
             return Self::read_variants(block, file, &text);
         };
         let field = ("rocks", Self::ROCK);
-        Variants::check(&file, block.code(), field, rocks)?;
+        let code = (Self::CODE, block.code());
+        Variants::check(&file, code, field, rocks)?;
         let mut blocks = Vec::new();
         for name in rocks {
             let rock = file.about(name);
@@ -167,7 +170,8 @@ pub(super) trait Template: DeserializeOwned {
             return Ok(vec![(block, file)]);
         };
         let field = ("variants", Self::VARIANT);
-        Variants::check(&file, block.code(), field, variants.names())?;
+        let code = (Self::CODE, block.code());
+        Variants::check(&file, code, field, variants.names())?;
         variants
             .names()
             .iter()
@@ -240,7 +244,7 @@ impl Variants {
     /// Check every name before expansion so replacements cannot change JSON syntax.
     fn check(
         file: &PackFile<'_>,
-        code: &str,
+        (key, code): (&str, &str),
         (field, placeholder): (&str, &str),
         names: &[String],
     ) -> Result<(), ContentError> {
@@ -264,7 +268,7 @@ impl Variants {
         }
         if !code.contains(placeholder) {
             let reason = format!("expected a code containing {placeholder}");
-            return Err(file.invalid("code", reason));
+            return Err(file.invalid(key, reason));
         }
         Ok(())
     }

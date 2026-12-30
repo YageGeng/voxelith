@@ -125,6 +125,8 @@ struct Pressed<'w, 's> {
     // Food holds are independent of the mining target and can start on a miss.
     active: ActiveUse<'w>,
     stops: MessageReader<'w, 's, WorkStopped>,
+    /// Counts the holds, whose last one is the only that a stop can mean.
+    number: Local<'s, u32>,
     /// How long a whole tree takes, once the server has recognized one.
     fellings: MessageReader<'w, 's, FellingTime>,
     /// The animal that a hand works on.

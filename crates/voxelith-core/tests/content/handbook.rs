@@ -356,6 +356,33 @@ fn shipped_guides_are_filled_in() {
     assert!(mending.contains("less each time") && mending.contains("5% of"));
     assert!(mending.contains("A tool gives 14 bits"));
     assert!(mending.contains("A copper anvil gives 7 ingots"));
+    // These follow the rules themselves, and no pack can change them.
+    assert!(mending.contains("which is 25% of the metal in a new one"));
+    assert!(mending.contains("You get 70% of the metal back"));
+    assert!(armor.contains("就少 25%，最多算 3 级"));
+    assert!(armor.contains("至少掉 0.5 点"));
+}
+
+/// The smallest crucible decides, wherever it stands among the others. What fits into it fits
+/// into all of them.
+#[test]
+fn the_smallest_crucible_counts() {
+    let text = |content: Content| {
+        let lang = Base::load().lang;
+        let guides = Base { content, lang }.write("zh_cn").unwrap();
+        let bronze = guides.into_iter().find(|it| it.title == "青铜");
+        let body = bronze.expect("青铜").body.into_iter();
+        body.map(|it| it.text).collect::<Vec<_>>()
+    };
+    let usual = text(Fixtures::bundled());
+    // One of them comes before the shipped one, and the other one after it.
+    for code in ["a-vat", "z-vat"] {
+        let vat = json!({"code": code, "texture": "item/crucible",
+                         "crucible": 1000});
+        let change = [(&*format!("items/{code}"), "", vat)];
+        let content = Fixtures::shipped_with(&change).unwrap();
+        assert_eq!(text(content), usual, "{code}");
+    }
 }
 
 /// The table follows the size of the crucible, and tells nothing where no whole piece fits.
@@ -773,7 +800,8 @@ fn ways_follow_the_rules() {
     let hearths = [cook(Hearth::Pit, 0.25), cook(Hearth::Oven, 0.5)];
     assert_eq!(steps(sources("roasted-potato")), hearths);
     let trader = "base:farm".to_owned();
-    let bread = [cook(Hearth::Oven, 0.5), Step::Buy { trader }];
+    let price = 5..=7;
+    let bread = [cook(Hearth::Oven, 0.5), Step::Buy { trader, price }];
     assert_eq!(steps(sources("bread")), bread);
     assert!(!steps(sources("crock")).contains(&Step::Craft));
     let pickles = base.item("pickles");
@@ -911,7 +939,7 @@ fn sources_keep_their_word() {
                         })
                     })
                 },
-                Step::Buy { trader } | Step::Sell { trader } => {
+                Step::Buy { trader, .. } | Step::Sell { trader } => {
                     let mut all = content.traders.iter();
                     let trader = all.find(|it| it.code == *trader);
                     let trader = trader.expect(code);
@@ -927,6 +955,11 @@ fn sources_keep_their_word() {
                                 && *count == (ware.count..=ware.count)
                                 && (given.item, given.count)
                                     == (coins, ware.price)
+                                && matches!(
+                                    &way.step,
+                                    Step::Buy { price, .. } if *price
+                                        == (ware.haggled(0.)..=ware.haggled(1.))
+                                )
                         } else {
                             id == trader.coin
                                 && *count

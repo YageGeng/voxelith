@@ -17,14 +17,14 @@ impl Edits<'_, '_> {
         slot: HeldSlot,
         inventory: &PlayerInventory,
     ) -> Result<&Process, &'static str> {
-        let station = self.reach().target(player, pos)?;
-        self.reach().unhidden(pos)?;
+        let station = self.reach().station(player, pos)?;
         let content = self.content();
         let held = inventory.inventory.held(slot);
         let process = content
             .processing
             .find(station, held, &content.items)
             .ok_or("the hand holds nothing for this station")?;
+        // Only some of the work at a station needs this, as its file says.
         if process.exposed {
             self.reach().exposed(player, pos)?;
         }

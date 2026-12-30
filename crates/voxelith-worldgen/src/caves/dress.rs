@@ -1,8 +1,6 @@
 //! Hang and stand dripstone in the caves, and lay crusts on their floors.
-use std::collections::HashSet;
-
 use glam::{IVec2, IVec3, Vec3Swizzles};
-use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS};
+use voxelith_core::{BlockId, CHUNK_SIZE, COLUMN_CELLS};
 
 use super::{Cave, Hollow};
 use crate::{
@@ -38,9 +36,6 @@ impl Dripstone {
 struct Dresser<'a> {
     pass: &'a ColumnPass<'a>,
     cave: &'a Cave,
-    /// Where feet stand on the ways for walking, or right beside them. Nothing gets in the way
-    /// of anybody there.
-    ways: HashSet<IVec3>,
 }
 
 impl ColumnPass<'_> {
@@ -57,15 +52,9 @@ impl ColumnPass<'_> {
         if hollows.is_empty() {
             return;
         }
-        let around = |at: &BlockPos| {
-            let at = at.0;
-            (0..9).map(move |i| at + IVec3::new(i % 3 - 1, 0, i / 3 - 1))
-        };
-        let ways = cave.ways.iter().flatten().flat_map(around);
         let dresser = Dresser {
             pass: self,
             cave: &cave,
-            ways: ways.filter(|&at| BlockPos(at).column() == column).collect(),
         };
         for &(index, hollow) in hollows.iter().filter(|(_, it)| !it.open) {
             let index = usize::from(index);
@@ -102,8 +91,8 @@ impl Dresser<'_> {
         let ceiling = p.extend(hollow.end).xzy();
         let share = f64::from(dripstone.share(cells.at(cell(hollow.end))));
         // The floor can be lower here than right beside it, where somebody walks.
-        let mut feet = (hollow.start - 1..hollow.end).rev();
-        let way = feet.find(|&y| self.ways.contains(&p.extend(y).xzy()));
+        let column = self.pass.origin / CHUNK_SIZE;
+        let way = self.cave.path(column, index, hollow.start - 1..hollow.end);
         let height = hollow.end - way.unwrap_or(hollow.start).max(hollow.start);
         // Most rocks have hardly any, so ask them before the noise.
         if share <= 0. || height <= Dripstone::CLEAR {

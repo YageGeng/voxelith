@@ -12,17 +12,6 @@ use voxelith_protocol::{
 use super::harness::Harness;
 
 impl Harness {
-    /// Work in this place, under a roof that keeps the rain off the coals.
-    fn foundry() -> (Self, BlockPos) {
-        let mut h = Self::yard(1);
-        let forge = h.near(-2, 0, 0);
-        h.erect(BlockPos(forge.0 + 3 * IVec3::Y), "base:cobblestone");
-        h.erect(forge, "base:forge");
-        let tongs = h.stack("base:wooden-tongs", 1);
-        h.player(0).inventory.offhand = Some(tongs);
-        (h, forge)
-    }
-
     /// Crouch, or stand up again.
     fn crouch(&mut self, low: bool) {
         self.pose(0).posture = if low {
@@ -51,6 +40,7 @@ impl Harness {
         let hold = Hold {
             slot: HeldSlot::Hotbar(0),
             target: Some(pos),
+            press: 1,
         };
         self.send(0, HoldUse::Start(hold));
         self.pump(ticks);
@@ -212,6 +202,7 @@ fn an_anvil_repairs_what_the_hand_holds() {
     let hold = Hold {
         slot: Offhand,
         target: Some(anvil),
+        press: 1,
     };
     h.send(0, HoldUse::Start(hold));
     h.pump(45);

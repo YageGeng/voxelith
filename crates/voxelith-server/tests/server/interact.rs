@@ -48,6 +48,7 @@ fn offhand_feeds_lights_and_ignites_the_pit() {
     let ignite = HoldUse::Start(Hold {
         slot,
         target: Some(pos),
+        press: 1,
     });
     h.player(0).inventory.offhand = Some(drill);
     h.send(0, ignite);
@@ -101,6 +102,7 @@ fn forged_hand_is_rejected() {
             HoldUse::Start(Hold {
                 slot,
                 target: Some(pos),
+                press: 1,
             }),
         );
         h.pump(1 + Harness::ticks(FireState::IGNITE_DURATION));
@@ -453,6 +455,7 @@ fn simultaneous_ignitions_spend_one_use() {
             HoldUse::Start(Hold {
                 slot: Hotbar(0),
                 target: Some(pos),
+                press: 1,
             }),
         );
     }

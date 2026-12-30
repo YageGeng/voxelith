@@ -15,7 +15,7 @@ use voxelith_core::{
     LocalIndex,
 };
 use voxelith_protocol::ColumnClimate;
-use voxelith_worldgen::{ColumnEnvironment, Estate};
+use voxelith_worldgen::{ColumnEnvironment, Estate, Generator, Native};
 
 use crate::{
     Interest, ItemBody, ServerError, WorldClock, WorldSave,
@@ -117,14 +117,33 @@ impl SeamRepair<'_> {
     }
 }
 
+/// What every resident column keeps, even if all of its layers are damaged. A tick reads it
+/// instead of the generator, which could have to plan a whole cave first.
+struct Resident {
+    climate: ColumnClimate,
+    /// Whose land it is.
+    estate: Estate,
+    native: Arc<Native>,
+}
+
+impl Resident {
+    /// Collect everything about a column. Only jobs have the time for it.
+    fn new(generator: &Generator, column: IVec2) -> Self {
+        Self {
+            climate: (column, &generator.column_climate(column)).into(),
+            estate: generator.estate(column),
+            native: generator.native(column),
+        }
+    }
+}
+
 /// A finished job owns the layers and grids that belong together.
 #[derive(TypedBuilder)]
 struct LoadedColumn {
     layers: LoadedLayers,
     // The main thread checks support only after installing all new siblings.
     changed: Vec<BlockPos>,
-    climate: ColumnClimate,
-    estate: Estate,
+    resident: Resident,
     // Nothing if their file is damaged, and an error if nobody could read it.
     fauna: Result<Option<Fauna>, ServerError>,
     // A damaged column cannot take part in seasonal changes.
@@ -216,8 +235,7 @@ impl ColumnJob {
         LoadedColumn::builder()
             .layers(layers)
             .changed(changed)
-            .climate((column, &generator.column_climate(column)).into())
-            .estate(generator.estate(column))
+            .resident(Resident::new(generator, column))
             .fauna(fauna)
             .potentials(potentials)
             .build()
@@ -228,11 +246,10 @@ impl ColumnJob {
 #[derive(Resource, Default)]
 pub(crate) struct ColumnLoader {
     tasks: HashMap<IVec2, Task<LoadedColumn>>,
-    // Every resident column has a grid, even if all of its layers are damaged.
-    climates: HashMap<IVec2, ColumnClimate>,
-    // Every resident column also knows whose land it is, so nobody has to wait for that.
-    estates: HashMap<IVec2, Estate>,
+    residents: HashMap<IVec2, Resident>,
     failed: HashSet<ChunkPos>,
+    // The squares whose cave somebody plans right now, by their first columns.
+    plans: HashMap<IVec2, Task<()>>,
 }
 
 impl ColumnLoader {
@@ -244,11 +261,16 @@ impl ColumnLoader {
             && body.enters(|at| self.failed.contains(&at.chunk()))
     }
 
-    /// A column takes less than a millisecond, and new jobs start only once per tick.
+    /// Most columns take about a millisecond, and new jobs start only once per tick. Those of a
+    /// square whose cave nobody has planned yet take many times longer, see [`Self::AHEAD`].
     const JOBS_PER_THREAD: usize = 16;
     /// Publish no more columns than this per tick. The others keep their job, which also
     /// keeps new ones from starting.
     const PUBLISHED: usize = 32;
+
+    /// The caves of all squares up to so many columns beyond a view are planned ahead. Nobody
+    /// runs through a single column before that is done.
+    const AHEAD: u32 = 2;
 
     /// Forget the jobs, grids and failures of columns that nobody watches.
     pub(crate) fn retain(&mut self, clients: &Query<'_, '_, &Interest>) {
@@ -257,20 +279,27 @@ impl ColumnLoader {
             clients.iter().any(|interest| interest.wants(column))
         });
         let watched = |column| clients.iter().any(|i| i.covers(column));
-        self.climates.retain(|&column, _| watched(column));
-        self.estates.retain(|&column, _| watched(column));
+        self.residents.retain(|&column, _| watched(column));
+        // Hardly any world has a gap.
         self.failed.retain(|pos| watched(pos.0.xz()));
+        // The generator keeps the finished ones.
+        self.plans.retain(|_, plan| !plan.is_finished());
     }
 
     /// Find the grid of a resident column, which every published column has.
     pub(crate) fn climate(&self, column: IVec2) -> Option<&ColumnClimate> {
-        self.climates.get(&column)
+        self.residents.get(&column).map(|it| &it.climate)
+    }
+
+    /// Find what nature has put into a resident column.
+    pub(crate) fn native(&self, column: IVec2) -> Option<&Arc<Native>> {
+        self.residents.get(&column).map(|it| &it.native)
     }
 
     /// Tell whether a cell of a resident column belongs to people who live there.
     pub(crate) fn is_claimed(&self, pos: BlockPos) -> bool {
-        let estate = self.estates.get(&pos.column());
-        estate.is_some_and(|estate| estate.contains(pos))
+        let resident = self.residents.get(&pos.column());
+        resident.is_some_and(|it| it.estate.contains(pos))
     }
 
     /// Tell whether this column or one next to it is still on its way.
@@ -291,9 +320,9 @@ impl ColumnLoader {
     ) {
         let Self {
             tasks,
-            climates,
-            estates,
+            residents,
             failed,
+            ..
         } = &mut *jobs;
         let mut finished: Vec<_> = tasks
             .iter()
@@ -309,8 +338,7 @@ impl ColumnLoader {
             let Some(LoadedColumn {
                 layers,
                 changed,
-                climate,
-                estate,
+                resident,
                 fauna,
                 potentials,
             }) = tasks.get_mut(&column).and_then(check_ready)
@@ -318,8 +346,7 @@ impl ColumnLoader {
                 continue;
             };
             tasks.remove(&column);
-            climates.insert(column, climate);
-            estates.insert(column, estate);
+            residents.insert(column, resident);
             // The land goes on without those that nobody can read. Their file must not get lost
             // with the next save.
             let fauna = fauna.and_then(|fauna| match fauna {
@@ -401,10 +428,23 @@ impl ColumnRequests<'_> {
         self.loader.traps(body)
     }
 
+    /// Plan the caves around a finished view, so that no column that comes into sight next has to
+    /// wait for one.
+    pub(crate) fn look_ahead(&mut self, center: IVec2, radius: u32) {
+        let reach = radius.saturating_add(ColumnLoader::AHEAD);
+        for square in self.save.generator.cave_squares(center, reach) {
+            self.loader.plans.entry(square).or_insert_with(|| {
+                let generator = Arc::clone(&self.save.generator);
+                AsyncComputeTaskPool::get()
+                    .spawn(async move { generator.plan_cave(square) })
+            });
+        }
+    }
+
     /// Start loading a column, unless it is resident or on its way already.
     pub(crate) fn request(&mut self, column: IVec2) -> bool {
         let loader = &mut *self.loader;
-        if loader.climates.contains_key(&column) {
+        if loader.residents.contains_key(&column) {
             return false;
         }
         let Entry::Vacant(entry) = loader.tasks.entry(column) else {
@@ -672,6 +712,61 @@ mod tests {
         let loader = world.resource::<ColumnLoader>();
         let near = [IVec2::new(17, -1), IVec2::new(-90, 0)];
         assert_eq!(near.map(|at| loader.is_loading_around(at)), [true, false]);
+    }
+
+    /// Looking ahead plans every square around the view once, and forgets it when it is done.
+    #[test]
+    fn caves_beyond_the_view_are_planned() {
+        let mut h = Harness::new("ahead");
+        let world = h.app.world_mut();
+        let mut look = || {
+            let look = |mut requests: ColumnRequests<'_>| {
+                requests.look_ahead(IVec2::ZERO, 3);
+            };
+            world.run_system_once(look).unwrap();
+            let loader = world.resource::<ColumnLoader>();
+            loader.plans.keys().copied().collect::<HashSet<_>>()
+        };
+        let planned = look();
+        assert_eq!(look(), planned);
+        let generator = &world.resource::<WorldSave>().generator;
+        let around = generator.cave_squares(IVec2::ZERO, 3 + 2);
+        assert_eq!(planned, around.collect());
+        let started = std::time::Instant::now();
+        while !world.resource::<ColumnLoader>().plans.is_empty() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(20));
+            let forget =
+                |mut loader: ResMut<'_, ColumnLoader>,
+                 clients: Query<'_, '_, &Interest>| {
+                    loader.retain(&clients);
+                };
+            world.run_system_once(forget).unwrap();
+            std::thread::yield_now();
+        }
+    }
+
+    /// A column that comes from the disk alone still knows its cave and its trees, so no tick
+    /// has to plan or to generate anything.
+    #[test]
+    fn saved_columns_know_their_nature() {
+        let mut h = Harness::new("nature");
+        let generator = &h.app.world().resource::<WorldSave>().generator;
+        let near = IVec2::splat(2000);
+        let cave = generator.caves_in(-near, near).next().expect("a cave");
+        let hall = cave.halls[0];
+        for pos in ChunkPos::column_layers(hall.column()) {
+            h.write_chunk(pos, &Chunk::uniform(BlockId::AIR));
+        }
+        let column = h.load(hall.column());
+        let layers = column.layers.map(Result::unwrap);
+        assert!(
+            layers
+                .iter()
+                .all(|it| it.get(LocalIndex(0)) == BlockId::AIR)
+        );
+        let native = &column.resident.native;
+        assert!(native.is_cave(hall));
+        assert!(!native.is_cave(BlockPos(hall.0 - IVec3::Y)));
     }
 
     /// One tick takes over a limited number of columns, beginning around the player.

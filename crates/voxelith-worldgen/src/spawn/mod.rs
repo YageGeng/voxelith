@@ -320,7 +320,7 @@ mod tests {
         let bare = pack.world(1);
         let mut kept = 0;
         for p in (0..9).flat_map(Generator::ring).map(|cell| cell * 32) {
-            let near = crate::trees::IRect {
+            let near = crate::area::IRect {
                 min: p,
                 max: p + 31,
             };

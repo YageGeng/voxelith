@@ -126,7 +126,7 @@ impl Tooltip {
     ) -> Vec<String> {
         let mut lines = Vec::new();
         let def = content.items.def(stack.item);
-        let most = def.and_then(|def| def.crucible);
+        let most = def.and_then(|def| def.crucible).map(|it| it.units);
         let blend = stack.blend();
         let molten = blend.and_then(|it| content.metals.molten(&it));
         if let (Some(blend), Some(most)) = (blend, most) {
@@ -136,9 +136,7 @@ impl Tooltip {
         }
         let degrees = stack.degrees(hours);
         if degrees > Hot::COLD.into() {
-            // Steps of ten keep the text at rest for a while.
-            let shown = (degrees / 10.).round() * 10.;
-            let args = [("degrees", shown.to_string())];
+            let args = [("degrees", Hot::shown(degrees).to_string())];
             let mut line = locale.format("metal.degrees", &args);
             if let Some(molten) = molten {
                 let state = match molten.firmness(degrees) {
@@ -210,17 +208,22 @@ impl Tooltip {
                     })
                 };
                 let hours = clock.now().total_hours;
-                let label = Self::label(shown.0.as_ref()?, hours, rate, &names);
-                let Slot::Offer { side, index, .. } = *slot else {
-                    return label;
+                let label =
+                    Self::label(shown.0.as_ref()?, hours, rate, &names)?;
+                let Slot::Offer { side, item, .. } = *slot else {
+                    return Some(label);
                 };
-                // The price of the goods comes below everything about them.
+                // The price of the goods comes below everything about them. Without one the
+                // name stays.
                 let bargain = desk.explain(
-                    (side, index),
+                    (side, item),
                     &player.inventory,
                     &names.locale,
-                )?;
-                Some(format!("{}\n{bargain}", label?))
+                );
+                Some(match bargain {
+                    Some(bargain) => format!("{label}\n{bargain}"),
+                    None => label,
+                })
             });
         let (mut text, mut visibility) = tooltip.into_inner();
         visibility.set_if_neq(Visibility::shown(label.is_some()));

@@ -4,9 +4,9 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::{
-    Angling, Bait, BowDef, FoodDef, FoodKind, Garment, Gear, Heat, ItemDef,
-    ItemGrip, ItemId, ItemRegistry, Junk, MealVessel, Pan, Panful, ToolDef,
-    ToolKind, WeaponDef,
+    Angling, Bait, BowDef, Crucible, FoodDef, FoodKind, Garment, Gear, Heat,
+    ItemDef, ItemGrip, ItemId, ItemRegistry, Junk, MealVessel, Pan, Panful,
+    ToolDef, ToolKind, WeaponDef,
     angling::AnglingFile,
     food::{FoodFile, VesselFile},
     garment::GarmentFile,
@@ -308,10 +308,12 @@ impl ItemLoader<'_> {
             .garment(raw.garment.map(|it| it.resolve(file)).transpose()?)
             .fuel_hours(raw.fuel_hours.map(|hours| hours.0))
             .forge_hours(raw.forge_hours.map(|hours| hours.0))
-            .crucible(raw.crucible)
-            .metal(raw.metal.map(|[x, y, z, u, v, w]| ShapeBox {
-                min: [x, y, z],
-                max: [u, v, w],
+            .crucible(raw.crucible.map(|units| Crucible {
+                units,
+                metal: raw.metal.map(|[x, y, z, u, v, w]| ShapeBox {
+                    min: [x, y, z],
+                    max: [u, v, w],
+                }),
             }))
             .heat(heat)
             .seasoning(raw.seasoning)
@@ -367,19 +369,22 @@ impl ItemLoader<'_> {
         let file = self.file;
         let gear = match raw.tool.map(|tool| tool.kind) {
             None => None,
-            Some(ToolKind::Pickaxe) => Some(Gear::Pickaxe),
-            Some(ToolKind::Axe) => Some(Gear::Axe),
-            Some(ToolKind::Shovel) => Some(Gear::Shovel),
-            Some(ToolKind::Knife) => Some(Gear::Knife),
-            Some(ToolKind::Firestarter) => Some(Gear::Firestarter),
-            Some(ToolKind::Hoe) => Some(Gear::Hoe),
-            Some(ToolKind::Hammer) => Some(Gear::Hammer),
-            Some(ToolKind::Rope) => Some(Gear::Rope),
-            Some(ToolKind::Saw) => Some(Gear::Saw),
-            Some(ToolKind::Chisel) => Some(Gear::Chisel),
-            Some(ToolKind::Sickle) => Some(Gear::Sickle),
-            Some(ToolKind::Shears) => Some(Gear::Shears),
-            Some(ToolKind::Prospector) => Some(Gear::Prospector),
+            // Every kind is spelled out, so that a new one has to tell here what else it has.
+            Some(
+                kind @ (ToolKind::Pickaxe
+                | ToolKind::Axe
+                | ToolKind::Shovel
+                | ToolKind::Knife
+                | ToolKind::Firestarter
+                | ToolKind::Hoe
+                | ToolKind::Hammer
+                | ToolKind::Rope
+                | ToolKind::Saw
+                | ToolKind::Chisel
+                | ToolKind::Sickle
+                | ToolKind::Shears
+                | ToolKind::Prospector),
+            ) => Some(Gear::Plain(kind)),
             Some(ToolKind::Sword) => {
                 let sword = raw.sword.take().filter(|it| it.is_valid());
                 let sword = sword.ok_or_else(|| {
@@ -470,9 +475,11 @@ impl ItemLoader<'_> {
         let items = junk.items.iter().map(|(name, &share)| {
             Ok((link(&format!("junk.items.{name}"), name)?, share))
         });
+        let items = items.collect::<Result<Box<[_]>, ContentError>>()?;
+        file.check_unique("angling.junk.items", items.iter().map(|it| it.0))?;
         let junk = Junk {
             chance: junk.chance,
-            items: items.collect::<Result<_, ContentError>>()?,
+            items,
         };
         Ok(Angling::builder()
             .seconds(seconds)

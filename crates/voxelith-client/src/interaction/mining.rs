@@ -5,7 +5,8 @@ use bevy::{
     prelude::*,
 };
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, Gear, ItemDef, MiningTool, ProspectMode, VoxelFace,
+    Aabb, BlockId, BlockPos, Gear, ItemDef, MiningTool, ProspectMode, ToolKind,
+    VoxelFace,
 };
 use voxelith_mesh::{ChunkMeshData, PackedTint, UvRect};
 use voxelith_protocol::MiningTarget;
@@ -222,12 +223,13 @@ impl Interaction<'_, '_> {
             if let Some(input) = input {
                 // The answer to an axe can arrive after another tool goes on here.
                 let items = &self.target.content.0.items;
-                let gear = input.tool.def(items).and_then(ItemDef::gear);
+                let kind = input.tool.def(items).and_then(ItemDef::gear);
+                let kind = kind.map(Gear::kind);
                 let own = felling.filter(|felling| {
                     // Land of others gives way to no tool at all.
                     let never = felling.seconds == 0.;
                     felling.pos == input.pos
-                        && (never || matches!(gear, Some(Gear::Axe)))
+                        && (never || kind == Some(ToolKind::Axe))
                 });
                 if let Some(felling) = own {
                     self.progress.stretch(felling.seconds);

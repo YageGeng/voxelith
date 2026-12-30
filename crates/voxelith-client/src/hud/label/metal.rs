@@ -164,7 +164,7 @@ impl Label<'_> {
         let degrees = [("degrees", forge.degrees.to_string())];
         let (wanted, melts) = match (work.load, def.crucible) {
             (Some(Load::Melt(blend)), Some(most)) => {
-                parts.extend(locale.blend(&blend, most, content)?);
+                parts.extend(locale.blend(&blend, most.units, content)?);
                 (metals.molten(&blend)?.melts, true)
             },
             (_, Some(_)) => {
@@ -514,6 +514,8 @@ mod tests {
         assert!(hot.starts_with(start), "{hot}");
         assert!(hot.ends_with(" 小时 · 还能浇 3 次"), "{hot}");
         assert!(pour(100, 900, 5).contains("还软"));
+        // This would be 900 to the nearest ten, and the metal is not that hot any more.
+        assert!(pour(100, 897, 5).contains("890°C"));
         assert_eq!(
             pour(100, 100, 5),
             "斧头模具 · 铜 100 / 100 单位 · 硬了，空着手取出"

@@ -20,10 +20,7 @@ pub struct FireContent {
     pub oven: Option<HearthDef>,
     /// Packs can do without one, and then nobody melts any metal.
     #[builder(default)]
-    pub forge: Option<HearthDef>,
-    /// The most coal that a forge takes, in its own hours.
-    #[builder(default)]
-    pub forge_fuel: f32,
+    pub forge: Option<ForgeDef>,
     /// Packs can do without charcoal.
     #[builder(default)]
     pub charring: Option<Charring>,
@@ -42,7 +39,7 @@ pub struct FireContent {
     pub kiln: Option<KilnFire>,
 }
 
-/// A fire pit, an oven or a forge: its two forms in the world, and what its fire can do.
+/// A fire pit or an oven: its two forms in the world, and what its fire can do.
 #[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
 pub struct HearthDef {
     pub cold: BlockId,
@@ -58,6 +55,19 @@ pub struct HearthDef {
     pub fuel_rate: f32,
     /// How hot the fire gets, in degrees Celsius.
     pub degrees: u16,
+}
+
+/// A forge, which burns only coal and has no time of its own for what lies in there.
+#[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
+pub struct ForgeDef {
+    pub cold: BlockId,
+    pub lit: BlockId,
+    /// The most ingots that lie in there at the same time.
+    pub batch: u16,
+    /// How hot the fire gets, in degrees Celsius.
+    pub degrees: u16,
+    /// The most coal that it takes, in hours of its own.
+    pub fuel_hours: f32,
 }
 
 /// What burnt fuel leaves behind.
@@ -105,6 +115,18 @@ impl Quotable for HearthDef {
             "preheat" => self.preheat_hours.to_string(),
             "burns" => self.fuel_rate.recip().to_string(),
             "degrees" => self.degrees.to_string(),
+            _ => return None,
+        })
+    }
+}
+
+impl Quotable for ForgeDef {
+    /// Tell how much fits between the coals, and how hot they get.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match field {
+            "rack" => self.batch.to_string(),
+            "degrees" => self.degrees.to_string(),
+            "fuel" => self.fuel_hours.to_string(),
             _ => return None,
         })
     }
@@ -305,27 +327,33 @@ impl FireContent {
         self.burning(block).map_or(block, |lamp| lamp.spent)
     }
 
-    /// Look up a kind of fire that takes fuel. Only the pit is always there.
+    /// Look up a kind of fire that food cooks over, which a forge is not. Only the pit is
+    /// always there.
     pub fn def(&self, kind: Hearth) -> Option<&HearthDef> {
         match kind {
             Hearth::Pit => Some(&self.pit),
             Hearth::Oven => self.oven.as_ref(),
-            Hearth::Forge => self.forge.as_ref(),
+            Hearth::Forge => None,
         }
     }
 
-    /// Find the kind of fire that one of these blocks belongs to.
-    fn hearth_def(&self, block: BlockId) -> Option<&HearthDef> {
-        self.def(self.hearth(block)?.0)
+    /// Name the cold and the burning block of a kind of fire that takes fuel.
+    pub fn looks(&self, kind: Hearth) -> Option<[BlockId; 2]> {
+        match kind {
+            Hearth::Pit | Hearth::Oven => {
+                self.def(kind).map(|def| [def.cold, def.lit])
+            },
+            Hearth::Forge => self.forge.map(|def| [def.cold, def.lit]),
+        }
     }
 
     /// Distinguish fire pits, ovens and forges from unrelated targets without looking up
     /// codes, and tell whether they burn.
     pub fn hearth(&self, block: BlockId) -> Option<(Hearth, bool)> {
         Hearth::ALL.into_iter().find_map(|kind| {
-            let def = self.def(kind)?;
-            let known = [def.cold, def.lit].contains(&block);
-            known.then_some((kind, block == def.lit))
+            let looks = self.looks(kind)?;
+            let form = looks.iter().position(|&look| look == block)?;
+            Some((kind, form == 1))
         })
     }
 
@@ -383,11 +411,12 @@ impl FireContent {
     /// Return the burning form of a hearth, a kiln or a pile that waits for its fire.
     pub fn kindled(&self, cell: CellState) -> Option<CellState> {
         let block = cell.block;
-        let hearth = self.hearth_def(block).filter(|def| def.cold == block);
+        let hearth = self.hearth(block).filter(|(_, lit)| !lit);
+        let hearth = hearth.and_then(|(kind, _)| self.looks(kind));
         let kiln = || self.kiln.filter(|kiln| block == kiln.ready);
         let pile = || self.charring.filter(|it| it.logs(block).is_some());
         let block = hearth
-            .map(|def| def.lit)
+            .map(|[_, lit]| lit)
             .or_else(|| Some(kiln()?.lit))
             .or_else(|| Some(pile()?.lit))?;
         Some(CellState { block, ..cell })
@@ -397,10 +426,11 @@ impl FireContent {
     /// Neither time nor rain puts out a pile of firewood.
     pub fn extinguished(&self, cell: CellState) -> Option<CellState> {
         let block = cell.block;
-        let hearth = self.hearth_def(block).filter(|def| def.lit == block);
+        let hearth = self.hearth(block).filter(|(_, lit)| *lit);
+        let hearth = hearth.and_then(|(kind, _)| self.looks(kind));
         let kiln = || self.kiln.filter(|kiln| block == kiln.lit);
         let block = hearth
-            .map(|def| def.cold)
+            .map(|[cold, _]| cold)
             .or_else(|| Some(self.burning(block)?.spent))
             .or_else(|| Some(kiln()?.ready))?;
         Some(CellState { block, ..cell })

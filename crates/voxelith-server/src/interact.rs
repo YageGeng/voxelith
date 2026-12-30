@@ -57,74 +57,79 @@ impl Interactions<'_, '_> {
             };
             // Even a click that the rules forbid is one out of bed.
             actions.beds.stir(id);
-            actions.interact(client, id, pose, &mut player, *message);
+            let done =
+                actions.interact((client, id), pose, &mut player, message);
+            if let Err((action, reason)) = done {
+                let pos = Some(message.pos);
+                actions.edits.reports.refuse(id, action, pos, reason);
+            }
             // The next click can already put it back on the rack.
             record.discover(&player, actions.edits.content());
         }
     }
 
-    /// Pick ripe bushes and crops before inspecting the hand. Then compost and pots of water
-    /// come before whatever else the block is there for.
-    fn interact(
+    /// Check a click against the live world, and return the block that it is about.
+    fn authorize(
         &mut self,
-        client: ClientId,
         id: Entity,
-        pose: &PlayerPose,
         player: &mut PlayerInventory,
-        Interact {
+        &Interact {
             pos,
             slot,
             expected_item,
-            careful,
-        }: Interact,
-    ) {
+            ..
+        }: &Interact,
+    ) -> Result<BlockId, &'static str> {
         if self.laden.contains(&id) {
-            self.edits
-                .reports
-                .refuse(id, "click", Some(pos), Reach::LADEN);
-            return;
+            return Err(Reach::LADEN);
         }
         // Validate each click against the live selection, even for target-only actions.
         if !player.inventory.wields(slot) {
-            let reason = "the slot is not in the hand any more";
-            self.edits.reports.refuse(id, "click", Some(pos), reason);
-            return;
+            return Err("the slot is not in the hand any more");
         }
         // An earlier swap in this tick must not turn fuel into a rack transfer or vice versa.
         if player.inventory.held(slot).map(|stack| stack.item) != expected_item
         {
             player.queue_snapshot();
-            let reason = "the hand holds another item than the click names";
-            self.edits.reports.refuse(id, "click", Some(pos), reason);
-            return;
+            return Err("the hand holds another item than the click names");
         }
         // A crop can be ripe or dead since the last job, but only a valid click may ask.
-        let block = self.edits.reach().touch(id, pos).and_then(|_| {
-            self.edits.catch_up(pos);
-            self.edits.reach().touch(id, pos)
-        });
-        let whole = self.edits.reach().unhidden(pos);
-        let block = match whole.and(block) {
-            Ok(block) => block,
-            Err(reason) => {
-                self.edits.reports.refuse(id, "click", Some(pos), reason);
-                return;
-            },
-        };
+        self.edits.reach().touch(id, pos)?;
+        self.edits.catch_up(pos);
+        let block = self.edits.reach().touch(id, pos)?;
+        self.edits.reach().unhidden(pos)?;
         let content = self.edits.content();
-        let role = content.role(block);
         // Everybody may go in and out, sleep and trade where other people live. Their water
         // is their own.
         let gate = content.blocks.def(block).and_then(BlockDef::flow);
-        let welcome = match role {
+        let welcome = match content.role(block) {
             BlockRole::Door => gate.is_none(),
             BlockRole::Bed | BlockRole::Trader => true,
             _ => false,
         };
-        if !welcome && let Err(reason) = self.edits.reach().unclaimed(pos) {
-            self.edits.reports.refuse(id, "click", Some(pos), reason);
-            return;
+        if !welcome {
+            self.edits.reach().unclaimed(pos)?;
         }
+        Ok(block)
+    }
+
+    /// Pick ripe bushes and crops before inspecting the hand. Then compost and pots of water
+    /// come before whatever else the block is there for. A refusal names what the click was
+    /// about, and why nothing came of it.
+    fn interact(
+        &mut self,
+        (client, id): (ClientId, Entity),
+        pose: &PlayerPose,
+        player: &mut PlayerInventory,
+        click: &Interact,
+    ) -> Result<(), (&'static str, &'static str)> {
+        let &Interact {
+            pos, slot, careful, ..
+        } = click;
+        let block = self
+            .authorize(id, player, click)
+            .map_err(|reason| ("click", reason))?;
+        let role = self.edits.content().role(block);
         // Harvest is always a main-hand action, independent of its contents.
         let main = matches!(slot, HeldSlot::Hotbar(_));
         let ripe = matches!(role, BlockRole::Berries | BlockRole::Harvest);
@@ -134,18 +139,11 @@ impl Interactions<'_, '_> {
             && (self.edits.fertilize(id, pos, slot, player)
                 || self.edits.pour(id, pose, pos, slot, player))
         {
-            return;
+            return Ok(());
         }
-        // Nobody reaches into the coals, a pile or a mould through a wall.
-        let hot = matches!(
-            role,
-            BlockRole::Hearth(Hearth::Forge, _)
-                | BlockRole::Pile
-                | BlockRole::Mould
-        );
-        if hot && let Err(reason) = self.edits.reach().exposed(id, pos) {
-            self.edits.reports.refuse(id, "click", Some(pos), reason);
-            return;
+        if role.needs_sight() {
+            let sight = self.edits.reach().exposed(id, pos);
+            sight.map_err(|reason| ("click", reason))?;
         }
         match role {
             BlockRole::Berries if main => self.pick(pos, block),
@@ -153,27 +151,26 @@ impl Interactions<'_, '_> {
                 self.edits.harvest(id, pos, block, slot, player);
             },
             BlockRole::Trap(trap) => {
-                self.open_trap(id, pos, slot, player, &trap);
+                let opened = self.open_trap(id, pos, slot, player, &trap);
+                opened.map_err(|reason| ("lift", reason))?;
             },
             BlockRole::Bed => {
                 if self.edits.terrain.half(pos, block) == Some(Half::Missing) {
-                    let reason = "the other half of the bed is missing";
-                    self.edits.reports.refuse(id, "sleep", Some(pos), reason);
-                } else {
-                    self.beds.lie_down(client, id, pose, pos);
+                    return Err((
+                        "sleep",
+                        "the other half of the bed is missing",
+                    ));
                 }
+                self.beds.lie_down(client, id, pose, pos);
             },
             BlockRole::Trader => {
                 let by = (client, id);
                 let shown = self.market.greet(by, pos, &self.edits);
-                if let Err(reason) = shown {
-                    self.edits.reports.refuse(id, "trade", Some(pos), reason);
-                }
+                shown.map_err(|reason| ("trade", reason))?;
             },
             BlockRole::Door => {
-                if let Err(reason) = self.edits.toggle(pos) {
-                    self.edits.reports.refuse(id, "toggle", Some(pos), reason);
-                }
+                let moved = self.edits.toggle(pos);
+                moved.map_err(|reason| ("toggle", reason))?;
             },
             BlockRole::Hearth(Hearth::Forge, _) => {
                 self.edits.forge(id, pos, player, pose, (slot, careful));
@@ -197,15 +194,16 @@ impl Interactions<'_, '_> {
             BlockRole::Pot => self.edits.plant(id, pos, slot, player),
             BlockRole::Field | BlockRole::Ground => {
                 if self.worked.contains(&pos) {
-                    let reason = "another tool has just worked on it";
-                    self.edits.reports.refuse(id, "work", Some(pos), reason);
-                } else {
-                    let done = &mut self.worked;
-                    self.edits.work(id, pos, slot, player, done);
+                    return Err(("work", "another tool has just worked on it"));
                 }
+                let done = &mut self.worked;
+                self.edits.work(id, pos, slot, player, done);
             },
             BlockRole::Kiln => self.edits.tend_kiln(id, pos, slot, player),
-            BlockRole::Anvil => self.edits.tend_anvil(id, pos, slot, player),
+            BlockRole::Anvil => {
+                let moved = self.edits.swap_anvil(id, pos, slot, player);
+                moved.map_err(|reason| ("anvil", reason))?;
+            },
             // Slots, texts and shapes have requests of their own. The rest is only there
             // for the mouse to point at.
             BlockRole::Berries
@@ -221,6 +219,7 @@ impl Interactions<'_, '_> {
                 tracing::debug!("{id} clicked in vain at {pos:?}: {role:?}");
             },
         }
+        Ok(())
     }
 
     /// Pick a ripe bush, and drop its berries beside it.
@@ -248,15 +247,9 @@ impl Interactions<'_, '_> {
         slot: HeldSlot,
         player: &PlayerInventory,
         trap: &Trap,
-    ) {
+    ) -> Result<(), &'static str> {
         if !player.inventory.is_empty_handed() || slot == HeldSlot::Offhand {
-            let reason = "it takes both hands to lift an animal";
-            self.edits.reports.refuse(id, "lift", Some(pos), reason);
-            return;
-        }
-        if let Err(reason) = self.edits.reach().exposed(id, pos) {
-            self.edits.reports.refuse(id, "lift", Some(pos), reason);
-            return;
+            return Err("it takes both hands to lift an animal");
         }
         match self.lifting.lift(id, pos) {
             Hands::Full => {
@@ -267,11 +260,9 @@ impl Interactions<'_, '_> {
             Hands::Empty => {
                 tracing::debug!("{id} opened the empty trap at {pos:?}");
             },
-            Hands::Refused(reason) => {
-                self.edits.reports.refuse(id, "lift", Some(pos), reason);
-                return;
-            },
+            Hands::Refused(reason) => return Err(reason),
         }
         self.edits.apply(pos, trap.empty.into());
+        Ok(())
     }
 }

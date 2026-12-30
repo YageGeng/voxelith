@@ -40,7 +40,10 @@ impl Woods {
             .map(|i| from + IVec2::new(i % 40, i / 40))
             .flat_map(|at| h.generator().tree_roots(at).collect::<Vec<_>>())
             .filter(|(_, wood)| *wood == log)
-            .filter_map(|(root, _)| h.generator().tree_at(root))
+            .filter_map(|(root, _)| {
+                let world = h.generator();
+                world.tree_at(root, |column| Some(world.native(column)))
+            })
             .find(|tree| tree.cells.len() > 60 && wanted(&h, tree))
             .expect("a tree for this test");
         println!("found {:?} in {:?}", tree.root, start.elapsed());
@@ -124,7 +127,10 @@ impl Woods {
             .map(|i| center + IVec2::new(i % 3, i / 3) - 1)
             .flat_map(|at| h.generator().tree_roots(at).collect::<Vec<_>>())
             .filter(|(root, _)| *root != tree.root)
-            .filter_map(|(root, _)| h.generator().tree_at(root))
+            .filter_map(|(root, _)| {
+                let world = h.generator();
+                world.tree_at(root, |column| Some(world.native(column)))
+            })
             .flat_map(|other| other.cells)
             .filter(|(pos, _)| {
                 (0..27).any(|i| {

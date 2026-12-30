@@ -2,6 +2,8 @@
 
 // Waters take their plants before the land around them.
 mod aquatic;
+// Everything that covers several columns is a rectangle of the land.
+mod area;
 mod cache;
 // Caves cut through the bare land before anything grows on it.
 mod caves;
@@ -10,11 +12,15 @@ mod column;
 mod config;
 // Keep seasonal overlays separate from immutable terrain.
 mod environment;
+// Old and new buildings look for their land in the same way.
+mod footing;
 // Whoever fells a tree has to know which cells are its own.
 mod grown;
 mod growth;
 // Ore lies in the rock before anything grows or stands on the ground.
 mod lodes;
+// Whoever keeps a column in use keeps this as well, and never has to generate it again.
+mod native;
 mod outcrop;
 mod region;
 // Old buildings stand between the trees, and everything smaller grows around them.
@@ -36,13 +42,13 @@ use std::sync::{Arc, OnceLock};
 use aquatic::AquaticPatch;
 use cache::LruCache;
 pub use caves::Cave;
-use column::{ColumnPass, ColumnSites, ColumnTerrain, PoolFields};
+use column::{ColumnPass, ColumnSites, ColumnTerrain, PoolFields, Tile};
 use config::{
     Bed, BlockLayers, Caves, Deposit, GenDirection, Growth, Landform,
     LayerBlock, LayerGate, Ores, RockGroup, RockStrata, Ruins, SeaBed,
     Settlements, SpawnRules, Stratum, TreeSpecies, Trees, Vegetation,
 };
-pub use config::{WorldGenConfig, WorldGenError};
+pub use config::{OreId, WorldGenConfig, WorldGenError};
 // Both surface extraction and server edits use the negotiated environment IDs.
 pub use environment::{
     ColumnEnvironment, ColumnSurface, EnvironmentBlocks, EnvironmentModel,
@@ -51,12 +57,13 @@ pub use environment::{
 use glam::{DVec3, IVec2, IVec3};
 pub use grown::GrownTree;
 use growth::Tree;
-pub use lodes::OreId;
-use lodes::{Lode, LodeSite, OreField};
+use lodes::{Lode, LodeSite, OreBlocks, OreField};
+pub use native::Native;
 use region::{RegionFields, RegionMaps, RegionPos};
+use ruins::Ruin;
 use seed::{Field2, Field3, NoisePatch, WorldSeed};
 pub use settlements::Estate;
-use settlements::{Village, VillageSite};
+use settlements::{Plot, PlotKey};
 use trees::TreeRoot;
 use typed_builder::TypedBuilder;
 use vegetation::FlowerPatch;
@@ -77,18 +84,22 @@ pub struct Generator {
     spawn: OnceLock<DVec3>,
     land_cover: f32,
     fields: RegionFields,
-    regions: LruCache<RegionPos, RegionMaps>,
+    regions: LruCache<RegionPos, Arc<RegionMaps>>,
     // The land without any caves, which decides where they run.
-    reliefs: LruCache<IVec2, ColumnTerrain>,
+    reliefs: LruCache<IVec2, Arc<ColumnTerrain>>,
+    // The same for places around which nobody needs whole columns.
+    tiles: LruCache<Tile, Arc<ColumnTerrain>>,
     // One system or none for each square of the grid.
     caves: LruCache<IVec2, Option<Arc<Cave>>>,
-    columns: LruCache<IVec2, ColumnTerrain>,
+    columns: LruCache<IVec2, Arc<ColumnTerrain>>,
     // A crown reaches several columns, which would each grow the tree again.
-    trees: LruCache<IVec3, Tree>,
+    trees: LruCache<IVec3, Arc<Tree>>,
     // A lode often lies in several columns as well. Most sites turn out to have none.
     lodes: LruCache<LodeSite, Option<Arc<Lode>>>,
-    // One village or none for each square of its kind.
-    villages: LruCache<(VillageSite, u32), Option<Arc<Village>>>,
+    // One ruin or none for each square, if its plan ever gets near anybody.
+    ruins: LruCache<IVec2, Option<Arc<Ruin>>>,
+    // The places of one square for a kind of settlement, with whoever lives there.
+    plots: LruCache<PlotKey, Arc<Plot>>,
 }
 
 /// Immutable terrain inputs shared by sampling and decoration, separate from the caches.
@@ -111,6 +122,8 @@ struct ColumnRules {
     trees: Trees,
     #[builder(default)]
     ores: Option<Ores<OreField>>,
+    #[builder(default)]
+    ore_blocks: OreBlocks,
     /// How many lodes there are. No reading of the ore density tells about it.
     #[builder(default)]
     abundance: Abundance,
@@ -128,16 +141,20 @@ struct ColumnRules {
 
 impl Generator {
     const COLUMN_CAPACITY: usize = 2048;
+    // A cave comes near about a hundred of them, and its lodes a few more.
+    const TILE_CAPACITY: usize = 2048;
     const REGION_CAPACITY: usize = 64;
-    // A wide view crosses about ten squares.
-    const CAVE_CAPACITY: usize = 64;
+    // A wide view comes near up to 25 squares, and there can be several of them.
+    const CAVE_CAPACITY: usize = 256;
     // The edge of a wide view crosses about two thousand trees.
     const TREE_CAPACITY: usize = 2048;
     // About as many sites pass their draw in the same area.
     const LODE_CAPACITY: usize = 2048;
-    // A wide view crosses a few squares of each kind, with up to 32 places in every one. The
-    // way to the nearest village can take 25 squares.
-    const VILLAGE_CAPACITY: usize = 4096;
+    // The edge of a wide view crosses about a hundred squares.
+    const RUIN_CAPACITY: usize = 512;
+    // A wide view crosses a few squares of each kind, and the way to the nearest village can
+    // take 25 more.
+    const PLOT_CAPACITY: usize = 256;
 
     /// Borrow the same seeded pack for all stages of a column pass.
     fn rules(&self) -> &ColumnRules {
@@ -170,6 +187,7 @@ impl Generator {
             .lakebed(config.lakebed.seeded(seed, WorldSeed::BED_PATCH))
             .seabed(config.seabed.seeded(seed))
             .trees(config.trees)
+            .ore_blocks(config.ores.as_ref().into_iter().collect())
             .ores(config.ores.map(|ores| ores.seeded(seed)))
             .ruins(config.ruins)
             .settlements(config.settlements)
@@ -184,13 +202,15 @@ impl Generator {
             .rules(rules)
             .land_cover(config.land_cover)
             .reliefs(LruCache::new(Self::COLUMN_CAPACITY))
+            .tiles(LruCache::new(Self::TILE_CAPACITY))
             .caves(LruCache::new(Self::CAVE_CAPACITY))
             .columns(LruCache::new(Self::COLUMN_CAPACITY))
             .fields(RegionFields::from(seed))
             .regions(LruCache::new(Self::REGION_CAPACITY))
             .trees(LruCache::new(Self::TREE_CAPACITY))
             .lodes(LruCache::new(Self::LODE_CAPACITY))
-            .villages(LruCache::new(Self::VILLAGE_CAPACITY))
+            .ruins(LruCache::new(Self::RUIN_CAPACITY))
+            .plots(LruCache::new(Self::PLOT_CAPACITY))
             .build()
     }
 
@@ -332,10 +352,7 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        column::Surface,
-        trees::{IRect, TreeRoot},
-    };
+    use crate::{area::IRect, column::Surface, trees::TreeRoot};
     use std::{path::Path, sync::LazyLock};
     use voxelith_core::{
         BlockRegistry, Content, LocalIndex, WORLD_HEIGHT, WorldBorder,

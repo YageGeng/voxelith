@@ -368,6 +368,7 @@ impl ItemBody {
 pub(crate) struct ItemSimulation<'w, 's> {
     commands: Commands<'w, 's>,
     world: Terrain<'w>,
+    clock: Res<'w, WorldClock>,
     items: Query<'w, 's, MovingItem<'static>>,
     filled: MessageReader<'w, 's, CellFilled>,
     targets: Targets<'w, 's>,
@@ -394,6 +395,7 @@ impl ItemSimulation<'_, '_> {
             *elapsed -= Self::MERGE_INTERVAL;
             active.clear();
         }
+        let hours = sim.clock.time().total_hours;
         for (entity, mut position, item, mut body, heading) in &mut sim.items {
             // A stable supporting cell normally proves residency too. At seams
             // the containing and underlying chunks may be evicted independently.
@@ -440,11 +442,15 @@ impl ItemSimulation<'_, '_> {
             if body.age >= body.lifetime() {
                 sim.commands.entity(entity).despawn();
             } else if due && !body.keep_separate {
+                // Metal that has become cold is like any other. Only a merge writes that down,
+                // since nobody else can tell the difference.
+                let mut stack = item.stack;
+                stack.cool(hours);
                 // Exclude both donor and recipient roles before sorting.
                 active.push(Loose {
                     entity,
                     at: position.0,
-                    stack: item.stack,
+                    stack,
                 });
             }
         }

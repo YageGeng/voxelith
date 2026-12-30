@@ -1,5 +1,8 @@
 //! Read the metals that players melt, cast and forge.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::RangeInclusive,
+};
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
@@ -7,11 +10,16 @@ use typed_builder::TypedBuilder;
 use super::{
     ContentError, ItemRegistry, Quotable,
     def::Remap,
-    pack::{Known, PackBook, PackFile},
+    index::Index,
+    pack::{Known, PackBook, PackFile, PackLoader},
 };
-use crate::{Blend, ItemId};
+use crate::{Bar, Blend, ItemId};
 
 /// One metal with all of its forms that are no goods yet. Its ingot names it.
+///
+/// Here is everything that follows from the metal alone. What it does at work stays with the
+/// rules of that work: [`crate::Firmness`] and the bits out of a mould in `cast.rs`, its
+/// softness under a hammer in `smithing.rs`, and what repairs take in `mend.rs`.
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct Metal {
     pub ingot: ItemId,
@@ -34,6 +42,11 @@ pub struct Metal {
     /// this pure one when it melts again.
     #[builder(default)]
     pub spoils: Option<ItemId>,
+    /// The units in one bit.
+    bit: u16,
+    /// The percent of every pure metal that counts when this one melts again. The main one
+    /// comes last.
+    pure: Box<[(ItemId, u8)]>,
 }
 
 /// What would run out of a crucible, whether it is hot enough or not.
@@ -47,7 +60,11 @@ pub struct Molten<'a> {
 
 /// Every metal of all packs. Packs can do without any.
 #[derive(Debug, Clone, Default)]
-pub struct MetalBook(Vec<Metal>);
+pub struct MetalBook {
+    metals: Vec<Metal>,
+    /// Finds the only metal of an ingot, a bit, a billet or anything else that melts.
+    index: Index,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,6 +96,8 @@ impl Quotable for Metal {
 impl Metal {
     /// The units in one ingot.
     pub const INGOT: u16 = 100;
+    /// The degrees that anything about metal and fire can have.
+    pub(super) const DEGREES: RangeInclusive<u16> = 100..=3000;
 
     /// Tell from how many degrees on a hammer moves it.
     pub fn forges(&self) -> u16 {
@@ -87,49 +106,57 @@ impl Metal {
 
     /// Tell how many units one bit has. Every other amount of metal is made of whole bits.
     pub fn bit(&self) -> u16 {
-        let mut smelts = self.smelts.iter();
-        let bits = smelts.find(|(item, _)| *item == self.bits);
-        bits.map_or(Self::INGOT, |&(_, units)| units)
+        self.bit
     }
 
     /// Count the bits in some metal, which rounds down.
     pub fn bits_in(&self, units: u16) -> u16 {
-        units / self.bit()
+        units / self.bit
+    }
+
+    /// Count the bits that come back for this many voxels, which rounds down.
+    pub fn scrap(&self, voxels: u8) -> u16 {
+        // No ingot has more voxels.
+        let units = u32::from(voxels) * u32::from(Self::INGOT) / Bar::INGOT;
+        self.bits_in(units as u16)
     }
 
     /// Tell whether everything but the ingot is as large as a bit, so that whoever counts the
     /// pieces of a blend need not know which ones they are.
-    pub(super) fn is_even(&self) -> bool {
+    fn is_even(&self) -> bool {
         let mut loose = self.smelts.iter().filter(|it| it.0 != self.ingot);
-        loose.all(|(_, units)| *units == self.bit())
+        loose.all(|(_, units)| *units == self.bit)
     }
 
     /// Tell the percent of every pure metal that counts when this one melts again.
     ///
     /// Of everything that somebody has added to an alloy it is only the least that this alloy
-    /// can do with. So nobody gets more of it out than went in.
-    fn pure(&self) -> Vec<(ItemId, u8)> {
-        let base = self.alloy.iter().max_by_key(|(_, share)| share);
+    /// can do with. So nobody gets more of it out than went in. Without any it is a single
+    /// metal.
+    fn shares(
+        alloy: &[(ItemId, [u8; 2])],
+        single: ItemId,
+    ) -> Box<[(ItemId, u8)]> {
+        let base = alloy.iter().max_by_key(|(_, share)| share);
         let Some(&(base, _)) = base else {
-            return vec![(self.spoils.unwrap_or(self.ingot), 100)];
+            return [(single, 100)].into();
         };
-        let added = self.alloy.iter().filter(|(metal, _)| *metal != base);
+        let added = alloy.iter().filter(|(metal, _)| *metal != base);
         let mut pure: Vec<_> =
             added.map(|&(metal, [least, _])| (metal, least)).collect();
         let sum: u16 = pure.iter().map(|(_, share)| u16::from(*share)).sum();
         pure.push((base, 100_u16.saturating_sub(sum) as u8));
-        pure
+        pure.into()
     }
 
     /// Fill a crucible with so many pieces as large as a bit, with as little as possible of
     /// everything but the main metal, which comes last. Whole pieces can miss the shares, and
     /// then there is no such blend.
     fn filling(&self, pieces: u32) -> Option<Vec<(ItemId, u32)>> {
-        let mut parts = self.pure();
-        let (main, _) = parts.pop()?;
+        let (&(main, _), parts) = self.pure.split_last()?;
         let mut rest = pieces;
         let mut filling = Vec::new();
-        for (metal, share) in parts {
+        for &(metal, share) in parts {
             let count = (pieces * u32::from(share)).div_ceil(100);
             rest = rest.checked_sub(count)?;
             filling.push((metal, count));
@@ -140,11 +167,7 @@ impl Metal {
 
     /// Count the pieces that go into so many ingots of this alloy, one full crucible after the
     /// other.
-    pub(super) fn batch(
-        &self,
-        ingots: u16,
-        room: u16,
-    ) -> Option<Vec<(ItemId, u32)>> {
+    fn batch(&self, ingots: u16, room: u16) -> Option<Vec<(ItemId, u32)>> {
         let mut left = u32::from(self.bits_in(Self::INGOT)) * u32::from(ingots);
         let most = u32::from(self.bits_in(room));
         let mut sums: Vec<(ItemId, u32)> = Vec::new();
@@ -163,7 +186,7 @@ impl Metal {
 
     /// Find the smallest filling of a crucible that spends the least on everything but the
     /// main metal.
-    pub(super) fn thrift(&self, room: u16) -> Option<Vec<(ItemId, u32)>> {
+    fn thrift(&self, room: u16) -> Option<Vec<(ItemId, u32)>> {
         let fillings = (1..=u32::from(self.bits_in(room)))
             .filter_map(|pieces| self.filling(pieces));
         fillings.reduce(|best, next| {
@@ -201,11 +224,14 @@ impl Metal {
             smelts,
             alloy,
             spoils,
+            pure,
             melts: _,
             anvil: _,
+            bit: _,
         } = &mut metal;
         let smelted = smelts.iter_mut().map(|(item, _)| item);
         let mixed = alloy.iter_mut().map(|(item, _)| item);
+        let mixed = mixed.chain(pure.iter_mut().map(|(item, _)| item));
         let forms = [ingot, bits].into_iter().chain(billet).chain(spoils);
         for item in forms.chain(smelted).chain(mixed) {
             *item = (ids.item)(*item)?;
@@ -226,12 +252,7 @@ impl PackBook for MetalBook {
         let raw: MetalFile = file.read()?;
         let item = |key: &str, name: &str| {
             let item = file.item(key, name, known.items)?;
-            let free = self.smelting(item).is_none()
-                && !self.0.iter().any(|it| {
-                    it.ingot == item
-                        || it.bits == item
-                        || it.billet == Some(item)
-                });
+            let free = self.of(item).is_none();
             file.check([(free, key, "another metal has this item")])?;
             Ok::<_, ContentError>(item)
         };
@@ -246,7 +267,7 @@ impl PackBook for MetalBook {
         file.check([
             (!smelts.is_empty(), "smelts", "expected something to melt"),
             (
-                (100..=3000).contains(&raw.melts),
+                Metal::DEGREES.contains(&raw.melts),
                 "melts",
                 "expected 100 to 3000 degrees",
             ),
@@ -284,10 +305,24 @@ impl PackBook for MetalBook {
                 "anvil",
                 "expected an anvil for a billet, and only for that",
             ),
+            (
+                raw.anvil.is_none_or(|tier| {
+                    let mut blocks = known.blocks.iter();
+                    tier > 0 && blocks.any(|(_, it)| it.anvil() >= Some(tier))
+                }),
+                "anvil",
+                "expected a tier that some anvil has",
+            ),
         ])?;
+        let ingot = item("ingot", &raw.ingot)?;
+        let bits = item("bits", &raw.bits)?;
+        // A metal whose bits never melt is refused below, whatever one of them counts.
+        let bit = smelts.iter().find(|(item, _)| *item == bits);
         let metal = Metal::builder()
-            .ingot(item("ingot", &raw.ingot)?)
-            .bits(item("bits", &raw.bits)?)
+            .ingot(ingot)
+            .bits(bits)
+            .bit(bit.map_or(Metal::INGOT, |&(_, units)| units))
+            .pure(Metal::shares(&alloy, spoils.unwrap_or(ingot)))
             .billet(billet)
             .melts(raw.melts)
             .anvil(raw.anvil.unwrap_or_default())
@@ -320,56 +355,119 @@ impl PackBook for MetalBook {
                 "expected 100 units for the ingot",
             ),
             (
-                metal.smelts.iter().all(|it| it.1 % metal.bit() == 0),
+                metal.smelts.iter().all(|it| it.1 % metal.bit == 0),
                 "smelts",
                 "expected everything to consist of whole bits",
             ),
         ])?;
-        self.0.push(metal);
+        self.push(metal);
         Ok(())
     }
 
     /// Leave out a metal without one of its forms.
     fn remapped(&self, ids: &Remap<'_>) -> Self {
-        Self(self.0.iter().filter_map(|it| it.remapped(ids)).collect())
+        let mut book = Self::default();
+        let known = self.metals.iter().filter_map(|it| it.remapped(ids));
+        known.for_each(|metal| book.push(metal));
+        book
+    }
+
+    /// Read every metal, and then compare them, which takes all of them.
+    fn load(
+        packs: &[PackLoader],
+        known: Known<'_>,
+    ) -> Result<Self, ContentError> {
+        let mut book = Self::default();
+        let files = PackLoader::files(packs, Self::DIRECTORY)?;
+        for file in &files {
+            book.read(file, known)?;
+        }
+        book.check(&files, known.items)?;
+        book.check_contents(packs, known.items)?;
+        Ok(book)
     }
 }
 
+/// Room for the amount of every pure metal in one crucible.
+type Sums = [(ItemId, u32); MetalBook::KINDS * MetalBook::KINDS];
+
 impl MetalBook {
-    /// So many metals share a crucible at most.
+    /// So many metals share a crucible at most, and so many make an alloy.
     const KINDS: usize = Blend::<ItemId>::MOST;
+
+    /// Add a metal under all of its forms.
+    fn push(&mut self, metal: Metal) {
+        let place = self.metals.len();
+        let forms = [metal.ingot, metal.bits].into_iter().chain(metal.billet);
+        for item in forms.chain(metal.smelts.iter().map(|it| it.0)) {
+            self.index.add(item.0, place);
+        }
+        self.metals.push(metal);
+    }
+
+    /// Find the metal that an item is a form of. No two of them share one.
+    fn of(&self, item: ItemId) -> Option<&Metal> {
+        self.metals.get(*self.index.places(item.0).first()?)
+    }
 
     /// List every metal.
     pub fn all(&self) -> &[Metal] {
-        &self.0
+        &self.metals
     }
 
     /// Find a metal by its ingot.
     pub fn get(&self, ingot: ItemId) -> Option<&Metal> {
-        self.0.iter().find(|metal| metal.ingot == ingot)
+        self.of(ingot).filter(|metal| metal.ingot == ingot)
     }
 
     /// Find the metal of an ingot, or of a piece that somebody works on.
     pub fn of_piece(&self, item: ItemId) -> Option<&Metal> {
-        self.0
-            .iter()
-            .find(|it| it.ingot == item || it.billet == Some(item))
+        self.of(item)
+            .filter(|it| it.ingot == item || it.billet == Some(item))
+    }
+
+    /// Tell what one piece of an item gives in a crucible, and how many units of it.
+    pub fn smelting(&self, item: ItemId) -> Option<(&Metal, u16)> {
+        let metal = self.of(item)?;
+        let mut smelts = metal.smelts.iter();
+        let &(_, units) = smelts.find(|(it, _)| *it == item)?;
+        Some((metal, units))
     }
 
     /// Add up the pure metals in a crucible, in hundredths of a unit.
     pub fn pure(&self, blend: &Blend<ItemId>) -> Vec<(ItemId, u32)> {
-        let mut sums: Vec<(ItemId, u32)> = Vec::new();
+        self.sum(blend, &mut Self::nothing()).to_vec()
+    }
+
+    /// Begin a sum of pure metals.
+    fn nothing() -> Sums {
+        [(ItemId(0), 0); Self::KINDS * Self::KINDS]
+    }
+
+    /// Add up the pure metals in a crucible without any allocation, because every frame looks
+    /// into the crucible in a hand.
+    fn sum<'a>(
+        &self,
+        blend: &Blend<ItemId>,
+        sums: &'a mut Sums,
+    ) -> &'a [(ItemId, u32)] {
+        let mut count = 0;
         for part in blend.parts() {
-            let shares = self.get(part.metal).map(Metal::pure);
-            for (metal, share) in shares.into_iter().flatten() {
+            let pure = self.get(part.metal).map_or(&[][..], |it| &it.pure);
+            for &(metal, share) in pure {
                 let amount = u32::from(part.units) * u32::from(share);
-                match sums.iter_mut().find(|(it, _)| *it == metal) {
-                    Some((_, sum)) => *sum += amount,
-                    None => sums.push((metal, amount)),
+                // The first free place comes right behind the known metals.
+                let place =
+                    sums.iter().take(count).position(|it| it.0 == metal);
+                let place = place.unwrap_or(count);
+                count = count.max(place + 1);
+                if let Some((known, sum)) = sums.get_mut(place) {
+                    *known = metal;
+                    *sum += amount;
                 }
             }
         }
-        sums
+        sums.get(..count).unwrap_or_default()
     }
 
     /// Tell what comes of everything in a crucible. Several metals always become an alloy, if
@@ -386,81 +484,130 @@ impl MetalBook {
         let metal = if single {
             first
         } else {
-            let pure = self.pure(blend);
-            let alloy = self.0.iter().find(|metal| metal.is_made_of(&pure));
-            alloy.or_else(|| self.0.iter().find(|it| it.spoils.is_some()))?
+            let mut sums = Self::nothing();
+            let pure = self.sum(blend, &mut sums);
+            let alloy = self.metals.iter().find(|it| it.is_made_of(pure));
+            let poor = || self.metals.iter().find(|it| it.spoils.is_some());
+            alloy.or_else(poor)?
         };
         Some(Molten { metal, melts })
     }
 
-    /// Refuse alloys that nobody could make, or that nobody could tell apart. The other metals
-    /// are known only now.
-    pub(super) fn check(
+    /// Find an alloy whose parts players can count in nuggets, which takes pieces of one size.
+    fn counted(&self, alloy: ItemId) -> Option<&Metal> {
+        let metal = self.get(alloy)?;
+        let mut parts = metal.alloy.iter();
+        let even = |&(it, _): &_| self.get(it).is_some_and(Metal::is_even);
+        parts.all(even).then_some(metal)
+    }
+
+    /// Count the nuggets of one metal in so many ingots of an alloy, melted one full crucible
+    /// after the other.
+    pub(super) fn in_batch(
         &self,
+        [alloy, part]: [ItemId; 2],
+        ingots: u16,
+        room: u16,
+    ) -> Option<u32> {
+        let batch = self.counted(alloy)?.batch(ingots, room)?;
+        Some(batch.iter().find(|it| it.0 == part)?.1)
+    }
+
+    /// Count the nuggets of one metal in the filling of a crucible that spends the least on
+    /// whatever is added to the main one.
+    pub(super) fn in_thrift(
+        &self,
+        [alloy, part]: [ItemId; 2],
+        room: u16,
+    ) -> Option<u32> {
+        let filling = self.counted(alloy)?.thrift(room)?;
+        Some(filling.iter().find(|it| it.0 == part)?.1)
+    }
+
+    /// Refuse alloys that nobody could make, or that nobody could tell apart. Each metal has
+    /// the file at the same place.
+    fn check(
+        &self,
+        files: &[PackFile<'_>],
         items: &ItemRegistry,
     ) -> Result<(), ContentError> {
-        let refuse = |metal: &Metal, flaw: &str| {
-            let code = items.def(metal.ingot).map(|def| &def.code);
-            let reason = format!("the metal {code:?} {flaw}");
-            Err(ContentError::InvalidRegistry(reason))
-        };
         let is_pure = |ingot: ItemId| {
             self.get(ingot)
                 .is_some_and(|it| it.alloy.is_empty() && it.spoils.is_none())
         };
-        for (index, metal) in self.0.iter().enumerate() {
-            let mut parts =
-                metal.alloy.iter().map(|it| it.0).chain(metal.spoils);
-            if !parts.all(is_pure) {
-                return refuse(metal, "takes something that is no pure metal");
-            }
-            let pure = metal.pure().into_iter();
-            let pure: Vec<_> =
-                pure.map(|(it, share)| (it, u32::from(share))).collect();
-            // The least of everything else has to leave a fair share of the main metal.
-            if !metal.alloy.is_empty() && !metal.is_made_of(&pure) {
-                return refuse(metal, "cannot add up to a whole");
-            }
-            let kinds = |it: &Metal| {
-                it.alloy.iter().map(|it| it.0.0).collect::<BTreeSet<_>>()
-            };
-            let mut others = self.0.iter().take(index);
-            if others.any(|other| {
-                !metal.alloy.is_empty() && kinds(other) == kinds(metal)
-                    || metal.spoils.is_some() && other.spoils.is_some()
-            }) {
-                return refuse(metal, "has the place of another one");
-            }
-        }
-        for (_, def) in items.iter() {
-            let bits = def.contains.map(|(bits, _)| bits);
-            if bits.is_some_and(|it| !self.0.iter().any(|m| m.bits == it)) {
-                let code = &def.code;
-                let reason = format!(
-                    "{code} contains something but the bits of a metal"
-                );
-                return Err(ContentError::InvalidRegistry(reason));
-            }
-        }
-        let [first, .., _] = self.0.as_slice() else {
-            return Ok(());
+        let kinds = |it: &Metal| {
+            it.alloy.iter().map(|it| it.0.0).collect::<BTreeSet<_>>()
         };
-        // Any two metals can end up in one crucible, whatever comes of them there.
-        if let Some(metal) = self.0.iter().find(|it| it.bit() != first.bit()) {
-            return refuse(metal, "has bits of another size than the others");
-        }
-        if self.0.iter().all(|it| it.spoils.is_none()) {
-            return refuse(first, "needs another one for blends that fail");
+        let first = self.metals.first().map(|metal| metal.bit);
+        let several = self.metals.len() > 1;
+        for (index, (metal, file)) in self.metals.iter().zip(files).enumerate()
+        {
+            let pure = metal.pure.iter();
+            let pure: Vec<_> =
+                pure.map(|&(it, share)| (it, u32::from(share))).collect();
+            let others = || self.metals.iter().take(index);
+            // The other metal can be the wrong one, so the reason names it.
+            let mut alloyed = metal.alloy.iter().map(|it| it.0);
+            let mixed = alloyed.find(|&it| !is_pure(it));
+            let spoiled = metal.spoils.filter(|&it| !is_pure(it));
+            for (key, item) in [("alloy", mixed), ("spoils", spoiled)] {
+                if let Some(def) = item.and_then(|item| items.def(item)) {
+                    let reason = format!("{} is no pure metal", def.code);
+                    return Err(file.invalid(key, reason));
+                }
+            }
+            file.check([
+                // The least of everything else has to leave a fair share of the main metal.
+                (
+                    metal.alloy.is_empty() || metal.is_made_of(&pure),
+                    "alloy",
+                    "the shares cannot add up to a whole",
+                ),
+                (
+                    metal.alloy.is_empty()
+                        || others().all(|it| kinds(it) != kinds(metal)),
+                    "alloy",
+                    "has the place of another one with the same metals",
+                ),
+                (
+                    metal.spoils.is_none()
+                        || others().all(|it| it.spoils.is_none()),
+                    "spoils",
+                    "has the place of another one for blends that fail",
+                ),
+                // Any two metals can end up in one crucible, whatever comes of them there.
+                (
+                    first == Some(metal.bit),
+                    "smelts",
+                    "has bits of another size than the other metals",
+                ),
+                (
+                    !several || self.metals.iter().any(|it| it.spoils.is_some()),
+                    "spoils",
+                    "expected one of several metals to stand for blends that fail",
+                ),
+            ])?;
         }
         Ok(())
     }
 
-    /// Tell what one piece of an item gives in a crucible, and how many units of it.
-    pub fn smelting(&self, item: ItemId) -> Option<(&Metal, u16)> {
-        self.0.iter().find_map(|metal| {
-            let mut smelts = metal.smelts.iter();
-            let &(_, units) = smelts.find(|(it, _)| *it == item)?;
-            Some((metal, units))
-        })
+    /// Refuse items that contain anything but the bits of a metal.
+    fn check_contents(
+        &self,
+        packs: &[PackLoader],
+        items: &ItemRegistry,
+    ) -> Result<(), ContentError> {
+        let bits = |item| self.of(item).is_some_and(|it| it.bits == item);
+        for (_, def) in items.iter() {
+            if def.contains.is_some_and(|(item, _)| !bits(item)) {
+                let reason = "expected the bits of a metal";
+                return ItemRegistry::blame(
+                    packs,
+                    &def.code,
+                    ("contains.item", reason),
+                );
+            }
+        }
+        Ok(())
     }
 }

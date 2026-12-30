@@ -9,7 +9,7 @@ use bevy::{
 use bevy_replicon::prelude::RepliconPlugins;
 use thiserror::Error;
 use typed_builder::TypedBuilder;
-use voxelith_core::{Content, ContentError};
+use voxelith_core::{Content, ContentError, WorldBorder};
 use voxelith_protocol::{LocalEndpoint, LocalServerPlugin, ProtocolPlugin};
 use voxelith_worldgen::WorldGenError;
 
@@ -80,7 +80,9 @@ impl ServerConfig {
         // Resolve fire variants before accepting edits or loading saved fires.
         let fires = Fires::try_from(registry.as_ref())?;
         // Publish a new header only after every content check has passed.
-        let stalls = Stalls::from(world.stalls.clone());
+        let border = WorldBorder(world.rules.border);
+        let known = (registry.as_ref(), border, world.time.total_hours);
+        let stalls = Stalls::restore(&world.stalls, known);
         let (save, rules, time) = world.commit()?;
         // A damaged file gets another name, which needs the lock.
         let strays = save.load_strays(&registry)?;

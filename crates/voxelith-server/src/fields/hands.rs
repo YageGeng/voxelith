@@ -216,10 +216,7 @@ impl Edits<'_, '_> {
         // The plant that the player has aimed at comes first.
         cells.sort_by_key(|it| it.length_squared());
         for at in cells.into_iter().map(|step| BlockPos(root.0 + step)) {
-            if self.reach().cell(at).is_err()
-                || self.reach().unclaimed(at).is_err()
-                || self.reach().unhidden(at).is_err()
-            {
+            if !self.reach().is_free(at) {
                 continue;
             }
             self.catch_up(at);

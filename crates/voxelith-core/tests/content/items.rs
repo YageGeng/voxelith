@@ -505,7 +505,7 @@ fn item_model_errors_name_the_file_and_field() {
 fn metal_needs_a_crucible_around_it() {
     let content = Fixtures::bundled();
     let crucible = Fixtures::item(&content.items, "base:crucible");
-    let room = crucible.metal.unwrap();
+    let room = crucible.crucible.unwrap().metal.unwrap();
     assert_eq!((room.min, room.max), ([5, 1, 5], [11, 5, 11]));
     let model = json!({"boxes": [[4, 0, 4, 12, 6, 12]]});
     for (units, room, model, word) in [

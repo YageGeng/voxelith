@@ -1,6 +1,6 @@
 //! Tell what the metal on an anvil still needs.
 use voxelith_core::{
-    BlockDef, BlockId, HammerMode, ItemStack, MendStop, Workpiece,
+    AnvilStop, AnvilView, BlockId, HammerMode, ItemStack, MendStop, Workpiece,
 };
 
 use super::{Insight, Label};
@@ -14,20 +14,21 @@ impl Label<'_> {
     ) -> Option<Vec<String>> {
         let (content, locale) = (self.content, self.locale);
         let text = |key| locale.text(key).to_owned();
-        let Some(stack) = stack else {
-            let hint = self.mending(block).unwrap_or_else(|| text("anvil.use"));
-            return Some(vec![self.block(block)?, hint]);
+        let anvil = content.anvil(block, stack)?;
+        let (piece, stack) = match (anvil.piece(), stack) {
+            (Ok(piece), Some(stack)) => (piece, stack),
+            (Err(stop), Some(_)) => {
+                return Some(vec![self.block(block)?, text(stop.key())]);
+            },
+            (_, None) => {
+                let hint = self.mending(&anvil);
+                let hint = hint.unwrap_or_else(|| text(AnvilStop::Empty.key()));
+                return Some(vec![self.block(block)?, hint]);
+            },
         };
-        let Some(piece) = content.workpiece(&stack) else {
-            return Some(vec![self.block(block)?, text("anvil.take")]);
-        };
-        let anvil = content.blocks.def(block).and_then(BlockDef::anvil);
-        if anvil < Some(piece.metal.anvil) {
-            return Some(vec![self.block(block)?, text("anvil.soft")]);
-        }
         let Some((shape, billet)) = piece.shape else {
             let name = locale.stack(&stack, content)?;
-            let mut parts = vec![name, text("knapping.choose")];
+            let mut parts = vec![name, text(AnvilStop::Shape.key())];
             parts.extend(self.heat_of_metal(&piece));
             return Some(parts);
         };
@@ -41,8 +42,7 @@ impl Label<'_> {
                 parts.push(locale.format(key, &[("count", count.to_string())]));
             }
         }
-        let bags = &self.player.inventory;
-        if bags.can_forge(bags.main_hand(), content, piece.metal) {
+        if anvil.in_work(&self.player.inventory).is_ok() {
             let mode = text(self.hammering.key());
             parts.push(if self.hammering.mode == HammerMode::Push {
                 let side =
@@ -52,8 +52,9 @@ impl Label<'_> {
                 mode
             });
         } else {
-            let tier = [("tier", piece.metal.anvil.to_string())];
-            parts.push(locale.format("hammer.needed", &tier));
+            let tier = piece.metal.anvil;
+            let key = AnvilStop::Hammer(tier).key();
+            parts.push(locale.format(key, &[("tier", tier.to_string())]));
         }
         parts.extend(self.heat_of_metal(&piece));
         Some(parts)
@@ -61,7 +62,7 @@ impl Label<'_> {
 
     /// Tell what it takes to repair the worn thing in the main hand, and what is left of it
     /// afterwards.
-    fn mending(&self, block: BlockId) -> Option<String> {
+    fn mending(&self, anvil: &AnvilView<'_>) -> Option<String> {
         let (content, locale) = (self.content, self.locale);
         let bags = &self.player.inventory;
         let held = bags.held(bags.main_hand())?;
@@ -69,8 +70,7 @@ impl Label<'_> {
         // Nobody asks about something new.
         held.durability
             .filter(|&left| Some(left) < held.lasts(def))?;
-        let tier = content.blocks.def(block)?.anvil()?;
-        let stop = bags.mending((tier, false), content)?;
+        let stop = bags.mending((anvil.tier, false), content)?;
         if let Err(stop @ (MendStop::Soft | MendStop::Whole)) = stop {
             return Some(locale.text(stop.key()).to_owned());
         }
@@ -97,7 +97,7 @@ impl Label<'_> {
         let key = if seconds > 0 {
             "smithing.hot"
         } else {
-            "smithing.cold"
+            AnvilStop::Cold.key()
         };
         Some(self.locale.format(key, &args))
     }

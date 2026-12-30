@@ -5,9 +5,10 @@ use bevy::{
     ecs::system::SystemParam, platform::collections::HashMap, prelude::*,
 };
 use bevy_replicon::prelude::*;
+use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Blank, BlockDef, BlockId, BlockPos, CellState, ChunkPos, Content, Face,
-    Facing, Farm, ItemStack, LocalIndex, SignText, ToolKind,
+    Blank, BlockDef, BlockId, BlockPos, CellState, Chunk, ChunkPos, Content,
+    Face, Facing, Farm, ItemStack, LocalIndex, SignText, ToolKind,
 };
 use voxelith_protocol::{
     AnvilChanged, BlankChanged, BlockBatch, BlockChanged, PlantTended,
@@ -311,7 +312,7 @@ impl TerrainWriter<'_, '_> {
             }
         }
         if !left.is_empty() {
-            tracing::debug!("the fire pit at {pos:?} left {left:?} behind");
+            tracing::debug!("the fire at {pos:?} left {left:?} behind");
             // Somebody may have looked into the pot.
             self.lost.0.push(pos);
         }
@@ -321,75 +322,95 @@ impl TerrainWriter<'_, '_> {
         old
     }
 
-    /// Publish the progress on a blank, whose block stays the same.
-    pub(crate) fn set_blank(&mut self, pos: BlockPos, blank: Blank) {
-        let chunk =
-            self.chunks.0.get_mut(&pos.chunk()).expect("resident blank");
-        chunk.blanks.insert(pos.local(), blank);
+    /// Change what a chunk knows about a cell whose block stays the same, have it saved, and
+    /// tell the clients. Without news they have nothing to show of it.
+    ///
+    /// Everybody has looked at the block before, so its chunk is there. If it is not, nothing
+    /// happens, because nobody could keep the change.
+    pub(crate) fn amend(
+        &mut self,
+        pos: BlockPos,
+        news: Option<TerrainEvent>,
+        change: impl FnOnce(&mut Chunk, LocalIndex),
+    ) {
+        let Some(chunk) = self.chunks.0.get_mut(&pos.chunk()) else {
+            tracing::error!("lost a change at {pos:?}, which is not loaded");
+            return;
+        };
+        change(chunk, pos.local());
         chunk.dirty = true;
-        Interest::broadcast(
-            &self.clients,
-            &mut self.events,
-            pos.chunk(),
-            TerrainEvent::Blank(BlankChanged { pos, blank }),
-        );
+        if let Some(news) = news {
+            let (clients, events) = (&self.clients, &mut self.events);
+            Interest::broadcast(clients, events, pos.chunk(), news);
+        }
     }
 
-    /// Publish what lies on an anvil, whose block stays the same.
+    /// Publish the progress on a blank.
+    pub(crate) fn set_blank(&mut self, pos: BlockPos, blank: Blank) {
+        let news = TerrainEvent::Blank(BlankChanged { pos, blank });
+        self.amend(pos, Some(news), |chunk, index| {
+            chunk.blanks.insert(index, blank);
+        });
+    }
+
+    /// Publish what lies on an anvil.
     pub(crate) fn set_anvil(
         &mut self,
         pos: BlockPos,
         stack: Option<ItemStack>,
     ) {
-        let chunk =
-            self.chunks.0.get_mut(&pos.chunk()).expect("resident anvil");
-        match stack {
-            Some(stack) => chunk.anvils.insert(pos.local(), stack),
-            None => chunk.anvils.remove(&pos.local()),
-        };
-        chunk.dirty = true;
-        Interest::broadcast(
-            &self.clients,
-            &mut self.events,
-            pos.chunk(),
-            TerrainEvent::Anvil(AnvilChanged { pos, stack }),
-        );
+        let news = TerrainEvent::Anvil(AnvilChanged { pos, stack });
+        self.amend(pos, Some(news), |chunk, index| {
+            match stack {
+                Some(stack) => chunk.anvils.insert(index, stack),
+                None => chunk.anvils.remove(&index),
+            };
+        });
     }
 
-    /// Publish what a sign says, whose block stays the same.
-    pub(crate) fn set_sign(&mut self, pos: BlockPos, text: SignText) {
-        let chunk = self.chunks.0.get_mut(&pos.chunk()).expect("resident sign");
-        if text == SignText::default() {
-            chunk.signs.remove(&pos.local());
-        } else {
-            chunk.signs.insert(pos.local(), text.clone());
+    /// Let the part of a rope that somebody has hung up remember how worn it is. Nobody sees
+    /// that before it comes down.
+    pub(crate) fn lay_rope(&mut self, pos: BlockPos, rope: &ItemStack) {
+        let content = &self.registry.0;
+        let new = ItemStack::fresh(rope.item, 1, content);
+        let block = self.cell(pos).map(CellState::occupant);
+        if let Some(left) = rope.durability
+            && new.is_some_and(|new| new.durability != rope.durability)
+            && let Some(def) = block.and_then(|it| content.blocks.def(it))
+            && def.is_rope()
+        {
+            self.amend(pos, None, |chunk, index| {
+                chunk.ropes.insert(index, left);
+            });
         }
-        chunk.dirty = true;
-        Interest::broadcast(
-            &self.clients,
-            &mut self.events,
-            pos.chunk(),
-            TerrainEvent::Sign(SignChanged { pos, text }),
-        );
+    }
+
+    /// Publish what a sign says.
+    pub(crate) fn set_sign(&mut self, pos: BlockPos, text: SignText) {
+        let news = SignChanged {
+            pos,
+            text: text.clone(),
+        };
+        self.amend(pos, Some(TerrainEvent::Sign(news)), |chunk, index| {
+            if text == SignText::default() {
+                chunk.signs.remove(&index);
+            } else {
+                chunk.signs.insert(index, text);
+            }
+        });
     }
 
     /// Keep the hour of a harvest or a planting. Clients hear of it only for what
     /// shows its time left.
     pub(crate) fn tend(&mut self, pos: BlockPos, hour: u32) {
-        let chunk =
-            self.chunks.0.get_mut(&pos.chunk()).expect("resident plant");
-        chunk.tended.insert(pos.local(), hour);
-        chunk.dirty = true;
-        let block = chunk.cell(pos.local()).occupant();
-        if !self.registry.0.blocks.is_timed(block) {
-            return;
-        }
-        Interest::broadcast(
-            &self.clients,
-            &mut self.events,
-            pos.chunk(),
-            TerrainEvent::Tended(PlantTended { pos, hour }),
-        );
+        let blocks = &self.registry.0.blocks;
+        let timed = self
+            .cell(pos)
+            .is_some_and(|cell| blocks.is_timed(cell.occupant()));
+        let news = TerrainEvent::Tended(PlantTended { pos, hour });
+        self.amend(pos, timed.then_some(news), |chunk, index| {
+            chunk.tended.insert(index, hour);
+        });
     }
 
     /// Reconcile an edit or a newly resident cell before checking the next layer.
@@ -431,8 +452,11 @@ impl TerrainWriter<'_, '_> {
         {
             self.detach(below, rest);
         }
-        // Player edits and seasonal batches must visit the same neighbors.
-        self.settle_neighbors(pos);
+        // Player edits and seasonal batches must visit the same neighbors. A channel holds and
+        // joins the same things whether there is water in it or not.
+        if !self.channels.is_flip(old.block, cell.block) {
+            self.settle_neighbors(pos);
+        }
     }
 
     /// Look for the other half of a block that is or was in this cell.
@@ -656,11 +680,14 @@ impl TerrainWriter<'_, '_> {
                 let pattern = content.patterns.get(block, blank.output);
                 pattern.map_or(1, |pattern| pattern.material(&blank))
             });
-            let terms = LootTerms {
-                tool,
-                share: self.chunks.yields(pos, block, &content.blocks),
-                scatter,
-            };
+            let chunk = self.chunks.0.get(&pos.chunk());
+            let worn = chunk.and_then(|it| it.ropes.get(&pos.local()).copied());
+            let terms = LootTerms::builder()
+                .tool(tool)
+                .share(self.chunks.yields(pos, block, &content.blocks))
+                .worn(worn)
+                .scatter(scatter)
+                .build();
             for _ in 0..rolls {
                 self.drops.roll(at, block, content, terms);
             }
@@ -758,11 +785,16 @@ pub(crate) struct BlockDrops<'w, 's> {
 }
 
 /// Everything besides its table that decides what a block leaves behind.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, TypedBuilder)]
 struct LootTerms {
+    #[builder(default)]
     tool: Option<ToolKind>,
     /// The share of its harvest that a crop gives on its soil, besides the seed.
+    #[builder(default)]
     share: Option<f32>,
+    /// How many uses a part of a rope had left when somebody hung it up.
+    #[builder(default)]
+    worn: Option<u16>,
     /// Somebody mined the block, so the rewards jump out of it.
     scatter: bool,
 }
@@ -792,6 +824,9 @@ impl BlockDrops<'_, '_> {
                 let amount = f32::from(stack.count) * share;
                 stack.count = (amount + self.rng.f32()).floor() as u16;
             }
+            if let Some(worn) = terms.worn {
+                stack.durability = stack.durability.map(|new| new.min(worn));
+            }
             if stack.count > 0 {
                 self.toss(pos, stack, terms.scatter);
             }
@@ -819,5 +854,76 @@ impl BlockDrops<'_, '_> {
             );
         }
         self.writer.write(drop);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use voxelith_core::{Cast, VoxelLayer};
+
+    use super::*;
+    use crate::tests::Harness;
+
+    /// All that a cell can keep beside its block is saved with it, and is lost without a
+    /// crash once the layer has left memory.
+    #[test]
+    fn amended_cells_need_their_layer() {
+        let mut server = Harness::new("terrain-amend");
+        let world = server.app.world_mut();
+        let content = Arc::clone(&world.resource::<Registry>().0);
+        let mould = content.blocks.id("base:mould-hammer").unwrap();
+        let ingot = content.items.id("base:copper-ingot").unwrap();
+        let ingot = ItemStack::builder().item(ingot).count(1).build();
+        let fresh = content.castings.get(mould).unwrap().fresh();
+        let used = Cast { uses: 1, ..fresh };
+        let blank = Blank {
+            output: ingot.item,
+            layer: 0,
+            voxels: VoxelLayer::default(),
+        };
+        let pos = BlockPos(IVec3::new(5, 40, 5));
+        type Change = Arc<dyn Fn(&mut TerrainWriter<'_, '_>) + Send + Sync>;
+        let changes: [Change; 5] = [
+            Arc::new(move |it| it.set_blank(pos, blank)),
+            Arc::new(move |it| it.set_anvil(pos, Some(ingot))),
+            Arc::new(move |it| {
+                let text = SignText::try_from("here".to_owned());
+                it.set_sign(pos, text.unwrap());
+            }),
+            Arc::new(move |it| it.tend(pos, 7)),
+            Arc::new(move |it| it.set_cast(pos, used)),
+        ];
+        for change in changes {
+            for loaded in [true, false] {
+                let mut chunks = world.resource_mut::<ChunkMap>();
+                chunks.0.clear();
+                if loaded {
+                    let mut chunk = Chunk::uniform(BlockId::AIR);
+                    chunk.set_environment(pos.local(), mould);
+                    chunk.dirty = false;
+                    chunks.0.insert(pos.chunk(), chunk);
+                }
+                let change = Arc::clone(&change);
+                world
+                    .run_system_once(
+                        move |mut terrain: TerrainWriter<'_, '_>| {
+                            change(&mut terrain);
+                        },
+                    )
+                    .unwrap();
+                let chunk = world.resource::<ChunkMap>().0.get(&pos.chunk());
+                assert_eq!(chunk.map(|it| it.dirty), loaded.then_some(true));
+                let notes = chunk.map(|it| {
+                    it.blanks.len()
+                        + it.anvils.len()
+                        + it.signs.len()
+                        + it.tended.len()
+                        + it.casts.len()
+                });
+                assert_eq!(notes, loaded.then_some(1));
+            }
+        }
     }
 }

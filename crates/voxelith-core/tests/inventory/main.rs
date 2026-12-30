@@ -774,3 +774,57 @@ fn saved_durability_follows_the_current_tool_definition() {
         assert_eq!(stack.durability, expected, "{code} with {durability:?}");
     }
 }
+
+/// A batch that finds no room leaves every cell as it was, however much of it went in before.
+#[test]
+fn batches_without_room_change_nothing() {
+    let pack = Pack::load();
+    let grain = ["grain-ears", "grain", "straw"];
+    let [ears, grain, straw] = grain.map(|code| pack.stack(code, 1).item);
+    let recipes = pack.0.recipes.all().iter();
+    let mut recipes = recipes.filter(|it| it.output.0 == grain);
+    let threshing = recipes.find(|it| it.byproduct.is_some()).unwrap();
+    let (extra, amount) = threshing.byproduct.unwrap();
+    assert_eq!(extra, straw);
+    let made = threshing.output.1;
+    let inputs: Vec<_> = threshing.shape.inputs().collect();
+    let mut inv = Inventory::default();
+    for (cell, input) in inv.craft.iter_mut().zip(&inputs) {
+        *cell = ItemStack::fresh(ears, input.count * 2, &pack.0);
+    }
+    let full = |item| {
+        let most = pack.0.items.def(item).unwrap().max_stack;
+        ItemStack::fresh(item, most, &pack.0).unwrap()
+    };
+    let short = |item, room| {
+        let full = full(item);
+        let count = full.count - room;
+        Some(ItemStack { count, ..full })
+    };
+    inv.hotbar.fill(Some(pack.stack("stone", 64)));
+    inv.backpack.fill(Some(pack.stack("stone", 64)));
+    // The grain fits into two cells, but the straw lacks room for one piece.
+    inv.hotbar[3] = short(grain, 1);
+    inv.backpack[5] = short(grain, made - 1);
+    inv.backpack[9] = short(straw, amount - 1);
+    let take = |shift| Click {
+        slot: CraftOutput,
+        button: Left,
+        shift,
+    };
+    inv.idle(&take(true), &pack.0);
+    // A click puts the grain onto the cursor instead, and the straw still finds no room.
+    inv.idle(&take(false), &pack.0);
+    inv.cursor = short(grain, made);
+    inv.idle(&take(false), &pack.0);
+    inv.cursor = None;
+    // With room for all of it, exactly one of the two batches goes in.
+    inv.backpack[9] = short(straw, amount);
+    inv.apply(&take(true), &pack.0).unwrap();
+    assert_eq!(inv.hotbar[3], Some(full(grain)));
+    assert_eq!(inv.backpack[5], Some(full(grain)));
+    assert_eq!(inv.backpack[9], Some(full(straw)));
+    let left = inv.craft.iter().flatten().map(|it| it.count);
+    let used = inputs.iter().map(|it| it.count);
+    assert_eq!(left.sum::<u16>(), used.sum::<u16>());
+}

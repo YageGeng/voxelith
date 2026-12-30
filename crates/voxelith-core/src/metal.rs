@@ -60,12 +60,14 @@ impl Quality {
 /// How hot something was at one moment, from which its temperature follows ever after.
 ///
 /// Nothing has to count it down, neither in a bag nor in a layer that nobody has loaded.
+// Every stack has room for one of these, and the alignment of the seconds would double it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(Rust, packed(2))]
 pub struct Hot {
     /// Degrees Celsius.
     pub degrees: u16,
-    /// The moment in whole seconds of world time, which are enough for centuries.
-    pub at: u32,
+    /// The moment in whole seconds of world time, as far as any world gets.
+    pub at: u64,
 }
 
 impl Hot {
@@ -75,19 +77,40 @@ impl Hot {
     pub const TOUCH: f64 = 60.;
     /// The degrees that anything loses in one minute of world time, away from a fire.
     pub const COOLING: f64 = 10.;
+    /// The degrees between two readings. Finer ones would only make a text flicker.
+    const READING: f64 = 10.;
 
     /// Remember a temperature at this world hour.
     #[expect(clippy::cast_sign_loss, reason = "world time never is negative")]
     pub fn new(degrees: u16, hours: f64) -> Self {
-        let at = (hours * 3600.) as u32;
+        let at = (hours * 3600.) as u64;
         Self { degrees, at }
+    }
+
+    /// Tell what is left of a temperature after so many minutes of world time away from a
+    /// fire. No clock that somebody has set back makes anything hotter.
+    pub(crate) fn cooled(degrees: f64, minutes: f64) -> f64 {
+        let left = degrees - minutes.max(0.) * Self::COOLING;
+        left.max(Self::COLD.into())
+    }
+
+    /// Round a temperature for a text, everywhere alike. It goes down, except where that would
+    /// make something look safe to touch.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "temperatures are never negative"
+    )]
+    pub fn shown(degrees: f64) -> u16 {
+        let shown = (degrees / Self::READING).floor() * Self::READING;
+        let burns = degrees > Self::TOUCH && shown <= Self::TOUCH;
+        (if burns { shown + Self::READING } else { shown }) as u16
     }
 
     /// Tell how hot it still is at this world hour.
     pub fn degrees(self, hours: f64) -> f64 {
-        let minutes = (hours * 60. - f64::from(self.at) / 60.).max(0.);
-        let left = f64::from(self.degrees) - minutes * Self::COOLING;
-        left.max(Self::COLD.into())
+        let Self { degrees, at } = self;
+        // Every second of the longest world time is exact in this type.
+        Self::cooled(degrees.into(), hours * 60. - at as f64 / 60.)
     }
 
     /// Tell the temperature of something that may have none of its own.
@@ -208,9 +231,12 @@ impl ItemStack {
     }
 }
 
-/// The voxels of hot metal on the face of an anvil, from the ground up.
+/// The voxels of hot metal on the face of an anvil, which lie on it and on each other.
+///
+/// So the height of each column says it all. Its two binary digits are in the same place of
+/// both parts, the low ones first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Bar(pub [[u16; Self::ROWS]; Self::HEIGHT]);
+pub struct Bar(pub(crate) [[u16; Self::ROWS]; 2]);
 
 impl Bar {
     /// How many rows of a layer lie on an anvil.
@@ -222,19 +248,44 @@ impl Bar {
     /// The voxels in one ingot.
     pub const INGOT: u32 = 42;
 
+    /// Lay down layers of voxels from the ground up, unless one of them would float.
+    pub fn stacked(rows: [[u16; Self::ROWS]; Self::HEIGHT]) -> Option<Self> {
+        let mut bar = Self([[0; Self::ROWS]; 2]);
+        let [ground, middle, top] = rows;
+        let [low, high] = &mut bar.0;
+        let heights = low.iter_mut().zip(high);
+        let layers = ground.into_iter().zip(middle).zip(top);
+        for ((low, high), ((ground, middle), top)) in heights.zip(layers) {
+            if middle & !ground != 0 || top & !middle != 0 {
+                return None;
+            }
+            // One and three are the odd heights, two and three the high ones.
+            (*low, *high) = (ground & !middle | top, middle);
+        }
+        Some(bar)
+    }
+
     /// Show the rows as layers of a whole cell.
     pub fn layers(&self) -> [VoxelLayer; Self::HEIGHT] {
-        self.0.map(|rows| {
-            let mut layer = VoxelLayer::default();
-            let shown = layer.0.iter_mut().skip(Self::FIRST);
-            shown.zip(rows).for_each(|(to, from)| *to = from);
-            layer
-        })
+        let mut layers = [VoxelLayer::default(); Self::HEIGHT];
+        let [low, high] = &self.0;
+        let [ground, middle, top] = &mut layers;
+        let shown = ground.0.iter_mut().zip(&mut middle.0).zip(&mut top.0);
+        for (((ground, middle), top), (&low, &high)) in
+            shown.skip(Self::FIRST).zip(low.iter().zip(high))
+        {
+            (*ground, *middle, *top) = (low | high, high, low & high);
+        }
+        layers
     }
 
     /// Count the voxels that are left of the ingot.
     pub fn count(&self) -> u32 {
-        self.0.iter().flatten().map(|row| row.count_ones()).sum()
+        let [low, high] = &self.0;
+        let count = |rows: &[u16]| -> u32 {
+            rows.iter().map(|row| row.count_ones()).sum()
+        };
+        count(low) + 2 * count(high)
     }
 }
 
@@ -305,7 +356,6 @@ impl<I> Load<I> {
                 bar, split, struck, ..
             }) => {
                 (*struck || *bar == Bar::WHOLE)
-                    && bar.is_stacked()
                     && bar.count() > 0
                     && bar.count() + u32::from(*split) == Bar::INGOT
             },
@@ -338,7 +388,7 @@ impl Load<ItemId> {
                 parts.all(|part| {
                     let metal = metals.get(part.metal);
                     metal.is_some_and(|it| part.units % it.bit() == 0)
-                }) && room.is_some_and(|room| units <= room.into())
+                }) && room.is_some_and(|room| units <= room.units.into())
             },
             Self::Billet(billet) => {
                 metals.of_piece(item).is_some_and(|metal| {
@@ -367,11 +417,42 @@ mod tests {
         assert_eq!(hot.degrees(1e6), 20.);
     }
 
+    /// Metal is as hot as it should be up to the last hour that a world can have.
+    #[test]
+    fn heat_outlasts_the_centuries() {
+        // The second one is the first hour beyond what fits into 32 bits of seconds.
+        for hours in [1_193_046., 1_193_047., 1_200_000., 999_999_999_999.] {
+            let hot = Hot::new(1300, hours);
+            assert_eq!(hot.degrees(hours), 1300., "{hours}");
+            assert!((hot.degrees(hours + 1.) - 700.).abs() < 0.2, "{hours}");
+            assert!(hot.is_cold(hours + 3.), "{hours}");
+        }
+    }
+
+    /// Texts round down, so that none of them promises more heat than there is. Only what
+    /// burns the hand never reads like something that does not.
+    #[test]
+    fn readings_are_careful() {
+        let shown = [20., 60., 60.1, 69.9, 541.9, 985.].map(Hot::shown);
+        assert_eq!(shown, [20, 60, 70, 70, 540, 980]);
+    }
+
+    /// Every slot of every bag and every chest has room for a whole stack, whatever lies
+    /// in it. Only a good reason may make them larger.
+    #[test]
+    fn stacks_stay_small() {
+        assert_eq!(size_of::<Bar>(), 32);
+        assert_eq!(size_of::<Option<Hot>>(), 12);
+        assert_eq!(size_of::<Load<ItemId>>(), 36);
+        assert_eq!(size_of::<Option<ItemStack>>(), 84);
+    }
+
     /// The rows lie in the middle of the cell, and no voxel gets lost or added in a save.
     #[test]
     fn billets_keep_their_voxels() {
-        let mut bar = Bar([[0; Bar::ROWS]; Bar::HEIGHT]);
-        bar.0[0][3] = 0b1111_1110_0000;
+        let mut rows = [[0; Bar::ROWS]; Bar::HEIGHT];
+        rows[0][3] = 0b1111_1110_0000;
+        let bar = Bar::stacked(rows).unwrap();
         let [ground, above, _] = bar.layers();
         assert_eq!((bar.count(), ground.count()), (7, 7));
         assert!(ground.has(5, 7) && above.is_empty());

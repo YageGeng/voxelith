@@ -14,7 +14,7 @@ use voxelith_core::{
 use voxelith_protocol::{FellingTime, MiningTarget};
 
 use crate::{
-    Edits, PlayerInventory, WorldRules, WorldSave,
+    ColumnLoader, Edits, PlayerInventory, WorldRules, WorldSave,
     edits::Reach,
     felling::{Felling, Trunk},
     fields::Swath,
@@ -76,25 +76,15 @@ impl Foreman<'_, '_> {
 }
 
 impl Mining {
-    /// Name the block that a player may break, now and as a whole.
-    fn target(
-        edits: &Edits<'_, '_>,
-        player: Entity,
-        pos: BlockPos,
-    ) -> Result<BlockId, &'static str> {
-        let block = edits.reach().target(player, pos)?;
-        edits.reach().unhidden(pos)?;
-        Ok(block)
-    }
-
     /// Collapse a tick's targets before validating even an instant break.
     pub(crate) fn receive(
         mut commands: Commands<'_, '_>,
         mut edits: Edits<'_, '_>,
-        (players, save, rules): (
+        (players, save, rules, land): (
             Query<'_, '_, &PlayerInventory>,
             Res<'_, WorldSave>,
             Res<'_, WorldRules>,
+            Res<'_, ColumnLoader>,
         ),
         mut targets: MessageReader<'_, '_, FromClient<MiningTarget>>,
         mut foreman: Foreman<'_, '_>,
@@ -115,7 +105,9 @@ impl Mining {
             let Some(pos) = pos else {
                 continue;
             };
-            let block = match Self::target(&edits, id, pos) {
+            // Nobody works at a station here. Breaking a block has never taken a free sight,
+            // whatever it is there for.
+            let block = match edits.reach().whole(id, pos) {
                 Ok(block) => block,
                 Err(reason) => {
                     foreman.refuse(&mut edits, id, pos, ("mining", reason));
@@ -137,7 +129,8 @@ impl Mining {
                 continue;
             };
             let mut required = single;
-            let felling = Felling::at(&save.generator, (pos, block), held);
+            let felling =
+                Felling::at(&save.generator, &land, (pos, block), held);
             // Creative players wait for nothing, so the end of the work looks at the tree.
             if let Some(felling) = felling.as_ref().filter(|_| single > 0.) {
                 let trunk = match felling.standing(&edits.reach()) {
@@ -184,7 +177,7 @@ impl Mining {
         (rules, mut samples): (Res<'_, WorldRules>, MessageWriter<'_, Sampled>),
     ) {
         for (id, mut mining, mut player) in &mut players {
-            if Self::target(&edits, id, mining.pos) != Ok(mining.block)
+            if edits.reach().whole(id, mining.pos) != Ok(mining.block)
                 || mining.tool != player.inventory.mining_tool()
             {
                 commands.entity(id).remove::<Self>();

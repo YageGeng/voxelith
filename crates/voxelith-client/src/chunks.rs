@@ -405,16 +405,59 @@ impl TerrainQuery<'_> {
     }
 }
 
-/// Bevy supplies the mirror and both column caches together for each message pass.
+/// All that the mirror knows about single cells beyond their blocks.
 #[derive(SystemParam)]
-struct ChunkMessages<'w, 's> {
-    chunks: ResMut<'w, ClientChunks>,
+struct CellNotes<'w> {
     blanks: ResMut<'w, Blanks>,
     casts: ResMut<'w, Casts>,
     signs: ResMut<'w, Signs>,
     anvils: ResMut<'w, Anvils>,
     tended: ResMut<'w, Tended>,
     farms: ResMut<'w, Farms>,
+}
+
+/// Notes of any kind, which leave together with their block or their layer.
+trait Forget {
+    /// Forget everything about a block that has left this cell.
+    fn forget(&mut self, pos: BlockPos);
+
+    /// Forget a layer that leaves the view.
+    fn unload(&mut self, chunk: ChunkPos);
+}
+
+impl<T: PartialEq + Send + Sync + 'static> Forget for ResMut<'_, Notes<T>> {
+    /// Write only if there is something to forget.
+    fn forget(&mut self, pos: BlockPos) {
+        Notes::forget(self, pos);
+    }
+
+    /// Write only if the layer has any notes.
+    fn unload(&mut self, chunk: ChunkPos) {
+        Notes::unload(self, chunk);
+    }
+}
+
+impl CellNotes<'_> {
+    /// List every kind of notes. This is the only list of them, and the compiler finds
+    /// whatever is missing here.
+    fn all(&mut self) -> [&mut dyn Forget; 6] {
+        let Self {
+            blanks,
+            casts,
+            signs,
+            anvils,
+            tended,
+            farms,
+        } = self;
+        [blanks, casts, signs, anvils, tended, farms]
+    }
+}
+
+/// Bevy supplies the mirror and both column caches together for each message pass.
+#[derive(SystemParam)]
+struct ChunkMessages<'w, 's> {
+    chunks: ResMut<'w, ClientChunks>,
+    notes: CellNotes<'w>,
     // Borrow the same negotiated registry used for item prediction.
     content: Res<'w, ClientContent>,
     heights: ResMut<'w, RainHeightmap>,
@@ -544,38 +587,44 @@ impl ChunkMessages<'_, '_> {
                 &[(change.pos.local(), change.cell)],
             ),
             TerrainEvent::Blank(change) => {
-                Blanks::update(&mut self.blanks, change, &self.content.0);
+                Blanks::update(&mut self.notes.blanks, change, &self.content.0);
             },
             TerrainEvent::Anvil(AnvilChanged { pos, stack }) => {
                 let content = &self.content.0;
                 let layer = self.chunks.snapshot(pos.chunk());
                 let block = layer.map(|it| it.cell(pos.local()).occupant());
-                Anvils::change(&mut self.anvils, pos, block, stack, content);
+                Anvils::change(
+                    &mut self.notes.anvils,
+                    pos,
+                    block,
+                    stack,
+                    content,
+                );
             },
             TerrainEvent::Cast(change) => {
                 let pos = change.pos;
                 let layer = self.chunks.snapshot(pos.chunk());
                 let block = layer.map(|it| it.cell(pos.local()).occupant());
                 let content = &self.content.0;
-                Casts::update(&mut self.casts, change, block, content);
+                Casts::update(&mut self.notes.casts, change, block, content);
             },
             TerrainEvent::Sign(SignChanged { pos, text }) => {
                 let blocks = &self.content.0.blocks;
                 let layer = self.chunks.snapshot(pos.chunk());
                 let cell = layer.map(|cells| cells.cell(pos.local()));
-                Signs::write(&mut self.signs, pos, text, cell, blocks);
+                Signs::write(&mut self.notes.signs, pos, text, cell, blocks);
             },
             TerrainEvent::Tended(PlantTended { pos, hour }) => {
                 // A late notice cannot bring an unloaded layer back.
                 if self.chunks.snapshot(pos.chunk()).is_some() {
-                    Tended::set(&mut self.tended, pos, hour);
+                    Tended::set(&mut self.notes.tended, pos, hour);
                 }
             },
             TerrainEvent::Farms(batch) => {
                 if self.chunks.snapshot(batch.chunk).is_some() {
                     for (index, farm) in batch.farms {
                         let pos = batch.chunk.block(index);
-                        Farms::set(&mut self.farms, pos, farm);
+                        Farms::set(&mut self.notes.farms, pos, farm);
                     }
                 }
             },
@@ -654,12 +703,12 @@ impl ChunkMessages<'_, '_> {
         let column = pos.0.xz();
         let blanks = LiveBlank::layer(&cells, &blanks, &self.content.0);
         let signs = LiveSign::layer(&cells, signs, blocks);
-        Blanks::load(&mut self.blanks, pos, blanks);
-        Casts::load(&mut self.casts, pos, casts);
-        Signs::load(&mut self.signs, pos, signs);
-        Anvils::load(&mut self.anvils, pos, anvils);
-        Tended::load(&mut self.tended, pos, tended);
-        Farms::load(&mut self.farms, pos, farms);
+        Blanks::load(&mut self.notes.blanks, pos, blanks);
+        Casts::load(&mut self.notes.casts, pos, casts);
+        Signs::load(&mut self.notes.signs, pos, signs);
+        Anvils::load(&mut self.notes.anvils, pos, anvils);
+        Tended::load(&mut self.notes.tended, pos, tended);
+        Farms::load(&mut self.notes.farms, pos, farms);
         self.chunks.0.insert(pos, cells);
         self.chunks.1.remove(&pos);
         self.rooms.0.load(pos);
@@ -713,11 +762,9 @@ impl ChunkMessages<'_, '_> {
             remesh |= old != cell;
             if old.occupant() != cell.occupant() {
                 let pos = chunk.block(index);
-                Tended::forget(&mut self.tended, pos);
-                Farms::forget(&mut self.farms, pos);
-                Casts::forget(&mut self.casts, pos);
-                Signs::forget(&mut self.signs, pos);
-                Anvils::forget(&mut self.anvils, pos);
+                for notes in self.notes.all() {
+                    notes.forget(pos);
+                }
             }
             retint |= old.inner != cell.inner;
             if old.block != cell.block {
@@ -726,7 +773,7 @@ impl ChunkMessages<'_, '_> {
                     != new.art.tint.map(|t| t.colormap);
                 self.visible_edits.push((index, old.block, cell.block));
                 let pos = chunk.block(index);
-                Blanks::edit(&mut self.blanks, pos, cell.block, new);
+                Blanks::edit(&mut self.notes.blanks, pos, cell.block, new);
             }
         }
         // Both kinds of edit share a single notification for this layer.
@@ -766,12 +813,9 @@ impl ChunkMessages<'_, '_> {
         for pos in ChunkPos::column_layers(column) {
             self.chunks.0.remove(&pos);
             self.chunks.1.remove(&pos);
-            Blanks::unload(&mut self.blanks, pos);
-            Casts::unload(&mut self.casts, pos);
-            Signs::unload(&mut self.signs, pos);
-            Anvils::unload(&mut self.anvils, pos);
-            Tended::unload(&mut self.tended, pos);
-            Farms::unload(&mut self.farms, pos);
+            for notes in self.notes.all() {
+                notes.unload(pos);
+            }
             self.tint_layers.insert(pos);
             self.updates.retired.insert(pos);
         }
@@ -788,7 +832,7 @@ mod tests {
     use crate::{render::MeshQueue, tests::Harness};
     use bevy::{ecs::system::SystemState, math::DVec3};
     use std::{collections::BTreeMap, sync::Arc};
-    use voxelith_core::{ChunkStorage, RenderLayer};
+    use voxelith_core::{ChunkStorage, ItemStack, RenderLayer, SignText};
     use voxelith_protocol::{BlockBatch, ColumnUnload};
 
     impl Harness {
@@ -977,6 +1021,67 @@ mod tests {
         app.update();
         let chunks = app.world().resource::<ClientChunks>();
         assert!(chunks.snapshot(chunk).is_none());
+    }
+
+    /// Whatever anybody has noted about a cell leaves with its block, and with its column.
+    #[test]
+    fn all_notes_leave_with_their_block() {
+        let mut mirror = Harness::bundled(None);
+        let content =
+            Arc::clone(&mirror.0.world().resource::<ClientContent>().0);
+        let id = |code: &str| content.blocks.id(code).unwrap();
+        let chunk = ChunkPos(IVec3::ZERO);
+        let [first, second] = [0, 1].map(|x| LocalIndex::new(x, 0, 0));
+        // A blank needs no entry of its own, and a text needs a sign.
+        let data = || {
+            let mut cells =
+                ChunkCells::from(ChunkStorage::Uniform(BlockId::AIR));
+            cells.set(first, id("base:stone-blank").into());
+            cells.set(second, id("base:sign").into());
+            let ingot = content.items.id("base:copper-ingot").unwrap();
+            let ingot = ItemStack::builder().item(ingot).count(1).build();
+            let mould = content.blocks.id("base:mould-hammer").unwrap();
+            let cast = content.castings.get(mould).unwrap().fresh();
+            let farm = FarmView::builder().moisture(1).nutrients([1; 3]);
+            let text = SignText::try_from("here".to_owned()).unwrap();
+            TerrainEvent::Data(
+                ChunkData::builder()
+                    .pos(chunk)
+                    .cells(cells)
+                    .anvils([(first, ingot)].into())
+                    .casts([(first, cast)].into())
+                    .signs([(second, text)].into())
+                    .tended([(first, 7)].into())
+                    .farms([(first, farm.build())].into())
+                    .build(),
+            )
+        };
+        let count = |mirror: &Harness| {
+            let world = mirror.0.world();
+            [
+                world.resource::<Blanks>().iter().count(),
+                world.resource::<Casts>().iter().count(),
+                world.resource::<Signs>().iter().count(),
+                world.resource::<Anvils>().iter().count(),
+                world.resource::<Tended>().iter().count(),
+                world.resource::<Farms>().iter().count(),
+            ]
+        };
+        let air = CellState::from(BlockId::AIR);
+        let gone = TerrainEvent::Batch(BlockBatch {
+            chunk,
+            changes: vec![(first, air), (second, air)],
+        });
+        let unload = TerrainEvent::Unload(ColumnUnload(IVec2::ZERO));
+        for end in [gone, unload] {
+            mirror.0.world_mut().write_message(data());
+            mirror.0.update();
+            assert_eq!(count(&mirror), [1; 6]);
+            let name = format!("{end:?}");
+            mirror.0.world_mut().write_message(end);
+            mirror.0.update();
+            assert_eq!(count(&mirror), [0; 6], "{name}");
+        }
     }
 
     /// Unknown IDs, solid blocks and unpaired uppers cannot be hidden under snow.

@@ -1,14 +1,14 @@
 //! Pile firewood up, set the piles on fire, and follow each kiln by the minute.
 use bevy::{
     ecs::system::SystemParam,
-    platform::collections::{HashMap, HashSet},
+    platform::collections::{HashMap, HashSet, hash_map::Entry},
     prelude::*,
 };
 use typed_builder::TypedBuilder;
 use voxelith_climate::{GameTime, WeatherInstant};
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CellState, Charring, FireState, HeldSlot,
-    Lighter, PileAction, Room, Smoulder,
+    BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, CellState, Charring,
+    FireState, HeldSlot, Lighter, PileAction, Room, Smoulder,
 };
 
 use crate::{
@@ -119,17 +119,18 @@ impl ChunkMap {
 struct Showers<'a> {
     environment: &'a Environment,
     loader: &'a ColumnLoader,
-    instants: HashMap<u32, WeatherInstant<'a>>,
+    instants: HashMap<u64, WeatherInstant<'a>>,
 }
 
 impl Showers<'_> {
     /// Tell whether it rains on a cell in a whole hour of world time.
-    fn at(&mut self, pos: BlockPos, hour: u32) -> bool {
+    fn at(&mut self, pos: BlockPos, hour: u64) -> bool {
         let model = &self.environment.simulation.model;
         let instants = &mut self.instants;
-        let instant = instants
-            .entry(hour)
-            .or_insert_with(|| model.weather(&GameTime::from(hour)));
+        let instant = instants.entry(hour).or_insert_with(|| {
+            let total_hours = hour as f64;
+            model.weather(&GameTime { total_hours })
+        });
         let grid = self.loader.climate(pos.column());
         grid.is_some_and(|grid| grid.weather_at(pos, instant).is_rain())
     }
@@ -149,16 +150,60 @@ pub(crate) struct Kilns<'w> {
 
 impl Fires {
     /// How far away a block can close or open the space beside a pile, with its walls.
-    const NEAR: i32 = Room::CELLAR + 2;
+    pub(crate) const NEAR: i32 = Room::CELLAR + 2;
 
-    /// Remember the kilns that a change in this cell can open, close or expose to the rain.
+    /// So many columns away such a block still can be.
+    const COLUMNS: i32 = (Self::NEAR + CHUNK_SIZE - 1) / CHUNK_SIZE;
+
+    /// Tell whether a change in a cell can open or close a pile, or expose it to the rain.
+    /// The roof can be anywhere above it.
+    pub(crate) fn reaches(change: BlockPos, pile: BlockPos) -> bool {
+        let step = change.0 - pile.0;
+        let above = step.xz() == IVec2::ZERO && step.y > 0;
+        above || step.abs().max_element() <= Self::NEAR
+    }
+
+    /// Remember a change, which can matter to the kilns around it.
     pub(crate) fn disturb(&mut self, pos: BlockPos) {
-        let near = |pile: &&BlockPos| {
-            let step = pos.0 - pile.0;
-            let above = step.xz() == IVec2::ZERO && step.y > 0;
-            above || step.abs().max_element() <= Self::NEAR
-        };
-        self.disturbed.extend(self.piles.iter().filter(near));
+        if !self.piles.is_empty() {
+            self.changed.insert(pos);
+        }
+    }
+
+    /// Forget a pile that has gone or that leaves memory.
+    pub(crate) fn forget_pile(&mut self, pos: BlockPos) {
+        if let Entry::Occupied(mut piles) = self.piles.entry(pos.column()) {
+            piles.get_mut().remove(&pos);
+            if piles.get().is_empty() {
+                piles.remove();
+            }
+        }
+        self.disturbed.remove(&pos);
+    }
+
+    /// Take all piles that somebody has to look at, together with those around all changes
+    /// since the last time. A whole tree falls at once, so its cells are looked at together.
+    pub(crate) fn take_disturbed(&mut self) -> HashSet<BlockPos> {
+        let mut columns: HashMap<_, Vec<_>> = HashMap::new();
+        for pos in self.changed.drain() {
+            columns.entry(pos.column()).or_default().push(pos);
+        }
+        let mut found = std::mem::take(&mut self.disturbed);
+        let around = -Self::COLUMNS..=Self::COLUMNS;
+        for (column, changes) in columns {
+            let beside = around.clone().flat_map(|x| {
+                around.clone().map(move |z| column + IVec2::new(x, z))
+            });
+            let piles = beside.filter_map(|it| self.piles.get(&it)).flatten();
+            for &pile in piles {
+                if !found.contains(&pile)
+                    && changes.iter().any(|&it| Self::reaches(it, pile))
+                {
+                    found.insert(pile);
+                }
+            }
+        }
+        found
     }
 }
 
@@ -177,7 +222,7 @@ impl Kilns<'_> {
             let Fires {
                 piles, disturbed, ..
             } = &mut *kilns.fires;
-            disturbed.extend(piles.iter());
+            disturbed.extend(piles.values().flatten());
         }
         Self::settle(kilns);
     }
@@ -187,10 +232,10 @@ impl Kilns<'_> {
     /// This also has to run before any terrain leaves and before every save, or a long absence
     /// would count by what was true before the last change.
     pub(crate) fn settle(mut kilns: Kilns<'_>) {
-        if kilns.fires.disturbed.is_empty() {
+        let disturbed = kilns.fires.take_disturbed();
+        if disturbed.is_empty() {
             return;
         }
-        let disturbed = std::mem::take(&mut kilns.fires.disturbed);
         let Some(charring) = kilns.fires.blocks.charring else {
             return;
         };
@@ -198,7 +243,7 @@ impl Kilns<'_> {
             clippy::cast_sign_loss,
             reason = "world time never is negative"
         )]
-        let now = (kilns.clock.time().total_hours * 3600.) as u32;
+        let now = (kilns.clock.time().total_hours * 3600.) as u64;
         let mut showers = Showers {
             environment: &kilns.environment,
             loader: &kilns.loader,
@@ -242,7 +287,7 @@ impl Burning<'_> {
     fn follow(
         &mut self,
         piles: &[BlockPos],
-        now: u32,
+        now: u64,
         showers: &mut Showers<'_>,
     ) {
         let blocks = self.blocks;

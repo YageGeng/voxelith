@@ -25,18 +25,18 @@ pub(crate) struct UsePress {
     pub(super) key: Key,
 }
 
-impl From<UsePress> for Hold {
-    /// Send only the hand and optional target so the server validates its own stack.
-    fn from(press: UsePress) -> Self {
-        Self {
-            slot: press.slot,
+impl UsePress {
+    /// Send only the hand and optional target so the server validates its own stack, and the
+    /// number of the press so that its answer finds the way back.
+    fn hold(self, press: u32) -> Hold {
+        Hold {
+            slot: self.slot,
             // The server looks for the arrow and the animal itself.
-            target: press.action.target(),
+            target: self.action.target(),
+            press,
         }
     }
-}
 
-impl UsePress {
     /// Tell how far the use has come. A bow is ready once it is fully drawn, however long it
     /// stays so.
     pub(super) fn share(self, elapsed: f32, items: &ItemRegistry) -> f32 {
@@ -72,12 +72,17 @@ pub(crate) struct ActiveUse<'w> {
 
 impl ActiveUse<'_> {
     /// Start exactly once after any inventory operation that equipped this item is acknowledged.
-    pub(super) fn start_when_ready(&mut self, player: &ClientInventory) {
+    /// The number tells this press from all others.
+    pub(super) fn start_when_ready(
+        &mut self,
+        player: &ClientInventory,
+        number: u32,
+    ) {
         if let UseProgress::Waiting(press) = *self.progress
             && !player.awaiting_stack(press.slot)
         {
             *self.progress = UseProgress::Running(press, 0.);
-            self.requests.write(HoldUse::Start(press.into()));
+            self.requests.write(HoldUse::Start(press.hold(number)));
         }
     }
 
@@ -291,17 +296,15 @@ impl Interaction<'_, '_> {
     /// batches.
     pub(super) fn hold(&mut self, end: Option<HoldUse>) {
         for stop in self.pressed.stops.read() {
+            // The news of an older press can meet a new one with the same hand at the same
+            // place, which goes on.
+            if stop.press != *self.pressed.number {
+                continue;
+            }
             if stop.crowded {
                 self.notice.say("station.crowded");
             }
-            // shortcut: a new press with the same hand at the same place ends as well, if it
-            // overtakes the news. Number the presses once servers are far away.
-            if let UseProgress::Running(press, _) =
-                *self.pressed.active.progress
-                && Hold::from(press) == stop.hold
-            {
-                self.pressed.active.stop(HoldUse::Cancel);
-            }
+            self.pressed.active.stop(HoldUse::Cancel);
         }
         // Revalidate the original slot on corrections as well as local predictions.
         self.pressed.active.check_hand(&self.player.inventory);
@@ -394,7 +397,8 @@ impl Interaction<'_, '_> {
                 UseProgress::Running(press, elapsed);
         } else {
             // Validate the original target and button before a late acknowledgement starts use.
-            self.pressed.active.start_when_ready(&self.player);
+            let number = *self.pressed.number;
+            self.pressed.active.start_when_ready(&self.player, number);
         }
     }
 }
@@ -542,7 +546,8 @@ mod tests {
                     sent,
                     [HoldUse::Start(Hold {
                         slot,
-                        target: ignite.then_some(pos)
+                        target: ignite.then_some(pos),
+                        press: 1
                     })]
                 );
             }
@@ -582,6 +587,7 @@ mod tests {
         let mut state =
             SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
         let pit = BlockPos(IVec3::new(4, 4, 5));
+        let mut presses = 1..;
         for (code, target) in
             [("base:bolete", None), ("base:bow-drill", Some(pit))]
         {
@@ -611,7 +617,11 @@ mod tests {
                     Action::Use,
                     Some(MouseButton::Right.into()),
                 );
-                let hold = Hold { slot, target };
+                let hold = Hold {
+                    slot,
+                    target,
+                    press: presses.next().unwrap(),
+                };
                 let press = UsePress {
                     slot,
                     action: match target {
@@ -745,7 +755,14 @@ mod tests {
             } else {
                 assert_eq!(
                     sent,
-                    [HoldUse::Start(Hold { slot, target }), HoldUse::Release]
+                    [
+                        HoldUse::Start(Hold {
+                            slot,
+                            target,
+                            press: 1
+                        }),
+                        HoldUse::Release
+                    ]
                 );
             }
         }
@@ -773,6 +790,7 @@ mod tests {
         let start = HoldUse::Start(Hold {
             slot: Hotbar(0),
             target: None,
+            press: 1,
         });
         let stop = HoldUse::Release;
         let frame = |app: &mut App| {
@@ -838,7 +856,11 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             let slot = Hotbar(0);
-            let start = HoldUse::Start(Hold { slot, target: None });
+            let start = HoldUse::Start(Hold {
+                slot,
+                target: None,
+                press: 1,
+            });
             assert_eq!(frame(app), [start], "{cause}");
             assert!(frame(app).is_empty(), "{cause}");
             match cause {
@@ -1103,11 +1125,15 @@ mod tests {
             session.hear(full, gravel);
         }
         assert_eq!(session.click_pan(), full);
+        let sent = session.0.world().resource::<Messages<HoldUse>>();
+        let mut sent_so_far = sent.get_cursor();
+        let press = sent_so_far.read(sent).filter_map(|it| match it {
+            HoldUse::Start(hold) => Some(hold.press),
+            _ => None,
+        });
+        let press = press.last().expect("a hold");
         session.0.world_mut().write_message(WorkStopped {
-            hold: Hold {
-                slot: Hotbar(0),
-                target: None,
-            },
+            press,
             crowded: false,
         });
         session.point();
@@ -1335,7 +1361,8 @@ mod tests {
             [
                 HoldUse::Start(Hold {
                     slot: Hotbar(0),
-                    target: Some(pos)
+                    target: Some(pos),
+                    press: 1
                 }),
                 HoldUse::Release
             ]
@@ -1376,12 +1403,12 @@ mod tests {
         );
         assert_eq!(*input.pressed.active.progress, UseProgress::Idle);
         assert!(world.resource::<Messages<HoldUse>>().is_empty());
-        for (target, durability, lit, fuel) in [
+        for (press, (target, durability, lit, fuel)) in (1..).zip([
             (None, drill.durability, false, 120),
             (hit, Some(9), false, 120),
             (hit, drill.durability, true, 120),
             (hit, drill.durability, false, 0),
-        ] {
+        ]) {
             let (mut input, terrain) = state.get_mut(world).unwrap();
             input.player.inventory.hotbar[0] = Some(drill);
             input.target.update(hit, &terrain);
@@ -1417,7 +1444,8 @@ mod tests {
                 [
                     HoldUse::Start(Hold {
                         slot: Hotbar(0),
-                        target: Some(pos)
+                        target: Some(pos),
+                        press
                     }),
                     HoldUse::Cancel
                 ]
@@ -1440,12 +1468,12 @@ mod tests {
             })
         };
         // The aim stays, moves to a pit or another kiln, or meets a kiln that burns by now.
-        for (next, lit, stops) in [
+        for (press, (next, lit, stops)) in (1..).zip([
             (21, false, false),
             (4, false, true),
             (23, false, true),
             (21, true, true),
-        ] {
+        ]) {
             let (mut input, terrain) = state.get_mut(world).unwrap();
             let content = &input.target.content.0;
             let drill = content.items.id("base:bow-drill").unwrap();
@@ -1476,6 +1504,7 @@ mod tests {
             let start = Hold {
                 slot: Hotbar(0),
                 target: at(21).map(|hit| hit.pos),
+                press,
             };
             assert_eq!(
                 sent.drain().collect::<Vec<_>>(),
@@ -1498,9 +1527,9 @@ mod tests {
                 face: Face::Up,
             })
         };
-        for (next, left, stops) in
-            [(31, 4, false), (31, 2, false), (31, 1, true), (9, 4, true)]
-        {
+        let cases =
+            [(31, 4, false), (31, 2, false), (31, 1, true), (9, 4, true)];
+        for (press, (next, left, stops)) in (1..).zip(cases) {
             let (mut input, terrain) = state.get_mut(world).unwrap();
             let content = &input.target.content.0;
             let grain = content.items.id("base:grain").unwrap();
@@ -1530,12 +1559,67 @@ mod tests {
             let start = Hold {
                 slot: Hotbar(0),
                 target: at(31).map(|hit| hit.pos),
+                press,
             };
             assert_eq!(
                 sent.drain().collect::<Vec<_>>(),
                 [HoldUse::Start(start), HoldUse::Cancel]
             );
         }
+    }
+
+    /// Only the news of this very press ends it. That of the last one can still be on its way
+    /// when the same hand works on the same thing again, here or in the water.
+    #[test]
+    fn the_end_of_the_last_press_spares_the_next() {
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
+        let at = Some(RayHit {
+            pos: BlockPos(IVec3::new(31, 4, 5)),
+            face: Face::Up,
+        });
+        for _ in 0..2 {
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            let content = &input.target.content.0;
+            let grain = content.items.id("base:grain").unwrap();
+            input.player.inventory.hotbar[0] =
+                ItemStack::fresh(grain, 4, content);
+            input.target.update(at, &terrain);
+            input.hold(Some(HoldUse::Release));
+            input.right_click(
+                at,
+                &Harness::pose(),
+                &terrain,
+                Action::Use,
+                Some(MouseButton::Right.into()),
+            );
+        }
+        let mut sent = world.resource_mut::<Messages<HoldUse>>();
+        let start = |press| {
+            HoldUse::Start(Hold {
+                slot: Hotbar(0),
+                target: at.map(|hit| hit.pos),
+                press,
+            })
+        };
+        assert_eq!(
+            sent.drain().collect::<Vec<_>>(),
+            [start(1), HoldUse::Release, start(2)]
+        );
+        for (press, crowded) in [(1, true), (2, true)] {
+            let notice = world.resource::<crate::hud::Notice>().key();
+            assert_eq!(notice, None);
+            world.write_message(WorkStopped { press, crowded });
+            state.get_mut(world).unwrap().0.hold(None);
+            let works = world.resource::<UseProgress>().press().is_some();
+            assert_eq!(works, press == 1);
+        }
+        let notice = world.resource::<crate::hud::Notice>().key();
+        assert_eq!(notice, Some("station.crowded"));
+        let mut sent = world.resource_mut::<Messages<HoldUse>>();
+        assert_eq!(sent.drain().collect::<Vec<_>>(), [HoldUse::Cancel]);
     }
 
     /// Repeated bites advance only the local ring until a single release stops the server.
@@ -1584,7 +1668,8 @@ mod tests {
             [
                 HoldUse::Start(Hold {
                     slot: Hotbar(0),
-                    target: None
+                    target: None,
+                    press: 1
                 }),
                 HoldUse::Release
             ]

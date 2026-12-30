@@ -2,7 +2,7 @@
 use serde::Deserialize;
 
 use super::{
-    ContentError,
+    ContentError, Metal,
     blocks::Hours,
     def::Remap,
     pack::{Known, PackBook, PackFile},
@@ -10,7 +10,10 @@ use super::{
 use crate::{
     BlockDef, BlockId, ItemId,
     charcoal::Charring,
-    fire::{Ash, Brine, CookingPot, FireContent, Hearth, HearthDef, Lamp, Pot},
+    fire::{
+        Ash, Brine, CookingPot, FireContent, ForgeDef, Hearth, HearthDef, Lamp,
+        Pot,
+    },
 };
 
 /// Every fire of the game. All packs together have one such file, like for the kiln.
@@ -112,6 +115,9 @@ struct FireLoader<'a> {
 }
 
 impl FireLoader<'_> {
+    /// The same limits as for the metals that melt in a fire.
+    const DEGREES: &str = "expected 100 to 3000 degrees";
+
     /// Resolve every part. The kiln has a file of its own and joins later.
     fn load(mut self) -> Result<FireContent, ContentError> {
         let raw: FireFile = self.file.read()?;
@@ -148,7 +154,6 @@ impl FireLoader<'_> {
         let ash = ash.map(|it| self.item("ash.item", it)).transpose()?;
         let pot = raw.pot.as_ref().map(|it| self.pot(it)).transpose()?;
         let forge = raw.forge.as_ref();
-        let forge_fuel = forge.map_or(0., |it| it.fuel_hours.0);
         let forge = forge.map(|it| self.forge(it)).transpose()?;
         let charring = raw.charcoal.as_ref();
         let charring = charring.map(|it| self.charring(it)).transpose()?;
@@ -165,7 +170,6 @@ impl FireLoader<'_> {
             .lamp(lamp)
             .pot(pot)
             .forge(forge)
-            .forge_fuel(forge_fuel)
             .charring(charring)
             .kiln(None)
             .build())
@@ -209,6 +213,11 @@ impl FireLoader<'_> {
                 format!("{key}.fuel_rate"),
                 "expected a positive finite rate",
             ),
+            (
+                Metal::DEGREES.contains(&raw.degrees),
+                format!("{key}.degrees"),
+                Self::DEGREES,
+            ),
         ])?;
         let lit = self.flame(&format!("{key}.lit"), &raw.lit)?;
         Ok(HearthDef::builder()
@@ -243,20 +252,25 @@ impl FireLoader<'_> {
     }
 
     /// Resolve a forge, whose pieces need no time of their own.
-    fn forge(&mut self, raw: &ForgeFile) -> Result<HearthDef, ContentError> {
-        self.file.check([(
-            raw.batch > 0,
-            "forge.batch",
-            "expected room for some ingots",
-        )])?;
-        Ok(HearthDef::builder()
+    fn forge(&mut self, raw: &ForgeFile) -> Result<ForgeDef, ContentError> {
+        self.file.check([
+            (
+                raw.batch > 0,
+                "forge.batch",
+                "expected room for some ingots",
+            ),
+            (
+                Metal::DEGREES.contains(&raw.degrees),
+                "forge.degrees",
+                Self::DEGREES,
+            ),
+        ])?;
+        Ok(ForgeDef::builder()
             .cold(self.block("forge.cold", &raw.cold)?)
             .lit(self.flame("forge.lit", &raw.lit)?)
             .batch(raw.batch)
-            .cook_hours(0.)
-            .preheat_hours(0.)
-            .fuel_rate(1.)
             .degrees(raw.degrees)
+            .fuel_hours(raw.fuel_hours.0)
             .build())
     }
 
@@ -408,7 +422,6 @@ impl PackBook for Option<FireContent> {
             lamp,
             pot,
             forge,
-            forge_fuel: _,
             charring,
             kiln: _,
         } = &mut fires;
@@ -457,6 +470,23 @@ impl HearthDef {
             preheat_hours: _,
             fuel_rate: _,
             degrees: _,
+        } = &mut self;
+        for block in [cold, lit] {
+            *block = (ids.block)(*block)?;
+        }
+        Some(self)
+    }
+}
+
+impl ForgeDef {
+    /// Translate both forms, of which none makes sense without the other.
+    fn remapped(mut self, ids: &Remap<'_>) -> Option<Self> {
+        let Self {
+            cold,
+            lit,
+            batch: _,
+            degrees: _,
+            fuel_hours: _,
         } = &mut self;
         for block in [cold, lit] {
             *block = (ids.block)(*block)?;

@@ -1,5 +1,8 @@
 //! Find places where people still live, and put their houses up on level floors.
-use std::{borrow::Cow, sync::Arc};
+use std::{
+    borrow::Cow,
+    sync::{Arc, OnceLock},
+};
 
 use glam::{IVec2, Vec3Swizzles};
 use typed_builder::TypedBuilder;
@@ -9,33 +12,54 @@ use voxelith_core::{
 
 use crate::{
     Generator, Settlements, WorldSeed,
+    area::{IRect, Turn},
     column::{ColumnCells, ColumnPass, Surface},
     config::{House, Lot, Settlement},
-    trees::IRect,
+    footing::Footing,
 };
 
-/// One of the squares in the grid of one kind of settlement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct VillageSite {
-    kind: usize,
-    square: IVec2,
+/// One of the squares in the grid of one kind of settlement, by the number of the kind.
+pub(crate) type PlotKey = (usize, IVec2);
+
+/// Everything that is known about such a square: the places that it offers, in the order in
+/// which people look at them. A square where nobody wants to live has none.
+pub(crate) struct Plot {
+    places: Box<[Place]>,
+}
+
+/// One of these places.
+struct Place {
+    middle: IVec2,
+    /// How the whole settlement is turned.
+    turn: Turn,
+    /// Whoever lives here, as soon as somebody has looked at the land.
+    colony: OnceLock<Option<Arc<Colony>>>,
 }
 
 /// One house at its place in the world.
 #[derive(Debug, Clone, Copy, TypedBuilder)]
 struct Building {
     house: usize,
-    turn: u8,
+    turn: Turn,
     area: IRect,
     /// The height of its floor, on which people stand.
     floor: i32,
 }
 
-/// A settlement that has found its place.
+/// A settlement that has found its place, which is a village as well as a lone camp.
 #[derive(Debug)]
-pub(crate) struct Village {
-    pub(crate) middle: IVec2,
+pub(crate) struct Colony {
+    middle: IVec2,
     buildings: Vec<Building>,
+}
+
+impl Colony {
+    /// Tell whether one of the houses stands within an area or right beside it, so that some of
+    /// its land belongs to the people there.
+    pub(crate) fn claims(&self, area: IRect) -> bool {
+        let area = area.grown(Settlements::LAND);
+        self.buildings.iter().any(|it| it.area.touches(area))
+    }
 }
 
 /// The land around some houses, which only the people there may change.
@@ -51,21 +75,13 @@ impl Estate {
     }
 }
 
-impl IRect {
-    /// Reach so much farther on every side.
-    fn grown(self, by: i32) -> Self {
-        Self {
-            min: self.min - by,
-            max: self.max + by,
-        }
-    }
-}
-
 impl Settlements {
-    /// The most that the ground may rise from one end of a house to the other.
-    const RISE: i32 = 3;
-    /// No tree stands nearer to a house than this.
-    const CLEARING: i32 = 2;
+    /// Houses have level floors, which a step or a dug foundation evens out.
+    const FOOTING: Footing = Footing {
+        rise: 3,
+        depth: 0,
+        clearing: 2,
+    };
     /// The land that belongs to a house, around it and below its floor.
     pub const LAND: i32 = 4;
     const DEPTH: i32 = 8;
@@ -74,119 +90,99 @@ impl Settlements {
 }
 
 impl Settlement {
-    /// Choose one of the places that a square may have, with the turn of the whole settlement.
-    fn place(
-        &self,
-        seed: WorldSeed,
-        site: VillageSite,
-        attempt: u32,
-    ) -> (IVec2, u8) {
-        let draw = seed.at(site.square, 0);
-        let first = WorldSeed::SETTLEMENT
-            + site.kind as u32 * WorldSeed::SETTLEMENT_KIND
-            + 1
-            + attempt * WorldSeed::SETTLEMENT_TRY;
+    /// Draw all places of a square, unless nobody wants to live there.
+    fn plot(&self, seed: WorldSeed, (kind, square): PlotKey) -> Plot {
+        let draw = seed.at(square, 0);
+        let first =
+            WorldSeed::SETTLEMENT + kind as u32 * WorldSeed::SETTLEMENT_KIND;
+        let empty = draw.unit(first) >= f64::from(self.chance);
+        let tries = if empty { 0 } else { self.tries };
         // The whole settlement stays inside of its square, so two of a kind never overlap.
-        let room = u64::from((self.spacing - 2 * self.reach).cast_unsigned());
-        let shift = [first, first + 1]
-            .map(|channel| (draw.hash(channel) % room) as i32 + self.reach);
-        let middle = site.square * self.spacing + IVec2::from(shift);
-        (middle, (draw.hash(first + 2) % 4) as u8)
+        let room = [self.reach, self.spacing - self.reach - 1];
+        let places = (0..tries).map(|attempt| {
+            let first = first + 1 + attempt * WorldSeed::SETTLEMENT_TRY;
+            let shift =
+                [first, first + 1].map(|channel| draw.between(channel, room));
+            Place {
+                middle: square * self.spacing + IVec2::from(shift),
+                turn: Turn::new(draw.hash(first + 2)),
+                colony: OnceLock::new(),
+            }
+        });
+        Plot {
+            places: places.collect(),
+        }
     }
 
     /// Tell which land a settlement at this place can take up.
     fn bounds(&self, middle: IVec2) -> IRect {
-        IRect {
-            min: middle,
-            max: middle,
-        }
-        .grown(self.reach)
-    }
-
-    /// List the squares with a settlement that can reach into an area.
-    fn squares(&self, area: IRect) -> impl Iterator<Item = IVec2> {
-        let spacing = IVec2::splat(self.spacing);
-        let start = area.min.div_euclid(spacing);
-        let end = area.max.div_euclid(spacing);
-        (start.y..=end.y)
-            .flat_map(move |z| (start.x..=end.x).map(move |x| IVec2::new(x, z)))
+        IRect::at(middle).grown(self.reach)
     }
 }
 
 impl Generator {
-    /// Visit every settlement with a house near an area.
-    fn villages_near(
+    /// Visit every settlement with a house whose land reaches into an area.
+    pub(crate) fn colonies_near(
         &self,
         area: IRect,
-    ) -> impl Iterator<Item = Arc<Village>> + '_ {
-        self.villages_of(usize::MAX, area)
+    ) -> impl Iterator<Item = Arc<Colony>> + '_ {
+        let all = self.rules().settlements.iter();
+        all.flat_map(move |all| self.colonies_of(&all.kinds, area))
     }
 
     /// Visit only those of the first kinds. Every kind keeps clear of the ones before it, so
     /// nobody may ask for its own kind while it looks for a place.
-    fn villages_of(
-        &self,
-        kinds: usize,
+    fn colonies_of<'a>(
+        &'a self,
+        kinds: &'a [Settlement],
         area: IRect,
-    ) -> impl Iterator<Item = Arc<Village>> + '_ {
-        // The land around a house counts as well.
-        let area = area.grown(Settlements::LAND);
-        let all = self.rules().settlements.iter();
-        let kinds =
-            all.flat_map(move |it| it.kinds.iter().enumerate().take(kinds));
-        kinds.flat_map(move |(kind, settlement)| {
-            let sites = settlement.squares(area);
-            let sites = sites.map(move |square| VillageSite { kind, square });
-            sites.filter_map(move |site| {
-                // Only the places that reach into the area count, and those before them. To
-                // look at all the others would take far longer.
-                let last = (0..settlement.tries).rfind(|&attempt| {
-                    let seed = self.rules().seed;
-                    let (middle, _) = settlement.place(seed, site, attempt);
-                    settlement.bounds(middle).touches(area)
-                });
-                let village = self.village(site, last? + 1)?;
-                let mut houses = village.buildings.iter();
-                houses.any(|it| it.area.touches(area)).then_some(village)
+    ) -> impl Iterator<Item = Arc<Colony>> + 'a {
+        let land = area.grown(Settlements::LAND);
+        kinds
+            .iter()
+            .enumerate()
+            .flat_map(move |(kind, settlement)| {
+                let squares = land.squares(settlement.spacing);
+                squares.filter_map(move |square| {
+                    let plot = self.plot(settlement, (kind, square));
+                    // Only the places that reach into the area count, and those before them. To
+                    // look at all the others would take far longer.
+                    let last = plot.places.iter().rposition(|place| {
+                        settlement.bounds(place.middle).touches(land)
+                    });
+                    let colony =
+                        self.colony(kind, plot.places.get(..=last?)?)?;
+                    colony.claims(area).then_some(colony)
+                })
             })
-        })
     }
 
-    /// Settle a square on the first good one of this many places, or find out that nobody
-    /// lives on any of them. All columns agree about it, because everything comes from the
-    /// seed and the bare terrain.
-    fn village(&self, site: VillageSite, tries: u32) -> Option<Arc<Village>> {
-        let settlements = self.rules().settlements.as_ref()?;
-        let settlement = settlements.kinds.get(site.kind)?;
+    /// Share the places of a square, so nobody has to draw them again.
+    fn plot(&self, settlement: &Settlement, key: PlotKey) -> Arc<Plot> {
         let seed = self.rules().seed;
-        let channel = WorldSeed::SETTLEMENT
-            + site.kind as u32 * WorldSeed::SETTLEMENT_KIND;
-        let empty = seed.at(site.square, 0).unit(channel)
-            >= f64::from(settlement.chance);
-        if empty {
-            return None;
-        }
-        (0..tries).find_map(|attempt| {
-            let village = self.villages.get_or_build((site, attempt), || {
-                let place = settlement.place(seed, site, attempt);
-                self.settle(settlements, site.kind, place).map(Arc::new)
-            });
-            village.as_ref().clone()
+        self.plots.get_or_build(key, || settlement.plot(seed, key))
+    }
+
+    /// Settle on the first good one of these places, or find out that nobody lives on any of
+    /// them. All columns agree about it, because everything comes from the seed and the bare
+    /// terrain.
+    fn colony(&self, kind: usize, places: &[Place]) -> Option<Arc<Colony>> {
+        places.iter().find_map(|place| {
+            let settle = || self.settle(kind, place).map(Arc::new);
+            place.colony.get_or_init(settle).as_ref().map(Arc::clone)
         })
     }
 
     /// Put all houses that are needed onto the land around a place, and the others where they
     /// fit.
-    fn settle(
-        &self,
-        settlements: &Settlements,
-        kind: usize,
-        (middle, turn): (IVec2, u8),
-    ) -> Option<Village> {
+    fn settle(&self, kind: usize, place: &Place) -> Option<Colony> {
+        let settlements = self.rules().settlements.as_ref()?;
         let settlement = settlements.kinds.get(kind)?;
-        // A world without any land to choose from begins at its origin.
+        let &Place { middle, turn, .. } = place;
+        // A world without any land to choose from begins at its origin, which must not lie on
+        // the land of others either.
         let bounds = settlement.bounds(middle);
-        if bounds.contains(IVec2::ZERO) {
+        if bounds.grown(Settlements::LAND).contains(IVec2::ZERO) {
             return None;
         }
         let build = |lot: &Lot| {
@@ -196,7 +192,7 @@ impl Generator {
                 min: middle + min,
                 max: middle + max,
             };
-            let floor = self.level(area, house)?;
+            let floor = self.floor(area, house)?;
             Some(
                 Building::builder()
                     .house(lot.house)
@@ -208,86 +204,52 @@ impl Generator {
         };
         let mut buildings = Vec::with_capacity(settlement.lots.len());
         // Look at what is needed first, so that most bad places cost little.
-        let (needed, others): (Vec<_>, Vec<_>) =
-            settlement.lots.iter().partition(|lot| lot.needed);
-        for lot in needed {
+        for lot in settlement.lots.iter().filter(|lot| lot.needed) {
             buildings.push(build(lot)?);
         }
         // Travellers do not put up their tents in front of a village.
         let alone = bounds.grown(Settlements::DISTANCE);
-        if self.villages_of(kind, alone).next().is_some() {
+        let earlier = settlements.kinds.get(..kind)?;
+        if self.colonies_of(earlier, alone).next().is_some() {
             return None;
         }
-        buildings.extend(others.into_iter().filter_map(build));
-        Some(Village { middle, buildings })
+        let others = settlement.lots.iter().filter(|lot| !lot.needed);
+        buildings.extend(others.filter_map(build));
+        Some(Colony { middle, buildings })
     }
 
     /// Find the height of a floor on this land, or nothing where no house can stand.
-    fn level(&self, area: IRect, house: &House) -> Option<i32> {
-        let around = area.grown(Settlements::CLEARING);
-        let border = self.rules().border;
-        let inside =
-            |p: IVec2| border.contains_block(BlockPos(p.extend(0).xzy()));
-        if !inside(around.min) || !inside(around.max) {
-            return None;
-        }
-        let (mut low, mut high) = (i32::MAX, i32::MIN);
-        for column in around.columns() {
-            let sites = self.terrain(column);
-            let mut roots = sites.roots.iter();
-            if roots.any(|root| around.contains(root.pos.xz())) {
-                return None;
-            }
-            for (_, index) in area.cells_in(column * CHUNK_SIZE) {
-                let surface = sites.surfaces().get(index)?;
-                (low, high) = (low.min(surface.y), high.max(surface.y));
-                if high - low > Settlements::RISE
-                    || surface.sunk > 0
-                    || surface.water_depth() > 0
-                {
-                    return None;
-                }
-            }
-        }
-        let [drawing, ..] = &house.turned;
+    fn floor(&self, area: IRect, house: &House) -> Option<i32> {
+        let (low, high) = Settlements::FOOTING.find(self, area)?.into_inner();
         let floor = (low + high + 1).div_euclid(2) + 1;
         let fits = floor > house.buried as i32
-            && floor + (drawing.height() as i32) < WORLD_HEIGHT;
+            && floor + (house.height() as i32) < WORLD_HEIGHT;
         fits.then_some(floor)
     }
 
-    /// Tell whether anybody lives on this land or right beside it.
+    /// Tell whether anybody lives on this land or so near that some of it belongs to them.
     pub(crate) fn is_settled(&self, area: IRect) -> bool {
-        self.villages_near(area).next().is_some()
-    }
-
-    /// Find out what in an area belongs to people who live there.
-    fn estate_in(&self, area: IRect) -> Estate {
-        let villages = self.villages_near(area);
-        let lots = villages.flat_map(|village| {
-            let lots = village.buildings.iter().map(|it| {
-                let bottom = it.floor - Settlements::DEPTH;
-                (it.area.grown(Settlements::LAND), bottom)
-            });
-            let lots = lots.filter(|(land, _)| land.touches(area));
-            lots.collect::<Vec<_>>()
-        });
-        Estate(lots.collect())
+        self.colonies_near(area).next().is_some()
     }
 
     /// Find out what in a column belongs to people who live there. This may have to look at
-    /// a lot of terrain, so nobody should wait for it.
+    /// a lot of terrain, so nobody should wait for it, and whoever asks more than once should
+    /// keep the answer.
     pub fn estate(&self, column: IVec2) -> Estate {
-        let min = column * CHUNK_SIZE;
-        let max = min + CHUNK_SIZE - 1;
-        self.estate_in(IRect { min, max })
-    }
-
-    /// Tell whether a cell belongs to people who live there, and is not for others to change.
-    /// Whoever asks more than once should keep the [`Estate`] of the column.
-    pub fn is_claimed(&self, pos: BlockPos) -> bool {
-        let p = pos.0.xz();
-        self.estate_in(IRect { min: p, max: p }).contains(pos)
+        // Nobody lives beyond the border, where the numbers may not have room for a square.
+        if !self.rules().border.contains_column(column) {
+            return Estate::default();
+        }
+        let area = IRect::column(column);
+        let mut lots = Vec::new();
+        for colony in self.colonies_near(area) {
+            lots.extend(colony.buildings.iter().filter_map(|it| {
+                let land = it.area.grown(Settlements::LAND);
+                let bottom = it.floor - Settlements::DEPTH;
+                land.touches(area).then_some((land, bottom))
+            }));
+        }
+        Estate(lots.into())
     }
 
     /// Find the middle of the nearest settlement that traders tell the way to, unless it is
@@ -295,12 +257,17 @@ impl Generator {
     pub fn nearest_village(&self, from: IVec2) -> Option<IVec2> {
         /// How many squares away somebody still knows of it.
         const SQUARES: i32 = 2;
-        let settlements = self.rules().settlements.as_ref()?;
+        let rules = self.rules();
+        let settlements = rules.settlements.as_ref()?;
+        // Nobody asks from beyond the border, where the numbers may not have room for this.
+        if !rules.border.contains_block(BlockPos(from.extend(0).xzy())) {
+            return None;
+        }
         let known = settlements.kinds.iter().enumerate();
         let villages = known.filter(|(_, it)| it.known).filter_map(
             |(kind, settlement)| {
                 let own = from.div_euclid(IVec2::splat(settlement.spacing));
-                let away = |village: &Village| {
+                let away = |village: &Colony| {
                     (village.middle - from).as_dvec2().length_squared()
                 };
                 let mut best: Option<(f64, IVec2)> = None;
@@ -312,9 +279,9 @@ impl Generator {
                         break;
                     }
                     for square in Self::ring(ring).map(|at| own + at) {
-                        let site = VillageSite { kind, square };
-                        let tries = settlement.tries;
-                        let Some(village) = self.village(site, tries) else {
+                        let plot = self.plot(settlement, (kind, square));
+                        let Some(village) = self.colony(kind, &plot.places)
+                        else {
                             continue;
                         };
                         let bounds = settlement.bounds(village.middle);
@@ -332,31 +299,14 @@ impl Generator {
         let nearest = villages.min_by(|a, b| a.0.total_cmp(&b.0));
         nearest.map(|(_, middle)| middle)
     }
-
-    /// List the settlements whose square lies this near, by the code of their kind, for
-    /// statistics and scripts.
-    pub fn villages(&self, radius: i32) -> impl Iterator<Item = (&str, IVec2)> {
-        let all = self.rules().settlements.iter();
-        let kinds = all.flat_map(|it| it.kinds.iter().enumerate());
-        kinds.flat_map(move |(kind, settlement)| {
-            let area = IRect {
-                min: IVec2::splat(-radius),
-                max: IVec2::splat(radius),
-            };
-            let sites = settlement.squares(area);
-            let sites = sites.map(move |square| VillageSite { kind, square });
-            let found =
-                sites.filter_map(|site| self.village(site, settlement.tries));
-            found.map(|it| (settlement.code.as_str(), it.middle))
-        })
-    }
 }
 
 impl ColumnPass<'_> {
-    /// Build this column's share of all houses, over whatever has grown there. Returns the
-    /// ground without the places that are built on.
-    pub(super) fn build_villages<'s>(
+    /// Build this column's share of all houses of its settlements, over whatever has grown
+    /// there. Returns the ground, on which the places below a house are marked.
+    pub(super) fn build_houses<'s>(
         &self,
+        colonies: &[Arc<Colony>],
         surfaces: &'s [Surface],
         cells: &mut ColumnCells,
     ) -> Cow<'s, [Surface]> {
@@ -364,53 +314,43 @@ impl ColumnPass<'_> {
         let Some(settlements) = &self.world.rules().settlements else {
             return surfaces;
         };
-        let own = IRect {
-            min: self.origin,
-            max: self.origin + CHUNK_SIZE - 1,
-        };
-        for village in self.world.villages_near(own) {
-            for building in &village.buildings {
-                let house = settlements.houses.get(building.house);
-                let house = house.expect("resolved house");
-                let drawing = house.turned.get(usize::from(building.turn));
-                let drawing = drawing.expect("one of four turns");
-                for (p, index) in building.area.cells_in(self.origin) {
-                    let ground =
-                        surfaces.get(index).expect("horizontal cell").y;
-                    let line = drawing.line(p - building.area.min);
-                    let bottom = building.floor - house.buried as i32;
-                    let mut built = false;
-                    for (layer, block) in line.enumerate() {
-                        let y = bottom + layer as i32;
-                        let Some(block) = block else { continue };
-                        let at = p - building.area.min;
-                        let mut pairs = drawing.pairs.iter();
-                        // No pair lies across the border of a column, where one half could be
-                        // in memory without the other. Such a bed is missing as a whole.
-                        let torn = pairs.any(|&(pair, half, way)| {
-                            (pair, half) == (layer, at)
-                                && !own.contains(p + way)
-                        });
-                        let block = if torn { BlockId::AIR } else { block };
-                        // The lowest part of a floor never hangs in the air.
-                        if !built && y < building.floor {
-                            for y in ground + 1..y {
-                                cells.put(
-                                    Self::cell(y, index),
-                                    settlements.foundation,
-                                );
-                            }
-                        }
-                        built = true;
-                        cells.put(Self::cell(y, index), block);
+        let own = IRect::column(self.origin / CHUNK_SIZE);
+        for building in colonies.iter().flat_map(|it| &it.buildings) {
+            let house = settlements.houses.get(building.house);
+            let house = house.expect("resolved house");
+            let turned = house.turned(building.turn);
+            let bottom = building.floor - house.buried as i32;
+            for (p, index) in building.area.cells_in(self.origin) {
+                let ground = surfaces.get(index).expect("horizontal cell").y;
+                let line = turned.drawing.line(p - building.area.min);
+                let mut parts = (bottom..)
+                    .zip(line)
+                    .filter_map(|(y, block)| Some((y, block?)))
+                    .peekable();
+                let Some(&(lowest, _)) = parts.peek() else {
+                    continue;
+                };
+                // The lowest part of a floor never hangs in the air.
+                if lowest < building.floor {
+                    for y in ground + 1..lowest {
+                        let cell = Self::cell(y, index);
+                        cells.put(cell, settlements.foundation);
                     }
-                    if built {
-                        // Nothing else may grow here, as in the mouth of a cave.
-                        let surfaces = surfaces.to_mut();
-                        if let Some(surface) = surfaces.get_mut(index) {
-                            surface.sunk = surface.sunk.max(1);
-                        }
-                    }
+                }
+                for (y, block) in parts {
+                    cells.put(Self::cell(y, index), block);
+                }
+                let surface = surfaces.to_mut().get_mut(index);
+                surface.expect("horizontal cell").built = true;
+            }
+            // No pair lies across the border of a column, where one half could be in memory
+            // without the other. Such a bed is missing as a whole.
+            for &(layer, at, way) in &turned.pairs {
+                let p = building.area.min + at;
+                if own.contains(p) && !own.contains(p + way) {
+                    let index = BlockPos(p.extend(0).xzy()).local().column();
+                    let cell = Self::cell(bottom + layer as i32, index);
+                    cells.put(cell, BlockId::AIR);
                 }
             }
         }
@@ -428,7 +368,9 @@ mod tests {
     use std::{collections::HashMap, thread};
 
     use glam::IVec3;
-    use voxelith_core::{Abundance, BlockId, CellState, ChunkCells, SEA_LEVEL};
+    use voxelith_core::{
+        Abundance, CellState, ChunkCells, SEA_LEVEL, WorldBorder,
+    };
 
     use super::*;
     use crate::tests::Bundled;
@@ -457,17 +399,37 @@ mod tests {
 
     impl Generator {
         /// Find the first settlement of a kind around the origin, with its houses.
-        fn first(&self, code: &str) -> Arc<Village> {
+        fn first(&self, code: &str) -> Arc<Colony> {
             let settlements = self.rules().settlements.as_ref().unwrap();
             let kinds = &settlements.kinds;
             let kind = kinds.iter().position(|it| it.code == code).unwrap();
             (0..6)
                 .flat_map(Self::ring)
                 .find_map(|square| {
-                    let site = VillageSite { kind, square };
-                    self.village(site, kinds[kind].tries)
+                    let plot = self.plot(&kinds[kind], (kind, square));
+                    self.colony(kind, &plot.places)
                 })
                 .expect(code)
+        }
+
+        /// List the settlements whose square lies this near, by the code of their kind.
+        fn colonies(&self, radius: i32) -> impl Iterator<Item = (&str, IVec2)> {
+            let settlements = self.rules().settlements.as_ref().unwrap();
+            let kinds = settlements.kinds.iter().enumerate();
+            kinds.flat_map(move |(kind, settlement)| {
+                let near = IRect::at(IVec2::ZERO).grown(radius);
+                let squares = near.squares(settlement.spacing);
+                squares.filter_map(move |square| {
+                    let plot = self.plot(settlement, (kind, square));
+                    let colony = self.colony(kind, &plot.places)?;
+                    Some((settlement.code.as_str(), colony.middle))
+                })
+            })
+        }
+
+        /// Tell whether a cell belongs to people who live there.
+        fn is_claimed(&self, pos: BlockPos) -> bool {
+            self.estate(pos.column()).contains(pos)
         }
     }
 
@@ -486,7 +448,8 @@ mod tests {
                     let area = building.area;
                     let land = Land::of(&world, area.grown(1));
                     let house = &settlements.houses[building.house];
-                    let drawing = &house.turned[usize::from(building.turn)];
+                    let turned = house.turned(building.turn);
+                    let (drawing, pairs) = (&turned.drawing, &turned.pairs);
                     let bottom = building.floor - house.buried as i32;
                     let mut found = 0;
                     for p in area.cells() {
@@ -496,7 +459,7 @@ mod tests {
                             let at = p.extend(y).xzy();
                             let name = &blocks.def(block).unwrap().code;
                             let place = format!("{} {at}", house.code);
-                            let mut pairs = drawing.pairs.iter();
+                            let mut pairs = pairs.iter();
                             let size = IVec2::splat(CHUNK_SIZE);
                             let torn = pairs.any(|&(pair, half, way)| {
                                 let here =
@@ -560,13 +523,11 @@ mod tests {
             ] {
                 let pos = BlockPos(p.extend(y).xzy());
                 assert_eq!(world.is_claimed(pos), claimed, "{pos:?}");
-                let estate = world.estate(pos.column());
-                assert_eq!(estate.contains(pos), claimed, "{pos:?}");
             }
             let area = building.area.grown(Settlements::LAND);
             assert!(world.ruins_near(area).next().is_none());
         }
-        let all: Vec<_> = world.villages(2500).collect();
+        let all: Vec<_> = world.colonies(2500).collect();
         for (i, (kind, one)) in all.iter().enumerate() {
             let others = all.iter().skip(i + 1).filter(|it| it.0 != *kind);
             for (_, other) in others {
@@ -588,13 +549,46 @@ mod tests {
         }
     }
 
+    /// The smallest worlds begin at the origin, where everybody may build. The land around a
+    /// house keeps away from there as well, not only the house.
+    #[test]
+    fn nobody_owns_the_origin() {
+        let pack = Bundled::load();
+        // A house would stand less than five cells from the origin of these worlds.
+        for seed in [35_216, 35_949, 36_307] {
+            let world = pack.world(seed);
+            let origin = BlockPos(IVec3::Y * SEA_LEVEL);
+            assert!(!world.is_claimed(origin), "{seed}");
+            assert!(!world.is_built(IVec2::ZERO), "{seed}");
+        }
+    }
+
+    /// Nobody lives beyond the border, and whoever asks for a place there gets an answer.
+    #[test]
+    fn there_are_no_houses_beyond_the_numbers() {
+        let world = Bundled::load().world(1);
+        for x in [i32::MIN, i32::MIN + 1, i32::MAX - 1, i32::MAX] {
+            for far in [IVec2::splat(x), IVec2::new(x, 0), IVec2::new(0, x)] {
+                assert!(!world.is_built(far));
+                assert!(world.nearest_village(far).is_none());
+                assert!(world.estate(far).0.is_empty());
+            }
+        }
+        let edge = WorldBorder::DEFAULT_RADIUS - 1;
+        for far in [IVec2::splat(edge), IVec2::splat(-edge)] {
+            let column = BlockPos(far.extend(0).xzy()).column();
+            assert!(!world.is_built(far) && world.estate(column).0.is_empty());
+            world.nearest_village(far);
+        }
+    }
+
     /// People look for land away from the caves, whose places the rule for ores decides. It
     /// counts as soon as it is set, whatever anybody has asked before.
     #[test]
     fn the_rule_for_ores_moves_the_houses() {
         let pack = Bundled::load();
         let homes = |world: &Generator| -> Vec<_> {
-            world.villages(1500).map(|(_, at)| at).collect()
+            world.colonies(1500).map(|(_, at)| at).collect()
         };
         // One camp of this world lies beside a cave that not every rule has.
         let asked = pack.world(24).with_ores(Abundance::Scarce);
@@ -639,7 +633,7 @@ mod tests {
                                 let spawn = world.spawn_point();
                                 let spawn = spawn.floor().as_ivec3().xz();
                                 ["camp", "village"].map(|code| {
-                                    let all = world.villages(2000);
+                                    let all = world.colonies(2000);
                                     let all = all.filter(|it| it.0 == code);
                                     let away = all.map(|(_, at)| {
                                         (at - spawn).as_dvec2().length()

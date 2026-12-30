@@ -1,11 +1,18 @@
 //! Traders: what they have, what they pay, and that nobody gets rich by walking in circles.
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    fs,
+    num::NonZeroU16,
+    path::Path,
+    sync::Arc,
+};
 
 use glam::IVec3;
-use serde_json::json;
+use serde_json::{Value, json};
 use voxelith_core::{
-    Bargain, BlockId, BlockPos, Content, Inventory, ItemId, ItemStack, Offer,
-    Stall, TradeSide, TradeStop,
+    Bargain, BlockId, BlockPos, BlockRegistry, Content, Dealings, Inventory,
+    ItemId, ItemStack, Offer, SavedDealings, Stall, TradeSide, TradeStop,
+    Trader,
 };
 
 use crate::Fixtures;
@@ -13,30 +20,45 @@ use crate::Fixtures;
 /// A visit to one trader with full access to both books.
 struct Visit<'a> {
     content: &'a Content,
-    stall: Stall<'a>,
+    stall: Stall,
     bags: Inventory,
 }
 
 impl<'a> Visit<'a> {
     /// Find a place and a week in which a trader has a line about this item.
-    fn about(content: &'a Content, side: TradeSide, code: &str) -> (Self, u8) {
+    fn about(
+        content: &'a Content,
+        side: TradeSide,
+        code: &str,
+    ) -> (Self, Offer) {
         let item = content.items.id(code).expect(code);
         let post = Self::post(content, "camp");
         let found = (0..400).find_map(|x| {
             let foot = BlockPos(IVec3::new(x, 80, 3));
             let stall = Stall::at(foot, post, 5000., content)?;
-            let offers = stall.offers(side);
-            let index = offers.iter().position(|it| it.item == item)?;
-            Some((stall, index as u8))
+            let offer = *stall.offer(side, item)?;
+            Some((stall, offer))
         });
-        let (stall, index) = found.expect(code);
+        let (stall, offer) = found.expect(code);
         let bags = Inventory::default();
         let visit = Self {
             content,
             stall,
             bags,
         };
-        (visit, index)
+        (visit, offer)
+    }
+
+    /// Wish for one lot of a ware.
+    fn one(side: TradeSide, item: ItemId) -> Bargain {
+        let most = NonZeroU16::MIN;
+        Bargain { side, item, most }
+    }
+
+    /// Wish for as many lots of a ware as there are.
+    fn all(side: TradeSide, item: ItemId) -> Bargain {
+        let most = NonZeroU16::MAX;
+        Bargain { side, item, most }
     }
 
     /// Name the block of a trader.
@@ -45,6 +67,19 @@ impl<'a> Visit<'a> {
             .blocks
             .id(&format!("base:trader-{name}"))
             .expect(name)
+    }
+
+    /// Set a trader up with any lists, even those that no file can have.
+    fn stall(trader: &Arc<Trader>, [sells, buys]: [Vec<Offer>; 2]) -> Stall {
+        Stall::builder()
+            .foot(BlockPos(IVec3::ZERO))
+            .trader(Arc::clone(trader))
+            .week(0)
+            .ends(1.)
+            .purse(1000)
+            .sells(sells)
+            .buys(buys)
+            .build()
     }
 
     /// Put things into the bags.
@@ -70,23 +105,17 @@ fn every_sale_can_be_made() {
         for ware in &trader.buys.all {
             let offer = Offer::builder().item(ware.item).count(ware.count);
             let offer = offer.price(ware.price).lots(1).build();
-            let stall = Stall::builder().trader(trader).week(0).left(1.);
-            let stall = stall.purse(1000).sells(Vec::new()).buys(vec![offer]);
-            let stall = stall.build();
+            let stall = Visit::stall(trader, [Vec::new(), vec![offer]]);
             let mut bags = Inventory::default();
             let goods = ItemStack::fresh(ware.item, ware.count, content);
             assert_eq!(bags.insert(goods.unwrap(), content), None);
-            let bargain = Bargain {
-                side: TradeSide::Buys,
-                index: 0,
-                all: false,
-            };
+            let bargain = Visit::one(TradeSide::Buys, ware.item);
             let mut dealings = stall.untouched();
             let rest = stall.strike(bargain, &mut dealings, &mut bags, content);
             let code = &content.items.def(ware.item).unwrap().code;
             assert_eq!(rest, Ok(Vec::new()), "{code}");
             assert_eq!(
-                bags.coins(trader.coin),
+                bags.coins(trader.coin, content),
                 u32::from(ware.price),
                 "{code}"
             );
@@ -139,17 +168,18 @@ fn goods_stay_for_a_week() {
     let foot = BlockPos(IVec3::new(-431, 97, 1208));
     let at = |hours| Stall::at(foot, post, hours, content).unwrap();
     let first = at(1000.);
-    let end = 1000. + first.left;
-    for hours in [1000., 1000. + first.left / 2., end - 0.01] {
+    let left = first.left(1000.);
+    let end = 1000. + left;
+    for hours in [1000., 1000. + left / 2., end - 0.01] {
         let same = at(hours);
         assert_eq!(same.week, first.week);
         assert_eq!((&same.sells, &same.buys), (&first.sells, &first.buys));
         assert_eq!(same.trader.code, first.trader.code);
-        assert!((hours + same.left - end).abs() < 1e-6);
+        assert!((hours + same.left(hours) - end).abs() < 1e-6);
     }
     let next = at(end + 0.01);
     assert_eq!(next.week, first.week + 1);
-    assert!((next.left - Stall::WEEK).abs() < 0.1);
+    assert!((next.left(end + 0.01) - Stall::WEEK).abs() < 0.1);
     // Travellers take turns at a camp, and everybody in a village has one profession.
     let kinds = content.traders.iter().count();
     let weeks = (0..40).map(|week| at(f64::from(week) * Stall::WEEK));
@@ -187,11 +217,11 @@ fn weeks_follow_the_price_list() {
     for x in 0..2000 {
         let foot = BlockPos(IVec3::new(x, 70, -x));
         let stall = Stall::at(foot, post, 0., content).unwrap();
-        let trader = stall.trader;
+        let trader = &stall.trader;
         for (offers, wares) in
             [(&stall.sells, &trader.sells), (&stall.buys, &trader.buys)]
         {
-            assert_eq!(offers.len(), wares.shown.min(wares.all.len()));
+            assert_eq!(offers.len(), wares.shown);
             let items: HashSet<_> = offers.iter().map(|it| it.item).collect();
             assert_eq!(items.len(), offers.len());
             for offer in offers {
@@ -223,17 +253,12 @@ fn weeks_follow_the_price_list() {
 #[test]
 fn a_purchase_moves_coins_and_goods() {
     let content = Fixtures::shared();
-    let (mut visit, index) =
+    let (mut visit, offer) =
         Visit::about(content, TradeSide::Sells, "base:tin-nugget");
     let coin = visit.stall.trader.coin;
-    let offer = visit.stall.sells[usize::from(index)];
     let mut book = visit.stall.untouched();
     let purse = book.purse;
-    let one = Bargain {
-        side: TradeSide::Sells,
-        index,
-        all: false,
-    };
+    let one = Visit::one(TradeSide::Sells, offer.item);
     let strike = |visit: &mut Visit<'_>, book: &mut _, bargain| {
         visit.stall.strike(bargain, book, &mut visit.bags, content)
     };
@@ -245,10 +270,10 @@ fn a_purchase_moves_coins_and_goods() {
     assert_eq!(visit.owns(coin), 0);
     assert_eq!(visit.owns(offer.item), u32::from(offer.count));
     assert_eq!(book.purse, purse + u32::from(offer.price));
-    assert_eq!(book.done(TradeSide::Sells, index.into()), 1);
+    assert_eq!(book.done(TradeSide::Sells, offer.item), 1);
     // Everything else at once, with coins to spare.
     visit.give(coin, 100);
-    let all = Bargain { all: true, ..one };
+    let all = Visit::all(TradeSide::Sells, offer.item);
     let left = offer.lots - 1;
     if left > 0 {
         assert_eq!(strike(&mut visit, &mut book, all), Ok(Vec::new()));
@@ -258,7 +283,7 @@ fn a_purchase_moves_coins_and_goods() {
     assert_eq!(visit.owns(offer.item), u32::from(offer.count * offer.lots));
     assert_eq!(strike(&mut visit, &mut book, all), Err(TradeStop::Out));
     // Nobody can ask for a line that is not there.
-    let wrong = Bargain { index: 99, ..one };
+    let wrong = Bargain { item: coin, ..one };
     assert_eq!(strike(&mut visit, &mut book, wrong), Err(TradeStop::Out));
 }
 
@@ -266,16 +291,11 @@ fn a_purchase_moves_coins_and_goods() {
 #[test]
 fn a_sale_needs_good_goods_and_a_full_purse() {
     let content = Fixtures::shared();
-    let (mut visit, index) =
+    let (mut visit, offer) =
         Visit::about(content, TradeSide::Buys, "base:raw-meat");
-    let offer = visit.stall.buys[usize::from(index)];
     let coin = visit.stall.trader.coin;
     let mut book = visit.stall.untouched();
-    let bargain = Bargain {
-        side: TradeSide::Buys,
-        index,
-        all: true,
-    };
+    let bargain = Visit::all(TradeSide::Buys, offer.item);
     let lots = |visit: &Visit<'_>, book: &_| {
         visit.stall.lots(bargain, book, &visit.bags, content)
     };
@@ -311,10 +331,13 @@ fn a_sale_needs_good_goods_and_a_full_purse() {
     assert_eq!(book.purse, price - 1);
     assert_eq!(lots(&visit, &book), Err(TradeStop::Purse));
     // A pickaxe that somebody has used for long is no longer worth its price.
-    let (mut visit, index) =
+    let (mut visit, offer) =
         Visit::about(content, TradeSide::Buys, "base:copper-prospecting-pick");
-    let pick = visit.stall.buys[usize::from(index)].item;
-    let bargain = Bargain { index, ..bargain };
+    let pick = offer.item;
+    let bargain = Bargain {
+        item: pick,
+        ..bargain
+    };
     let mut stack = ItemStack::fresh(pick, 1, content).unwrap();
     let new = stack.durability.unwrap();
     for (left, mends, expected) in [
@@ -338,13 +361,200 @@ fn a_sale_needs_good_goods_and_a_full_purse() {
     assert_eq!(lots, Err(TradeStop::Goods));
 }
 
+/// Whoever buys something several times at once gets no more than that.
+#[test]
+fn several_lots_change_hands_at_once() {
+    let content = Fixtures::shared();
+    let trader = content.traders.iter().next().unwrap();
+    let item = content.items.id("base:tin-nugget").unwrap();
+    let offer = Offer::builder().item(item).count(2).price(3).lots(9);
+    let stall = Visit::stall(trader, [vec![offer.build()], Vec::new()]);
+    let mut book = stall.untouched();
+    let mut bags = Inventory::default();
+    bags.hotbar[0] = ItemStack::fresh(trader.coin, 20, content);
+    let mut most = |count| {
+        let most = NonZeroU16::new(count).unwrap();
+        let bargain = Bargain {
+            most,
+            ..Visit::one(TradeSide::Sells, item)
+        };
+        stall
+            .strike(bargain, &mut book, &mut bags, content)
+            .unwrap();
+        bags.coins(trader.coin, content)
+    };
+    assert_eq!(most(4), 8);
+    // There are coins for two more lots only.
+    assert_eq!(most(4), 2);
+}
+
+/// A book counts by the ware. A pack that sorts its list anew, or leaves some of it out, in
+/// the middle of a week neither fills up what is gone nor sells out anything else.
+#[test]
+fn a_new_list_keeps_the_deals() {
+    let old = Fixtures::shared();
+    let foot = BlockPos(IVec3::new(-2, 168, 33));
+    let at = |content: &Content| {
+        let post = Visit::post(content, "ore");
+        Stall::at(foot, post, 60., content).unwrap()
+    };
+    let stall = at(old);
+    let mut book = stall.untouched();
+    let mut bags = Inventory::default();
+    for cell in bags.hotbar.iter_mut().take(5) {
+        *cell = ItemStack::fresh(stall.trader.coin, 100, old);
+    }
+    let gone = stall.sells[0];
+    let all = Visit::all(TradeSide::Sells, gone.item);
+    stall.strike(all, &mut book, &mut bags, old).unwrap();
+    assert_eq!(book.done(TradeSide::Sells, gone.item), gone.lots);
+    let text =
+        serde_json::to_string(&SavedDealings::from((&book, old))).unwrap();
+    let code = &old.items.def(gone.item).unwrap().code;
+    assert!(text.contains(code.as_str()), "{text}");
+    let path = Path::new(BlockRegistry::BUNDLED_CONTENT);
+    let list = fs::read(path.join("base/traders/ore.json")).unwrap();
+    let list: Value = serde_json::from_slice(&list).unwrap();
+    let mut wares = list["sells"]["all"].as_array().unwrap().clone();
+    wares.reverse();
+    let sorted = json!(wares);
+    wares
+        .retain(|it| *code != format!("base:{}", it["item"].as_str().unwrap()));
+    for (list, stays) in [(sorted, true), (json!(wares), false)] {
+        let change = [("traders/ore", "sells.all", list)];
+        let new = Fixtures::shipped_with(&change).unwrap();
+        let known: SavedDealings = serde_json::from_str(&text).unwrap();
+        let known = known.resolve(&new);
+        let stall = at(&new);
+        let book = stall.book(Some(&known));
+        assert_eq!(*book, known);
+        let item = new.items.id(code).unwrap();
+        assert_eq!(book.done(TradeSide::Sells, item), gone.lots);
+        let others = stall.sells.iter().filter(|it| it.item != item);
+        assert!(others.clone().count() >= 6);
+        for offer in others {
+            assert_eq!(book.done(TradeSide::Sells, offer.item), 0);
+        }
+        // It comes up nearly every week.
+        let offer = stall.offer(TradeSide::Sells, item);
+        assert_eq!(offer.is_some(), stays);
+        let bargain = Visit::one(TradeSide::Sells, item);
+        let lots = stall.lots(bargain, &book, &bags, &new);
+        assert_eq!(lots, Err(TradeStop::Out));
+    }
+}
+
+/// Nothing of a list is forgotten for being light, however heavy the ware that goes first is.
+#[test]
+fn light_wares_keep_their_share() {
+    let ware = |item: &str, weight: f64| json!({"item": item, "count": 1, "price": 1, "lots": [1, 1], "weight": weight});
+    let all = json!([
+        ware("tin-nugget", 1e25),
+        ware("charcoal", 1.),
+        ware("quartz-shard", 100.)
+    ]);
+    let change = [
+        ("traders/ore", "sells.all", all),
+        ("traders/ore", "sells.shown", json!(2)),
+    ];
+    let content = Fixtures::shipped_with(&change).unwrap();
+    let post = Visit::post(&content, "ore");
+    let light = content.items.id("base:charcoal").unwrap();
+    let rare = (0..512).filter(|&x| {
+        let foot = BlockPos(IVec3::new(x, 70, -x));
+        let stall = Stall::at(foot, post, 0., &content).unwrap();
+        stall.offer(TradeSide::Sells, light).is_some()
+    });
+    assert!(rare.count() < 30);
+}
+
+/// Several lists can come up in one week if a pack changes, so a purse can hold more than any
+/// of them brings in. The book is good for another session in any case.
+#[test]
+fn a_full_purse_is_no_mistake() {
+    let content = Fixtures::shared();
+    let post = Visit::post(content, "ore");
+    let stall = Stall::at(BlockPos(IVec3::ZERO), post, 0., content).unwrap();
+    let mut book = stall.untouched();
+    book.purse = u32::MAX;
+    let saved = SavedDealings::from((&book, content));
+    assert!(saved.is_valid());
+    assert_eq!(saved.resolve(content), book);
+}
+
+/// Another week and another trader begin with a new book, at both ends of a session.
+#[test]
+fn a_book_belongs_to_one_trader_and_week() {
+    let content = Fixtures::shared();
+    let foot = BlockPos(IVec3::new(5, 80, 5));
+    let post = Visit::post(content, "ore");
+    let stall = Stall::at(foot, post, 500., content).unwrap();
+    let known = Dealings {
+        purse: 7,
+        ..stall.untouched()
+    };
+    assert_eq!(*stall.book(Some(&known)), known);
+    assert_eq!(*stall.book(None), stall.untouched());
+    let trader = "base:farm".to_owned();
+    let week = known.week - 1;
+    for other in [
+        Dealings {
+            trader,
+            ..known.clone()
+        },
+        Dealings { week, ..known },
+    ] {
+        assert_eq!(*stall.book(Some(&other)), stall.untouched());
+    }
+}
+
+/// Lists that no file can have neither crash nor take anything for nothing.
+#[test]
+fn impossible_offers_change_nothing() {
+    let content = Fixtures::shared();
+    let trader = content.traders.iter().next().unwrap();
+    let nugget = content.items.id("base:tin-nugget").unwrap();
+    for (item, count, price) in
+        [(nugget, 0, 1), (nugget, 1, 0), (ItemId(u16::MAX), 1, 1)]
+    {
+        let offer = Offer::builder().item(item).count(count).price(price);
+        let offer = vec![offer.lots(3).build()];
+        let stall = Visit::stall(trader, [offer.clone(), offer]);
+        let mut bags = Inventory::default();
+        bags.hotbar[0] = ItemStack::fresh(trader.coin, 10, content);
+        bags.hotbar[1] = Some(ItemStack::builder().item(item).count(9).build());
+        let mut book = stall.untouched();
+        let before = (book.clone(), bags.clone());
+        // Nobody buys the unknown piece from this player either.
+        for side in [TradeSide::Sells, TradeSide::Buys] {
+            let bargain = Visit::one(side, item);
+            let result = stall.strike(bargain, &mut book, &mut bags, content);
+            assert!(result.is_err(), "{side:?} {item:?} {count} {price}");
+        }
+        assert_eq!((book, bags), before);
+    }
+}
+
+/// The cells of a basket count only as long as it is on the back, and only as many as it has.
+#[test]
+fn a_bag_needs_its_basket() {
+    let content = Fixtures::shared();
+    let coin = content.traders.iter().next().unwrap().coin;
+    let basket = content.items.id("base:basket").unwrap();
+    let mut bags = Inventory::default();
+    bags.bag.fill(ItemStack::fresh(coin, 1, content));
+    assert_eq!(bags.coins(coin, content), 0);
+    bags.basket = ItemStack::fresh(basket, 1, content);
+    let cells = bags.bag_layout(content).unwrap().slots;
+    assert_eq!(bags.coins(coin, content), u32::from(cells));
+}
+
 /// Full bags lose nothing: whatever finds no room comes back in whole stacks.
 #[test]
 fn full_bags_return_the_rest() {
     let content = Fixtures::shared();
-    let (mut visit, index) =
+    let (mut visit, offer) =
         Visit::about(content, TradeSide::Sells, "base:charcoal");
-    let offer = visit.stall.sells[usize::from(index)];
     let stone = content.items.id("base:stone").unwrap();
     let full = ItemStack::fresh(stone, 64, content);
     visit.bags.hotbar.fill(full);
@@ -352,11 +562,7 @@ fn full_bags_return_the_rest() {
     // The coins do not go away as a whole, so their cell stays taken.
     let coin = ItemStack::fresh(visit.stall.trader.coin, 100, content);
     visit.bags.hotbar[0] = coin;
-    let bargain = Bargain {
-        side: TradeSide::Sells,
-        index,
-        all: false,
-    };
+    let bargain = Visit::one(TradeSide::Sells, offer.item);
     let mut book = visit.stall.untouched();
     let rest = visit
         .stall
@@ -369,13 +575,24 @@ fn full_bags_return_the_rest() {
 /// Mistakes in a price list are named with their place.
 #[test]
 fn impossible_price_lists_are_refused() {
+    let ware = json!({
+        "item": "tin-nugget", "count": 1, "price": 1, "lots": [1, 1], "weight": 1
+    });
+    let many = vec![ware; 65];
     for (at, value, expected) in [
         ("coin", json!("gold"), "unknown item"),
+        ("coin", json!("raw-meat"), "neither spoils nor wears"),
+        ("coin", json!("copper-axe"), "neither spoils nor wears"),
+        ("coin", json!("basket"), "neither spoils nor wears"),
         ("posts", json!(["door"]), "the place of a trader"),
         ("posts", json!([]), "nobody ever meets"),
         ("purse", json!([9, 3]), "least and most"),
         ("skin", json!("entity/nobody"), "missing texture"),
         ("sells.shown", json!(10), "one row"),
+        ("sells.shown", json!(0), "one row"),
+        ("buys.all", json!([]), "at least as many"),
+        ("buys.all", json!([many[0]]), "at least as many"),
+        ("buys.all", json!(many), "64 at the most"),
         ("sells.all.0.item", json!("copper-coin"), "money itself"),
         ("sells.all.0.count", json!(0), "at most a stack"),
         ("sells.all.0.price", json!(0), "1 to 1000"),

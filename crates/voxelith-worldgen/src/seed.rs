@@ -21,6 +21,12 @@ impl PositionSeed {
     pub(crate) fn unit(&self, channel: u32) -> f64 {
         (self.hash(channel) >> 11) as f64 / (1_u64 << 53) as f64
     }
+
+    /// Draw a whole number between two others, which are both possible.
+    pub(crate) fn between(&self, channel: u32, [min, max]: [i32; 2]) -> i32 {
+        let count = u64::from(max.abs_diff(min)) + 1;
+        min + (self.hash(channel) % count) as i32
+    }
 }
 
 impl WorldSeed {

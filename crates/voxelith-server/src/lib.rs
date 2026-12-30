@@ -58,8 +58,8 @@ mod rules;
 mod save;
 mod session;
 mod signs;
-// Hammers and anvils share the terrain writes and the hand checks of other edits.
 mod sleep;
+// Hammers and anvils share the terrain writes and the hand checks of other edits.
 mod smithing;
 // Food ages alike in every place that can hold it.
 mod spoilage;

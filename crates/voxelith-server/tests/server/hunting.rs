@@ -367,6 +367,7 @@ fn raw_meat_makes_sick() {
             HoldUse::Start(Hold {
                 slot: Hotbar(0),
                 target: None,
+                press: 1,
             }),
         );
         h.pump(35);
@@ -398,6 +399,7 @@ fn a_chicken_goes_from_the_trap_into_the_arms() {
         HoldUse::Start(Hold {
             slot: Hotbar(0),
             target,
+            press: 1,
         }),
     );
     h.pump(25);
@@ -615,6 +617,7 @@ fn walls_keep_hands_out_of_traps() {
     let hold = Hold {
         slot: Hotbar(0),
         target: Some(cage),
+        press: 1,
     };
     h.send(0, HoldUse::Start(hold));
     h.pump(25);
@@ -763,6 +766,7 @@ fn a_carcass_is_not_whole_again_after_a_save() {
     let hold = Hold {
         slot: Hotbar(0),
         target: None,
+        press: 1,
     };
     h.send(0, HoldUse::Start(hold));
     h.pump(46);
@@ -871,12 +875,23 @@ fn only_letting_go_shoots() {
     let arrows = h.stack("base:arrow", 4);
     h.player(0).inventory.hotbar[1] = Some(arrows);
     let slot = Hotbar(0);
-    let draw = HoldUse::Start(Hold { slot, target: None });
+    let draw = HoldUse::Start(Hold {
+        slot,
+        target: None,
+        press: 1,
+    });
     let ground = Some(BlockPos(h.spawn.floor().as_ivec3() - IVec3::Y));
     h.send(0, draw);
     h.pump(30);
     let target = ground;
-    h.send(0, HoldUse::Start(Hold { slot, target }));
+    h.send(
+        0,
+        HoldUse::Start(Hold {
+            slot,
+            target,
+            press: 1,
+        }),
+    );
     // The string is loose before the button goes up.
     h.send(0, HoldUse::Release);
     h.pump(4);
@@ -1703,7 +1718,7 @@ fn a_trap_and_its_prey_share_a_column() {
     h.put_up(trap, "base:cage-trap-baited");
     h.move_player(near + DVec3::X * 3.);
     h.await_catch(trap, "base:cage-trap-shut");
-    h.pump_until(|h| h.animals().len() == 1, 20);
+    h.run_until(|h| h.animals().len() == 1, 20);
     assert_eq!(h.animals()[0].act, AnimalAct::Held);
     h.saved();
     let caught = h.save.herds(trap.column(), &h.content);
@@ -1964,7 +1979,7 @@ fn a_straggler_does_not_call_off_the_hunt() {
     let places = [DVec3::new(0., 0., -20.), DVec3::new(-47., 0., -47.)];
     let mut h = Harness::meadow(NIGHT, 1, &[("base:wolf", &places)]);
     h.hunter(0, false);
-    h.pump_until(|h| h.bites("base:wolf") > 0, 900);
+    h.run_until(|h| h.bites("base:wolf") > 0, 900);
 }
 
 /// Whoever comes right out of the arms of somebody runs where that player looks, and not

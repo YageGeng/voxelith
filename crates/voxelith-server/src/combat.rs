@@ -6,19 +6,17 @@ use voxelith_core::{BlockPos, Gear, Ray};
 use voxelith_protocol::{Carrying, PlayerPose, Stab};
 
 use crate::{
-    PlayerInventory, PlayerVitals, ServerPlugin, WorldClock,
-    budget::{Request, Requests},
+    PlayerInventory, PlayerVitals, WorldClock,
+    budget::{Cooldown, Request, Requests},
     edits::Reach,
     movement::Gait,
     wildlife::Beasts,
     world::Terrain,
 };
 
-/// When a player may stab again, by the clock that stops with the world.
+/// When a player may stab again.
 #[derive(Component, Default)]
-pub(crate) struct Combat {
-    ready: Duration,
-}
+pub(crate) struct Combat(Cooldown);
 
 /// Everybody who can stab or be stabbed.
 pub(crate) type Fighters<'w, 's> = Query<
@@ -35,28 +33,6 @@ pub(crate) type Fighters<'w, 's> = Query<
 >;
 
 impl Combat {
-    /// Stabs that a client sends at the pace of its weapon can still arrive a little closer
-    /// together.
-    const JITTER: Duration = ServerPlugin::TICK.saturating_mul(2);
-
-    /// Begin the pause after a stab with some weapon, unless the last one is not over. Tell
-    /// for which moment the stab counts.
-    ///
-    /// An early one counts for the end of the pause, so that it wins nothing, and whoever it
-    /// hits is not still safe from the last.
-    fn strike(
-        &mut self,
-        now: Duration,
-        interval: Duration,
-    ) -> Option<Duration> {
-        let due = self.ready.max(now);
-        if due > now + Self::JITTER {
-            return None;
-        }
-        self.ready = due + interval;
-        Some(due)
-    }
-
     /// Resolve every stab by what the server knows, in the order of the requests.
     pub(crate) fn receive(
         world: Terrain<'_>,
@@ -125,9 +101,8 @@ impl Combat {
             return Err("chunk not loaded");
         }
         // The pause belongs to the weapon that has just been used, whatever comes next.
-        let due = combat
-            .strike(now, thrust.interval)
-            .ok_or("too soon after the last one")?;
+        let due = combat.0.due(now).ok_or("too soon after the last one")?;
+        combat.0.rest(now, thrust.interval);
         let person = Self::target(player, &sight, players);
         let animal = beasts.target(&sight);
         let nearest = [person, animal]

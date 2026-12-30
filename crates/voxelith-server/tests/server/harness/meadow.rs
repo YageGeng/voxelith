@@ -357,11 +357,41 @@ impl Harness {
             HoldUse::Start(Hold {
                 slot: Hotbar(0),
                 target: None,
+                press: 1,
             }),
         );
         self.follow(animal, ticks, distance, up);
         self.send(0, HoldUse::Release);
         self.follow(animal, 5, distance, up);
+    }
+
+    /// Stand beside one animal, which people keep or not, in survival mode.
+    pub fn beside(
+        hour: f64,
+        (code, kept): (&str, bool),
+        change: impl Fn(&mut Individual),
+    ) -> Self {
+        let herds = [(code, &[Harness::PEN][..])];
+        let mut h = Self::meadow_of(hour, 1, &herds, |herd| {
+            if kept {
+                (herd.room, herd.stock) = (0, 0.);
+            }
+            herd.animals.iter_mut().for_each(&change);
+        });
+        h.player(0).mode = GameMode::Survival;
+        h
+    }
+
+    /// Tie the only animal to a rope, which then goes into the other hand beside whatever the
+    /// first one has held before.
+    pub fn lead(&mut self) {
+        let rope = self.stack("base:rope", 1);
+        let tool = self.player(0).inventory.hotbar[0].replace(rope);
+        self.hold_at(0, 25, 1.5, 0.5);
+        let mut bags = self.player(0);
+        let hands = &mut bags.inventory;
+        hands.offhand = std::mem::replace(&mut hands.hotbar[0], tool);
+        self.follow(0, 20, 1.5, 0.5);
     }
 
     /// Make a grown female that is tame, fat and calm.
@@ -436,6 +466,11 @@ impl Harness {
         found
             .map(|(look, care, pose)| (look.clone(), *care, pose.position))
             .collect()
+    }
+
+    /// Tell how the only animal fares.
+    pub fn care(&self) -> AnimalCare {
+        self.cares().first().expect("one animal").1
     }
 
     /// Read all herds of the kept or of the wild animals around the spawn from the disk.

@@ -442,20 +442,11 @@ impl Targeting<'_, '_> {
         slot: HeldSlot,
         inventory: &Inventory,
     ) -> Option<Result<BlockPos, PourStop>> {
-        let content = &self.content.0;
         let (pos, casting, cast) = self.mould()?;
-        let crucible = inventory.held(slot)?;
-        content.items.def(crucible.item)?.crucible?;
         let hours = self.clock.now().total_hours;
-        let flows = casting.takes(&cast, crucible, hours, content);
-        Some(if slot != inventory.main_hand() {
-            Err(PourStop::Hand)
-        } else {
-            flows.and_then(|_| {
-                let tongs = inventory.has_tongs(&content.items);
-                tongs.then_some(pos).ok_or(PourStop::Tongs)
-            })
-        })
+        let hand = (inventory, slot);
+        let flows = casting.pouring(&cast, hand, hours, &self.content.0)?;
+        Some(flows.map(|_| pos))
     }
 
     /// Find an animal under the crosshair that no solid block hides, as the server will.
@@ -612,24 +603,37 @@ impl Targeting<'_, '_> {
         })
     }
 
+    /// Find what a stack would light under the crosshair, and with what. This is the only place
+    /// that knows every kind of hearth, pile and kiln.
+    pub(super) fn lighter(
+        &self,
+        stack: Option<&ItemStack>,
+    ) -> Option<(BlockPos, Lighter)> {
+        // Every kind only answers for its own aim, and nobody lights anything with tongs.
+        let forge = self.forge_action(stack, false);
+        let forge = forge.and_then(|(pos, action)| match action.ok()? {
+            ForgeAction::Light(lighter) => Some((pos, lighter)),
+            _ => None,
+        });
+        let pit = || match self.pit_action(stack)? {
+            (pos, PitAction::Light(lighter)) => Some((pos, lighter)),
+            _ => None,
+        };
+        let pile = || match self.pile_action(stack)? {
+            (pos, PileAction::Light(lighter)) => Some((pos, lighter)),
+            _ => None,
+        };
+        let kiln = || match self.kiln_action(stack)? {
+            (pos, KilnAction::Light(lighter)) => Some((pos, lighter)),
+            _ => None,
+        };
+        forge.or_else(pit).or_else(pile).or_else(kiln)
+    }
+
     /// Tell whether a drill can still light the pit or the kiln it was put to.
     pub(super) fn can_ignite(&self, pos: BlockPos, drill: &ItemStack) -> bool {
-        let held = Some(drill);
-        if let Some((at, PileAction::Light(Lighter::Drill(_)))) =
-            self.pile_action(held)
-        {
-            return at == pos;
-        }
-        if let Some((at, action)) = self.forge_action(held, false) {
-            let light = ForgeAction::Light(Lighter::Drill(*drill));
-            return at == pos && action == Ok(light);
-        }
-        matches!(
-            (self.pit_action(held), self.kiln_action(held)),
-            (Some((at, PitAction::Light(Lighter::Drill(_)))), _)
-            | (_, Some((at, KilnAction::Light(Lighter::Drill(_)))))
-                if at == pos
-        )
+        let lit = self.lighter(Some(drill));
+        matches!(lit, Some((at, Lighter::Drill(_))) if at == pos)
     }
 }
 

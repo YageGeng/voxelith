@@ -27,8 +27,9 @@ pub use session::*;
 pub use terrain::*;
 pub use trade::*;
 
-/// Version 39 ends every spell of rain, which both ends work out by themselves.
-pub const PROTOCOL_VERSION: u32 = 39;
+/// Version 40 numbers every held use, names goods instead of the lines of a price list, and
+/// tells an empty sheet of a map from one that nobody can read.
+pub const PROTOCOL_VERSION: u32 = 40;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -87,6 +88,7 @@ impl Plugin for ProtocolPlugin {
             .add_server_message::<TerrainEvent>(Channel::Ordered)
             .add_server_message::<Correction>(Channel::Ordered)
             .add_server_message::<SheetData>(Channel::Ordered)
+            .add_server_message::<SurveyReceipt>(Channel::Ordered)
             .add_server_message::<WaypointList>(Channel::Ordered)
             .add_server_message::<ReadingList>(Channel::Ordered)
             .add_server_message::<ProspectNews>(Channel::Ordered)

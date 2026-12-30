@@ -1,20 +1,21 @@
 //! Authoritative survival and respawn transitions.
-use std::time::Duration;
+use std::{task::Poll, time::Duration};
 
 use bevy::{
     ecs::system::SystemParam,
     math::{DVec3, Vec3Swizzles},
+    platform::collections::HashSet,
     prelude::*,
 };
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockPos, Blow, Content, DamageCause, Exposure, FallTracker, Feat, Force,
-    GameMode, Hearth, ShapeBox, Shield, UseAction, Vitals, VitalsInput,
+    GameMode, Hearth, ShapeBox, Shield, Vitals, VitalsInput,
 };
 use voxelith_protocol::{
     BodyWarmth, Carrying, Correction, Hurt, Noise, PlayerPose, Posture,
-    ReplicatedVitals, Respawn, WorkStopped,
+    ReplicatedVitals, Respawn,
 };
 
 use crate::{
@@ -23,12 +24,13 @@ use crate::{
     combat::Combat,
     deeds::Record,
     fire::Fires,
+    held_use::Endings,
     movement::Gait,
     playlog::News,
     reports::Reports,
     rooms::Surroundings,
     session::Session,
-    sleep::{BedSearch, RespawnBed, Sleep},
+    sleep::{BedLands, BedSearch, RespawnBed, Sleep},
     smithing::HammerArm,
     wildlife::{Voices, Wildlife},
     world::Terrain,
@@ -87,14 +89,13 @@ impl From<Vitals> for PlayerVitals {
 /// Apply feedback and death effects identically for every source of damage.
 #[derive(SystemParam)]
 pub(crate) struct DamageEffects<'w, 's> {
-    commands: Commands<'w, 's>,
     // The world penalty applies independently of a player's mode override.
     rules: Res<'w, WorldRules>,
     hurts: MessageWriter<'w, ToClients<Hurt>>,
     drops: MessageWriter<'w, DropSpawn>,
     reports: Reports<'w>,
     holds: Query<'w, 's, &'static HeldUse>,
-    stops: MessageWriter<'w, ToClients<WorkStopped>>,
+    endings: Endings<'w, 's>,
 }
 
 impl DamageEffects<'_, '_> {
@@ -107,19 +108,11 @@ impl DamageEffects<'_, '_> {
         inventory: &mut PlayerInventory,
         state: &mut PlayerVitals,
     ) {
-        // Nobody keeps a pan or a crucible level through a blow, nor a tool on an anvil. What
-        // is in there stays there.
         if state.pending_hits.iter().any(DamageCause::is_blow)
             && let Ok(hold) = self.holds.get(player)
-            && matches!(
-                hold.action,
-                UseAction::Pan { .. }
-                    | UseAction::Pour { .. }
-                    | UseAction::Mend { .. }
-            )
+            && hold.action.ends_with_a_blow()
         {
-            self.stops.write(hold.stopped(client.into(), false));
-            self.commands.entity(player).remove::<HeldUse>();
+            self.endings.stop(player, hold, false);
         }
         for cause in state.pending_hits.drain(..) {
             self.hurts.write(ToClients {
@@ -136,7 +129,7 @@ impl DamageEffects<'_, '_> {
         let news = News::Died(cause, pose.position);
         self.reports.note(player, news);
         // A new life in this tick must not go on with what the old one was about to do.
-        self.commands.entity(player).remove::<HeldUse>();
+        self.endings.end(player);
         if self.rules.death_penalty == DeathPenalty::Keep {
             return;
         }
@@ -383,9 +376,10 @@ impl PlayerVitals {
             Res<'_, WorldClock>,
             Res<'_, Wildlife>,
         ),
-        (mut requests, mut waiting): (
+        (mut requests, mut waiting, mut lands): (
             MessageReader<'_, '_, FromClient<Respawn>>,
             Local<'_, Vec<ClientId>>,
+            Local<'_, BedLands>,
         ),
         mut sessions: Query<'_, '_, &mut Session>,
         mut players: Query<
@@ -403,6 +397,7 @@ impl PlayerVitals {
         mut corrections: MessageWriter<'_, ToClients<Correction>>,
     ) {
         let mut asking = std::mem::take(&mut *waiting);
+        let mut sought = HashSet::new();
         let known = asking.len();
         // A dead player can click many times while the land is loading.
         for request in requests.read() {
@@ -437,10 +432,15 @@ impl PlayerVitals {
                 waiting.push(id);
                 continue;
             }
+            let place = beds.place(id, &mut bed, (&mut lands, &save.generator));
+            sought.extend(bed.0);
+            let Poll::Ready(place) = place else {
+                waiting.push(id);
+                continue;
+            };
             // Neither the old peak nor the old displacement budget crosses lives.
             session.allowance.reset();
-            pose.position =
-                beds.place(id, &mut bed).unwrap_or_else(|| save.spawn());
+            pose.position = place.unwrap_or_else(|| save.spawn());
             pose.posture = Posture::Standing;
             *state = state.vitals.respawned().into();
             record.born = clock.time().total_hours;
@@ -456,6 +456,7 @@ impl PlayerVitals {
                 },
             });
         }
+        lands.keep(&sought);
     }
 
     /// Publish the final meters without replicating changes to fall history alone, and tell

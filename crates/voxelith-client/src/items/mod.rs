@@ -51,19 +51,36 @@ pub(crate) struct ItemVisuals {
     meshes: HashMap<(ItemLook, Side), ItemLayers<Handle<Mesh>>>,
 }
 
-/// An item and how far it is drawn, since a bow bends with its string.
+/// An item and the state that it shows, since a bow bends with its string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ItemLook {
     pub(crate) item: ItemId,
-    /// Zero for the item at rest, and then one for each of its models from slack to full, or
-    /// the float of a rod, or a pan in both hands, or metal by its kind and its heat.
-    stage: usize,
+    stage: Stage,
+}
+
+/// The states of items that look like something else.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum Stage {
+    /// The item as it lies around.
+    #[default]
+    Rest,
+    /// A bow with one of its other models, from slack to full.
+    Drawn(usize),
+    /// What flies off a rod at the end of its line.
+    Float,
+    /// A pan in both hands.
+    Washed,
+    /// Metal, or a crucible with any metal in it, by its place in [`Glow::stages`].
+    Hot(usize),
+    /// A crucible with cold metal, by the place of the metal in its book.
+    Cold(usize),
 }
 
 impl From<ItemId> for ItemLook {
     /// Most things look the same all the time.
     fn from(item: ItemId) -> Self {
-        Self { item, stage: 0 }
+        let stage = Stage::Rest;
+        Self { item, stage }
     }
 }
 
@@ -80,26 +97,30 @@ impl ItemLook {
             let mut all = metals.all().iter();
             let molten = metals.molten(&blend).map(|it| it.metal.ingot);
             let kind = all.position(|metal| Some(metal.ingot) == molten);
-            kind.map_or(0, |kind| Self::melted(kind, Glow::stage(degrees)))
-        } else if metals.of_piece(item).is_some() {
-            Glow::stage(degrees)
+            kind.map(|kind| Self::melted(kind, Glow::stage(degrees)))
         } else {
-            0
+            let hot = Glow::stage(degrees);
+            (hot > 0 && metals.of_piece(item).is_some())
+                .then_some(Stage::Hot(hot))
         };
+        let stage = stage.unwrap_or_default();
         Self { item, stage }
     }
 
-    /// Number the looks of a crucible. The empty one comes first, then one for each heat at
-    /// which every metal glows alike, and then the cold metals.
-    fn melted(kind: usize, heat: usize) -> usize {
-        if heat > 0 { heat } else { Glow::STAGES + kind }
+    /// Tell how a crucible with some metal looks. Once it glows, every metal does so alike.
+    fn melted(kind: usize, heat: usize) -> Stage {
+        if heat > 0 {
+            Stage::Hot(heat)
+        } else {
+            Stage::Cold(kind)
+        }
     }
 
     /// Pick the float of a rod instead of the rod itself.
     pub(crate) fn float(rod: ItemId) -> Self {
         Self {
             item: rod,
-            stage: 1,
+            stage: Stage::Float,
         }
     }
 
@@ -107,7 +128,7 @@ impl ItemLook {
     pub(crate) fn panning(pan: ItemId) -> Self {
         Self {
             item: pan,
-            stage: 1,
+            stage: Stage::Washed,
         }
     }
 
@@ -120,6 +141,11 @@ impl ItemLook {
             #[expect(clippy::cast_sign_loss, reason = "no power is negative")]
             let bent = bent as usize;
             models.min(1 + bent)
+        };
+        // Without other models a bow stays as it is.
+        let stage = match stage {
+            0 => Stage::Rest,
+            _ => Stage::Drawn(stage),
         };
         Self { item, stage }
     }
@@ -218,17 +244,24 @@ impl ItemVisuals {
                 })
                 .collect();
             let looks = std::iter::once((model, shape)).chain(drawn);
-            for (stage, (model, shape)) in looks.enumerate() {
+            for (index, (model, shape)) in looks.enumerate() {
                 let mut shape = ItemShape::new(def, model, shape, frame);
-                if stage > 0 {
-                    shape.grip = if pan { Grip::Pan } else { Grip::Drawn };
-                }
+                let stage = match index {
+                    0 => Stage::Rest,
+                    _ if pan => Stage::Washed,
+                    _ => Stage::Drawn(index),
+                };
+                shape.grip = match stage {
+                    Stage::Washed => Grip::Pan,
+                    Stage::Drawn(_) => Grip::Drawn,
+                    _ => shape.grip,
+                };
                 shapes.insert(ItemLook { item, stage }, shape);
             }
             for (stage, model) in Self::metal(item, def, content, atlas) {
                 let shape = def.model.as_deref().map(|it| &it.shape);
                 let mut shape = ItemShape::new(def, model, shape, frame);
-                shape.glows = stage < Glow::STAGES;
+                shape.glows = matches!(stage, Stage::Hot(_));
                 shapes.insert(ItemLook { item, stage }, shape);
             }
             // The float is a thing of its own, however long the rod is.
@@ -254,7 +287,7 @@ impl ItemVisuals {
         def: &ItemDef,
         content: &Content,
         atlas: &AtlasLayout,
-    ) -> Vec<(usize, ChunkMeshes)> {
+    ) -> Vec<(Stage, ChunkMeshes)> {
         let Some(model) = def.model.as_deref() else {
             return Vec::new();
         };
@@ -262,12 +295,13 @@ impl ItemVisuals {
         if metals.of_piece(item).is_some() {
             let own = ChunkMeshes::of_item(model, |path| atlas.uv(path));
             let glows = Glow::stages().enumerate();
-            let glows = glows.filter_map(|(stage, glow)| Some((stage, glow?)));
-            return glows
-                .map(|(stage, glow)| (stage, glow.paint(&own, atlas.white())))
-                .collect();
+            let glows = glows.filter_map(|(heat, glow)| {
+                let painted = glow?.paint(&own, atlas.white());
+                Some((Stage::Hot(heat), painted))
+            });
+            return glows.collect();
         }
-        let Some(room) = def.metal else {
+        let Some(room) = def.crucible.and_then(|it| it.metal) else {
             return Vec::new();
         };
         let mut looks = Vec::new();
@@ -298,15 +332,15 @@ impl ItemVisuals {
         picture: &[UvRect; 6],
         atlas: &AtlasLayout,
     ) -> ChunkMeshData {
-        let color = glow.and_then(Glow::color);
-        let white = [atlas.white(); 6];
-        let uvs = if color.is_some() { &white } else { picture };
-        let tint = PackedTint::from(color.unwrap_or(Vec3::ONE).to_array());
+        let (color, uvs) = glow.map_or((Vec3::ONE, *picture), |glow| {
+            glow.shade(atlas.white(), || *picture)
+        });
+        let tint = PackedTint::from(color.to_array());
         let top = VoxelFace {
             face: Face::Up,
             bounds: *room,
         };
-        ChunkMeshData::of_faces([(top, tint)], uvs, 0)
+        ChunkMeshData::of_faces([(top, tint)], &uvs, 0)
     }
 }
 
@@ -505,7 +539,15 @@ mod tests {
         let atlas = &world.resource::<crate::ClientAssets>().atlas;
         let mut stalks = 0;
         let models = items.iter().flat_map(|(item, def)| {
-            let looks = (0..).map(move |stage| ItemLook { item, stage });
+            let float = matches!(def.gear(), Some(Gear::Rod(_)));
+            let looks = (0..).map(move |index| {
+                let stage = match index {
+                    0 => Stage::Rest,
+                    _ if float => Stage::Float,
+                    _ => Stage::Drawn(index),
+                };
+                ItemLook { item, stage }
+            });
             looks
                 .zip(def.models())
                 .map(move |(look, model)| (look, model, def))
@@ -683,7 +725,7 @@ mod tests {
                 shown.next().unwrap().look.stage
             })
         };
-        assert_eq!(looks(&mut session), [0, 0]);
+        assert_eq!(looks(&mut session), [Stage::Rest; 2]);
         let hot = session.hot(1200);
         let world = session.0.world_mut();
         let content = &world.resource::<ClientContent>().0;
@@ -714,8 +756,12 @@ mod tests {
             (0, 1., 0),
         ] {
             let look = ItemLook::drawn(item, models, power);
+            let stage = match stage {
+                0 => Stage::Rest,
+                _ => Stage::Drawn(stage),
+            };
             assert_eq!(look, ItemLook { item, stage }, "{models} {power}");
         }
-        assert_eq!(ItemLook::from(item).stage, 0);
+        assert_eq!(ItemLook::from(item).stage, Stage::Rest);
     }
 }

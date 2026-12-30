@@ -1,12 +1,11 @@
 //! The plans of ruins, drawn in characters layer by layer, and what they are made of.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
-use glam::IVec2;
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, CHUNK_SIZE, Facing};
+use voxelith_core::{BlockId, Facing};
 
-use super::{ConfigFile, WorldGenError};
+use super::{ConfigFile, WorldGenError, drawing::Drawing};
 
 /// What a plan puts into one cell. The rest stays as the land has made it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,42 +47,11 @@ pub(crate) struct Vessel {
 pub(crate) struct Plan {
     pub code: String,
     pub weight: f32,
-    pub size: IVec2,
     /// How many of the layers replace the ground, from the lowest one upwards.
     pub buried: usize,
-    /// Rows from north to south for each layer.
-    layers: Box<[Box<[Option<Part>]>]>,
-}
-
-impl Plan {
-    /// A larger plan would reach beyond the columns whose terrain a column reads anyway.
-    pub(crate) const WIDEST: i32 = CHUNK_SIZE;
-
-    /// Count all layers, also those in the ground.
-    pub(crate) fn height(&self) -> usize {
-        self.layers.len()
-    }
-
-    /// Tell whether there is a cellar, which needs dry and rather level ground.
-    pub(crate) fn has_cellar(&self) -> bool {
-        self.layers
-            .iter()
-            .flatten()
-            .any(|it| *it == Some(Part::Hollow))
-    }
-
-    /// Read one vertical line from the lowest layer upwards.
-    pub(crate) fn line(&self, at: IVec2) -> impl Iterator<Item = Option<Part>> {
-        let index = (at.y * self.size.x + at.x).cast_unsigned() as usize;
-        let layers = self.layers.iter();
-        layers.map(move |layer| layer.get(index).copied().flatten())
-    }
-
-    /// Find the highest part of a vertical line, with the number of its layer.
-    pub(crate) fn top(&self, at: IVec2) -> Option<(usize, Part)> {
-        let line = self.line(at).enumerate();
-        line.filter_map(|(layer, part)| Some((layer, part?))).last()
-    }
+    /// Whether there is a cellar, which needs dry and rather level ground.
+    pub cellar: bool,
+    pub drawing: Drawing<Part>,
 }
 
 /// Everything about the ruins of a world.
@@ -100,7 +68,8 @@ pub(crate) struct Ruins {
     /// Every rock with the bricks that people made of it.
     pub rocks: Box<[(BlockId, BlockId)]>,
     pub vessels: Box<[Vessel]>,
-    pub plans: Box<[Plan]>,
+    /// Each ruin in the world shares its plan.
+    pub plans: Box<[Arc<Plan>]>,
 }
 
 #[derive(Deserialize)]
@@ -156,12 +125,13 @@ impl ConfigFile<'_> {
     /// The character that leaves nothing in a cell.
     pub(super) const CLEAR: char = ' ';
 
-    /// Resolve the materials and draw all plans. A pack without the file has no ruins.
-    pub(super) fn ruins(&self) -> Result<Option<Ruins>, WorldGenError> {
-        if !self.file.exists() {
-            return Ok(None);
-        }
+    /// Resolve the materials and draw all plans.
+    pub(super) fn ruins(&self) -> Result<Ruins, WorldGenError> {
+        /// Every new ruin looks through these lists, and a pack keeps all of its plans.
+        const MOST: usize = 256;
         let data: RuinsFile = self.read()?;
+        self.within("vessels", data.vessels.len(), MOST)?;
+        self.within("plans", data.plans.len(), MOST)?;
         if data.legend.contains_key(&Self::OPEN) {
             return Err(self.invalid("legend must leave '.' to open cells"));
         }
@@ -200,38 +170,28 @@ impl ConfigFile<'_> {
         if !vessels.iter().any(|it| it.max_temp == f32::INFINITY) {
             return Err(self.invalid("vessels must have one for every climate"));
         }
-        let mut plans: Vec<Plan> = Vec::with_capacity(data.plans.len());
+        let mut plans: Vec<Arc<Plan>> = Vec::with_capacity(data.plans.len());
         for (i, rule) in data.plans.iter().enumerate() {
             let path = format!("plans[{i}]");
-            if rule.code.trim().is_empty()
-                || plans.iter().any(|plan| plan.code == rule.code)
-            {
-                return Err(self.invalid(format!(
-                    "{path}.code must be unique and not empty"
-                )));
-            }
-            plans.push(self.plan(rule, &path, &data.legend, rock)?);
+            let earlier = plans.iter().map(|plan| &*plan.code);
+            self.unique(&path, &rule.code, earlier)?;
+            plans.push(self.plan(rule, &path, &data.legend, rock)?.into());
         }
-        let widest = plans.iter().map(|plan| plan.size.max_element()).max();
-        let Some(widest) = widest else {
+        let sizes = plans.iter().map(|plan| plan.drawing.size.max_element());
+        let Some(widest) = sizes.max() else {
             return Err(self.invalid("plans must not be empty"));
         };
-        if data.spacing < widest {
-            return Err(self.invalid(format!(
-                "spacing must be at least {widest}, the size of the largest plan"
-            )));
-        }
-        Ok(Some(
-            Ruins::builder()
-                .spacing(data.spacing)
-                .chance(data.chance)
-                .bricks(data.bricks)
-                .decay(data.decay)
-                .rocks(rocks)
-                .vessels(vessels)
-                .plans(plans.into())
-                .build(),
-        ))
+        // The largest plan has to fit into a square.
+        self.spacing("spacing", data.spacing, widest)?;
+        Ok(Ruins::builder()
+            .spacing(data.spacing)
+            .chance(data.chance)
+            .bricks(data.bricks)
+            .decay(data.decay)
+            .rocks(rocks)
+            .vessels(vessels)
+            .plans(plans.into())
+            .build())
     }
 
     /// Require a weight that a draw can use.
@@ -335,12 +295,14 @@ impl ConfigFile<'_> {
             }
             layers.push(cells.into());
         }
+        let hollow = Some(Part::Hollow);
+        let cellar = layers.iter().flatten().any(|part| *part == hollow);
         Ok(Plan::builder()
             .code(rule.code.clone())
             .weight(rule.weight)
-            .size(size)
             .buried(rule.buried)
-            .layers(layers.into())
+            .cellar(cellar)
+            .drawing(Drawing::new(size, layers.into()))
             .build())
     }
 

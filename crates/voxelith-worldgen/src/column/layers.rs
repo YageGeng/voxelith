@@ -32,7 +32,7 @@ impl Surface {
     /// Sand replaces the ground on both sides of a waterline by the sea.
     pub(crate) fn is_beach(&self) -> bool {
         self.seaside
-            && self.sunk == 0
+            && !self.is_barren()
             && Self::BEACH_ALTITUDE.contains(&(self.y - SEA_LEVEL))
     }
 
@@ -46,7 +46,7 @@ impl Surface {
 
     /// Accept dry ground as high as the water of a lake, which lies next to it.
     pub(crate) fn is_shore(&self) -> bool {
-        self.flood_depth() == 0 && self.sunk == 0 && !self.is_beach()
+        self.flood_depth() == 0 && !self.is_barren() && !self.is_beach()
     }
 
     /// Only exposed fresh water can freeze, using temperature at sea level.

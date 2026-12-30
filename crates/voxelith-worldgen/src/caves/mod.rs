@@ -8,7 +8,7 @@ use glam::{IVec2, IVec3, Vec3Swizzles};
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockPos, CHUNK_SIZE, LocalIndex};
 
-use crate::Generator;
+use crate::{Generator, area::IRect};
 use plan::Planner;
 
 /// The open cells of one vertical line, one above the other.
@@ -20,6 +20,16 @@ pub(crate) struct Hollow {
     pub end: i32,
     /// Nothing covers this one but the sky.
     pub open: bool,
+}
+
+/// The part of a system that lies in one column.
+#[derive(Debug, Default)]
+struct Share {
+    /// The hollows with the numbers of their lines, sorted by those and then upwards.
+    hollows: Vec<(u16, Hollow)>,
+    /// The feet on the ways for walking and right beside them, in the same order. Nothing gets
+    /// in the way of anybody there.
+    paths: Vec<(u16, i32)>,
 }
 
 /// One system of caves, from its mouth to its last hall.
@@ -43,14 +53,28 @@ pub struct Cave {
     /// The ground on which some hunter may live.
     #[builder(default)]
     pub(crate) den: Option<BlockPos>,
-    /// The hollows of each column, sorted by the number of the line and then upwards.
-    hollows: HashMap<IVec2, Box<[(u16, Hollow)]>>,
+    /// What each column needs to know, for all those with any hollow.
+    shares: HashMap<IVec2, Share>,
 }
 
 impl Cave {
     /// List the hollows in one column with the numbers of their lines, the lowest first.
     pub(crate) fn hollows(&self, column: IVec2) -> &[(u16, Hollow)] {
-        self.hollows.get(&column).map_or(&[], |it| it)
+        self.shares.get(&column).map_or(&[], |it| &it.hollows)
+    }
+
+    /// Find the highest feet on a way in a part of one line, or right beside it.
+    fn path(
+        &self,
+        column: IVec2,
+        index: usize,
+        within: std::ops::Range<i32>,
+    ) -> Option<i32> {
+        let paths = &self.shares.get(&column)?.paths;
+        let line = index as u16;
+        let next = paths.partition_point(|&at| at < (line, within.end));
+        let &(own, y) = paths.get(next.checked_sub(1)?)?;
+        (own == line && within.contains(&y)).then_some(y)
     }
 
     /// Tell whether a tree at this place would hide the mouth or hang into the way.
@@ -65,8 +89,8 @@ impl Cave {
 
     /// List all open cells in no particular order, also those full of water.
     pub fn cells(&self) -> impl Iterator<Item = BlockPos> + '_ {
-        self.hollows.iter().flat_map(|(&column, lines)| {
-            lines.iter().flat_map(move |(index, it)| {
+        self.shares.iter().flat_map(|(&column, share)| {
+            share.hollows.iter().flat_map(move |(index, it)| {
                 let (x, _, z) =
                     LocalIndex::from_column(usize::from(*index), 0).xyz();
                 let corner = (column * CHUNK_SIZE).extend(0).xzy();
@@ -76,15 +100,26 @@ impl Cave {
         })
     }
 
-    /// Tell whether the cave runs through a cell.
-    pub(crate) fn is_hollow(&self, at: IVec3) -> bool {
+    /// Find the highest hollow in the line of a cell that does not begin above it.
+    fn hollow_below(&self, at: IVec3) -> Option<&Hollow> {
         let pos = BlockPos(at);
         let index = pos.local().column() as u16;
         let all = self.hollows(pos.column());
         let next =
             all.partition_point(|(i, it)| (*i, it.start) <= (index, at.y));
-        let last = next.checked_sub(1).and_then(|last| all.get(last));
-        last.is_some_and(|(i, it)| *i == index && (it.open || at.y < it.end))
+        let (i, last) = all.get(next.checked_sub(1)?)?;
+        (*i == index).then_some(last)
+    }
+
+    /// Tell whether the cave runs through a cell, or the sky above its mouth does.
+    pub(crate) fn is_hollow(&self, at: IVec3) -> bool {
+        self.hollow_below(at)
+            .is_some_and(|it| it.open || at.y < it.end)
+    }
+
+    /// Tell whether a cell below the natural ground belongs to the cave.
+    pub(crate) fn contains(&self, at: IVec3) -> bool {
+        self.hollow_below(at).is_some_and(|it| at.y < it.end)
     }
 }
 
@@ -93,12 +128,11 @@ impl Generator {
     pub(crate) fn cave(&self, column: IVec2) -> Option<Arc<Cave>> {
         let (rules, _) = self.rules().caves.as_ref()?;
         let square = column.div_euclid(IVec2::splat(rules.spacing));
-        let cave = self.caves.get_or_build(square, || {
+        self.caves.get_or_build(square, || {
             let mut planner = Planner::new(self, square)?;
             let goals = |near| self.cave_goals(near);
             planner.settle(goals).map(Arc::new)
-        });
-        cave.as_ref().clone()
+        })
     }
 
     /// Find the system that may open to the sky in a column.
@@ -113,14 +147,36 @@ impl Generator {
         inside.then(|| self.cave(column)).flatten()
     }
 
-    /// Tell whether a cell below the ground belonged to a cave before anybody changed the
-    /// world.
-    pub fn is_cave(&self, pos: BlockPos) -> bool {
-        let column = pos.column();
-        // The ground is much faster to find than a cave.
-        self.rules().border.contains_block(pos)
-            && self.bare_surface(pos.0.xz()).y >= pos.0.y
-            && self.cave(column).is_some_and(|cave| cave.is_hollow(pos.0))
+    /// Name the first column of every square with a column in reach of this one. Planning the
+    /// cave of any of its columns ahead saves all others the wait.
+    pub fn cave_squares(
+        &self,
+        center: IVec2,
+        reach: u32,
+    ) -> impl Iterator<Item = IVec2> + use<> {
+        let rules = self.rules();
+        // Beyond the border there are no caves, but any number of squares.
+        let edge = IVec2::splat(rules.border.0 / CHUNK_SIZE + 1);
+        let reach = IVec2::splat(i32::try_from(reach).unwrap_or(i32::MAX));
+        let min = center.saturating_sub(reach).max(-edge);
+        let max = center.saturating_add(reach).min(edge);
+        let spacing = rules.caves.as_ref().map(|(it, _)| it.spacing);
+        spacing.into_iter().flat_map(move |spacing| {
+            let size = IVec2::splat(spacing);
+            let squares = IRect {
+                min: min.div_euclid(size),
+                max: max.div_euclid(size),
+            };
+            squares.cells().map(move |square| square * spacing)
+        })
+    }
+
+    /// Plan the cave of the square around a column, unless somebody has done so. There is none
+    /// for a column beyond the border.
+    pub fn plan_cave(&self, column: IVec2) {
+        if self.rules().border.contains_column(column) {
+            self.cave(column);
+        }
     }
 
     /// List the systems with a mouth in an area, whose corners are both part of it.
@@ -153,7 +209,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::{tests::Bundled, trees::IRect};
+    use crate::tests::Bundled;
     use voxelith_core::{
         Abundance, BlockId, COLUMN_CELLS, ChunkCells, WORLD_HEIGHT, WorldBorder,
     };
@@ -161,7 +217,7 @@ mod tests {
     impl Cave {
         /// List the columns that this one runs through, from west to east.
         fn columns(&self) -> Vec<IVec2> {
-            let mut columns: Vec<_> = self.hollows.keys().copied().collect();
+            let mut columns: Vec<_> = self.shares.keys().copied().collect();
             columns.sort_unstable_by_key(|it| it.to_array());
             columns
         }
@@ -233,7 +289,7 @@ mod tests {
     #[test]
     fn every_column_digs_the_same_cave() {
         let pack = Bundled::load();
-        for (world, caves) in pack.caves(3..5, |it| it.hollows.len() > 4) {
+        for (world, caves) in pack.caves(3..5, |it| it.shares.len() > 4) {
             let seed = world.rules.seed.0;
             let cave = &caves[0];
             let columns = cave.columns();
@@ -590,6 +646,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The cells of a cave end at the natural ground, and the column that keeps them knows each
+    /// one, but neither the rock around it nor the sky above a mouth.
+    #[test]
+    fn columns_know_the_cells_of_their_caves() {
+        let pack = Bundled::load();
+        let mut open = 0;
+        for (world, caves) in pack.caves(3..6, |_| true) {
+            for cave in caves {
+                let own: HashSet<_> = cave.cells().map(|it| it.0).collect();
+                let columns = cave.columns().into_iter();
+                let natives: HashMap<_, _> =
+                    columns.map(|it| (it, world.native(it))).collect();
+                for &at in &own {
+                    let ground = world.bare_surface(at.xz()).y;
+                    assert!(at.y <= ground, "{at} above {ground}");
+                    open += u32::from(at.y == ground);
+                    for near in [IVec3::ZERO, IVec3::Y, IVec3::NEG_Y] {
+                        let pos = BlockPos(at + near);
+                        assert_eq!(
+                            natives[&pos.column()].is_cave(pos),
+                            own.contains(&pos.0),
+                            "{pos:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(open > 100, "{open}");
+    }
+
+    /// Whoever looks ahead finds each square around exactly once, also beyond the origin.
+    #[test]
+    fn squares_around_a_column_are_known() {
+        let world = Bundled::load().world(1);
+        let spacing = world.rules.caves.as_ref().unwrap().0.spacing;
+        let near = |center, reach| -> Vec<_> {
+            world.cave_squares(center, reach).collect()
+        };
+        assert_eq!(near(IVec2::ZERO, 0), [IVec2::ZERO]);
+        let around = near(IVec2::ZERO, 1);
+        let [west, east] = [IVec2::new(-spacing, 0), IVec2::ZERO];
+        let [north, both] = [IVec2::new(0, -spacing), IVec2::splat(-spacing)];
+        assert_eq!(around, [both, north, west, east]);
+        // There is nothing to plan beyond the walls.
+        let far = world.cave_squares(IVec2::MAX, 9).count();
+        assert_eq!(far, 0);
+        let mut pack = Bundled::load();
+        pack.config.caves = None;
+        assert_eq!(pack.world(1).cave_squares(IVec2::ZERO, 9).count(), 0);
     }
 
     /// Mouths leave the origin alone, and no world begins in one.

@@ -1,25 +1,26 @@
 //! Put up what is left of old buildings, each as a whole across all the columns it covers.
-use glam::{IVec2, Vec2Swizzles, Vec3Swizzles};
+use std::sync::Arc;
+
+use glam::{IVec2, Vec3Swizzles};
 use typed_builder::TypedBuilder;
-use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, WORLD_HEIGHT,
-};
+use voxelith_core::{BlockId, BlockPos, COLUMN_CELLS, WORLD_HEIGHT};
 
 use crate::{
     Generator, WorldSeed,
+    area::{IRect, Turn},
     column::{ColumnCells, ColumnPass, Surface, SurfaceSite},
     config::{Part, Plan, Ruins},
-    trees::IRect,
+    footing::Footing,
 };
 
 /// One ruin at its place in the world.
 #[derive(TypedBuilder)]
-pub(crate) struct Ruin<'a> {
-    pub plan: &'a Plan,
+pub(crate) struct Ruin {
+    pub plan: Arc<Plan>,
     /// The whole plan, also where it leaves the ground open.
     pub area: IRect,
-    /// How many quarters the plan is turned.
-    turn: u8,
+    /// How the plan is turned.
+    turn: Turn,
     pub rock: BlockId,
     bricks: BlockId,
     /// The highest ground, by which a cellar lies level under all of the house. Without one,
@@ -28,32 +29,26 @@ pub(crate) struct Ruin<'a> {
     level: Option<i32>,
 }
 
-/// What the land has to say about a ruin on it.
-struct Footing {
-    rock: BlockId,
-    bricks: BlockId,
-    highest: i32,
-}
-
-impl Ruin<'_> {
+impl Ruin {
     /// Find the cell of the plan that lies at a place inside of the area.
     fn cell(&self, p: IVec2) -> IVec2 {
-        let IVec2 { x, y } = p - self.area.min;
-        let last = self.plan.size - 1;
-        match self.turn {
-            0 => IVec2::new(x, y),
-            1 => IVec2::new(y, last.y - x),
-            2 => last - IVec2::new(x, y),
-            _ => IVec2::new(last.x - y, x),
-        }
+        self.turn.source(self.plan.drawing.size, p - self.area.min)
     }
 }
 
 impl Ruins {
-    /// The most that the ground may rise from one end of a ruin to the other.
-    const RISE: i32 = 2;
-    /// The deepest water in which some of the walls may stand.
-    const DEPTH: i32 = 2;
+    /// Some of the walls may stand in the water, and each of them follows its own ground.
+    const FOOTING: Footing = Footing {
+        rise: 2,
+        depth: 2,
+        clearing: 0,
+    };
+    /// A cellar would fill with water, and steps in the ground would open its walls.
+    const CELLAR: Footing = Footing {
+        rise: 1,
+        depth: 0,
+        clearing: 0,
+    };
     /// So many blocks at most are missing from the top of a wall.
     const LOST: u32 = 2;
 
@@ -70,15 +65,10 @@ impl Generator {
     pub(crate) fn ruins_near(
         &self,
         area: IRect,
-    ) -> impl Iterator<Item = Ruin<'_>> {
+    ) -> impl Iterator<Item = Arc<Ruin>> {
         let ruins = self.rules().ruins.as_ref();
         ruins.into_iter().flat_map(move |ruins| {
-            let spacing = IVec2::splat(ruins.spacing);
-            let start = area.min.div_euclid(spacing);
-            let end = area.max.div_euclid(spacing);
-            let squares = (start.y..=end.y).flat_map(move |z| {
-                (start.x..=end.x).map(move |x| IVec2::new(x, z))
-            });
+            let squares = area.squares(ruins.spacing);
             squares.filter_map(move |square| self.ruin(ruins, square, area))
         })
     }
@@ -86,12 +76,12 @@ impl Generator {
     /// Settle the only candidate of a square, unless its plan stays out of the area.
     ///
     /// Everything comes from the seed and the bare terrain, so all columns agree about it.
-    fn ruin<'a>(
+    fn ruin(
         &self,
-        ruins: &'a Ruins,
+        ruins: &Ruins,
         square: IVec2,
         near: IRect,
-    ) -> Option<Ruin<'a>> {
+    ) -> Option<Arc<Ruin>> {
         let draw = self.rules().seed.at(square, 0);
         if draw.unit(WorldSeed::RUIN) >= f64::from(ruins.chance) {
             return None;
@@ -100,20 +90,15 @@ impl Generator {
             draw.unit(WorldSeed::RUIN_PLAN),
             ruins.plans.iter().map(|plan| (plan, plan.weight)),
         )?;
-        let turn = (draw.hash(WorldSeed::RUIN_TURN) % 4) as u8;
-        let size = if turn % 2 == 0 {
-            plan.size
-        } else {
-            plan.size.yx()
-        };
+        let turn = Turn::new(draw.hash(WorldSeed::RUIN_TURN));
+        let size = turn.size(plan.drawing.size);
         // The whole plan stays inside of its square, so two ruins never overlap.
-        let room = (IVec2::splat(ruins.spacing) - size).as_uvec2() + 1;
-        let shift = [
-            (WorldSeed::RUIN_JITTER[0], room.x),
-            (WorldSeed::RUIN_JITTER[1], room.y),
-        ]
-        .map(|(channel, room)| (draw.hash(channel) % u64::from(room)) as i32);
-        let min = square * ruins.spacing + IVec2::from(shift);
+        let [x, z] = WorldSeed::RUIN_JITTER;
+        let shift = IVec2::new(
+            draw.between(x, [0, ruins.spacing - size.x]),
+            draw.between(z, [0, ruins.spacing - size.y]),
+        );
+        let min = square * ruins.spacing + shift;
         let area = IRect {
             min,
             max: min + size - 1,
@@ -122,106 +107,76 @@ impl Generator {
         if !area.touches(near) || area.contains(IVec2::ZERO) {
             return None;
         }
-        let Footing {
-            rock,
-            bricks,
-            highest,
-        } = self.building_site(ruins, plan, area)?;
-        let ruin = Ruin::builder().plan(plan).area(area).turn(turn);
-        let ruin = ruin.level(plan.has_cellar().then_some(highest));
-        Some(ruin.rock(rock).bricks(bricks).build())
+        // The land takes far longer to look at than all of these draws.
+        self.ruins.get_or_build(square, || {
+            let (level, rock, bricks) =
+                self.building_site(ruins, plan, area)?;
+            let ruin = Ruin::builder().plan(Arc::clone(plan)).area(area);
+            let ruin = ruin.turn(turn).level(plan.cellar.then_some(level));
+            Some(Arc::new(ruin.rock(rock).bricks(bricks).build()))
+        })
     }
 
-    /// Check the land of a ruin and find the rock that it is made of.
+    /// Check the land of a ruin. Returns its highest ground and the rock that the ruin is made
+    /// of, as it is and as bricks.
     fn building_site(
         &self,
         ruins: &Ruins,
         plan: &Plan,
         area: IRect,
-    ) -> Option<Footing> {
-        let rules = self.rules();
-        let inside =
-            |p: IVec2| rules.border.contains_block(BlockPos(p.extend(0).xzy()));
-        if !inside(area.min) || !inside(area.max) {
+    ) -> Option<(i32, BlockId, BlockId)> {
+        let footing = if plan.cellar {
+            Ruins::CELLAR
+        } else {
+            Ruins::FOOTING
+        };
+        let (low, high) = footing.find(self, area)?.into_inner();
+        // The ground must be deep enough for the buried layers, and the sky high enough.
+        let top = high + plan.drawing.height() as i32;
+        if low < plan.buried as i32 || top >= WORLD_HEIGHT {
             return None;
         }
+        // The first rock below the soil or the bed of the water.
         let middle = (area.min + area.max).div_euclid(IVec2::splat(2));
-        let (mut low, mut high) = (i32::MAX, i32::MIN);
-        let mut found = None;
-        // A cellar would fill with water, and steps in the ground would open its walls.
-        let [rise, depth] = if plan.has_cellar() {
-            [1, 0]
-        } else {
-            [Ruins::RISE, Ruins::DEPTH]
-        };
-        for column in area.columns() {
-            let sites = self.terrain(column);
-            if sites.roots.iter().any(|root| area.contains(root.pos.xz())) {
-                return None;
-            }
-            let origin = column * CHUNK_SIZE;
-            for (p, index) in area.cells_in(origin) {
-                let surface = sites.surfaces().get(index)?;
-                // Walls would stand in the mouth of a cave.
-                if surface.sunk > 0 {
-                    return None;
-                }
-                (low, high) = (low.min(surface.y), high.max(surface.y));
-                if high - low > rise || surface.water_depth() > depth {
-                    return None;
-                }
-                if p == middle {
-                    // The first rock below the soil or the bed of the water.
-                    let pass = ColumnPass::new(self, column);
-                    let rocks = &ruins.rocks;
-                    let known =
-                        |id: &BlockId| rocks.iter().any(|it| it.0 == *id);
-                    let rock = pass.dig(index, surface.y, known);
-                    found = rock.and_then(|id| {
-                        rocks.iter().find(|it| it.0 == id).copied()
-                    });
-                }
-            }
-        }
-        // The ground must be deep enough for the buried layers, and the sky high enough.
-        let top = high + plan.height() as i32;
-        let fits = low >= plan.buried as i32 && top < WORLD_HEIGHT;
+        let pos = BlockPos(middle.extend(0).xzy());
+        let index = pos.local().column();
+        let ground = self.terrain(pos.column()).surfaces().get(index)?.y;
+        let known = |id: &BlockId| ruins.rocks.iter().any(|it| it.0 == *id);
+        let rock =
+            ColumnPass::new(self, pos.column()).dig(index, ground, known)?;
+        let &(rock, bricks) = ruins.rocks.iter().find(|it| it.0 == rock)?;
         // People who still live here have cleared away everything old.
-        let (rock, bricks) =
-            found.filter(|_| fits && !self.is_settled(area))?;
-        Some(Footing {
-            rock,
-            bricks,
-            highest: high,
-        })
+        (!self.is_settled(area)).then_some((high, rock, bricks))
     }
 
-    /// Tell whether a place belongs to a building, also where nothing is left of it.
+    /// Tell whether a place belongs to a building, also where nothing is left of it, or lies
+    /// within the land around a house where people still live.
     pub fn is_built(&self, p: IVec2) -> bool {
-        let area = IRect { min: p, max: p };
-        self.is_settled(area) || self.ruins_near(area).next().is_some()
+        let area = IRect::at(p);
+        // There are no buildings beyond the border, but numbers without room for a square.
+        self.rules()
+            .border
+            .contains_block(BlockPos(p.extend(0).xzy()))
+            && (self.is_settled(area) || self.ruins_near(area).next().is_some())
     }
 }
 
 impl ColumnPass<'_> {
-    /// Build this column's share of all ruins around the trees, which came before them.
+    /// Build this column's share of its ruins around the trees, which came before them.
     pub(super) fn build_ruins(
         &self,
+        all: &[Arc<Ruin>],
         surfaces: &[Surface],
         cells: &mut ColumnCells,
     ) {
         let Some(ruins) = &self.world.rules().ruins else {
             return;
         };
-        let near = IRect {
-            min: self.origin,
-            max: self.origin + CHUNK_SIZE - 1,
-        };
-        for ruin in self.world.ruins_near(near) {
+        for ruin in all {
             for (p, index) in ruin.area.cells_in(self.origin) {
                 let surface = surfaces.get(index).expect("horizontal cell");
                 if let Some(site) = SurfaceSite::new(surface, index) {
-                    self.build_line(ruins, &ruin, p, &site, cells);
+                    self.build_line(ruins, ruin, p, &site, cells);
                 }
             }
         }
@@ -231,15 +186,17 @@ impl ColumnPass<'_> {
     fn build_line(
         &self,
         ruins: &Ruins,
-        ruin: &Ruin<'_>,
+        ruin: &Ruin,
         p: IVec2,
         site: &SurfaceSite<'_>,
         cells: &mut ColumnCells,
     ) {
         let rules = self.world.rules();
         let buried = ruin.plan.buried;
-        let place = ruin.cell(p);
-        let Some((top, highest)) = ruin.plan.top(place) else {
+        let line = || ruin.plan.drawing.line(ruin.cell(p)).enumerate();
+        let mut down = line().rev();
+        let highest = down.find_map(|(layer, part)| Some((layer, part?)));
+        let Some((top, highest)) = highest else {
             return;
         };
         // Only walls crumble. Whatever stands on one keeps it whole.
@@ -259,14 +216,13 @@ impl ColumnPass<'_> {
         let wet = site.surface.water_depth() > 0;
         // Steps would be too high to climb if they followed the ground above them. Whatever
         // lies beside the house still rests on that.
-        let level = ruin.level.filter(|_| {
-            let mut below = ruin.plan.line(place).take(buried);
-            below.any(|part| part.is_some())
-        });
+        let level = ruin
+            .level
+            .filter(|_| line().take(buried).any(|(_, part)| part.is_some()));
         let raised = level.map_or(0, |level| level - site.surface.y);
         let ground =
             site.ground + raised.cast_unsigned() as usize * COLUMN_CELLS;
-        for (layer, part) in ruin.plan.line(place).enumerate().take(end) {
+        for (layer, part) in line().take(end) {
             // Nothing but walls stands in the water.
             let Some(part) = part.filter(|part| !wet || part.is_wall()) else {
                 continue;
@@ -387,7 +343,7 @@ mod tests {
             }
             for p in ruin.area.cells() {
                 // At least the lowest block of a wall this high stays.
-                let line = ruin.plan.line(ruin.cell(p));
+                let line = ruin.plan.drawing.line(ruin.cell(p));
                 let walls = line.skip(ruin.plan.buried).map_while(|it| it);
                 let height = walls.filter(|it| it.is_wall()).count();
                 if height <= Ruins::LOST as usize {
@@ -465,7 +421,7 @@ mod tests {
                 uneven += u32::from(lowest.min() < Some(level));
                 let bottom = level - ruin.plan.buried as i32 + 1;
                 for p in ruin.area.cells() {
-                    let line = ruin.plan.line(ruin.cell(p));
+                    let line = ruin.plan.drawing.line(ruin.cell(p));
                     let line = (bottom..=level).zip(line);
                     for (y, part) in line {
                         let Some(part) = part else { continue };
@@ -493,11 +449,11 @@ mod tests {
         let mut shaded = 0;
         for ruin in world.ruins_near(IRect::around(1200)) {
             let [new, old] = [&world, &bare].map(|it| Land::of(it, ruin.area));
-            for p in ruin.area.columns().flat_map(|column| {
-                let min = column * CHUNK_SIZE;
-                let max = min + CHUNK_SIZE - 1;
-                IRect { min, max }.cells()
-            }) {
+            for p in ruin
+                .area
+                .columns()
+                .flat_map(|column| IRect::column(column).cells())
+            {
                 let ground = world.surface(p).y;
                 for y in ground - 4..ground + 24 {
                     let [new, old] = [&new, &old].map(|it| it.cell(p, y));
@@ -505,7 +461,7 @@ mod tests {
                         assert_eq!(new.block, old.block, "{p}, {y}");
                         shaded += u32::from(ruin.area.contains(p));
                     }
-                    let other = world.ruins_near(IRect { min: p, max: p });
+                    let other = world.ruins_near(IRect::at(p));
                     assert!(new == old || other.count() == 1, "{p}, {y}");
                 }
             }
@@ -560,7 +516,7 @@ mod tests {
                 let p = ruin.area.middle();
                 let surface = world.surface(p);
                 pools += usize::from(surface.pool_depth > 0);
-                let land = Land::of(&bare, IRect { min: p, max: p });
+                let land = Land::of(&bare, IRect::at(p));
                 let line = (0..=surface.y).rev();
                 let mut line = line.map(|y| land.cell(p, y).block);
                 let rock = line.find(|id| known.contains(id));
@@ -599,20 +555,23 @@ mod tests {
         let ruins = pack.config.ruins.as_ref().unwrap();
         for plan in &ruins.plans {
             let mut corners = HashSet::new();
-            for turn in 0..4 {
+            for turn in Turn::ALL {
                 let min = IVec2::new(-7, 40);
-                let size = [plan.size, plan.size.yx()][usize::from(turn % 2)];
+                let size = turn.size(plan.drawing.size);
                 let area = IRect {
                     min,
                     max: min + size - 1,
                 };
-                let ruin = Ruin::builder().plan(plan).area(area).turn(turn);
+                let ruin = Ruin::builder()
+                    .plan(Arc::clone(plan))
+                    .area(area)
+                    .turn(turn);
                 let ruin = ruin.rock(BlockId(1)).bricks(BlockId(2)).build();
                 let cells = ruin.area.cells().map(|p| ruin.cell(p));
                 let cells: HashSet<_> = cells.collect();
                 let all = IRect {
                     min: IVec2::ZERO,
-                    max: plan.size - 1,
+                    max: plan.drawing.size - 1,
                 };
                 assert_eq!(cells, all.cells().collect(), "{}", plan.code);
                 // A mirrored building would show every cell as well.
@@ -621,8 +580,9 @@ mod tests {
                 assert_eq!(right.perp_dot(down), 1, "{}", plan.code);
                 corners.insert(ruin.cell(min));
             }
-            let own = [0, plan.size.x - 1]
-                .map(|x| [0, plan.size.y - 1].map(|y| IVec2::new(x, y)));
+            let own = [0, plan.drawing.size.x - 1].map(|x| {
+                [0, plan.drawing.size.y - 1].map(|y| IVec2::new(x, y))
+            });
             let own: HashSet<_> = own.into_iter().flatten().collect();
             assert_eq!(corners, own, "{}", plan.code);
         }
@@ -695,7 +655,7 @@ mod tests {
             pack: &Bundled,
             world: &Generator,
             seed: i64,
-            ruin: &Ruin<'_>,
+            ruin: &Ruin,
         ) {
             let p = ruin.area.middle();
             let surface = world.surface(p);

@@ -59,8 +59,8 @@ pub(crate) enum InventoryScreen {
     Shapes(BlockPos),
     /// The editor for the text of the sign in this cell, apart from the panel.
     Sign(BlockPos),
-    /// The goods of the trader whose feet are in this cell, above the backpack.
-    Trade(BlockPos),
+    /// The goods of the trader at the [`Counter`], above the backpack.
+    Trade,
 }
 
 /// Ask for the screen of a blank, an anvil or a sign, which can still be on its way to the ground.
@@ -134,7 +134,7 @@ impl Section {
             InventoryScreen::Pot => {
                 matches!(self, Self::Pot | Self::Storage)
             },
-            InventoryScreen::Trade(_) => {
+            InventoryScreen::Trade => {
                 matches!(self, Self::Trade | Self::Storage)
             },
             _ => matches!(self, Self::Craft | Self::Storage),
@@ -308,10 +308,12 @@ impl InventoryScreen {
             if !motion.pose.can_reach(pos) {
                 return None;
             }
+            let block = terrain.target(pos)?;
             if offers.has_piece(pos) {
-                return offers.is_open(pos).then_some(Self::Shapes(pos));
+                let open = offers.is_open(pos, block);
+                return open.then_some(Self::Shapes(pos));
             }
-            let def = content.0.blocks.def(terrain.target(pos)?)?;
+            let def = content.0.blocks.def(block)?;
             (def.furniture() == Some(Furniture::Sign))
                 .then_some(Self::Sign(pos))
         };
@@ -800,9 +802,7 @@ mod tests {
                 Slot::Cell(SlotRef::Garment(i)) => (9, u16::from(i)),
                 Slot::Creative(item) => (5, item.0),
                 Slot::Shape(item) => (6, item.0),
-                Slot::Offer { side, index, .. } => {
-                    (10 + side as u8, u16::from(index))
-                },
+                Slot::Offer { side, item, .. } => (10 + side as u8, item.0),
                 Slot::Cursor => (7, 0),
             };
             Vec2::new(f32::from(column), row as f32) * 20. + 20.

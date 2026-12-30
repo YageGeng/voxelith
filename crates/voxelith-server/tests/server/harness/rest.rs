@@ -92,7 +92,8 @@ impl Harness {
             .position
     }
 
-    /// Kill the first player and send the body back at once.
+    /// Kill the first player and send the body back, which takes a while if the land around a
+    /// bed far away has to get ready first.
     pub fn die(&mut self) -> DVec3 {
         let world = self.server.world_mut();
         let mut players = world.query::<&mut PlayerVitals>();
@@ -100,7 +101,14 @@ impl Harness {
         state.vitals.dead = Some(DamageCause::Fall);
         self.send(0, Respawn);
         self.pump(2);
-        assert!(self.survival().vitals.dead.is_none());
+        let alive = |h: &Self| {
+            let world = h.server.world();
+            let players = world.try_query::<&PlayerVitals>();
+            let mut players = players.expect("players");
+            let state = players.single(world).expect("only player");
+            state.vitals.dead.is_none()
+        };
+        self.pump_until(alive, 600);
         self.feet(0)
     }
 

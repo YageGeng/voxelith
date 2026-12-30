@@ -70,12 +70,12 @@ impl ColumnPass<'_> {
             // Neighbouring columns never have to know about it.
             let middle = (p - self.origin)
                 .clamp(IVec2::ONE, IVec2::splat(CHUNK_SIZE - 2));
-            let [min, max] = rule.size;
-            let span = u64::from(max - min) + 1;
-            let size = u64::from(min)
-                + draw.hash(WorldSeed::OUTCROP_SIZE + index) % span;
+            let size = draw.between(
+                WorldSeed::OUTCROP_SIZE + index,
+                rule.size.map(i32::from),
+            );
             let shape = MineralOutcrop::cells(rule.crust);
-            let parts = shape.iter().take(size as usize);
+            let parts = shape.iter().take(size.cast_unsigned() as usize);
             let mut sides = [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y];
             let turn =
                 draw.hash(WorldSeed::OUTCROP_TURN + index) % sides.len() as u64;

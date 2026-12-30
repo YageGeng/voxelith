@@ -13,6 +13,7 @@ from unittest import mock
 import generate
 import numpy as np
 import soundgen
+from blocks.ores import ORE_GRADES, OVERLAY_ORES, OreOverlayPainter
 from canvas import blank_canvas, stamp
 from common import PACK, TEXTURES, Output, same_sound
 from PIL import Image
@@ -252,6 +253,36 @@ class LeftoverTest(unittest.TestCase):
         self.assertEqual(
             lines[:-1], [f"unused: {self.assets / path}" for path in unused]
         )
+
+
+class OreOverlayTest(unittest.TestCase):
+    """Checks that plain and crystal ore overlays are independent and share one ore body."""
+
+    def test_plain_and_crystal_share_the_same_body(self) -> None:
+        """Every ore pair keeps at least 90% plain-body overlap regardless of paint order."""
+        for ore in OVERLAY_ORES:
+            for grade, cover in ORE_GRADES:
+                with self.subTest(ore=ore, grade=grade):
+                    forward = OreOverlayPainter(ore, grade, cover)
+                    plain_first = forward.paint(crystal=False)
+                    crystal_second = forward.paint(crystal=True)
+
+                    reverse = OreOverlayPainter(ore, grade, cover)
+                    crystal_first = reverse.paint(crystal=True)
+                    plain_second = reverse.paint(crystal=False)
+
+                    # Each variant depends only on its own seed, never on what ran earlier.
+                    np.testing.assert_array_equal(plain_first, plain_second)
+                    np.testing.assert_array_equal(crystal_first, crystal_second)
+                    self.assertFalse(np.array_equal(plain_first, crystal_second))
+
+                    # Pixels covered by added crystals stay opaque and count toward overlap.
+                    plain_opaque = plain_first[..., 3] > 0
+                    crystal_opaque = crystal_second[..., 3] > 0
+                    overlap = int((plain_opaque & crystal_opaque).sum()) / int(
+                        plain_opaque.sum()
+                    )
+                    self.assertGreaterEqual(overlap, 0.90)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 //! Offer the shapes that a blank on the ground or the metal on an anvil can still take.
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::{BlockPos, ItemId, Work};
+use voxelith_core::{BlockId, BlockPos, ItemId, Work};
 
 use super::{InventoryScreen, Slot};
 use crate::{
@@ -24,15 +24,17 @@ pub(super) struct Offers<'w> {
 }
 
 impl Offers<'_> {
-    /// Tell whether something in this cell still waits for its shape, or for another one.
-    pub(super) fn is_open(&self, pos: BlockPos) -> bool {
+    /// Tell whether something in the cell of this block still waits for its shape, or for
+    /// another one.
+    pub(super) fn is_open(&self, pos: BlockPos, block: BlockId) -> bool {
         let content = &self.content.0;
         let blank = self.blanks.get(pos);
         blank.is_some_and(|live| live.is_open(content))
             || self
                 .anvils
                 .get(pos)
-                .and_then(|stack| content.workpiece(stack))
+                .and_then(|&metal| content.anvil(block, Some(metal)))
+                .and_then(|anvil| anvil.piece().ok())
                 .is_some_and(|piece| piece.is_open())
     }
 

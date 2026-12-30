@@ -6,8 +6,7 @@ use voxelith_core::{
     BlockId, BlockPos, Facing, Feat, GameMode, HeldSlot::Hotbar, ItemStack,
     Vitals,
 };
-use voxelith_protocol::{MiningTarget, PlayerName, Stab};
-use voxelith_server::PlayerVitals;
+use voxelith_protocol::{MiningTarget, Stab};
 
 use super::harness::{Harness, NOON};
 
@@ -54,16 +53,6 @@ impl Harness {
             *heap.entry(code.to_owned()).or_default() += u32::from(count);
         }
         heap
-    }
-
-    /// Reach the vitals of a player by its number.
-    fn vitals(&mut self, player: usize) -> &mut Vitals {
-        let name = format!("Player{player}");
-        let world = self.server.world_mut();
-        let mut players = world.query::<(&PlayerName, &mut PlayerVitals)>();
-        let mut found = players.iter_mut(world);
-        let (_, state) = found.find(|(it, _)| it.0 == name).expect("player");
-        &mut state.into_inner().vitals
     }
 }
 

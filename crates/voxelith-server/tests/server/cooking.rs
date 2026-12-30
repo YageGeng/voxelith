@@ -562,6 +562,7 @@ fn grain_cannot_be_eaten() {
     let hold = Hold {
         slot: Offhand,
         target: None,
+        press: 1,
     };
     let grain = Some(h.stack("base:grain", 1));
     h.player(0).inventory.offhand = grain;

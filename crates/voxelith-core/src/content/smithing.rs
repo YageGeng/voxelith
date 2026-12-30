@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use super::{
-    ContentError, ItemRegistry, Metal, MetalBook,
+    ContentError, ItemRegistry, MetalBook,
     def::Remap,
+    index::Index,
     pack::{PackFile, PackLoader},
 };
 use crate::{Bar, ItemId, Smithing, VoxelLayer};
@@ -30,16 +31,20 @@ impl SmithingFile {
 
 /// Every shape in pack and file order, which is also the order of the choice.
 #[derive(Debug, Clone, Default)]
-pub struct SmithingBook(Vec<Smithing>);
+pub struct SmithingBook {
+    shapes: Vec<Smithing>,
+    /// Finds the shapes by the ingot of their metal.
+    index: Index,
+}
 
 impl PackFile<'_> {
     /// Read the rows of all layers, the first of them at the northern edge of the anvil.
     fn bar(&self, layers: &[Vec<String>]) -> Result<Bar, ContentError> {
-        let mut bar = Bar([[0; Bar::ROWS]; Bar::HEIGHT]);
+        let mut voxels = [[0; Bar::ROWS]; Bar::HEIGHT];
         let high = format!("expected 1 to {} layers", Bar::HEIGHT);
         let low = (1..=Bar::HEIGHT).contains(&layers.len());
         self.check([(low, "layers", high)])?;
-        for (index, (rows, layer)) in layers.iter().zip(&mut bar.0).enumerate()
+        for (index, (rows, layer)) in layers.iter().zip(&mut voxels).enumerate()
         {
             let key = format!("layers[{index}]");
             let width = usize::from(VoxelLayer::SIZE);
@@ -60,6 +65,10 @@ impl PackFile<'_> {
                     .fold(0, |bits, (x, _)| bits | 1 << x);
             }
         }
+        let Some(bar) = Bar::stacked(voxels) else {
+            let reason = "every voxel must lie on one of the layer below";
+            return Err(self.invalid("layers", reason));
+        };
         let [ground, ..] = bar.layers();
         let first = ground.voxels().take(1).collect();
         self.check([
@@ -72,11 +81,6 @@ impl PackFile<'_> {
                 ground.attached(&first) == ground,
                 "layers",
                 "the voxels on the anvil must share edges with each other",
-            ),
-            (
-                bar.is_stacked(),
-                "layers",
-                "every voxel must lie on one of the layer below",
             ),
             (
                 bar.count() <= Bar::INGOT,
@@ -132,7 +136,7 @@ impl SmithingBook {
                         "expected at least one piece, and no more than a stack",
                     ),
                 ])?;
-                book.0.push(
+                book.push(
                     Smithing::builder()
                         .metal(metal)
                         .output(output)
@@ -147,7 +151,8 @@ impl SmithingBook {
 
     /// Leave out the shapes whose metal or output the server does not know.
     pub(super) fn remapped(&self, ids: &Remap<'_>) -> Self {
-        let shapes = self.0.iter().filter_map(|shape| {
+        let mut book = Self::default();
+        let known = self.shapes.iter().filter_map(|shape| {
             let mut shape = shape.clone();
             let Smithing {
                 metal,
@@ -160,30 +165,29 @@ impl SmithingBook {
             }
             Some(shape)
         });
-        Self(shapes.collect())
+        known.for_each(|shape| book.push(shape));
+        book
+    }
+
+    /// Add a shape to those of its metal.
+    fn push(&mut self, shape: Smithing) {
+        self.index.add(shape.metal.0, self.shapes.len());
+        self.shapes.push(shape);
     }
 
     /// List every shape.
     pub fn all(&self) -> &[Smithing] {
-        &self.0
+        &self.shapes
     }
 
     /// List the shapes that the ingot of a metal can take.
     pub fn of(&self, metal: ItemId) -> impl Iterator<Item = &Smithing> {
-        self.0.iter().filter(move |shape| shape.metal == metal)
+        let places = self.index.places(metal.0).iter();
+        places.filter_map(|&place| self.shapes.get(place))
     }
 
     /// Find a shape by its metal and its finished piece.
     pub fn get(&self, metal: ItemId, output: ItemId) -> Option<&Smithing> {
         self.of(metal).find(|shape| shape.output == output)
-    }
-}
-
-impl Metal {
-    /// Count the bits that come back for this many voxels, which rounds down.
-    pub fn scrap(&self, voxels: u8) -> u16 {
-        // No ingot has more voxels.
-        let units = u32::from(voxels) * u32::from(Self::INGOT) / Bar::INGOT;
-        self.bits_in(units as u16)
     }
 }

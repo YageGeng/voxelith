@@ -59,8 +59,7 @@ impl Edits<'_, '_> {
         Craft { pos, action }: Craft,
         inventory: &mut PlayerInventory,
     ) -> Result<(), &'static str> {
-        let block = self.reach().target(player, pos)?;
-        self.reach().unhidden(pos)?;
+        let block = self.reach().station(player, pos)?;
         let started = self.terrain.chunks.blank(pos);
         let content = self.content();
         let pattern = |output| {

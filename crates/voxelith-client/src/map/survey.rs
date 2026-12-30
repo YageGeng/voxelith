@@ -14,7 +14,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::Survey;
 
-use super::Chart;
+use super::chart::Chart;
 use crate::{
     ClientAssets, ClientChunks, ClientContent, Motion, atlas::AtlasLayout,
     chunks::WorldBounds, climate::ClientClimate,
@@ -297,7 +297,8 @@ impl Surveyor<'_, '_> {
         let Some(tile) = own.painter().paint(column, old) else {
             return;
         };
-        if own.chart.draw(column, &tile) {
+        let now = own.time.elapsed();
+        if own.chart.draw(column, &tile, now) {
             own.surveys.write(Survey { column, tile });
         }
     }
@@ -349,5 +350,180 @@ impl Surveyor<'_, '_> {
         let next = self.round.0 % ready.len().max(1);
         self.round.0 = next + 1;
         ready.get(next).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use voxelith_protocol::{ColumnUnload, TerrainEvent};
+
+    use super::*;
+    use crate::tests::Harness;
+
+    impl Harness {
+        /// Fill a layer with whatever a rule says about each cell.
+        fn fill(
+            &mut self,
+            pos: ChunkPos,
+            block: impl Fn(u8, u8, u8) -> &'static str,
+        ) {
+            let blocks =
+                self.0.world().resource::<ClientContent>().0.blocks.clone();
+            let mut storage = ChunkStorage::Uniform(BlockId::AIR);
+            for index in (0..32_768).map(LocalIndex) {
+                let (x, y, z) = index.xyz();
+                let code = block(x, y, z);
+                if !code.is_empty() {
+                    let id = blocks.id(&format!("base:{code}")).unwrap();
+                    storage.set(index, id);
+                }
+            }
+            self.send_layer(pos, storage);
+        }
+
+        /// Read one pixel of the map.
+        fn pixel(&self, x: i32, z: i32) -> Option<[u8; 3]> {
+            let pos = BlockPos(IVec3::new(x, 0, z));
+            let chart = self.0.world().resource::<Chart>();
+            let tile = chart.tile(pos.column())?;
+            MapTile::unpack(tile.pixels()[pos.local().column()])
+        }
+
+        /// Collect the columns that went to the server.
+        fn surveyed(&mut self) -> Vec<IVec2> {
+            let world = self.0.world_mut();
+            let mut sent = world.resource_mut::<Messages<Survey>>();
+            sent.drain().map(|survey| survey.column).collect()
+        }
+    }
+
+    /// The land looks as it does from above, without the snow of the season on it.
+    #[test]
+    fn a_column_is_drawn_from_above() {
+        let mut session = Harness::bundled(None);
+        // The border of this session is 100 cells away, and the player stands in here.
+        let column = IVec2::new(-1, 1);
+        let layer = ChunkPos(IVec3::new(-1, 5, 1));
+        session.fill_air_except(layer);
+        session.fill(layer, |x, y, z| match (x, y, z) {
+            (_, 0..4, _) => "granite",
+            // Snow, also with grass in it, hides nothing.
+            (0..8, 4, 0..8) => "snow-layer-3",
+            (0..8, 4, 8..16) => "sand",
+            (8..16, 4..8, 0..8) => "sand",
+            (20, 4, 0..8) => "water-fresh",
+            (24, 4..14, 0..8) => "water-fresh",
+            _ => "",
+        });
+        session.0.update();
+        session.0.update();
+        assert!(session.pixel(-1, 34).is_none(), "drawn without a climate");
+        session.send_climate(column);
+        session.0.update();
+        session.0.update();
+        assert_eq!(session.surveyed(), [column]);
+        let at = |x, z| session.pixel(-32 + x, 32 + z).unwrap();
+        let granite = at(4, 28);
+        assert_eq!(at(4, 4), granite, "snow is on the map");
+        assert_ne!(at(4, 12), granite);
+        // The same sand is darker behind a step to the northwest, and lighter on it.
+        let light =
+            |[r, g, b]: [u8; 3]| u32::from(r) + u32::from(g) + u32::from(b);
+        let flat = light(at(4, 12));
+        assert!(light(at(8, 4)) > flat, "the step up is not light");
+        assert!(light(at(16, 4)) < light(granite), "no shadow behind sand");
+        // Shallow water is lighter than deep water, and blue.
+        let [shallow, deep] = [at(20, 4), at(24, 4)];
+        assert!(light(shallow) > light(deep));
+        assert!(shallow[2] > shallow[0]);
+        let deep = [shallow, deep].map(|[r, _, b]| b > r);
+        assert_eq!(deep, [true; 2]);
+    }
+
+    /// A house shows up on the map after a while, and nothing goes out without a change.
+    #[test]
+    fn changes_reach_the_map_once() {
+        let mut session = Harness::bundled(None);
+        let corner = IVec2::new(-1, 1);
+        for x in -2..0 {
+            for z in 0..2 {
+                let layer = ChunkPos(IVec3::new(x, 5, z));
+                session.fill_air_except(layer);
+                // The land in the west is higher, and so there is a slope between the columns.
+                let top = if x == -2 { 6 } else { 4 };
+                session.fill(
+                    layer,
+                    |_, y, _| {
+                        if y < top { "sand" } else { "" }
+                    },
+                );
+                session.send_climate(layer.0.xz());
+            }
+        }
+        for _ in 0..8 {
+            session.0.update();
+        }
+        // Every column once, the nearest one first, in one frame each.
+        let drawn = session.surveyed();
+        assert_eq!((drawn.len(), drawn[0]), (4, corner));
+        let round = |session: &mut Harness| {
+            for _ in 0..60 {
+                session.wait(100);
+                session.0.update();
+            }
+            session.surveyed()
+        };
+        assert_eq!(round(&mut session), []);
+        let before = session.pixel(-5, 40);
+        let planks = {
+            let content = &session.0.world().resource::<ClientContent>().0;
+            content.blocks.id("base:planks").unwrap()
+        };
+        let roof = BlockPos(IVec3::new(-5, 170, 40));
+        session
+            .0
+            .world_mut()
+            .write_message(Harness::edit(roof, planks));
+        assert_eq!(round(&mut session), [corner]);
+        assert_ne!(session.pixel(-5, 40), before);
+        // What has left the view stays on the map, and its neighbour keeps its slopes.
+        let gone = TerrainEvent::Unload(ColumnUnload(corner - IVec2::X));
+        session.0.world_mut().write_message(gone);
+        assert_eq!(round(&mut session), []);
+        assert!(session.pixel(-40, 40).is_some());
+        // A change beside the missing neighbour still shows, except along its very edge.
+        let before = [-32, -20].map(|x| session.pixel(x, 45));
+        for x in [-32, -20] {
+            let roof = BlockPos(IVec3::new(x, 170, 45));
+            let edit = Harness::edit(roof, planks);
+            session.0.world_mut().write_message(edit);
+        }
+        assert_eq!(round(&mut session), [corner]);
+        let after = [-32, -20].map(|x| session.pixel(x, 45));
+        assert_eq!(before[0], after[0]);
+        assert_ne!(before[1], after[1]);
+        // At the border of the world, a neighbour without any ground keeps nothing old.
+        let void = ChunkPos(IVec3::new(corner.x - 1, 5, corner.y));
+        session.fill_air_except(void);
+        session.fill(void, |_, _, _| "");
+        for _ in 0..3 {
+            session.0.update();
+        }
+        round(&mut session);
+        let edge = session.pixel(-32, 45);
+        let stone = {
+            let content = &session.0.world().resource::<ClientContent>().0;
+            content.blocks.id("base:granite").unwrap()
+        };
+        let edit = Harness::edit(BlockPos(IVec3::new(-32, 171, 45)), stone);
+        session.0.world_mut().write_message(edit);
+        assert_eq!(round(&mut session), [corner]);
+        assert_ne!(session.pixel(-32, 45), edge);
+        // Nobody knows what a damaged layer looks like, so the old picture stays.
+        let layer = ChunkPos(IVec3::new(corner.x, 5, corner.y));
+        let world = session.0.world_mut();
+        world.write_message(TerrainEvent::Damaged(layer));
+        assert_eq!(round(&mut session), []);
+        assert_eq!(session.pixel(-20, 45), after[1]);
     }
 }

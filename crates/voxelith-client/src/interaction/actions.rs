@@ -657,6 +657,7 @@ mod tests {
                     world.write_message(HoldUse::Start(Hold {
                         slot,
                         target: Some(pos),
+                        press: 1,
                     }));
                 },
                 _ => {

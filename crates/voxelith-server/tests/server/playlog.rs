@@ -515,6 +515,7 @@ fn satiety_is_that_of_the_player() {
     let hold = Hold {
         slot: HeldSlot::Hotbar(0),
         target: None,
+        press: 1,
     };
     h.send(0, HoldUse::Start(hold));
     let left = |h: &mut Harness| h.player(0).inventory.hotbar[0];

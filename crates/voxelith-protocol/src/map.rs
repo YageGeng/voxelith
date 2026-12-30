@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Amount, MapSheet, MapTile, Reading, Readings, SampleFit, Samples, Waypoint,
+    Amount, Findings, MapSheet, MapTile, Readings, SampleFit, Waypoint,
     Waypoints,
 };
 
@@ -15,18 +15,29 @@ pub struct Survey {
     pub tile: MapTile,
 }
 
-/// The player wants to see this sheet of the own map.
+/// The server has dealt with one [`Survey`] of this column, and whatever it keeps of it is on
+/// every later [`SheetData`]. Every survey gets one, unless the rules of the world rule maps out.
+#[derive(
+    Message, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct SurveyReceipt(pub IVec2);
+
+/// The player wants to see this sheet of the own map. Whoever asks for the same one several
+/// times before the answer gets only one.
 #[derive(
     Message, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
 pub struct SheetRequest(pub IVec2);
 
-/// Everything that the server knows about the sheet that somebody has asked for.
+/// The answer to every [`SheetRequest`] in a world with maps.
 #[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SheetData {
     pub pos: IVec2,
-    /// Empty if the player has never been there.
+    /// What the server knows. It is empty if the player has never been there.
     pub sheet: MapSheet,
+    /// Nothing is missing. Otherwise the file cannot be read right now, or the client asks for
+    /// too much at once, and it may ask again later.
+    pub whole: bool,
 }
 
 /// The player changes one of the own waypoints.
@@ -59,7 +70,7 @@ pub struct NewReading {
     pub samples: u8,
     /// What this one was worth.
     pub fit: SampleFit,
-    pub reading: Reading,
+    pub findings: Findings,
     /// It is on the map now.
     pub kept: bool,
 }
@@ -67,7 +78,7 @@ pub struct NewReading {
 impl NewReading {
     /// Tell whether no other sample can make it any better.
     pub fn is_whole(&self) -> bool {
-        self.samples >= Samples::WHOLE
+        matches!(self.findings, Findings::Whole(_))
     }
 }
 

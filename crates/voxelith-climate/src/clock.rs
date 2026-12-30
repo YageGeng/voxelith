@@ -504,6 +504,84 @@ mod tests {
         assert!((48 * STEPS..=72 * STEPS).contains(&longest), "{longest}");
     }
 
+    /// The breaks alone keep that promise, whatever the clouds do. Every round of the weather
+    /// has a single break, also long before the first day and in the farthest future, so the
+    /// longest spell follows from the ends of the breaks around it.
+    #[test]
+    fn breaks_come_in_every_round() {
+        const HOUR: f64 = 1. / CalendarConfig::HOURS_PER_DAY;
+        let clock = ClimateClock::new(7, CalendarConfig::default());
+        let dry = |hours: f64| clock.shower(hours * HOUR) <= 0.;
+        let [mut shortest, mut longest] = [f64::MAX, 0_f64];
+        // The last ones lie farther away than any world gets old, with room for its width.
+        for first in [-1_000_000, -4_000, 1_000_000] {
+            let mut last_end = None;
+            for round in first..first + 8_000 {
+                let start = f64::from(round) * 60.;
+                // Nobody notices where one round ends and the next one begins.
+                assert_eq!(
+                    clock.shower(start * HOUR).to_bits(),
+                    1_f64.to_bits()
+                );
+                assert_eq!(
+                    clock.shower((start - 1e-6) * HOUR).to_bits(),
+                    1_f64.to_bits()
+                );
+                let hours = (0..60).map(|hour| start + f64::from(hour));
+                let mut inside = hours.filter(|&it| dry(it));
+                let first = inside.next().expect("a break");
+                let last = inside.next_back().expect("a long break");
+                assert!((11. ..=12.).contains(&(last - first)), "{round}");
+                // Find both ends to the second.
+                let end = |mut inner: f64, mut outer: f64| {
+                    while (inner - outer).abs() > 1e-4 {
+                        let middle = f64::midpoint(inner, outer);
+                        if dry(middle) {
+                            inner = middle;
+                        } else {
+                            outer = middle;
+                        }
+                    }
+                    inner
+                };
+                let [begin, stop] =
+                    [end(first, first - 1.), end(last, last + 1.)];
+                assert!((stop - begin - 12.).abs() < 1e-3, "{round}");
+                if let Some(old) = last_end.replace(stop) {
+                    let spell: f64 = begin - old;
+                    shortest = shortest.min(spell);
+                    longest = longest.max(spell);
+                }
+            }
+        }
+        assert!((24. - 1e-3..25.).contains(&shortest), "{shortest}");
+        assert!((71. ..72. + 1e-3).contains(&longest), "{longest}");
+    }
+
+    /// Every place has its breaks, up to both ends of the widest world and before the first
+    /// day as well. They only come later or earlier there.
+    #[test]
+    fn breaks_reach_the_ends_of_the_world() {
+        let edge = voxelith_core::WorldBorder::DEFAULT_RADIUS;
+        let clock = ClimateClock::new(3, CalendarConfig::default());
+        for x in [-edge, -1, 0, edge - 1] {
+            for start in [-2_000_000, -30, 2_000_000] {
+                let [mut wet, mut rains] = [0; 2];
+                for hour in 0..4_000 {
+                    let time = GameTime {
+                        total_hours: f64::from(start + hour),
+                    };
+                    let rain = clock.instant(&time).precipitation(x, -x, 1.);
+                    assert!((0. ..=1.).contains(&rain), "{x} at {hour}");
+                    wet = if rain > 0. { wet + 1 } else { 0 };
+                    rains += u32::from(rain > 0.);
+                    assert!(wet <= 72, "{x} at {hour}");
+                }
+                assert!(rains > 1_000, "{x} from {start}: {rains}");
+            }
+        }
+    }
+
     /// Moving one chunk along either axis must not cross a sharp rain seam.
     #[test]
     fn precipitation_spatially_continuous() {

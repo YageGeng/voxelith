@@ -321,12 +321,27 @@ fn rods_and_baits_are_checked() {
             "angling.float.model",
         ),
         ("items/dough", "bait", bait(-1., [1, 1, 1]), "bait"),
+        (
+            rod,
+            "angling.fish.small",
+            json!("nothing"),
+            "angling.fish.small",
+        ),
         ("items/dough", "bait", bait(101., [1, 1, 1]), "bait"),
         ("items/dough", "bait", bait(1., [0, 0, 0]), "bait"),
     ] {
         let place = format!("{file}.json at {place}");
-        Fixtures::refused(&[(file, field, value)], &place, "expected");
+        let words = if field.contains("fish") {
+            "unknown"
+        } else {
+            "expected"
+        };
+        Fixtures::refused(&[(file, field, value)], &place, words);
     }
+    // The short name is the same thing as the whole one.
+    let twice = [(rod, "angling.junk.items.base:stick", json!(3))];
+    let place = format!("{rod}.json at angling.junk.items");
+    Fixtures::refused(&twice, &place, "the same item twice");
 }
 
 /// Fish are what they are before anybody chooses a rod, so all rods have to agree on them.

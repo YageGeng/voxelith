@@ -10,10 +10,12 @@ use voxelith_core::{
     BlockId, BlockPos, CHUNK_LAYERS, Care, ChunkPos, DamageCause, Feat,
     GameMode, HeldSlot::Hotbar, Hive, HiveStage,
 };
-use voxelith_protocol::{AnimalAct, AnimalCare, PlayerPose, Respawn};
+use voxelith_protocol::{
+    AnimalAct, AnimalCare, BlockChanged, PlayerPose, Respawn,
+};
 use voxelith_server::{ChunkMap, WorldClock};
 
-use super::harness::{Harness, NOON, TestWorld};
+use super::harness::{Harness, Inbox, NOON, TestWorld};
 
 /// A swarm moves from one hive into the next, fills it, and starts over once somebody has
 /// taken the honey. A straw man takes the stings.
@@ -384,7 +386,7 @@ fn a_bear_sleeps_through_the_winter() {
     assert_eq!(h.animals()[0].at, bear.at);
     assert_eq!(h.bites("base:bear"), 0);
     h.face_from(bear.at, 2.5, 0.5);
-    h.pump_until(|h| h.bites("base:bear") > 0, 200);
+    h.run_until(|h| h.bites("base:bear") > 0, 200);
 }
 
 /// Sleep only stops the will of a bear. When the ground below it is gone, it falls.
@@ -523,7 +525,7 @@ fn a_bear_is_asleep_from_the_first_moment() {
     h.hunter(0, false);
     let mut h = h.come_back();
     // It lies down with its first thought, not with the next look at the whole herd.
-    h.pump_until(
+    h.run_until(
         |h| h.animals().iter().any(|it| it.act == AnimalAct::Rest),
         40,
     );
@@ -757,5 +759,19 @@ fn herds_of_a_cave_keep_to_its_floor() {
     h.put_up(BlockPos(torch), "base:torch");
     let flame = torch.as_dvec3() + DVec3::splat(0.5);
     // They get up one after the other, and some have to find a way around the light.
-    h.pump_until(|h| near(h).iter().all(|at| at.distance(flame) > 6.), 2400);
+    h.run_until(|h| near(h).iter().all(|at| at.distance(flame) > 6.), 2400);
+    // Whoever comes back after half a day finds them in new places, but still in the cave,
+    // although nothing but the columns in use tells the server where that is.
+    h.set(BlockPos(torch), BlockId::AIR.into());
+    let hour = h.hours();
+    // A restart takes every edit for one at the spawn, and would wait for the chunk there.
+    let client = h.clients[0].world_mut();
+    client.resource_mut::<Inbox<BlockChanged>>().0.clear();
+    let mut h = h.restart().reopen_at(hour + 12.);
+    h.pose(0).position = watch;
+    h.pump_until(|h| rim.iter().all(|&at| h.is_loaded(BlockPos(at))), 600);
+    h.pump_until(|h| near(h).len() >= size, 600);
+    let back = near(&h);
+    assert!(inside(&back), "{back:?}");
+    assert!(back.iter().any(|at| !after.contains(at)));
 }

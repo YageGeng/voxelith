@@ -1,4 +1,6 @@
 //! What a trader has this week, and how goods and coins change hands.
+use std::{borrow::Cow, collections::BTreeMap, num::NonZeroU16, sync::Arc};
+
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
@@ -33,12 +35,23 @@ impl Offer {
     }
 }
 
-/// A wish of a player: one line of the list, once or as often as it goes.
+/// Who stands where in which week. Everything on offer follows from that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Visit {
+    /// The lower half of the block of the trader.
+    pub foot: BlockPos,
+    /// The code of the profession.
+    pub trader: String,
+    pub week: i64,
+}
+
+/// A wish of a player: one ware of the list, which each side has only once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bargain {
     pub side: TradeSide,
-    pub index: u8,
-    pub all: bool,
+    pub item: ItemId,
+    /// How many lots at the most. Fewer change hands if there is not enough for all of them.
+    pub most: NonZeroU16,
 }
 
 /// Why nothing changes hands.
@@ -57,13 +70,14 @@ pub enum TradeStop {
 }
 
 /// Somebody at a place in one week, with everything on offer. Both ends of a session work
-/// this out by themselves from the place and the hour.
+/// this out by themselves from the place and the hour, and it stays the same for the week.
 #[derive(Debug, Clone, TypedBuilder)]
-pub struct Stall<'a> {
-    pub trader: &'a Trader,
+pub struct Stall {
+    pub foot: BlockPos,
+    pub trader: Arc<Trader>,
     pub week: i64,
-    /// The hours until somebody else or something else is here.
-    pub left: f64,
+    /// The hour in which somebody else or something else is here.
+    pub ends: f64,
     /// The coins of the trader at the beginning of the week.
     purse: u16,
     pub sells: Vec<Offer>,
@@ -71,40 +85,89 @@ pub struct Stall<'a> {
 }
 
 /// What has changed hands with one trader in this week. Nobody remembers it any longer.
+///
+/// It counts by the ware and not by the line, because a pack can change the list in the
+/// middle of a week.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
-pub struct Dealings {
+pub struct Dealings<I: Ord = ItemId> {
+    /// The code of the profession. Nobody else goes on with this.
+    pub trader: String,
     pub week: i64,
-    /// How often each line of the list has been used.
-    pub sold: Vec<u16>,
-    pub bought: Vec<u16>,
+    /// How many lots of each ware the trader has sold and bought.
+    #[builder(default)]
+    pub sold: BTreeMap<I, u16>,
+    #[builder(default)]
+    pub bought: BTreeMap<I, u16>,
     /// The coins that the trader has by now.
     pub purse: u32,
 }
 
+/// The same with codes, because pack edits can reassign every runtime ID.
+pub type SavedDealings = Dealings<String>;
+
 impl Dealings {
-    /// Count the deals about one line.
-    pub fn done(&self, side: TradeSide, index: usize) -> u16 {
-        let lines = match side {
+    /// Count the lots of one ware that are gone.
+    pub fn done(&self, side: TradeSide, item: ItemId) -> u16 {
+        let lots = match side {
             TradeSide::Sells => &self.sold,
             TradeSide::Buys => &self.bought,
         };
-        lines.get(index).copied().unwrap_or(0)
+        lots.get(&item).copied().unwrap_or(0)
     }
 
     /// Note some more of them.
-    fn note(&mut self, side: TradeSide, index: usize, lots: u16) {
-        let lines = match side {
+    fn note(&mut self, side: TradeSide, item: ItemId, lots: u16) {
+        let known = match side {
             TradeSide::Sells => &mut self.sold,
             TradeSide::Buys => &mut self.bought,
         };
-        // A pack can have got a longer list since the last save.
-        if lines.len() <= index {
-            lines.resize(index + 1, 0);
-        }
-        if let Some(line) = lines.get_mut(index) {
-            *line = line.saturating_add(lots);
-        }
+        let known = known.entry(item).or_default();
+        *known = known.saturating_add(lots);
+    }
+}
+
+impl<I: Ord> Dealings<I> {
+    /// Translate every ware, and forget those that nobody knows any more.
+    fn map<T: Ord>(self, convert: impl Fn(I) -> Option<T>) -> Dealings<T> {
+        let wares = |lots: BTreeMap<I, u16>| {
+            let lots = lots.into_iter();
+            lots.filter_map(|(item, lots)| Some((convert(item)?, lots)))
+                .collect()
+        };
+        Dealings::builder()
+            .trader(self.trader)
+            .week(self.week)
+            .sold(wares(self.sold))
+            .bought(wares(self.bought))
+            .purse(self.purse)
+            .build()
+    }
+}
+
+impl From<(&Dealings, &Content)> for SavedDealings {
+    /// Freeze the wares against the registry that issued their IDs.
+    fn from((dealings, content): (&Dealings, &Content)) -> Self {
+        dealings.clone().map(|item| {
+            let def = content.items.def(item)?;
+            Some(def.code.clone())
+        })
+    }
+}
+
+impl SavedDealings {
+    /// Refuse numbers that no trade can lead to.
+    ///
+    /// Any purse will do. A pack can change its list in the middle of a week, so nobody knows
+    /// what has filled it, and however full it is, the lots limit what it can buy.
+    pub fn is_valid(&self) -> bool {
+        let mut lots = self.sold.values().chain(self.bought.values());
+        lots.all(|&it| it <= Trader::LOTS)
+    }
+
+    /// Resolve the saved codes against the content of this session.
+    pub fn resolve(self, content: &Content) -> Dealings {
+        self.map(|code| content.items.id(&code))
     }
 }
 
@@ -121,7 +184,7 @@ impl TradeStop {
     }
 }
 
-impl Quotable for Stall<'_> {
+impl Quotable for Stall {
     /// Tell the rules that hold for all traders.
     fn rule(field: &str) -> Option<f64> {
         Some(match field {
@@ -133,7 +196,7 @@ impl Quotable for Stall<'_> {
     }
 }
 
-impl<'a> Stall<'a> {
+impl Stall {
     /// The hours between two visits.
     pub const WEEK: f64 = 7. * 24.;
     /// A price is off the usual one by this share at the most, before it is rounded to whole
@@ -145,7 +208,12 @@ impl<'a> Stall<'a> {
 
     /// Count the weeks of a place. Neighbours do not all change their goods on the same day.
     fn since(foot: BlockPos, hours: f64) -> f64 {
-        hours / Self::WEEK + foot.fraction(u32::MAX)
+        hours / Self::WEEK + Self::shift(foot)
+    }
+
+    /// Tell which part of a week a place is ahead of the calendar.
+    fn shift(foot: BlockPos) -> f64 {
+        foot.fraction(u32::MAX)
     }
 
     /// Number the week at some hour, which is another one for each place.
@@ -179,12 +247,11 @@ impl<'a> Stall<'a> {
         foot: BlockPos,
         block: BlockId,
         hours: f64,
-        content: &'a Content,
+        content: &Content,
     ) -> Option<Self> {
         let known: Vec<_> =
             content.traders.at(content.blocks.kind(block)).collect();
-        let since = Self::since(foot, hours);
-        let week = since.floor() as i64;
+        let week = Self::week(foot, hours);
         let mut draws = Draws {
             foot,
             week,
@@ -196,9 +263,10 @@ impl<'a> Stall<'a> {
         let buys = draws.offers(&trader.buys);
         Some(
             Self::builder()
-                .trader(trader)
+                .foot(foot)
+                .trader(Arc::clone(trader))
                 .week(week)
-                .left((1. - since.rem_euclid(1.)) * Self::WEEK)
+                .ends((week as f64 + 1. - Self::shift(foot)) * Self::WEEK)
                 .purse(purse)
                 .sells(sells)
                 .buys(buys)
@@ -214,14 +282,47 @@ impl<'a> Stall<'a> {
         }
     }
 
+    /// Find a ware on one side of the list.
+    pub fn offer(&self, side: TradeSide, item: ItemId) -> Option<&Offer> {
+        self.offers(side).iter().find(|it| it.item == item)
+    }
+
+    /// Count the hours until somebody else or something else is here.
+    pub fn left(&self, hours: f64) -> f64 {
+        (self.ends - hours).clamp(0., Self::WEEK)
+    }
+
+    /// Name the trader, the place and the week.
+    pub fn visit(&self) -> Visit {
+        Visit {
+            foot: self.foot,
+            trader: self.trader.code.clone(),
+            week: self.week,
+        }
+    }
+
+    /// Tell whether somebody means these very goods.
+    pub fn is_at(&self, visit: &Visit) -> bool {
+        self.foot == visit.foot
+            && self.week == visit.week
+            && self.trader.code == visit.trader
+    }
+
     /// Open the book of a week in which nobody has been here yet.
     pub fn untouched(&self) -> Dealings {
         Dealings::builder()
+            .trader(self.trader.code.clone())
             .week(self.week)
-            .sold(vec![0; self.sells.len()])
-            .bought(vec![0; self.buys.len()])
             .purse(self.purse.into())
             .build()
+    }
+
+    /// Go on with what is known about this place, unless it is about another week or about
+    /// somebody else. Both ends forget such a book in the same way.
+    pub fn book<'b>(&self, known: Option<&'b Dealings>) -> Cow<'b, Dealings> {
+        let own = known
+            .filter(|it| it.week == self.week && it.trader == self.trader.code);
+        own.map_or_else(|| Cow::Owned(self.untouched()), Cow::Borrowed)
     }
 
     /// Tell whether a trader takes such a stack at all, and how good it is otherwise. What
@@ -249,26 +350,21 @@ impl<'a> Stall<'a> {
     /// Both ends use the same answer, so a line on the screen looks as good as it is.
     pub fn lots(
         &self,
-        Bargain { side, index, all }: Bargain,
+        Bargain { side, item, most }: Bargain,
         dealings: &Dealings,
         inventory: &Inventory,
         content: &Content,
     ) -> Result<u16, TradeStop> {
-        let index = usize::from(index);
-        let offer = self.offers(side).get(index).ok_or(TradeStop::Out)?;
-        let left = offer.lots.saturating_sub(dealings.done(side, index));
-        if left == 0 {
+        let offer = self.offer(side, item).ok_or(TradeStop::Out)?;
+        let left = offer.lots.saturating_sub(dealings.done(side, item));
+        // Nobody can offer nothing, or give it away.
+        if left == 0 || offer.count == 0 || offer.price == 0 {
             return Err(TradeStop::Out);
         }
-        let owns = |item: ItemId, good: &dyn Fn(&ItemStack) -> bool| {
-            let stacks = inventory.carried().filter(|it| it.item == item);
-            let good = stacks.filter(|it| good(it));
-            good.map(|it| u32::from(it.count)).sum::<u32>()
-        };
         let price = u32::from(offer.price);
-        let most = match side {
+        let possible = match side {
             TradeSide::Sells => {
-                let coins = inventory.coins(self.trader.coin) / price;
+                let coins = inventory.coins(self.trader.coin, content) / price;
                 if coins == 0 {
                     return Err(TradeStop::Coins);
                 }
@@ -276,10 +372,13 @@ impl<'a> Stall<'a> {
             },
             TradeSide::Buys => {
                 let count = u32::from(offer.count);
-                let good = owns(offer.item, &|it| Self::takes(it, content));
+                let good = inventory.count_wares(content, |it| {
+                    it.item == item && Self::takes(it, content)
+                });
                 if good < count {
-                    let enough = owns(offer.item, &|_| true) >= count;
-                    return Err(if enough {
+                    let all =
+                        inventory.count_wares(content, |it| it.item == item);
+                    return Err(if all >= count {
                         TradeStop::Poor
                     } else {
                         TradeStop::Goods
@@ -292,8 +391,7 @@ impl<'a> Stall<'a> {
                 coins.min(good / count)
             },
         };
-        let wanted = if all { u32::from(left) } else { 1 };
-        Ok(most.min(wanted) as u16)
+        Ok(possible.min(most.get().min(left).into()) as u16)
     }
 
     /// Strike a bargain, and return whatever finds no room in the bags.
@@ -305,75 +403,63 @@ impl<'a> Stall<'a> {
         content: &Content,
     ) -> Result<Vec<ItemStack>, TradeStop> {
         let lots = self.lots(bargain, dealings, inventory, content)?;
-        let Bargain { side, index, .. } = bargain;
-        let index = usize::from(index);
-        let offer = self.offers(side).get(index).ok_or(TradeStop::Out)?;
+        let Bargain { side, item, .. } = bargain;
+        let offer = self.offer(side, item).ok_or(TradeStop::Out)?;
         let (goods, coins) = offer.sum(lots);
         let coin = self.trader.coin;
-        let (item, count) = match side {
-            TradeSide::Sells => {
-                inventory.pay(coins, |it| it.item == coin);
-                dealings.purse = dealings.purse.saturating_add(coins);
-                (offer.item, goods)
-            },
-            TradeSide::Buys => {
-                inventory.pay(goods, |it| {
-                    it.item == offer.item && Self::takes(it, content)
-                });
-                dealings.purse = dealings.purse.saturating_sub(coins);
-                (coin, coins)
-            },
+        let (given, count) = match side {
+            TradeSide::Sells => (item, goods),
+            TradeSide::Buys => (coin, coins),
         };
-        dealings.note(side, index, lots);
-        Ok(inventory.receive(item, count, content))
+        // Nobody pays for something that does not exist, or gets it for too little.
+        let given = ItemStack::fresh(given, 1, content);
+        let given = given.ok_or(TradeStop::Out)?;
+        let (paid, stop) = match side {
+            TradeSide::Sells => (
+                inventory.spend(coins, content, |it| it.item == coin),
+                TradeStop::Coins,
+            ),
+            TradeSide::Buys => (
+                inventory.spend(goods, content, |it| {
+                    it.item == item && Self::takes(it, content)
+                }),
+                TradeStop::Goods,
+            ),
+        };
+        if !paid {
+            return Err(stop);
+        }
+        dealings.purse = match side {
+            TradeSide::Sells => dealings.purse.saturating_add(coins),
+            TradeSide::Buys => dealings.purse.saturating_sub(coins),
+        };
+        dealings.note(side, item, lots);
+        Ok(inventory.receive(given, count, content))
     }
 }
 
 impl Inventory {
     /// Count the coins in the bags.
-    pub fn coins(&self, coin: ItemId) -> u32 {
-        let coins = self.carried().filter(|it| it.item == coin);
-        coins.map(|it| u32::from(it.count)).sum()
+    pub fn coins(&self, coin: ItemId, content: &Content) -> u32 {
+        self.count_wares(content, |it| it.item == coin)
     }
 
-    /// Look at everything in the bags that can be sold. What the player wears or has put
-    /// down on a screen is not for sale.
-    fn carried(&self) -> impl Iterator<Item = &ItemStack> {
-        let bags = self.hotbar.iter().chain(&self.backpack).chain(&self.bag);
-        bags.flatten()
-    }
-
-    /// Take so many of the matching things out of the bags. The caller has counted them.
-    fn pay(&mut self, mut count: u32, wanted: impl Fn(&ItemStack) -> bool) {
-        let bags = self.hotbar.iter_mut().chain(&mut self.backpack);
-        for cell in bags.chain(&mut self.bag) {
-            let Some(stack) = cell.filter(&wanted) else {
-                continue;
-            };
-            let taken = count.min(stack.count.into());
-            count -= taken;
-            let left = stack.count - taken as u16;
-            *cell = (left > 0).then_some(ItemStack {
-                count: left,
-                ..stack
-            });
-        }
-    }
-
-    /// Put so many new things into the bags, and return the full stacks without any room.
+    /// Put so many pieces like this new one into the bags, and return the full stacks without
+    /// any room.
     fn receive(
         &mut self,
-        item: ItemId,
+        piece: ItemStack,
         mut count: u32,
         content: &Content,
     ) -> Vec<ItemStack> {
-        let most = content.items.def(item).map_or(1, |def| def.max_stack);
+        let def = content.items.def(piece.item);
+        let most = def.map_or(1, |def| def.max_stack.max(1));
         let mut rest = Vec::new();
         while count > 0 {
-            let part = count.min(most.max(1).into());
+            let part = count.min(most.into());
             count -= part;
-            let stack = ItemStack::fresh(item, part as u16, content);
-            rest.extend(stack.and_then(|it| self.insert(it, content)));
+            let count = part as u16;
+            rest.extend(self.insert(ItemStack { count, ..piece }, content));
         }
         rest
     }
@@ -416,8 +502,9 @@ impl Draws {
     /// Choose the wares of a week by their weights, and keep them in the order of the list.
     fn offers(&mut self, wares: &Wares) -> Vec<Offer> {
         let mut rest: Vec<_> = wares.all.iter().enumerate().collect();
-        let mut chosen = Vec::new();
+        let mut chosen = Vec::with_capacity(wares.shown);
         while chosen.len() < wares.shown && !rest.is_empty() {
+            // A great weight would swallow the small ones if it only were taken off the sum.
             let sum: f64 = rest.iter().map(|it| f64::from(it.1.weight)).sum();
             let mut wanted = self.unit() * sum;
             let index = rest.iter().position(|(_, ware)| {

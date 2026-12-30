@@ -271,6 +271,45 @@ fn a_rope_needs_one_hold() {
     }
 }
 
+/// A part of a rope that has led animals before is no new one for having hung somewhere,
+/// whatever brings it down, in the water and after a restart as well.
+#[test]
+fn ropes_come_down_as_worn_as_they_went_up() {
+    for way in ["a cut", "no hold", "a restart"] {
+        let mut h = Harness::shaft();
+        let foot = h.cliff(3);
+        let top = BlockPos(foot.0 + IVec3::Y * 2);
+        h.stamp(foot, h.id("base:water-fresh"));
+        // A restart waits for the file of this layer.
+        h.set(Harness::target(h.spawn), h.id("base:granite").into());
+        let worn = [1, 60, 17];
+        for (left, face) in
+            worn.into_iter().zip([Face::West, Face::South, Face::South])
+        {
+            h.in_hand(0, "base:rope", 1);
+            let rope = &mut h.player(0).inventory.hotbar[0];
+            rope.as_mut().expect("a rope").durability = Some(left);
+            assert!(h.hang(top, face), "{way}: {left}");
+        }
+        assert_eq!(h.trailing(top), 3, "{way}");
+        if way == "a restart" {
+            h = h.restart();
+            assert_eq!(h.trailing(top), 3);
+        }
+        if way == "no hold" {
+            h.set(BlockPos(top.0 + IVec3::X), BlockId::AIR.into());
+        } else {
+            h.break_down(top);
+        }
+        assert_eq!(h.trailing(top), 0, "{way}");
+        let drops = h.drops().iter().map(|it| it.stack.durability);
+        let drops: Vec<_> = drops.collect();
+        assert_eq!(drops, worn.map(Some), "{way}");
+        // The next one there has nothing to do with it.
+        assert!(h.layer(top).ropes.is_empty(), "{way}");
+    }
+}
+
 /// Ropes and ladders go down into water, which closes behind them.
 #[test]
 fn ropes_and_ladders_hang_in_water() {

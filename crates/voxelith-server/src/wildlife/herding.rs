@@ -396,7 +396,10 @@ impl Herds<'_, '_> {
         const TRIES: usize = 6;
         /// Most of the land around a home in a cave is rock.
         const DEEP_TRIES: usize = 30;
-        let deep = self.save.generator.is_cave(BlockPos(home.0 + IVec3::Y));
+        // Planning a cave takes longer than a tick, so only its columns in use tell about it.
+        // Nobody finds a place around a home whose own column is not there.
+        let native = |at: BlockPos| self.loader.native(at.column());
+        let deep = native(home)?.is_cave(BlockPos(home.0 + IVec3::Y));
         let tries = if deep { DEEP_TRIES } else { TRIES };
         (0..tries).find_map(|_| {
             let mut draw =
@@ -411,11 +414,11 @@ impl Herds<'_, '_> {
             let layer = |chunk| Some(&self.world.chunks().0.get(&chunk)?.cells);
             let suits = if deep {
                 let floor = BlockPos(feet.0 - IVec3::Y);
-                let caves = &self.save.generator;
+                let cave = self.loader.native(feet.column())?;
                 let rock = self.world.chunks().block(floor);
-                caves.is_cave(feet)
-                    && !caves.is_cave(floor)
-                    && rock.is_some_and(|block| caves.is_rock(block))
+                cave.is_cave(feet)
+                    && !cave.is_cave(floor)
+                    && rock.is_some_and(|it| self.save.generator.is_rock(it))
             } else {
                 self.earth(feet)?.is_wild_ground()
                     && !blocks.is_sheltered(feet, layer)

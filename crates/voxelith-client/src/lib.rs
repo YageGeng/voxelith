@@ -8,8 +8,8 @@ mod avatar;
 mod bees;
 // Blanks change between two chunk meshes, one voxel at a time.
 mod blanks;
-// Metal rises and cools in its mould without another mesh of the chunk.
 mod boot;
+// Metal rises and cools in its mould without another mesh of the chunk.
 mod casts;
 mod chunks;
 mod climate;
@@ -35,6 +35,8 @@ mod light;
 mod map;
 // Keep the window menus separate from in-game HUD lifetimes.
 mod menu;
+// Blanks, anvils and moulds keep their models by the same steps.
+mod models;
 mod player;
 mod prospecting;
 mod render;

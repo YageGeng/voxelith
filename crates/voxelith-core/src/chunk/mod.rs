@@ -431,6 +431,10 @@ pub struct Chunk {
     /// Moulds with metal in them or some of their life behind them only.
     #[builder(default)]
     pub casts: BTreeMap<LocalIndex, Cast>,
+    /// How many uses are left of the parts of ropes that somebody has hung up. One without an
+    /// entry is as good as new.
+    #[builder(default)]
+    pub ropes: BTreeMap<LocalIndex, u16>,
     /// Signs with something on them only. A sign without an entry is empty.
     #[builder(default)]
     pub signs: BTreeMap<LocalIndex, SignText>,
@@ -487,6 +491,7 @@ impl Chunk {
             self.blanks.remove(&index);
             self.anvils.remove(&index);
             self.casts.remove(&index);
+            self.ropes.remove(&index);
             self.signs.remove(&index);
             self.farms.remove(&index);
         }

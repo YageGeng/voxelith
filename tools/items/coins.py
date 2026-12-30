@@ -49,10 +49,36 @@ COIN_ICON_SPRITES: dict[str, Sprite] = {
     ),
 }
 
+# The faces of the coin in the hand, which is less yellow than the icon.
 COIN_FACE_DARK: RGB = (114, 68, 34)
 COIN_FACE_MID: RGB = (188, 124, 62)
 COIN_FACE_LIT: RGB = (232, 180, 106)
 COIN_PATINA: RGB = (112, 148, 128)
+
+# The coin as the sign of all traders, in the yellow threads of their banner.
+COIN_EMBLEM: tuple[str, ...] = (
+    ".....oooooo.....",
+    "...ooLLLLLLoo...",
+    "..oLLCCCCCCLLo..",
+    ".oLCLCCCCCCLCLo.",
+    ".oLCLCCCCCCLCLo.",
+    "oLCLCCooooCCLCLo",
+    "oLCLCCo..oCCLCLo",
+    "oLCLCCo..oCCLCLo",
+    "oLCLCCo..oCCLCLo",
+    "oLCLCCo..oCCLCLo",
+    "oLCLCCooooCCLCLo",
+    ".oLCLCCCCCCLCLo.",
+    ".oLCLCCCCCCLCLo.",
+    "..oLLCCCCCCLLo..",
+    "...ooCCCCCCoo...",
+    ".....oooooo.....",
+)
+COIN_EMBLEM_PALETTE: dict[str, RGB] = {
+    "o": (138, 92, 40),
+    "C": (206, 154, 68),
+    "L": (242, 206, 112),
+}
 
 
 class CoinPainter:

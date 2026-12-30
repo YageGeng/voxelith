@@ -47,6 +47,19 @@ pub struct Armor {
     pub hunger: f32,
 }
 
+impl Quotable for Armor {
+    /// Tell how much of a blow always gets through, and what better teeth do to the share that
+    /// armor stops, in percent for each level and for so many levels at most.
+    fn rule(field: &str) -> Option<f64> {
+        Some(match field {
+            "least" => Self::LEAST.into(),
+            "pierced" => Self::percent(Self::PIERCED),
+            "deepest" => Self::DEEPEST.into(),
+            _ => return None,
+        })
+    }
+}
+
 impl Armor {
     /// A blow always does so much harm, or all that it had if that is less.
     const LEAST: f32 = 0.5;

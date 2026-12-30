@@ -1,8 +1,11 @@
 //! Buy and sell at a trader's place, and find out what is not allowed around it.
+use std::num::NonZeroU16;
+
 use bevy::{math::DVec3, prelude::*};
+use serde_json::json;
 use voxelith_core::{
     Bargain, BlockId, BlockPos, Dealings, Feat, GameMode, HeldSlot::Hotbar,
-    Stall, TradeSide,
+    ItemId, SavedDealings, Stall, TradeSide, Visit, WorldBorder,
 };
 use voxelith_protocol::{
     BedNotice, FellingTime, LandTaken, MiningTarget, StallView, TradeRequest,
@@ -22,28 +25,30 @@ impl Harness {
     }
 
     /// Work out what the trader has at this hour, as the client does.
-    fn goods(&self, foot: BlockPos) -> Stall<'_> {
+    fn goods(&self, foot: BlockPos) -> Stall {
         let block = self.id("base:trader-camp");
         Stall::at(foot, block, self.hours(), &self.content).expect("a trader")
     }
 
-    /// Ask for one line of the list of this week.
-    fn bargain(
+    /// Ask for one lot of the first ware of this week.
+    fn bargain(&mut self, player: usize, foot: BlockPos, side: TradeSide) {
+        let stall = self.goods(foot);
+        let item = stall.offers(side).first().expect("a ware").item;
+        self.wish(player, foot, side, item);
+    }
+
+    /// Ask for one lot of any item.
+    fn wish(
         &mut self,
         player: usize,
         foot: BlockPos,
         side: TradeSide,
-        index: u8,
+        item: ItemId,
     ) {
-        let week = self.goods(foot).week;
-        let all = false;
-        let bargain = Bargain { side, index, all };
-        let request = TradeRequest {
-            foot,
-            week,
-            bargain,
-        };
-        self.send(player, request);
+        let visit = self.goods(foot).visit();
+        let most = NonZeroU16::MIN;
+        let bargain = Bargain { side, item, most };
+        self.send(player, TradeRequest { visit, bargain });
     }
 
     /// Read the last news about the trader.
@@ -54,13 +59,9 @@ impl Harness {
     /// Stand in the middle of the nearest village, as soon as all of it is loaded.
     fn village() -> (Self, IVec3) {
         let mut h = Self::yard(1);
-        let village = {
-            let mut all: Vec<_> = h.generator().villages(1600).collect();
-            all.retain(|(code, _)| *code == "village");
-            let from = h.spawn.floor().as_ivec3().xz();
-            all.sort_by_key(|(_, at)| (*at - from).length_squared());
-            all.first().expect("a village nearby").1
-        };
+        let from = h.spawn.floor().as_ivec3().xz();
+        let village = h.generator().nearest_village(from);
+        let village = village.expect("a village nearby");
         let y = h.generator().surface_height(village.x, village.y);
         let at = village.extend(y).xzy();
         h.face(0, at.as_dvec3() + DVec3::new(0.5, 4., 0.5), 0.);
@@ -83,7 +84,12 @@ impl Harness {
     fn stalls(&self) -> Vec<(BlockPos, Dealings)> {
         let world = self.save.metadata();
         let stalls = world.get("stalls").expect("stalls").clone();
-        serde_json::from_value(stalls).expect("a list of deals")
+        let stalls: Vec<(BlockPos, SavedDealings)> =
+            serde_json::from_value(stalls).expect("a list of deals");
+        let stalls = stalls.into_iter();
+        stalls
+            .map(|(foot, it)| (foot, it.resolve(&self.content)))
+            .collect()
     }
 }
 
@@ -131,7 +137,7 @@ fn goods_run_out_for_everybody() {
     let code = h.content.items.def(offer.item).unwrap().code.clone();
     // Alternate, so that the last request comes from the second player in the same tick.
     for round in 0..=offer.lots {
-        h.bargain(usize::from(round % 2), foot, TradeSide::Sells, 0);
+        h.bargain(usize::from(round % 2), foot, TradeSide::Sells);
     }
     h.pump(3);
     let heard = [0, 1].map(|client| h.received::<StallView>(client).len());
@@ -147,43 +153,123 @@ fn goods_run_out_for_everybody() {
     for client in 0..2 {
         let view = h.counter(client);
         assert!(!view.opens);
-        assert_eq!(view.dealings.sold[0], offer.lots);
+        let sold = view.dealings.done(TradeSide::Sells, offer.item);
+        assert_eq!(sold, offer.lots);
         let purse = h.goods(foot).untouched().purse;
         assert_eq!(view.dealings.purse, purse + paid);
     }
     assert!(h.deeds().feats.contains(&Feat::Trade));
     let known = h.counter(0).dealings.clone();
-    let week = h.goods(foot).left;
+    let week = h.goods(foot).left(h.hours());
     let mut h = h.restart();
     assert_eq!(h.stalls(), [(foot, known.clone())]);
     h.interact(0, foot, Hotbar(0));
     h.pump(3);
     assert_eq!(h.counter(0).dealings, known);
     // Whoever still looks at the old goods gets nothing of the new ones.
-    let old = h.goods(foot).week;
+    let old = h.goods(foot);
     // Nobody eats in all that time.
     h.player(0).mode = GameMode::Creative;
     h.jump_to((h.hours() + week).ceil() + 1.);
     let new = h.goods(foot);
-    assert_eq!(new.week, old + 1);
+    assert_eq!(new.week, old.week + 1);
     let fresh = new.untouched();
     let before = h.owned(0, "base:copper-coin");
+    // Neither somebody else nor another week can take the place of what is on the screen,
+    // even if this one has the very same ware.
     let bargain = Bargain {
         side: TradeSide::Sells,
-        index: 0,
-        all: true,
+        item: new.sells[0].item,
+        most: NonZeroU16::MAX,
     };
-    let request = TradeRequest {
-        foot,
-        week: old,
-        bargain,
-    };
-    h.send(0, request);
+    let mut other = new.visit();
+    other.trader = "base:nobody".to_owned();
+    let mut last = new.visit();
+    last.week = old.week;
+    for visit in [other, last] {
+        h.send(0, TradeRequest { visit, bargain });
+    }
     h.pump(3);
     assert_eq!(h.owned(0, "base:copper-coin"), before);
     assert_eq!(h.counter(0).dealings, fresh);
     let h = h.restart();
     assert_eq!(h.stalls(), []);
+}
+
+/// Two traders beside each other both tell the way, to everybody who has asked in the
+/// meantime, and know it by heart afterwards.
+#[test]
+fn nobody_waits_twice_for_the_way() {
+    let (mut h, foot) = Harness::market(2);
+    let second = BlockPos(foot.0 + IVec3::Z);
+    h.put_up(second, "base:trader-camp");
+    h.put_up(BlockPos(second.0 + IVec3::Y), "base:trader-camp-upper");
+    let heard = |h: &Harness, client, foot| {
+        let all = h.received::<VillageHint>(client).iter();
+        all.filter(|it| it.foot == foot).count()
+    };
+    for (player, at) in [(0, foot), (0, second), (1, foot), (0, foot)] {
+        h.interact(player, at, Hotbar(0));
+    }
+    let all = |h: &Harness| {
+        [(0, foot), (0, second), (1, foot)].map(|(c, at)| heard(h, c, at))
+    };
+    h.pump_until(|h| all(h).iter().all(|it| *it > 0), 400);
+    assert_eq!(all(&h), [1; 3]);
+    assert_eq!(heard(&h, 1, second), 0);
+    for (player, at) in [(0, foot), (1, second)] {
+        h.interact(player, at, Hotbar(0));
+    }
+    h.pump(3);
+    assert_eq!((heard(&h, 0, foot), heard(&h, 1, second)), (2, 1));
+    let from = |foot: BlockPos| h.generator().nearest_village(foot.0.xz());
+    for hint in h.received::<VillageHint>(1) {
+        assert_eq!(hint.village, from(hint.foot));
+    }
+}
+
+/// A damaged list of trades keeps nobody out of a world, and nothing impossible of it gets
+/// into the memory or back into the file.
+#[test]
+fn impossible_trades_are_forgotten() {
+    let (h, foot) = Harness::market(1);
+    let hours = h.hours();
+    let week = h.goods(foot).week;
+    let trader = h.goods(foot).trader.code.clone();
+    let offer = h.goods(foot).sells[0];
+    let code = h.content.items.def(offer.item).unwrap().code.clone();
+    let entry = |foot: BlockPos, week: i64, lots: u32, purse: u32| {
+        let sold = json!({ &code: lots, "base:gone": 1 });
+        json!([foot, {
+            "trader": trader, "week": week, "sold": sold, "bought": {}, "purse": purse
+        }])
+    };
+    let here = |x| BlockPos(foot.0 + IVec3::X * x);
+    let at =
+        |foot, lots, purse| entry(foot, Stall::week(foot, hours), lots, purse);
+    let edge = BlockPos(foot.0.with_x(WorldBorder::DEFAULT_RADIUS + 9));
+    let high = BlockPos(foot.0.with_y(i32::MAX));
+    let list = json!([
+        entry(foot, week, 1, 33),
+        entry(foot, week, 2, 44),
+        entry(here(3), week - 5, 1, 1),
+        at(here(4), 65, 1),
+        at(edge, 1, 1),
+        at(high, 1, 1),
+    ]);
+    drop(h.server);
+    h.save.wait_for_writer();
+    h.save.set_metadata("/stalls", list);
+    let stalls = Harness::enter(h.save, 1).restart().stalls();
+    let [(at, known)] = &stalls[..] else {
+        panic!("one trader, not {stalls:?}");
+    };
+    assert_eq!(*at, foot);
+    assert_eq!(
+        (known.done(TradeSide::Sells, offer.item), known.purse),
+        (1, 33)
+    );
+    assert_eq!(known.sold.len(), 1);
 }
 
 /// A sale brings coins, and whatever has no room falls to the feet.
@@ -198,7 +284,7 @@ fn a_sale_fills_the_purse() {
     bags.hotbar.fill(Some(full));
     bags.backpack.fill(Some(full));
     bags.hotbar[4] = Some(goods);
-    h.bargain(0, foot, TradeSide::Buys, 0);
+    h.bargain(0, foot, TradeSide::Buys);
     h.pump(3);
     // The goods have made room for the coins.
     assert_eq!(h.owned(0, &code), 0);
@@ -206,15 +292,15 @@ fn a_sale_fills_the_purse() {
     assert!(h.spilled().is_empty());
     // One piece too few is no sale.
     h.player(0).inventory.hotbar[4] = None;
-    h.bargain(0, foot, TradeSide::Buys, 0);
+    h.bargain(0, foot, TradeSide::Buys);
     h.pump(3);
     assert_eq!(h.owned(0, "base:copper-coin"), 0);
-    assert_eq!(h.counter(0).dealings.bought[0], 1);
+    assert_eq!(h.counter(0).dealings.done(TradeSide::Buys, offer.item), 1);
     // Goods without any room lie on the ground, and nobody loses a coin for nothing.
     let sold = h.goods(foot).sells[0];
     let coins = h.stack("base:copper-coin", 100);
     h.player(0).inventory.hotbar[4] = Some(coins);
-    h.bargain(0, foot, TradeSide::Sells, 0);
+    h.bargain(0, foot, TradeSide::Sells);
     h.pump(3);
     assert_eq!(h.owned(0, "base:copper-coin"), 100 - sold.price);
     let sold_code = h.content.items.def(sold.item).unwrap().code.clone();
@@ -232,16 +318,24 @@ fn impossible_bargains_change_nothing() {
     let nowhere = [i32::MAX, i32::MIN].map(|y| BlockPos(foot.0.with_y(y)));
     let away = BlockPos(foot.0 + 4000);
     for at in [upper, nobody, away].into_iter().chain(nowhere) {
-        h.bargain(0, at, TradeSide::Sells, 0);
+        let visit = h.goods(foot).visit();
+        let item = h.goods(foot).sells[0].item;
+        let most = NonZeroU16::MIN;
+        let side = TradeSide::Sells;
+        let bargain = Bargain { side, item, most };
+        let visit = Visit { foot: at, ..visit };
+        h.send(0, TradeRequest { visit, bargain });
     }
-    h.bargain(0, foot, TradeSide::Sells, 200);
+    let coin = h.goods(foot).trader.coin;
+    h.wish(0, foot, TradeSide::Sells, coin);
+    h.wish(0, foot, TradeSide::Sells, ItemId(u16::MAX));
     h.pump(3);
     h.face(0, h.spawn - DVec3::X * 9., 0.);
-    h.bargain(0, foot, TradeSide::Sells, 0);
+    h.bargain(0, foot, TradeSide::Sells);
     h.pump(3);
     h.face(0, h.spawn, 0.);
     assert_eq!(h.owned(0, "base:copper-coin"), 100);
-    h.bargain(0, foot, TradeSide::Sells, 0);
+    h.bargain(0, foot, TradeSide::Sells);
     h.pump(3);
     assert!(h.owned(0, "base:copper-coin") < 100);
     // A trader does not go away, whatever somebody hits him with.
@@ -333,7 +427,7 @@ fn nobody_trades_through_a_wall() {
         h.put_up(at, "base:granite");
     }
     h.interact(0, foot, Hotbar(0));
-    h.bargain(0, foot, TradeSide::Sells, 0);
+    h.bargain(0, foot, TradeSide::Sells);
     h.pump(3);
     assert!(h.received::<StallView>(0).is_empty());
     assert_eq!(h.owned(0, "base:copper-coin"), 100);
@@ -352,7 +446,7 @@ fn nobody_trades_through_a_wall() {
     h.interact(0, head, Hotbar(0));
     h.pump(3);
     assert!(h.received::<StallView>(0)[0].opens);
-    h.bargain(0, foot, TradeSide::Sells, 0);
+    h.bargain(0, foot, TradeSide::Sells);
     h.pump(3);
     assert!(h.owned(0, "base:copper-coin") < 100);
 }
@@ -362,7 +456,9 @@ fn nobody_trades_through_a_wall() {
 #[test]
 fn work_ends_at_the_land_of_others() {
     let (mut h, at) = Harness::village();
-    let claimed = |h: &Harness, at| h.generator().is_claimed(at);
+    let claimed = |h: &Harness, at: BlockPos| {
+        h.generator().estate(at.column()).contains(at)
+    };
     // High above the roofs, where nothing else is in the way.
     let mut free = BlockPos(at + 24 * IVec3::Y);
     while claimed(&h, free) {
@@ -421,16 +517,31 @@ fn trees_at_the_edge_stay() {
     let mut h = Harness::yard(1);
     let (tree, notch) = {
         let world = h.generator();
-        let homes: Vec<_> = world.villages(2500).map(|(_, at)| at).collect();
-        let around = homes.into_iter().flat_map(|at| {
-            let column = at.div_euclid(IVec2::splat(32));
+        // Look for the land of people in villages and camps, the nearest columns first.
+        let mut columns: Vec<_> = (-80..=80)
+            .flat_map(|x| (-80..=80).map(move |z| IVec2::new(x, z)))
+            .collect();
+        columns.sort_unstable_by_key(|it| (it.length_squared(), it.to_array()));
+        let homes = columns.into_iter().filter(|&column| {
+            let estate = world.estate(column);
+            // Every house with its land is much wider than this.
+            let mut cells = (0..64).map(|i| IVec2::new(i % 8, i / 8) * 4);
+            cells.any(|at| {
+                let at = column * 32 + at;
+                estate.contains(BlockPos(at.extend(300).xzy()))
+            })
+        });
+        let around = homes.flat_map(|column| {
             (0..9).map(move |i| column + IVec2::new(i % 3 - 1, i / 3 - 1))
         });
         let mut roots = around.flat_map(|column| world.tree_roots(column));
         roots
             .find_map(|(root, _)| {
-                let claimed = |pos| world.is_claimed(pos);
-                let tree = world.tree_at(root).filter(|_| !claimed(root))?;
+                let claimed =
+                    |pos: BlockPos| world.estate(pos.column()).contains(pos);
+                let known = |column| Some(world.native(column));
+                let tree = world.tree_at(root, known);
+                let tree = tree.filter(|_| !claimed(root))?;
                 let across = tree.cells.iter().any(|it| claimed(it.0));
                 across.then_some((tree, root))
             })

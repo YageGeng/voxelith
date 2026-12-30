@@ -1,4 +1,6 @@
 //! Replay the input of a frame over the open panel.
+use std::num::NonZeroU16;
+
 use bevy::{
     ecs::system::SystemParam,
     input::mouse::MouseScrollUnit,
@@ -131,8 +133,8 @@ impl ScreenInput<'_, '_> {
             Some((&Slot::Cell(slot), ..)) => Pointed::Cell(slot),
             Some((&Slot::Creative(item), ..)) => Pointed::Creative(item),
             Some((&Slot::Shape(item), ..)) => Pointed::Shape(item),
-            Some((&Slot::Offer { side, index, .. }, ..)) => {
-                Pointed::Offer(side, index)
+            Some((&Slot::Offer { side, item, .. }, ..)) => {
+                Pointed::Offer(side, item)
             },
             _ if self
                 .panels
@@ -290,12 +292,21 @@ impl ScreenInput<'_, '_> {
                 _ => None,
             };
             *self.held = Some((key, shape));
-            if let Pointed::Offer(side, index) = pointed {
-                let all = quick;
-                let bargain = Bargain { side, index, all };
-                let bags = &actions.player.inventory;
-                let request = self.desk.request(bargain, &self.goods, bags);
-                self.trades.write_batch(request);
+            if let Pointed::Offer(side, item) = pointed {
+                // The label only promises something for the left button.
+                if button == ClickButton::Left {
+                    // Each notch of the wheel is a click of its own.
+                    let clicks = NonZeroU16::new(notches.into());
+                    let most = if quick {
+                        NonZeroU16::MAX
+                    } else {
+                        clicks.unwrap_or(NonZeroU16::MIN)
+                    };
+                    let bargain = Bargain { side, item, most };
+                    let bags = &actions.player.inventory;
+                    let request = self.desk.request(bargain, &self.goods, bags);
+                    self.trades.write_batch(request);
+                }
             } else if self.position.is_some_and(|pos| self.over_scrollbar(pos))
             {
                 // A press on this part of the frame belongs to Bevy until release.

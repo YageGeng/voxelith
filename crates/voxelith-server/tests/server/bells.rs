@@ -1,11 +1,13 @@
 //! Hang bells on animals, find them again and get the bells back.
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    DamageCause, GameMode, HeldSlot::Offhand, Herd, Individual, Vitals,
+    DamageCause, GameMode,
+    HeldSlot::{Hotbar, Offhand},
+    Herd, Individual, Vitals,
 };
 use voxelith_protocol::{
-    AnimalAct, AnimalCare, Hold, HoldUse, Noise, Pat, PlayerPose, Posture,
-    Stab, WorldNoise,
+    AnimalAct, Hold, HoldUse, Noise, Pat, PlayerPose, Posture, Stab,
+    WorkStopped,
 };
 
 use super::harness::{Harness, NOON};
@@ -17,28 +19,54 @@ impl Harness {
 
     /// Stand beside one animal of a generation, which people keep or not, with two bells.
     fn herder(code: &str, generation: u16, kept: bool) -> Self {
-        let herds = [(code, &[Harness::PEN][..])];
-        let mut h = Self::meadow_of(NOON, 1, &herds, |herd| {
-            if kept {
-                (herd.room, herd.stock) = (0, 0.);
-            }
-            for own in &mut herd.animals {
-                own.generation = generation;
-            }
+        let mut h = Self::beside(NOON, (code, kept), |own| {
+            own.generation = generation;
         });
-        h.player(0).mode = GameMode::Survival;
         h.in_hand(0, Self::BELL, 2);
         h
-    }
-
-    /// Tell how the only animal fares.
-    fn care(&self) -> AnimalCare {
-        self.cares().first().expect("one animal").1
     }
 
     /// Hold the button with the bell on the only animal until it hangs or not.
     fn put_on(&mut self) {
         self.hold_at(0, Self::HANGING, 1.5, 0.5);
+    }
+
+    /// Hold the button with the bell on the only animal while something happens right before
+    /// each tick. Tell in which one the bell got there.
+    fn hang_while(
+        &mut self,
+        mut change: impl FnMut(&mut Self, usize),
+    ) -> Option<usize> {
+        let slot = Hotbar(0);
+        let (target, press) = (None, 1);
+        self.send(
+            0,
+            HoldUse::Start(Hold {
+                slot,
+                target,
+                press,
+            }),
+        );
+        let bells = self.owned(0, Self::BELL);
+        let hung = (0..Self::HANGING + 4).find(|&tick| {
+            change(self, tick);
+            self.follow(0, 1, 1.5, 0.5);
+            self.owned(0, Self::BELL) < bells
+        });
+        self.send(0, HoldUse::Release);
+        hung
+    }
+
+    /// Press the button for the other hand, without any block in sight.
+    fn press_offhand(&mut self) {
+        self.send(
+            0,
+            HoldUse::Start(Hold {
+                slot: Offhand,
+                target: None,
+                press: 1,
+            }),
+        );
     }
 
     /// Reach out for the bell of the only animal.
@@ -58,12 +86,6 @@ impl Harness {
         let own: &Individual = all.next().expect("one animal");
         assert!(all.next().is_none());
         own.bell
-    }
-
-    /// Count the sounds of bells that the player has heard.
-    fn rings(&self) -> usize {
-        let noises = self.received::<WorldNoise>(0).iter();
-        noises.filter(|it| it.noise == Noise::Bell).count()
     }
 }
 
@@ -144,18 +166,8 @@ fn leaving_lets_go_of_a_led_animal() {
 #[test]
 fn a_rope_is_enough_for_a_bell() {
     let mut h = Harness::herder("base:goat", 0, true);
-    let rope = h.stack("base:rope", 1);
-    let bell = h.player(0).inventory.hotbar[0];
-    h.player(0).inventory.hotbar[0] = Some(rope);
-    h.hold_at(0, 25, 1.5, 0.5);
-    h.pump(20);
+    h.lead();
     assert!(h.care().led);
-    // The rope stays in the other hand.
-    {
-        let mut player = h.player(0);
-        player.inventory.offhand = player.inventory.hotbar[0].take();
-        player.inventory.hotbar[0] = bell;
-    }
     h.put_on();
     let care = h.care();
     assert!(care.bell && care.led, "{care:?}");
@@ -168,13 +180,7 @@ fn a_rope_is_enough_for_a_bell() {
         h.face(0, place.lerp(h.spawn + away, share), 0.);
         h.pump(3);
     }
-    h.send(
-        0,
-        HoldUse::Start(Hold {
-            slot: Offhand,
-            target: None,
-        }),
-    );
+    h.press_offhand();
     h.follow(0, 25, 1.5, 0.5);
     h.send(0, HoldUse::Release);
     h.pump(25);
@@ -184,6 +190,72 @@ fn a_rope_is_enough_for_a_bell() {
     h.saved();
     let post = h.bell_on_disk().expect("a bell");
     assert!(post.distance(at) < 4., "{post} and {at}");
+}
+
+/// An animal from the wild belongs to somebody only for as long as the rope holds, up to the
+/// very tick in which the bell would hang. One that was bred takes it anyway.
+#[test]
+fn a_bell_needs_the_rope_to_the_end() {
+    let led = |generation| {
+        let mut h = Harness::herder("base:goat", generation, true);
+        h.lead();
+        assert!(h.care().led);
+        h
+    };
+    let last = led(0).hang_while(|_, _| {}).expect("a bell in the end");
+    for (generation, early) in [(0, 5), (0, 1), (0, 0), (1, 1), (1, 0)] {
+        let context = format!("{generation}, {early} ticks early");
+        let mut h = led(generation);
+        let hung = h.hang_while(|h, tick| {
+            if tick + early == last {
+                h.player(0).inventory.offhand = None;
+            }
+        });
+        let owned = generation > 0;
+        assert_eq!(hung, owned.then_some(last), "{context}");
+        // The client sees the rope, but not that it is gone here.
+        let stops = h.received::<WorkStopped>(0).len();
+        assert_eq!(stops, usize::from(!owned), "{context}");
+        h.pump(25);
+        let care = h.care();
+        assert_eq!((care.bell, care.led), (owned, false), "{context}");
+        let left = 2 - u16::from(owned);
+        assert_eq!(h.owned(0, Harness::BELL), left, "{context}");
+    }
+    // Whoever has let go on purpose has nothing to hang it on either.
+    let mut h = led(0);
+    h.press_offhand();
+    h.follow(0, 25, 1.5, 0.5);
+    h.send(0, HoldUse::Release);
+    h.follow(0, 25, 1.5, 0.5);
+    assert!(!h.care().led);
+    assert_eq!(h.hang_while(|_, _| {}), None);
+    // It fights its way out in the very tick in which the bell would hang, or one later.
+    for late in [0, 1] {
+        let mut h = Harness::herder("base:goat", 0, true);
+        let rope = h.stack("base:rope", 1);
+        let bells = h.player(0).inventory.hotbar[0].replace(rope);
+        h.send(
+            0,
+            HoldUse::Start(Hold {
+                slot: Hotbar(0),
+                target: None,
+                press: 1,
+            }),
+        );
+        // The rope wears down as soon as the animal hangs on it.
+        while h.player(0).inventory.hotbar[0] == Some(rope) {
+            h.follow(0, 1, 1.5, 0.5);
+        }
+        h.send(0, HoldUse::Release);
+        let mut player = h.player(0);
+        let hands = &mut player.inventory;
+        hands.offhand = std::mem::replace(&mut hands.hotbar[0], bells);
+        let fight = Harness::ticks(Individual::STRUGGLE);
+        h.follow(0, fight - (last + 1) - late, 1.5, 0.5);
+        let hung = h.hang_while(|_, _| {});
+        assert_eq!(hung, (late == 1).then_some(last), "{late}");
+    }
 }
 
 /// Everybody else has to leave an animal on a rope alone, and the dead have no hands.
@@ -289,7 +361,7 @@ fn a_bell_keeps_an_animal_near() {
             h.face(0, at.with_y(h.spawn.y) + DVec3::Z * 12., 0.);
             h.pump(5);
         }
-        let rings = h.rings();
+        let rings = h.heard(Noise::Bell);
         if bell {
             let range = Individual::BELL_RANGE + 1.;
             assert!(farthest < range, "{farthest}");

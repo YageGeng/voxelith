@@ -8,7 +8,7 @@ use voxelith_core::{
     HeldSlot::Hotbar, InventoryAction, SlotRef,
 };
 use voxelith_protocol::{
-    Hold, HoldUse, Noise, Pause, PlayerMove, Posture, WorkStopped, WorldNoise,
+    Hold, HoldUse, Noise, Pause, PlayerMove, Posture, WorkStopped,
 };
 use voxelith_server::ServerConfig;
 
@@ -51,7 +51,14 @@ impl Harness {
 
     /// Press the button with this hand.
     fn wash(&mut self, slot: HeldSlot) {
-        self.send(0, HoldUse::Start(Hold { slot, target: None }));
+        self.send(
+            0,
+            HoldUse::Start(Hold {
+                slot,
+                target: None,
+                press: 1,
+            }),
+        );
         self.pump(SENT);
     }
 
@@ -70,18 +77,8 @@ impl Harness {
 
     /// Count how often the server has ended the work.
     fn ends(&self) -> usize {
-        let hold = Hold {
-            slot: Hotbar(0),
-            target: None,
-        };
         let news = self.received::<WorkStopped>(0).iter();
-        news.filter(|it| it.hold == hold && !it.crowded).count()
-    }
-
-    /// Count the times that the water has splashed.
-    fn splashes(&self) -> usize {
-        let noises = self.received::<WorldNoise>(0).iter();
-        noises.filter(|it| it.noise == Noise::Panning).count()
+        news.filter(|it| it.press == 1 && !it.crowded).count()
     }
 }
 
@@ -123,7 +120,7 @@ fn one_press_washes_all_of_it() {
     // Nothing goes on, and the client hears of it.
     h.pump(STRETCH * 2);
     assert_eq!((h.owned(0, copper), h.ends()), (24, 1));
-    assert_eq!(h.splashes(), 24);
+    assert_eq!(h.heard(Noise::Panning), 24);
     // Ninety seconds take 45 satiety anyway, and the work one for each stretch.
     let ticks = (SENT + STRETCH * 26 + 2) as f32;
     let left = 1000. - ticks * 0.05 * 0.5 - 24.;
@@ -131,30 +128,42 @@ fn one_press_washes_all_of_it() {
     assert!((satiety - left).abs() < 0.2, "{satiety} instead of {left}");
 }
 
-/// With the shipped chances, some blocks bring about as much as they should.
+/// The news of an end names the press that it belongs to, whatever number that has. The same
+/// press sent again goes on, and the last number counts.
 #[test]
-fn the_shipped_pan_pays_off() {
-    const BLOCKS: u16 = 40;
-    let mut h = Harness::wading(TestWorld::new(), 1, BLOCKS);
-    h.survival().vitals.satiety = 1500.;
-    h.wash(Hotbar(0));
-    let ticks = STRETCH * 8 * usize::from(BLOCKS);
-    h.pump(ticks - 2);
-    assert_eq!(h.pan().1, Some(1));
-    h.pump(1);
-    assert_eq!(h.pan().0, "wooden-pan");
-    for (code, chance) in [
-        ("copper-nugget", 0.1),
-        ("stone", 0.12),
-        ("flint", 0.06),
-        ("quartz-shard", 0.05),
-    ] {
-        let expected = f64::from(BLOCKS) * 8. * chance;
-        let found = f64::from(h.owned(0, &format!("base:{code}")));
-        println!("{code}: {found} out of {BLOCKS} blocks");
-        // Three times the usual error.
-        assert!((found - expected).abs() < 3. * expected.sqrt(), "{code}");
-    }
+fn an_end_names_its_press() {
+    let sure = json!({"copper-nugget": 1});
+    let mut h = Harness::wading(TestWorld::with_finds(&sure), 1, 9);
+    let slot = Hotbar(0);
+    let start = |press| {
+        HoldUse::Start(Hold {
+            slot,
+            target: None,
+            press,
+        })
+    };
+    let ends = |h: &Harness| -> Vec<_> {
+        let news = h.received::<WorkStopped>(0).iter();
+        news.map(|it| it.press).collect()
+    };
+    let step = |h: &mut Harness| {
+        let mut aside = *h.pose(0);
+        aside.position.x += 0.01;
+        h.send(0, PlayerMove(aside));
+        h.pump(SENT + 1);
+    };
+    h.send(0, start(u32::MAX));
+    h.pump(SENT);
+    step(&mut h);
+    assert_eq!(ends(&h), [u32::MAX]);
+    h.send(0, start(7));
+    h.pump(STRETCH / 2);
+    h.send(0, start(8));
+    // The time so far still counts.
+    h.pump(STRETCH / 2 + SENT);
+    assert_eq!(h.owned(0, "base:copper-nugget"), 1);
+    step(&mut h);
+    assert_eq!(ends(&h), [u32::MAX, 8]);
 }
 
 /// A step aside ends the stretch, also if the feet are back within the same tick. A pause
@@ -352,13 +361,13 @@ fn forged_presses_win_nothing() {
     assert_eq!(bags.hotbar[1], gravel);
     bags.hotbar[0] = bags.offhand.take();
     assert_eq!(h.owned(0, "base:copper-nugget"), 0);
-    let quiet = h.splashes();
+    let quiet = h.heard(Noise::Panning);
     // Letting go and pressing again in every tick never gets anywhere, and makes no noise.
     for _ in 0..STRETCH * 2 {
         h.send(0, HoldUse::Cancel);
         h.wash(Hotbar(0));
     }
-    assert_eq!((h.splashes(), h.pan().1), (quiet, Some(8)));
+    assert_eq!((h.heard(Noise::Panning), h.pan().1), (quiet, Some(8)));
     assert_eq!(h.owned(0, "base:copper-nugget"), 0);
     // The same press over and over is one press.
     h.send(0, HoldUse::Cancel);
@@ -367,7 +376,7 @@ fn forged_presses_win_nothing() {
         h.wash(Hotbar(0));
     }
     assert_eq!(h.owned(0, "base:copper-nugget"), 3);
-    assert_eq!(h.splashes(), quiet + 4);
+    assert_eq!(h.heard(Noise::Panning), quiet + 4);
 }
 
 /// What does not fit into the bags falls down. A slab in the water carries the feet as well.

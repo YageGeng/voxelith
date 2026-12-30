@@ -340,6 +340,11 @@ fn invalid_ground_and_water_rules_name_the_field() {
                 ("/block", json!("base:x"), ".hosts[base:andesite]"),
                 ("/hosts", json!([]), ".grades"),
                 ("/hosts", json!({}), ".hosts must not be empty"),
+                (
+                    "/hosts",
+                    json!(["base:slate", "base:slate"]),
+                    ".hosts must name base:slate only once",
+                ),
                 ("/hosts", json!({"base:granite": "good"}), ".hosts"),
                 ("/hosts", json!({"base:x": "poor"}), ".hosts[base:x]"),
                 // Whatever stands on the ground is no rock.
@@ -861,6 +866,92 @@ fn invalid_caves_name_the_field() {
     fs::remove_dir_all(fixture.root).unwrap();
 }
 
+/// A pack may do without ores, but every mistake in their rules has its place.
+#[test]
+fn invalid_ores_name_the_field() {
+    let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
+    let registry = Fixture::bundled_blocks();
+    let fixture = Fixture { root, registry }.editable("ores").unwrap();
+    let file = fixture.root.join("base/worldgen/ores.json");
+    let good: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let load = |rules: &serde_json::Value| {
+        fs::write(&file, rules.to_string()).unwrap();
+        WorldGenConfig::load(&fixture.root, &fixture.registry)
+    };
+    let lode = good.pointer("/ores/0/lodes/1").unwrap();
+    for (path, value, expected) in [
+        ("/crystals", json!(1.5), "crystals: expected a share"),
+        ("/ores/1/code", json!("native-copper"), "ores[1].code"),
+        ("/ores/0/code", json!(" "), "ores[0].code"),
+        (
+            "/ores/3/deepening",
+            json!(-1),
+            "deepening: expected a share",
+        ),
+        ("/ores/0/patch", json!(0), "ores[0].patch"),
+        ("/ores/0/cover", json!(1.1), "ores[0].cover"),
+        ("/ores/0/grades/0", json!(-1), "ores[0].grades"),
+        ("/ores/0/grades/0", json!(1e39), "ores[0].grades"),
+        (
+            "/ores/0/lodes/0/fill",
+            json!(1.1),
+            "ores[0].lodes[0].fill: expected a share",
+        ),
+        // Too large for the number that holds it, so it would be infinite.
+        (
+            "/ores/0/lodes/0/fill",
+            json!(1e39),
+            "ores[0].lodes[0].fill: expected a share",
+        ),
+        (
+            "/ores/0/lodes/0/chance",
+            json!(-0.1),
+            "ores[0].lodes[0].chance: expected a share",
+        ),
+        ("/ores/0/lodes/0/fill", json!(null), "ores[0].lodes[0].fill"),
+        (
+            "/ores/0/lodes/0/spacing",
+            json!(0),
+            "ores[0].lodes[0].spacing",
+        ),
+        // The corners of such squares would lie beyond all numbers.
+        (
+            "/ores/0/lodes/0/spacing",
+            json!(i32::MAX),
+            "ores[0].lodes[0].spacing must be at least 1 and at most 12288",
+        ),
+        (
+            "/ores/0/lodes/0/height",
+            json!([1, 17]),
+            "ores[0].lodes[0].height",
+        ),
+        (
+            "/ores/0/lodes",
+            json!(vec![lode; 17]),
+            "ores[0].lodes has 17 entries, expected at most 16",
+        ),
+        ("/ores/3/child/chance", json!(2), "chance: expected a share"),
+        ("/ores/3/child/fill", json!(-1), "fill: expected a share"),
+        ("/ores/3/child/of", json!("coal"), "ores[3].child.of"),
+    ] {
+        let mut rules = good.clone();
+        *rules.pointer_mut(path).unwrap() = value;
+        let message = load(&rules).unwrap_err().to_string();
+        assert!(
+            message.contains("ores.json") && message.contains(expected),
+            "{path}: expected {expected}, got {message}"
+        );
+    }
+    let mut rules = good.clone();
+    let spacing = rules.pointer_mut("/ores/0/lodes/0/spacing").unwrap();
+    *spacing = json!(12288);
+    load(&rules).unwrap();
+    fs::remove_file(&file).unwrap();
+    WorldGenConfig::load(&fixture.root, &fixture.registry).unwrap();
+    fs::remove_dir_all(fixture.root).unwrap();
+}
+
 /// A pack may do without ruins, but every mistake in their drawings has its place.
 #[test]
 fn invalid_ruins_name_the_field() {
@@ -892,8 +983,27 @@ fn invalid_ruins_name_the_field() {
     };
     load(&good).unwrap();
     let wide = "#".repeat(33);
+    let tall = vec![vec!["#"]; 65];
+    let [vessel, plan] = ["/vessels/0", "/plans/0"]
+        .map(|path| good.pointer(path).unwrap().clone());
     for (path, value, expected) in [
         ("/spacing", json!(2), "spacing must be at least 3"),
+        ("/spacing", json!(12289), "at most 12288"),
+        (
+            "/vessels",
+            json!(vec![vessel; 257]),
+            "vessels has 257 entries, expected at most 256",
+        ),
+        (
+            "/plans",
+            json!(vec![plan; 257]),
+            "plans has 257 entries, expected at most 256",
+        ),
+        (
+            "/plans/0/layers",
+            json!(tall),
+            "plans[0].layers has 65 entries, expected at most 64",
+        ),
         ("/chance", json!(1.1), "chance: expected a share"),
         ("/bricks", json!(-0.1), "bricks: expected a share"),
         ("/decay", json!(2), "decay: expected a share"),
@@ -929,7 +1039,11 @@ fn invalid_ruins_name_the_field() {
         ("/plans/0/buried", json!(3), "plans[0].buried"),
         ("/plans/0/layers", json!([]), "plans[0].layers"),
         ("/plans/0/layers", json!([[]]), "plans[0].layers"),
-        ("/plans/0/layers", json!([[wide]]), "plans[0].layers"),
+        (
+            "/plans/0/layers",
+            json!([[wide]]),
+            "plans[0].layers must all have the same size of 1 to 32 cells",
+        ),
         ("/plans/0/layers/1", json!(["#"]), "plans[0].layers"),
         (
             "/plans/0/layers/1",
@@ -1044,11 +1158,23 @@ fn invalid_settlements_name_the_field() {
             "houses[0].layers[0][0][0]",
         ),
         ("/legend/p/facing", json!("up"), "legend.p.facing"),
+        ("/houses/0/code", json!(" "), "houses[0].code"),
+        (
+            "/houses/0/layers",
+            json!(vec![vec!["p"]; 65]),
+            "houses[0].layers has 65 entries, expected at most 64",
+        ),
         ("/houses/0/buried", json!(0), "houses[0].buried"),
         ("/houses/0/buried", json!(3), "houses[0].buried"),
         ("/houses/0/layers/1", json!(["p p"]), "houses[0].layers"),
         ("/houses/0/layers/2/1", json!("p?p"), "layers[2][1][1]"),
+        ("/kinds/0/code", json!(""), "kinds[0].code"),
         ("/kinds/0/spacing", json!(20), "kinds[0].spacing"),
+        (
+            "/kinds/0/spacing",
+            json!(12289),
+            "kinds[0].spacing must be at least 23 and at most 12288",
+        ),
         ("/kinds/0/chance", json!(2), "chance: expected a share"),
         ("/kinds/0/tries", json!(0), "kinds[0].tries"),
         ("/kinds/0/tries", json!(33), "kinds[0].tries"),
@@ -1073,13 +1199,31 @@ fn invalid_settlements_name_the_field() {
             fields => fields[key] = value,
         }
         let message = load(&rules).unwrap_err().to_string();
-        assert!(message.contains(expected), "{path}: {message}");
+        assert!(
+            message.contains("settlements.json") && message.contains(expected),
+            "{path}: {message}"
+        );
     }
-    let mut twice = good.clone();
-    let hut = twice["houses"][0].clone();
-    twice["houses"].as_array_mut().unwrap().push(hut);
-    let message = load(&twice).unwrap_err().to_string();
-    assert!(message.contains("houses[1].code"), "{message}");
+    // No two entries share a name, and no list goes on forever.
+    for (list, count, expected) in [
+        ("/houses", 2, "houses[1].code"),
+        ("/houses", 65, "houses has 65 entries, expected at most 64"),
+        ("/kinds", 2, "kinds[1].code"),
+        ("/kinds", 257, "kinds has 257 entries, expected at most 256"),
+        (
+            "/kinds/0/lots",
+            65,
+            "kinds[0].lots has 65 entries, expected at most 64",
+        ),
+    ] {
+        let mut rules = good.clone();
+        let entries = rules.pointer_mut(list).unwrap().as_array_mut().unwrap();
+        let entry = entries[0].clone();
+        entries.resize(count, entry.clone());
+        entries.fill(entry);
+        let message = load(&rules).unwrap_err().to_string();
+        assert!(message.contains(expected), "{list}: {message}");
+    }
     fs::remove_file(&file).unwrap();
     WorldGenConfig::load(&fixture.root, &fixture.registry).unwrap();
     fs::remove_dir_all(fixture.root).unwrap();

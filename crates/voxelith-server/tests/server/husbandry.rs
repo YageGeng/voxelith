@@ -260,7 +260,14 @@ fn a_rope_belongs_to_its_holder() {
         // The other one tries it from the same place.
         let slot = Hotbar(0);
         let target = None;
-        h.send(1, HoldUse::Start(Hold { slot, target }));
+        h.send(
+            1,
+            HoldUse::Start(Hold {
+                slot,
+                target,
+                press: 1,
+            }),
+        );
         for _ in 0..30 {
             h.follow(0, 1, 2., 0.6);
             let at = *h.pose(0);
@@ -484,6 +491,7 @@ fn wild_mothers_kick() {
             HoldUse::Start(Hold {
                 slot: Hotbar(0),
                 target: None,
+                press: 1,
             }),
         );
         // She does not run from a builder, and only survivors get hurt.
@@ -627,7 +635,14 @@ fn hands_fill_the_troughs() {
     let fill = |h: &mut Harness, ticks| {
         let slot = Hotbar(0);
         let target = Some(at);
-        h.send(0, HoldUse::Start(Hold { slot, target }));
+        h.send(
+            0,
+            HoldUse::Start(Hold {
+                slot,
+                target,
+                press: 1,
+            }),
+        );
         h.pump(ticks);
         h.send(0, HoldUse::Cancel);
         h.pump(2);

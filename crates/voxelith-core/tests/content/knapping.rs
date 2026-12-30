@@ -460,7 +460,7 @@ fn duplicate_work_is_corrupt() {
         0f64,
         [0u8; 5],
         vec![work; 2],
-        [0u8; 3],
+        [0u8; 4],
     ))
     .unwrap();
     assert!(matches!(

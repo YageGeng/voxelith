@@ -458,8 +458,8 @@ impl Sheet<'_> {
                         let item = input
                             .and_then(|input| self.scribe.example(input.item));
                         let count = input
-                            .filter(|input| input.count > 1)
-                            .map(|input| input.count.to_string());
+                            .map(|input| Scribe::amount(way, input.count))
+                            .filter(|count| count != "1");
                         self.cell(grid, item, &count.unwrap_or_default());
                     }
                 });

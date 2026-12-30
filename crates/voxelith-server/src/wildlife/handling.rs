@@ -159,28 +159,38 @@ impl Beasts<'_, '_> {
     ) -> Result<Mut<'_, Animal>, &'static str> {
         let (_, animal) =
             self.animals.get_mut(target).map_err(|_gone| "no animal")?;
-        let taken = animal.leash.as_ref().is_some_and(|it| it.holder != who);
-        if taken || !animal.is_free() {
+        if !animal.allows(who) {
             return Err("it belongs to somebody else or is not free");
         }
         Ok(animal)
     }
 
+    /// Tell whether an animal hangs on a rope that this player with these things still holds.
+    ///
+    /// Animals notice a lost rope only when they move, which comes after all work of a tick.
+    /// So whatever needs the rope asks here, both while it goes on and before it takes effect.
+    fn leads(&self, who: Entity, bags: &Inventory, animal: &Animal) -> bool {
+        animal.leash.as_ref().is_some_and(|it| {
+            it.holder == who && !it.is_fought_off(self.clock.elapsed)
+        }) && bags.holds_rope(&self.registry.0.items)
+    }
+
     /// Hang a bell on an animal that belongs to people, which stays around this place from
-    /// then on.
+    /// then on. One from the wild only belongs to whoever still leads it.
     pub(crate) fn hang(
         &mut self,
         target: Entity,
-        who: Entity,
+        (who, bags): (Entity, &Inventory),
         bell: ItemId,
     ) -> Result<(), &'static str> {
         let content = Arc::clone(&self.registry.0);
+        let led = self.animals.get(target);
+        let led = led.is_ok_and(|(_, it)| self.leads(who, bags, it));
         let mut animal = self.own(target, who)?;
         let def = content.animals.def(animal.pack.species);
         if def.and_then(AnimalDef::bell) != Some(bell) {
             return Err("this is no bell for it");
         }
-        let led = animal.leash.is_some();
         if animal.own.bell.is_some()
             || !Individual::is_owned(animal.own.generation, led)
         {
@@ -270,8 +280,8 @@ impl Beasts<'_, '_> {
         Some(kick.build())
     }
 
-    /// Tell whether somebody with these things can go on shearing an animal. One that only
-    /// belongs to them by the rope does so for as long as the rope holds.
+    /// Tell whether somebody with these things can shear an animal. One that only belongs to
+    /// them by the rope does so for as long as the rope holds.
     pub(crate) fn can_shear(
         &self,
         target: Entity,
@@ -285,24 +295,23 @@ impl Beasts<'_, '_> {
         let Some(def) = content.animals.def(animal.pack.species) else {
             return false;
         };
-        let leash = animal.leash.as_ref();
-        let led = leash.is_some_and(|it| {
-            it.holder == who
-                && it.until.is_none_or(|until| self.clock.elapsed < until)
-                && bags.holds_rope(&content.items)
-        });
+        let led = self.leads(who, bags, animal);
         let hour = self.clock.time().total_hours;
-        leash.is_none_or(|it| it.holder == who)
-            && animal.own.can_shear(def, hour, led)
+        animal.allows(who) && animal.own.can_shear(def, hour, led)
     }
 
-    /// Take the wool off an animal, which the caller has checked with [`Self::can_shear`]. It
-    /// gives nothing but a kick if it does not want to.
+    /// Take the wool off an animal with these things. It gives nothing but a kick if it does
+    /// not want to.
     pub(crate) fn shear(
         &mut self,
         target: Entity,
         who: Entity,
+        bags: &Inventory,
     ) -> Result<Handout, &'static str> {
+        // No animal kicks for what it does not have.
+        if !self.can_shear(target, who, bags) {
+            return Err("it has no wool for this player");
+        }
         let content = Arc::clone(&self.registry.0);
         let hour = self.clock.time().total_hours;
         let animal = self.own(target, who)?;
@@ -334,26 +343,24 @@ impl Beasts<'_, '_> {
     ) -> Result<Option<(Arms, Carrying)>, &'static str> {
         let content = Arc::clone(&self.registry.0);
         let hour = self.clock.time().total_hours;
-        let Ok((_, mut animal)) = self.animals.get_mut(target) else {
-            return Err("no animal");
-        };
-        let species = animal.pack.species;
-        let def = content.animals.def(species).ok_or("no such animal")?;
         // Whoever leads it wants to keep it.
-        let taken = animal.leash.as_ref().is_some_and(|it| it.holder != who);
-        if taken || !animal.is_free() || !animal.own.pat(def, hour) {
+        let mut animal = self.own(target, who)?;
+        let pack = animal.pack;
+        let species = pack.species;
+        let def = content.animals.def(species).ok_or("no such animal")?;
+        if !animal.own.pat(def, hour) {
             return Err("it does not want to be touched");
         }
-        self.voices.call(def, Call::Idle, animal.own.pos);
-        let seconds = def.cub_seconds(&animal.own, hour);
+        let own = animal.own;
+        self.voices.call(def, Call::Idle, own.pos);
+        let seconds = def.cub_seconds(&own, hour);
         let Some(seconds) = seconds.filter(|_| basket) else {
             return Ok(None);
         };
         let end = self.clock.elapsed + Duration::from_secs_f32(seconds);
-        let own = animal.own;
         let load = Arms::hold(species, own, &content, (hour, end));
         let load = load.ok_or("nobody can carry it")?;
-        let pack = animal.pack.find(&mut self.wildlife.columns);
+        let pack = pack.find(&mut self.wildlife.columns);
         if !pack.is_some_and(|pack| pack.dismiss(target)) {
             return Err("somebody else has it");
         }

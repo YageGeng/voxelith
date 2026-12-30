@@ -499,3 +499,113 @@ fn copper_goods_craft() {
     let channels = Fixtures::crafted(&content, rows);
     assert_eq!(channels, made("water-channel", 4));
 }
+
+/// A batch wears one tool down, so a kind of tool has to be there, and nothing of it may come
+/// in stacks.
+#[test]
+fn tools_have_to_be_there_one_by_one() {
+    let dir = Fixtures::crafting();
+    let tool = |tier: u8| format!(r#"{{"tool":"axe","tier":{tier}}}"#);
+    let station = |tool: &str| {
+        format!(
+            r#"{{"station":"andesite","input":"andesite","tool":{tool},
+                "outputs":[{{"item":"axe","count":1}}],"seconds":1}}"#
+        )
+    };
+    // The only axe is of the second tier, which serves for the first one as well.
+    for (tier, there) in [(0, true), (1, true), (2, true), (3, false)] {
+        let inputs = format!(r#""ingredients":["andesite",{}]"#, tool(tier));
+        Fixtures::recipe(&dir, "cut", &inputs);
+        Fixtures::write(&dir, "processing/cut", station(&tool(tier)));
+        if there {
+            Fixtures::load(dir.path()).unwrap();
+            continue;
+        }
+        let words = &["no item is a tool"];
+        Fixtures::rejected(&dir, "recipes/cut", "ingredients[1].tool", words);
+        std::fs::remove_file(dir.path().join("test/recipes/cut.json")).unwrap();
+        Fixtures::rejected(&dir, "processing/cut", "tool.tool", words);
+    }
+    // One rope would wear down for the whole bundle.
+    let rope = |stack: u16| {
+        format!(
+            r#"{{"code":"rope","texture":"rock","max_stack":{stack},
+                "tool":{{"kind":"rope","tier":0,"speed":1,"durability":5}}}}"#
+        )
+    };
+    let shape = r#""shape":["RR"],"keys":{"R":{"tool":"rope"}}"#;
+    Fixtures::recipe(&dir, "cut", shape);
+    Fixtures::write(&dir, "processing/cut", station(r#"{"tool":"rope"}"#));
+    Fixtures::write(&dir, "items/rope", rope(16));
+    let words = &["never stacks"];
+    Fixtures::rejected(&dir, "recipes/cut", "keys.R.tool", words);
+    std::fs::remove_file(dir.path().join("test/recipes/cut.json")).unwrap();
+    Fixtures::rejected(&dir, "processing/cut", "tool.tool", words);
+    Fixtures::write(&dir, "items/rope", rope(1));
+    Fixtures::load(dir.path()).unwrap();
+}
+
+/// A recipe that takes metal apart needs something with metal in it.
+#[test]
+fn salvage_needs_metal() {
+    let dir = Fixtures::crafting();
+    let recipe = r#"{"salvages":true,"ingredients":[{"tool":"axe"}]}"#;
+    Fixtures::write(&dir, "recipes/salvage", recipe);
+    let words = &["nothing contains any metal"];
+    Fixtures::rejected(&dir, "recipes/salvage", "salvages", words);
+}
+
+/// Every shipped recipe comes out of its own grid, also with the IDs of a server.
+#[test]
+fn every_recipe_finds_its_grid() {
+    let content = Fixtures::bundled();
+    let blocks = content.blocks.codes();
+    let mut items = content.items.codes();
+    // The items of blocks come before all others.
+    let placed = content.items.iter();
+    let placed = placed.take_while(|(_, def)| def.block.is_some()).count();
+    items[placed..].reverse();
+    let remote = content.reordered(&blocks, &items).unwrap();
+    // Without the chisels, everything about them is gone, and the rest moves up.
+    let less = items.iter().filter(|code| !code.contains("chisel"));
+    let less: Vec<_> = less.cloned().collect();
+    let less = content.reordered(&blocks, &less).unwrap();
+    assert!(less.recipes.all().len() < content.recipes.all().len());
+    for content in [&content, &remote, &less] {
+        let mut checked = 0;
+        for recipe in content.recipes.all() {
+            // Mending needs something worn, which has tests of its own.
+            if recipe.carries == Some(recipe.output.0) {
+                continue;
+            }
+            let (cells, width) = match &recipe.shape {
+                RecipeShape::Shaped { cells, width, .. } => {
+                    (cells.clone(), usize::from(*width))
+                },
+                RecipeShape::Shapeless(inputs) => {
+                    (inputs.iter().copied().map(Some).collect(), 3)
+                },
+            };
+            let mut inventory = Inventory::default();
+            let mut known = true;
+            for (index, input) in cells.iter().enumerate() {
+                let Some(input) = input else { continue };
+                let mut items = content.items.iter();
+                let item = items.find(|&(id, def)| input.item.matches(id, def));
+                known &= item.is_some();
+                let stack = item.and_then(|(id, _)| {
+                    ItemStack::fresh(id, input.count, content)
+                });
+                inventory.craft[index / width * 3 + index % width] = stack;
+            }
+            if !known {
+                continue;
+            }
+            let made = inventory.craft_output(content);
+            let made = made.map(|stack| (stack.item, stack.count));
+            assert_eq!(made, Some(recipe.output), "{:?}", recipe.shape);
+            checked += 1;
+        }
+        assert!(checked > 200, "{checked}");
+    }
+}

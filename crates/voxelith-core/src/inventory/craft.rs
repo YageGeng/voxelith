@@ -1,5 +1,5 @@
 //! Match a recipe for each batch and retain the exact cost of each occupied cell.
-use super::{Inventory, ItemStack, Slot};
+use super::{Inventory, InventoryData, ItemStack, Slot, area::Area};
 use crate::{Content, Ingredient, RecipeInput, content::RecipeGrid};
 
 /// One batch of the recipe that fits the grid.
@@ -44,7 +44,7 @@ impl Craft {
     /// Map each recipe ingredient to one distinct slot, including tool costs.
     fn find(cells: &[Slot; 9], content: &Content) -> Option<Self> {
         let grid = RecipeGrid::new(cells)?;
-        content.recipes.all().iter().find_map(|recipe| {
+        content.recipes.suited(cells).find_map(|recipe| {
             let costs = recipe.shape.costs(&content.items, &grid)?;
             let (item, count) = recipe.output;
             let used = cells.iter().zip(&costs);
@@ -92,25 +92,50 @@ impl Craft {
         shift: bool,
         content: &Content,
     ) -> bool {
-        // A partial batch must not leak items.
-        let mut staged = inventory.clone();
+        // A partial batch must not leak items, so every cell that it touches can come back.
+        let mut journal = Journal::default();
         let stored = if shift {
-            staged.insert(self.output, content).is_none()
+            let rest = inventory.stow(self.output, content, Some(&mut journal));
+            rest.is_none()
         } else {
             let item = self.output.item;
             let limit = content.items.def(item).map_or(0, |def| def.max_stack);
-            !staged.overloads(item, content)
-                && self.output.put(&mut staged.cursor, limit)
+            let loaded = inventory.overloads(item, content);
+            journal.note((Area::Cursor, 0), inventory.cursor);
+            !loaded
+                && self.output.put(&mut inventory.cursor, limit)
                     == self.output.count
         };
         let stored = stored
-            && self
-                .byproduct
-                .is_none_or(|it| staged.insert(it, content).is_none());
-        if stored {
-            *inventory = staged;
+            && self.byproduct.is_none_or(|it| {
+                inventory.stow(it, content, Some(&mut journal)).is_none()
+            });
+        if !stored {
+            journal.undo(inventory);
         }
         stored
+    }
+}
+
+/// What the cells of an inventory held before a batch went into them. There are only a few,
+/// while a copy of all of them would move thousands of bytes for each batch.
+#[derive(Default)]
+pub(super) struct Journal(Vec<((Area, usize), Slot)>);
+
+impl Journal {
+    /// Remember a cell that is about to change.
+    pub(super) fn note(&mut self, cell: (Area, usize), before: Slot) {
+        self.0.push((cell, before));
+    }
+
+    /// Put everything back, the last change first.
+    fn undo(self, inventory: &mut Inventory) {
+        for ((area, index), before) in self.0.into_iter().rev() {
+            let cells = InventoryData::areas_mut(inventory, &mut []);
+            let mut cells = cells.into_iter().filter(|(it, _)| *it == area);
+            let cell = cells.next().and_then(|(_, it)| it.get_mut(index));
+            *cell.expect("a noted cell") = before;
+        }
     }
 }
 
@@ -120,19 +145,19 @@ impl Inventory {
         Some(Craft::find(&self.craft, content)?.output)
     }
 
-    /// Tell which cells of the grid hold a tool that the next batch only wears down.
-    pub fn craft_tools(&self, content: &Content) -> [bool; 9] {
-        let costs = Craft::find(&self.craft, content).map(|it| it.costs);
-        let tool =
-            |cost: RecipeInput| matches!(cost.item, Ingredient::Tool(..));
-        costs.map_or([false; 9], |it| it.map(|cost| cost.is_some_and(tool)))
-    }
-
-    /// Commit only whole batches and stop when the grid makes something else.
-    pub(super) fn craft_batches(&mut self, content: &Content, shift: bool) {
+    /// Commit only whole batches and stop when the grid makes something else. Returns which
+    /// cells hold a tool that the first batch only wears down.
+    pub(super) fn craft_batches(
+        &mut self,
+        content: &Content,
+        shift: bool,
+    ) -> [bool; 9] {
         let Some(mut craft) = Craft::find(&self.craft, content) else {
-            return;
+            return [false; 9];
         };
+        let tools = craft.costs.map(|cost| {
+            cost.is_some_and(|it| matches!(it.item, Ingredient::Tool(..)))
+        });
         while craft.store(self, shift, content) {
             let mut exhausted = false;
             for (slot, cost) in self.craft.iter_mut().zip(craft.costs) {
@@ -160,5 +185,6 @@ impl Inventory {
                 }
             }
         }
+        tools
     }
 }

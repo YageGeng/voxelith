@@ -8,8 +8,8 @@ use voxelith_core::{
     MapSheet, MapTile, Waypoint, WaypointIcon, WaypointName, Waypoints,
 };
 use voxelith_protocol::{
-    Pause, Progress, Respawn, SheetData, SheetRequest, Survey, WaypointList,
-    WaypointRequest, Welcome,
+    Pause, Progress, Respawn, SheetData, SheetRequest, Survey, SurveyReceipt,
+    WaypointList, WaypointRequest, Welcome,
 };
 use voxelith_server::{ServerConfig, ServerPlugin};
 
@@ -39,14 +39,21 @@ impl Harness {
         self.send(client, Survey { column, tile });
     }
 
+    /// Read the whole sheet of a column.
+    fn sheet(&mut self, client: usize, column: IVec2) -> MapSheet {
+        let answer = self.ask(client, column);
+        assert!(answer.whole, "nobody can read {column}");
+        answer.sheet
+    }
+
     /// Ask for the sheet of a column and wait for the answer. Older questions may get theirs
     /// in the meantime.
-    fn sheet(&mut self, client: usize, column: IVec2) -> MapSheet {
+    fn ask(&mut self, client: usize, column: IVec2) -> SheetData {
         let pos = MapSheet::of(column);
         let before = self.received::<SheetData>(client).len();
         let answer = |h: &Self| {
             let mut new = h.received::<SheetData>(client).iter().skip(before);
-            new.find(|it| it.pos == pos).map(|it| it.sheet.clone())
+            new.find(|it| it.pos == pos).cloned()
         };
         self.send(client, SheetRequest(pos));
         self.pump_until(|h| answer(h).is_some(), 100);
@@ -186,8 +193,13 @@ fn only_the_land_around_a_player_counts() {
     ] {
         h.survey(0, column, 5);
         h.pump(2);
-        assert!(h.sheet(0, column).get(column).is_none(), "{column}");
+        let answer = h.ask(0, column);
+        assert!(answer.sheet.get(column).is_none(), "{column}");
+        // There is no use in looking for a file beyond the walls.
+        assert_eq!(answer.whole, column.x.saturating_abs() < 9999);
     }
+    // Nobody waits in vain for the word that a picture has arrived, whatever comes of it.
+    assert_eq!(h.received::<SurveyReceipt>(0).len(), 5);
     h.survey(0, edge, 5);
     h.pump(2);
     assert!(h.sheet(0, edge).get(edge).is_some());
@@ -240,12 +252,20 @@ fn nobody_can_flood_the_map() {
         h.send(0, WaypointRequest::Add(point));
         h.survey(0, home, number + 1);
         h.send(0, SheetRequest(IVec2::splat(number.into())));
+        h.send(0, SheetRequest(IVec2::ZERO));
     }
-    h.pump_until(|h| h.received::<SheetData>(0).len() == 16, 100);
+    // Everything gets an answer, but only a few of them cost a look at the disk. The same
+    // question does not count twice as long as the answer is on its way.
+    h.pump_until(|h| h.received::<SheetData>(0).len() >= 200, 100);
     h.pump(10);
+    let answers = h.received::<SheetData>(0);
+    assert_eq!(answers.len(), 200);
+    assert_eq!(answers.iter().filter(|it| it.whole).count(), 16);
+    let first = |it: &&SheetData| it.pos == IVec2::ZERO;
+    assert_eq!(answers.iter().filter(first).count(), 1);
+    assert_eq!(h.received::<SurveyReceipt>(0).len(), 200);
     assert_eq!(h.points(0).iter().count(), 64);
     assert_eq!(Harness::color(&h.sheet(0, home), home), Some(64));
-    assert_eq!(h.received::<SheetData>(0).len(), 17);
     // One list on arrival, and one for all changes of the tick.
     assert_eq!(h.received::<WaypointList>(0).len(), 2);
     for _ in 0..4 {
@@ -425,9 +445,16 @@ fn an_unreadable_sheet_waits() {
     }
     h.survey(0, home, 7);
     h.pump(2);
+    // The answer has what is in memory, and says that this is not everything.
+    let answer = h.ask(0, home);
+    assert_eq!(Harness::color(&answer.sheet, home), Some(7));
+    assert!(!answer.whole && answer.sheet.get(other).is_none());
     h.saved();
     assert_eq!(h.map_files().len(), 1);
     lock(0o644);
+    // The same session gets the rest as soon as it asks again.
+    assert_eq!(Harness::color(&h.sheet(0, home), other), Some(6));
+    h.saved();
     let mut h = h.restart();
     assert_eq!(h.map_files().len(), 1);
     let sheet = h.sheet(0, home);
@@ -457,4 +484,65 @@ fn worlds_can_go_without_a_map() {
             assert!(!h.points(0).is_empty());
         }
     }
+}
+
+/// Nobody loses anything else because the maps have no place on the disk. They wait in memory
+/// for as long as the session lasts.
+#[test]
+fn a_blocked_map_holds_nothing_up() {
+    let mut h = Harness::yard(1);
+    let home = h.home();
+    h.in_hand(0, "base:stone", 37);
+    h.survey(0, home, 5);
+    h.pump(2);
+    let sheet = MapSheet::of(home);
+    let file = format!("player0.{}.{}.bin", sheet.x, sheet.y);
+    let maps = h.save.0.world_dir.join("maps");
+    let blocked = maps.join(&file).with_added_extension("tmp");
+    // Not even the superuser can write a file in the place of a directory.
+    fs::create_dir(&blocked).unwrap();
+    // The world opens again with everything but the map.
+    let mut h = h.restart();
+    assert!(!h.save.journal().exists() && !maps.join(&file).exists());
+    assert_eq!(h.owned(0, "base:stone"), 37);
+    assert!(h.sheet(0, home).is_empty());
+    h.survey(0, home, 6);
+    h.pump(2);
+    h.saved();
+    assert_eq!(Harness::color(&h.sheet(0, home), home), Some(6));
+    fs::remove_dir(&blocked).unwrap();
+    // The next save finds the way free.
+    h.saved();
+    h.pump_until(|h| h.map_files() == [file.as_str()], 100);
+    let mut h = h.restart();
+    assert_eq!(h.owned(0, "base:stone"), 37);
+    assert_eq!(Harness::color(&h.sheet(0, home), home), Some(6));
+}
+
+/// The same goes for a directory that nobody can write to.
+#[cfg(unix)]
+#[test]
+fn a_closed_map_directory_holds_nothing_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = Harness::yard(1);
+    let home = h.home();
+    h.survey(0, home, 5);
+    h.pump(2);
+    let maps = h.save.0.world_dir.join("maps");
+    let lock = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(&maps, mode).unwrap();
+    };
+    lock(0o555);
+    h.in_hand(0, "base:stone", 37);
+    let mut h = h.restart();
+    let journal = h.save.journal();
+    assert!(!journal.exists());
+    assert_eq!(h.owned(0, "base:stone"), 37);
+    h.survey(0, home, 5);
+    h.pump(2);
+    lock(0o755);
+    let mut h = h.restart();
+    assert_eq!(Harness::color(&h.sheet(0, home), home), Some(5));
+    assert_eq!(h.owned(0, "base:stone"), 37);
 }

@@ -439,3 +439,16 @@ fn one_file_crushes_a_whole_group() {
     let words = &["no hammer", "pebble"];
     Fixtures::rejected(dir.path(), "recipes/crush", "crushes", words);
 }
+
+/// A recipe has no code of its own, so the error names the output, which has to differ.
+#[test]
+fn recipes_differ_in_their_output() {
+    let dir = Fixtures::crafting();
+    let recipe = json!({
+        "variants": ["one", "two"], "ingredients": ["axe"],
+        "output": {"item": "andesite", "count": 1}
+    });
+    Fixtures::write(&dir, "recipes/twins", recipe);
+    let words = &["{variant}"];
+    Fixtures::rejected(&dir, "recipes/twins", "output.item", words);
+}

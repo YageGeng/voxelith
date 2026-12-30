@@ -82,6 +82,7 @@ struct SavedChunk<'a> {
     // The finished piece names the pattern of a blank. Layer and voxels tell the progress.
     blanks: SavedCells<(&'a str, u8, VoxelLayer)>,
     anvils: SavedCells<SavedStack>,
+    ropes: SavedCells<u16>,
     // Reading a text checks it, so an invalid one makes the whole file corrupt.
     signs: SavedCells<Cow<'a, SignText>>,
     farms: SavedCells<Farm>,
@@ -251,8 +252,9 @@ impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
     ///
-    /// In version 32, players keep what they have read with a prospecting pick.
-    pub const SAVE_FORMAT: u32 = 34;
+    /// Version 35 counts the hours of hot metal and burning kilns without an end, keeps how
+    /// worn a hanging rope is, and names the goods of a trader instead of their lines.
+    pub const SAVE_FORMAT: u32 = 35;
 
     /// Every hour that a world can reach. Beyond that they get too coarse to count them one
     /// by one, and nobody could replay the time since a much earlier one.
@@ -305,6 +307,7 @@ impl Chunk {
             .anvils(
                 self.anvils.iter().map(|(&i, &it)| (i, stack(it))).collect(),
             )
+            .ropes(self.ropes.iter().map(|(&i, &left)| (i, left)).collect())
             .signs(
                 self.signs
                     .iter()
@@ -376,6 +379,7 @@ impl Chunk {
         chunk.restore_blanks(saved.blanks, content)?;
         chunk.restore_anvils(saved.anvils, content)?;
         chunk.restore_casts(saved.casts, content)?;
+        chunk.restore_ropes(saved.ropes, content)?;
         for (index, text) in SavedChunk::unique("sign", saved.signs)? {
             // The text belongs to the sign itself, also in water that has frozen since.
             let block = chunk.cell(index).occupant();
@@ -422,6 +426,29 @@ impl Chunk {
             } else {
                 tracing::warn!(
                     "dropped the field at {index:?}: its block is no longer farmland"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Remember how worn every part of a rope is that still hangs there. How much a new one
+    /// can take is up to the item that comes down.
+    fn restore_ropes(
+        &mut self,
+        saved: SavedCells<u16>,
+        content: &Content,
+    ) -> Result<(), CodecError> {
+        for (index, left) in SavedChunk::unique("rope", saved)? {
+            if left == 0 {
+                return Err(CodecError::Corrupt("invalid rope".into()));
+            }
+            let block = content.blocks.def(self.cell(index).occupant());
+            if block.is_some_and(BlockDef::is_rope) {
+                self.ropes.insert(index, left);
+            } else {
+                tracing::warn!(
+                    "forgot how worn the rope at {index:?} was: its block is no longer one"
                 );
             }
         }

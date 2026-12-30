@@ -221,14 +221,16 @@ fn a_wrong_handful_comes_out_again() {
     let foundry = Foundry::load();
     let content = &foundry.0;
     let mut forge = Forge::builder().at(1.).build();
-    forge.put(
-        ItemStack::fresh(foundry.item("crucible"), 1, content).unwrap(),
-        false,
-        1.,
-    );
+    forge
+        .put(
+            ItemStack::fresh(foundry.item("crucible"), 1, content).unwrap(),
+            false,
+            1.,
+        )
+        .unwrap();
     for (metal, units) in [("tin", 10), ("copper", 90)] {
         let metal = foundry.item(&format!("{metal}-ingot"));
-        forge.fill(Melt { metal, units }, false, 1.);
+        forge.fill(Melt { metal, units }, false, 1.).unwrap();
     }
     let nuggets = |code: &str, count| {
         vec![ItemStack::fresh(foundry.item(code), count, content).unwrap()]
@@ -248,7 +250,7 @@ fn a_wrong_handful_comes_out_again() {
         metal: tin,
         units: 5,
     };
-    spoilt.fill(more, false, 1.);
+    spoilt.fill(more, false, 1.).unwrap();
     let tin = Some(nuggets("tin-nugget", 3));
     assert_eq!(spoilt.unload(false, 1., content), tin);
     let mut undo = || forge.unload(false, 1., content);

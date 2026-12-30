@@ -4,60 +4,10 @@ use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, SEA_LEVEL};
 
 use crate::{
     ColumnRules, Generator, TreeSpecies, Trees, WorldSeed,
+    area::IRect,
     column::{ColumnCells, ColumnPass, ColumnSites, Surface, SurfaceSite},
     growth::Tree,
 };
-
-/// Inclusive horizontal bounds in world blocks, independent of Bevy.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct IRect {
-    pub min: IVec2,
-    pub max: IVec2,
-}
-
-impl IRect {
-    /// Tell whether a place lies inside or on the edge.
-    pub(crate) fn contains(self, p: IVec2) -> bool {
-        p.clamp(self.min, self.max) == p
-    }
-
-    /// Tell whether both have a cell in common.
-    pub(crate) fn touches(self, other: Self) -> bool {
-        self.min.cmple(other.max).all() && other.min.cmple(self.max).all()
-    }
-
-    /// List all places, across any number of columns.
-    pub(crate) fn cells(self) -> impl Iterator<Item = IVec2> {
-        (self.min.y..=self.max.y).flat_map(move |z| {
-            (self.min.x..=self.max.x).map(move |x| IVec2::new(x, z))
-        })
-    }
-
-    /// List the columns with a share of the area.
-    pub(crate) fn columns(self) -> impl Iterator<Item = IVec2> {
-        let size = IVec2::splat(CHUNK_SIZE);
-        Self {
-            min: self.min.div_euclid(size),
-            max: self.max.div_euclid(size),
-        }
-        .cells()
-    }
-
-    /// List the places in the column that begins here, with their vertical lines.
-    pub(crate) fn cells_in(
-        self,
-        origin: IVec2,
-    ) -> impl Iterator<Item = (IVec2, usize)> {
-        let min = self.min.max(origin);
-        let max = self.max.min(origin + CHUNK_SIZE - 1);
-        (min.y..=max.y).flat_map(move |z| {
-            (min.x..=max.x).map(move |x| {
-                let pos = BlockPos(IVec3::new(x, 0, z));
-                (IVec2::new(x, z), pos.local().column())
-            })
-        })
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(crate) struct TreeRoot {
@@ -88,15 +38,26 @@ impl Generator {
         for z in start.y..=end.y {
             for x in start.x..=end.x {
                 let terrain = self.terrain(IVec2::new(x, z));
-                roots.extend(terrain.roots.iter().copied().filter(|root| {
-                    // The global radius selects columns. Cull narrow trees before
-                    // growing their trunks, leaves and strands into individual cells.
-                    let p = root.pos.xz();
-                    (p - p.clamp(area.min, area.max)).abs().max_element()
-                        <= self.species(root).growth.reach()
-                }));
+                roots.extend(terrain.roots.iter().copied());
             }
         }
+        self.reaching(area, roots)
+    }
+
+    /// Pick the trees that reach into an area, in the order in which they grow.
+    pub(crate) fn reaching(
+        &self,
+        area: IRect,
+        roots: impl IntoIterator<Item = TreeRoot>,
+    ) -> Vec<TreeRoot> {
+        // The global radius selects columns. Cull narrow trees before growing their trunks,
+        // leaves and strands into individual cells.
+        let near = roots.into_iter().filter(|root| {
+            let p = root.pos.xz();
+            (p - p.clamp(area.min, area.max)).abs().max_element()
+                <= self.species(root).growth.reach()
+        });
+        let mut roots: Vec<_> = near.collect();
         // Grid traversal does not order jittered positions; earlier leaves win ties.
         roots.sort_unstable_by_key(|root| root.pos.to_array());
         roots

@@ -124,6 +124,40 @@ BRONZE_RAMPS: dict[str, MetalRamp] = {
     ),
 }
 
+# The same alloys on the broad faces of an anvil, a little calmer than on an icon. They stay
+# beside the ramps, so whoever tunes an alloy sees both:
+# (dark, mid, lit, rim, subtle corner patina).
+BRONZE_BLOCK_PALETTES: dict[str, tuple[RGB, RGB, RGB, RGB, RGB]] = {
+    "tin_bronze": (
+        (102, 72, 30),
+        (168, 128, 60),
+        (218, 180, 100),
+        (238, 210, 130),
+        (90, 132, 108),
+    ),
+    "bismuth_bronze": (
+        (114, 86, 80),
+        (180, 148, 134),
+        (222, 196, 180),
+        (240, 222, 208),
+        (102, 136, 132),
+    ),
+    "black_bronze": (
+        (50, 34, 44),
+        (90, 64, 76),
+        (148, 118, 86),
+        (190, 154, 96),
+        (94, 82, 116),
+    ),
+    "poor_bronze": (
+        (60, 54, 44),
+        (104, 96, 80),
+        (140, 132, 114),
+        (160, 152, 132),
+        (96, 104, 84),
+    ),
+}
+
 # Pure metal ingots matching each respective *_nugget while remaining distinct from one another.
 PURE_INGOT_RAMPS: dict[str, MetalRamp] = {
     # Cool mid-light pewter-grey (darker and duller than bright white-silver).

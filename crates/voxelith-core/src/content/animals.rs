@@ -271,6 +271,18 @@ pub struct Milk<I = ItemId> {
 }
 
 /// What comes off a grown animal with shears.
+///
+/// The way from the sheep to the coat leads through these places:
+///
+/// 1. `Care::bald` and `Care::shorn` in `herd.rs` hold the state: the good hours that are still
+///    missing, and when they began. Without any the wool is there.
+/// 2. `Individual::grow_wool` in `pen.rs` counts these hours down, `has_wool` tells when shears
+///    get something, and `shear` is the only one that starts them again.
+/// 3. [`crate::UseAction::Shear`] is the hold, which the server ends in
+///    `wildlife/handling.rs`.
+/// 4. `AnimalLook::shorn` of the protocol picks the model without wool.
+/// 5. The wheel and the loom are stations like any other, see [`crate::Process`], and clothes
+///    come out of recipes. Neither has any state of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wool<I = ItemId> {

@@ -3,9 +3,9 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use voxelith_core::{
-    Bar, Billet, BlockId, Chunk, CodecError, Content, Facing, FireState, Forge,
-    HammerBlow, HammerMode, Hot, Ingredient, Inventory, ItemId, ItemStack,
-    Load, LocalIndex, Quality,
+    Bar, Billet, BlockId, BlockRole, Chunk, CodecError, Content, Facing,
+    FireState, Forge, HammerBlow, HammerMode, Hot, Ingredient, Inventory,
+    ItemId, ItemStack, Load, LocalIndex, Quality, Step, Way, Ways,
 };
 
 use super::Fixtures;
@@ -194,12 +194,25 @@ fn moulds_make_no_metal() {
     let copper = content.metals.get(copper).unwrap();
     assert_eq!((copper.bits_in(99), copper.bits_in(1000)), (19, 200));
     let billet = json!({"copper-ingot": "copper-billet"});
-    for (field, value, word) in [
-        ("units", json!(50), "100 units"),
-        ("units", json!(105), "100 units"),
-        ("units", json!(102), "whole bits"),
-        ("outputs", billet, "only a hammer"),
-        ("outputs", json!({"copper-ingot": "copper-nugget"}), ""),
+    let own = "outputs.copper-ingot";
+    // Every piece is as wrong as this one, but it comes first.
+    let first = "outputs.bismuth-bronze-ingot";
+    for (field, value, place, word) in [
+        ("units", json!(50), first, "100 units"),
+        ("units", json!(105), first, "100 units"),
+        ("units", json!(102), "units", "whole bits"),
+        ("units", json!(0), "units", "1 to 10000"),
+        ("units", json!(10005), "units", "1 to 10000"),
+        ("uses", json!(0), "uses", "at least one"),
+        ("mould", json!("cobblestone"), "mould", "no clay"),
+        ("outputs", billet, own, "only a hammer"),
+        (
+            "outputs",
+            json!({"stick": "copper-ingot"}),
+            "outputs.stick",
+            "ingot of a metal",
+        ),
+        ("outputs", json!({"copper-ingot": "copper-nugget"}), "", ""),
     ] {
         let change = [("casting/ingot", field, value.clone())];
         let loaded = Fixtures::shipped_with(&change);
@@ -208,6 +221,8 @@ fn moulds_make_no_metal() {
         } else {
             let error = loaded.unwrap_err().to_string();
             assert!(error.contains(word), "{value}: {error}");
+            let place = format!("casting/ingot.json at {place}: ");
+            assert!(error.contains(&place), "{value}: {error}");
         }
     }
     // One bit cannot turn into something that gives back twenty of them.
@@ -280,9 +295,12 @@ fn alloys_and_tools_are_checked() {
             "metals/copper",
             "spoils",
             json!("tin-ingot"),
-            "no pure metal",
+            "bismuth-bronze.json at alloy: base:copper-ingot is no pure metal",
         ),
         ("metals/tin", "anvil", json!(2), "an anvil for a billet"),
+        // The alloy is fine, but nobody has an anvil for it.
+        (bronze, "anvil", json!(4), "some anvil"),
+        (bronze, "anvil", json!(0), "some anvil"),
         (bronze, "alloy", json!({}), "two to four metals"),
         (
             "metals/tin",
@@ -312,6 +330,11 @@ fn alloys_and_tools_are_checked() {
         let change = [(file, field, value.clone())];
         let error = Fixtures::shipped_with(&change).unwrap_err().to_string();
         assert!(error.contains(word), "{file} {field} {value}: {error}");
+        // Whatever comes first and does not go with a change is to blame for it.
+        if word != "bits of another size" && file != "metals/copper" {
+            let place = format!("{file}.json at {field}");
+            assert!(error.contains(&place), "{field} {value}: {error}");
+        }
     }
 }
 
@@ -504,7 +527,6 @@ fn metal_on_anvils_is_saved() {
         let kept = Fixtures::reload(&content, stone, stack).unwrap();
         assert_eq!(kept, Some(stack));
     }
-    let floating = Bar([[0; Bar::ROWS], Bar::WHOLE.0[0], Bar::WHOLE.0[0]]);
     let two = ItemStack { count: 2, ..ingot };
     let error = Fixtures::reload(&content, anvil, two).unwrap_err();
     assert!(matches!(error, CodecError::Corrupt(_)), "{error}");
@@ -520,11 +542,6 @@ fn metal_on_anvils_is_saved() {
         }),
         billet(Billet {
             split: 1,
-            struck: true,
-            ..shape.start()
-        }),
-        billet(Billet {
-            bar: floating,
             struck: true,
             ..shape.start()
         }),
@@ -556,10 +573,11 @@ fn impossible_pieces_are_open_again() {
         struck: true,
         ..start(id("copper-saw-blade"))
     };
-    let mut small = Bar::WHOLE;
-    small.0[1] = [0; Bar::ROWS];
+    let empty = [0; Bar::ROWS];
+    let row = 0x0fe0;
+    let flat = [[0, 0, 0, row, row, row, 0, 0], empty, empty];
     let small = Billet {
-        bar: small,
+        bar: Bar::stacked(flat).unwrap(),
         split: 21,
         ..struck
     };
@@ -621,4 +639,29 @@ fn helping_tools_pass_no_quality_on() {
         let made = inventory.craft_output(&content).unwrap();
         assert_eq!((made.quality, made.durability), (quality, Some(uses)));
     }
+}
+
+/// A block that is a station first is no anvil. Nobody asks for a free sight at a station, so
+/// it would let hammers through walls.
+#[test]
+fn stations_are_no_anvils() {
+    let dir = Fixtures::smithy();
+    let anvil = |dir| {
+        let content = Content::load(dir).unwrap();
+        let block = content.blocks.id("test:anvil").unwrap();
+        let works = content.anvil(block, None).is_some();
+        (works, content.role(block))
+    };
+    assert_eq!(anvil(dir.path()), (true, BlockRole::Anvil));
+    let station = json!({
+        "station": "anvil", "input": {"item": "bits", "count": 1},
+        "outputs": [{"item": "ingot", "count": 1}], "seconds": 1
+    });
+    Fixtures::write(&dir, "processing/press", station);
+    assert_eq!(anvil(dir.path()), (false, BlockRole::Station));
+    // The handbook does not send anybody there either.
+    let content = Content::load(dir.path()).unwrap();
+    let ways = Ways::from(&content);
+    let forged = |way: &Way| matches!(way.step, Step::Forge | Step::Reforge);
+    assert!(!ways.all().iter().any(forged));
 }

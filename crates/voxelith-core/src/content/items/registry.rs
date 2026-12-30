@@ -2,7 +2,7 @@
 use std::{collections::HashMap, iter, sync::Arc};
 
 use super::{
-    FoodCategory, ItemDef, ItemId, Pan, TagId,
+    Crucible, FoodCategory, ItemDef, ItemId, Pan, TagId,
     file::{ItemFile, ItemLoader},
 };
 use crate::{
@@ -27,6 +27,8 @@ impl ItemRegistry {
     pub(in crate::content) const DIRECTORY: &str = "items";
     /// The tag of everything that survival players cannot get.
     const CREATIVE: &str = "creative";
+    /// The tag of armor that comes from an anvil.
+    const METAL_ARMOR: &str = "metal-armor";
 
     /// Assign the server's one-based IDs while preserving the shared block prefix.
     pub(in crate::content) fn reordered(
@@ -88,6 +90,24 @@ impl ItemRegistry {
         Ok(items)
     }
 
+    /// Refuse something about an item that shows only once everything else is there, and find
+    /// its file again to name it.
+    pub(in crate::content) fn blame(
+        packs: &[PackLoader],
+        code: &str,
+        (key, reason): (&str, &str),
+    ) -> Result<(), ContentError> {
+        for file in PackLoader::files(packs, Self::DIRECTORY)? {
+            for (raw, file) in ItemFile::read(file)? {
+                if file.code(&raw.code) == code {
+                    return Err(file.invalid(key, reason));
+                }
+            }
+        }
+        // Only the item of a block has no file here.
+        Err(ContentError::InvalidRegistry(format!("{code}: {reason}")))
+    }
+
     /// Let every mould remember how often it can still be filled.
     pub(in crate::content) fn link_moulds(&mut self, castings: &CastBook) {
         for def in &mut self.defs {
@@ -122,6 +142,14 @@ impl ItemRegistry {
         Some((empty, self.def(empty)?.pan.as_ref()?))
     }
 
+    /// Find the smallest crucible. Whatever fits into it fits into all others, so that numbers
+    /// about it hold for each of them.
+    pub(in crate::content) fn crucible(&self) -> Option<(ItemId, Crucible)> {
+        let all = self.iter();
+        all.filter_map(|(id, def)| Some((id, def.crucible?)))
+            .min_by_key(|(_, crucible)| crucible.units)
+    }
+
     /// Look up a fully qualified item code.
     pub fn id(&self, code: &str) -> Option<ItemId> {
         self.ids.get(code).copied()
@@ -153,6 +181,12 @@ impl ItemRegistry {
     /// Check whether players only ever get an item in creative mode.
     pub fn is_creative(&self, item: &ItemDef) -> bool {
         self.tag(Self::CREATIVE)
+            .is_some_and(|tag| item.tags.contains(&tag))
+    }
+
+    /// Check whether an item is armor of metal, which takes an anvil to make.
+    pub fn is_metal_armor(&self, item: &ItemDef) -> bool {
+        self.tag(Self::METAL_ARMOR)
             .is_some_and(|tag| item.tags.contains(&tag))
     }
 

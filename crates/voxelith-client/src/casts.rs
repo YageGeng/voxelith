@@ -1,15 +1,13 @@
 //! Mirror the metal in the moulds of the loaded world, and draw it as high as it stands.
-use std::{ops::DerefMut, sync::Arc};
+use std::ops::DerefMut;
 
-use bevy::{
-    ecs::system::SystemParam, platform::collections::HashSet, prelude::*,
-};
+use bevy::{ecs::system::SystemParam, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, Cast, Casting, Content, Face, ItemId, RenderLayer,
-    ShapeBox, VoxelFace, VoxelLayer,
+    BlockId, BlockPos, Cast, Casting, Content, Face, ItemId, ShapeBox,
+    VoxelFace, VoxelLayer,
 };
-use voxelith_mesh::{ChunkMeshData, PackedTint};
+use voxelith_mesh::{ChunkMeshData, PackedTint, UvRect};
 use voxelith_protocol::CastChanged;
 
 use crate::{
@@ -17,7 +15,8 @@ use crate::{
     chunks::{Notes, TerrainQuery},
     climate::ClientClock,
     items::Glow,
-    render::{RenderOrigin, Terrain},
+    models::{CellMesher, CellModel},
+    render::Terrain,
 };
 
 pub(crate) struct CastPlugin;
@@ -27,7 +26,7 @@ impl Plugin for CastPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            CastModel::sync
+            CellModel::<CastMesher<'static>>::sync
                 .after(ClientSet::Present)
                 .run_if(in_state(ClientState::Playing)),
         );
@@ -60,13 +59,6 @@ impl Notes<Cast> {
     }
 }
 
-/// The model of the metal in one mould together with the state that it shows.
-#[derive(Component)]
-struct CastModel {
-    pos: BlockPos,
-    shown: Look,
-}
-
 /// Everything that decides how a mould looks beyond its block.
 #[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
 struct Look {
@@ -84,6 +76,9 @@ struct Look {
 #[derive(SystemParam)]
 struct CastMesher<'w> {
     content: Res<'w, ClientContent>,
+    clock: Res<'w, ClientClock>,
+    light: Res<'w, ClientLight>,
+    terrain: TerrainQuery<'w>,
     assets: Res<'w, ClientAssets>,
     meshes: ResMut<'w, Assets<Mesh>>,
 }
@@ -92,35 +87,44 @@ impl CastMesher<'_> {
     /// How far the metal stays away from the walls, which share its planes.
     const GAP: f32 = 0.002;
 
-    /// Upload the metal up to its present height, and what the mould shows of its age.
-    fn draw(&mut self, look: Look) -> Option<Handle<Mesh>> {
+    /// So few uses are left when a mould shows cracks.
+    const CRACKED: u16 = 2;
+
+    /// Look up the six pictures of a block.
+    fn picture(&self, block: BlockId) -> Option<[UvRect; 6]> {
+        let def = self.content.0.blocks.def(block)?;
+        let textures = def.art.textures.each_ref();
+        Some(textures.map(|it| self.assets.atlas.uv(it.path())))
+    }
+
+    /// Look for the picture of a cold metal. The pack has one as soon as anything solid is
+    /// cast from it.
+    fn metal_picture(&self, metal: ItemId) -> Option<[UvRect; 6]> {
+        let content = &self.content.0;
+        let mut castings = content.castings.all().iter();
+        let solid = castings
+            .find_map(|it| content.items.def(it.output(metal)?)?.block)?;
+        self.picture(solid)
+    }
+
+    /// Build the metal up to its present height, and what the mould shows of its age.
+    fn build(&self, look: &Look) -> Option<ChunkMeshData> {
         let content = &self.content.0;
         let casting = content.castings.get(look.mould)?;
-        let uvs = |block: BlockId| {
-            let def = content.blocks.def(block)?;
-            let textures = def.art.textures.each_ref();
-            Some(textures.map(|it| self.assets.atlas.uv(it.path())))
-        };
-        // The pack has a picture of the metal as soon as anything solid is cast from it.
-        let metal = look.metal.and_then(|metal| {
-            let mut castings = content.castings.all().iter();
-            castings.find_map(|it| content.items.def(it.output(metal)?)?.block)
-        });
-        let own = uvs(look.mould)?;
-        let picture = metal.and_then(uvs).unwrap_or(own);
+        let own = self.picture(look.mould)?;
         let mut data = ChunkMeshData::default();
         if look.units > 0 {
             let share = f32::from(look.units) / f32::from(casting.units);
+            let (color, uvs) =
+                look.glow.shade(self.assets.atlas.white(), || {
+                    let metal = look.metal;
+                    metal.and_then(|it| self.metal_picture(it)).unwrap_or(own)
+                });
             data = Self::metal(&casting.hollow, share, |sides| {
-                let color = look.glow.color();
-                let tint = color.unwrap_or(Vec3::ONE).to_array();
-                let tint = PackedTint::from(tint);
+                let tint = PackedTint::from(color.to_array());
                 let sides = sides.into_iter().map(|side| (side, tint));
                 let level = look.glow.level(look.light);
-                // The picture of the cold metal would darken its glow.
-                let white = [self.assets.atlas.white(); 6];
-                let uvs = if color.is_some() { &white } else { &picture };
-                ChunkMeshData::of_faces(sides, uvs, level)
+                ChunkMeshData::of_faces(sides, &uvs, level)
             });
         }
         if look.cracked {
@@ -139,8 +143,7 @@ impl CastMesher<'_> {
             data.indices
                 .extend(cracks.indices.iter().map(|it| it + first));
         }
-        (!data.positions.is_empty())
-            .then(|| self.meshes.add(Terrain::mesh(data)))
+        Some(data).filter(|data| !data.positions.is_empty())
     }
 
     /// Fill the hollow from the ground up, and lower the surface to where the metal ends.
@@ -205,73 +208,44 @@ impl CastMesher<'_> {
     }
 }
 
-impl CastModel {
-    /// So few uses are left when a mould shows cracks.
-    const CRACKED: u16 = 2;
+impl CellMesher for CastMesher<'static> {
+    type Note = Cast;
+    type Look = Look;
 
-    /// Keep one model in every mould that needs one, and rebuild it only for a visible change.
-    fn sync(
-        mut commands: Commands<'_, '_>,
-        (casts, clock, land): (
-            Res<'_, Casts>,
-            Res<'_, ClientClock>,
-            TerrainQuery<'_>,
-        ),
-        (light, origin, terrain): (
-            Res<'_, ClientLight>,
-            Res<'_, RenderOrigin>,
-            Res<'_, Terrain>,
-        ),
-        mut mesher: CastMesher<'_>,
-        mut models: Query<'_, '_, (Entity, &mut Self, &mut Mesh3d)>,
-        mut missing: Local<'_, HashSet<BlockPos>>,
-    ) {
-        let hours = clock.now().total_hours;
-        let content = Arc::clone(&mesher.content.0);
-        let look = |pos: BlockPos| {
-            let cast = casts.get(pos)?;
-            let mould = land.target(pos)?;
-            let uses = content.castings.get(mould)?.uses;
-            let cracked = cast.uses <= Self::CRACKED && cast.uses < uses;
-            // An empty mould with a few marks looks like a new one.
-            if cast.melt.is_none() && !cracked {
-                return None;
-            }
-            Some(
-                Look::builder()
-                    .mould(mould)
-                    .metal(cast.melt.map(|melt| melt.metal))
-                    .units(cast.melt.map_or(0, |melt| melt.units))
-                    .glow(Glow::new(cast.degrees(hours)))
-                    .cracked(cracked)
-                    .light(light.sample(pos))
-                    .build(),
-            )
-        };
-        missing.extend(casts.iter().map(|(pos, _)| pos));
-        for (entity, mut model, mut mesh) in &mut models {
-            let Some(next) = look(model.pos) else {
-                commands.entity(entity).despawn();
-                continue;
-            };
-            missing.remove(&model.pos);
-            if model.shown != next {
-                model.shown = next;
-                mesh.0 = mesher.draw(next).unwrap_or_default();
-            }
+    /// Look into one mould. An empty one with a few marks looks like a new one, which has
+    /// nothing to show.
+    fn look(this: &CastMesher<'_>, pos: BlockPos, cast: &Cast) -> Option<Look> {
+        let mould = this.terrain.target(pos)?;
+        let uses = this.content.0.castings.get(mould)?.uses;
+        let cracked = cast.uses <= CastMesher::CRACKED && cast.uses < uses;
+        if cast.melt.is_none() && !cracked {
+            return None;
         }
-        for pos in missing.drain() {
-            let Some(shown) = look(pos) else { continue };
-            let mesh = Mesh3d(mesher.draw(shown).unwrap_or_default());
-            let layer = RenderLayer::Opaque;
-            let model = terrain.spawn(&mut commands, &origin, pos, layer, mesh);
-            commands.entity(model).insert(Self { pos, shown });
-        }
+        let hours = this.clock.now().total_hours;
+        Some(
+            Look::builder()
+                .mould(mould)
+                .metal(cast.melt.map(|melt| melt.metal))
+                .units(cast.melt.map_or(0, |melt| melt.units))
+                .glow(Glow::new(cast.degrees(hours)))
+                .cracked(cracked)
+                .light(this.light.sample(pos))
+                .build(),
+        )
+    }
+
+    /// Upload the metal and the cracks.
+    fn draw(this: &mut CastMesher<'_>, look: &Look) -> Handle<Mesh> {
+        let data = this.build(look);
+        data.map(|data| this.meshes.add(Terrain::mesh(data)))
+            .unwrap_or_default()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::tests::Harness;
     use voxelith_core::{ChunkPos, ChunkStorage, Hot, LocalIndex, Melt};
@@ -364,13 +338,16 @@ mod tests {
             session.0.update();
             session.0.update();
             let world = session.0.world_mut();
-            world.query::<&CastModel>().iter(world).count()
+            world
+                .query::<&CellModel<CastMesher<'static>>>()
+                .iter(world)
+                .count()
         };
         let most = fresh.uses;
         assert_eq!(models(most - 1, None), 0);
         assert_eq!(models(most - 1, full.melt), 1);
         assert_eq!(models(most - 1, None), 0);
-        assert_eq!(models(CastModel::CRACKED, None), 1);
+        assert_eq!(models(CastMesher::CRACKED, None), 1);
         assert_eq!(send(&mut session, change(full)), Some(full));
         // Another block takes no metal, and late news about one change nothing.
         assert_eq!(send(&mut session, Harness::edit(pos, BlockId::AIR)), None);

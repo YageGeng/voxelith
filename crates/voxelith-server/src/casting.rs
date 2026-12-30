@@ -6,8 +6,7 @@ use voxelith_core::{
 use voxelith_protocol::{CastChanged, PlayerPose, TerrainEvent};
 
 use crate::{
-    ChunkMap, DropSpawn, Edits, Interest, PlayerInventory,
-    terrain::TerrainWriter,
+    ChunkMap, DropSpawn, Edits, PlayerInventory, terrain::TerrainWriter,
 };
 
 impl ChunkMap {
@@ -28,21 +27,14 @@ impl TerrainWriter<'_, '_> {
             return;
         };
         let fresh = cast == casting.fresh();
-        let Some(chunk) = self.chunks.0.get_mut(&pos.chunk()) else {
-            return;
-        };
-        if fresh {
-            chunk.casts.remove(&pos.local());
-        } else {
-            chunk.casts.insert(pos.local(), cast);
-        }
-        chunk.dirty = true;
-        Interest::broadcast(
-            &self.clients,
-            &mut self.events,
-            pos.chunk(),
-            TerrainEvent::Cast(CastChanged { pos, cast }),
-        );
+        let news = TerrainEvent::Cast(CastChanged { pos, cast });
+        self.amend(pos, Some(news), |chunk, index| {
+            if fresh {
+                chunk.casts.remove(&index);
+            } else {
+                chunk.casts.insert(index, cast);
+            }
+        });
     }
 
     /// Look at the mould in a cell, together with what is in it.
@@ -62,23 +54,13 @@ impl Edits<'_, '_> {
         slot: HeldSlot,
         inventory: &PlayerInventory,
     ) -> Result<(), &'static str> {
-        self.reach().target(player, pos)?;
-        self.reach().exposed(player, pos)?;
-        let bags = &inventory.inventory;
-        let content = self.content();
+        self.reach().station(player, pos)?;
         let (casting, cast) = self.terrain.mould(pos).ok_or("no mould here")?;
-        if slot != bags.main_hand() {
-            return Err(PourStop::Hand.key());
-        }
-        if !bags.has_tongs(&content.items) {
-            return Err(PourStop::Tongs.key());
-        }
-        let crucible = bags.held(slot).ok_or("nothing to pour")?;
+        let hand = (&inventory.inventory, slot);
         let hours = self.clock.time().total_hours;
-        casting
-            .takes(&cast, crucible, hours, content)
-            .map(|_| ())
-            .map_err(PourStop::key)
+        let flows = casting.pouring(&cast, hand, hours, self.content());
+        let flows = flows.ok_or("no crucible in the hand")?;
+        flows.map(|_| ()).map_err(PourStop::key)
     }
 
     /// Move the metal from the crucible in this hand into the mould, all in one step after the

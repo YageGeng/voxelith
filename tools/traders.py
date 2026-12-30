@@ -842,12 +842,16 @@ class SundriesTrader(Trader):
         sheet.cap("head", "up", SLATE, 0.6, outer=True)
 
 
+# Every trader by the name in its price list, `traders/<name>.json`.
+TRADERS: dict[str, type[Trader]] = {
+    "ore": OreTrader,
+    "farm": FarmTrader,
+    "cloth": ClothTrader,
+    "sundries": SundriesTrader,
+}
+
+
 def build(out: Output) -> None:
     """Collect the skins of the traders."""
-    for name, trader in {
-        "ore": OreTrader(),
-        "farm": FarmTrader(),
-        "cloth": ClothTrader(),
-        "sundries": SundriesTrader(),
-    }.items():
-        out.picture(f"entity/trader_{name}", trader.paint())
+    for name, trader in TRADERS.items():
+        out.picture(f"entity/trader_{name}", trader().paint())

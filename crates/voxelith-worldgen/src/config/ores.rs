@@ -1,13 +1,17 @@
 //! What ores there are, which rocks hold them, and how their lodes come about.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use glam::Vec3Swizzles;
+use glam::{IVec3, Vec2, Vec3Swizzles};
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockId, OreSign, Reading};
 
 use super::{ConfigFile, WorldGenError};
 use crate::seed::PatchSize;
+
+/// One of the ores of a pack, by its place in the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OreId(pub(crate) u16);
 
 /// How much metal one block of an ore holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -80,6 +84,52 @@ impl LodeShape {
             Self::Vein([_, most]) => most / 2,
         }
     }
+
+    /// List the cells of a lode with this radius or length, which still points to the east.
+    pub(crate) fn form(self, size: i32, height: i32) -> Vec<IVec3> {
+        let layers = -(height / 2)..height - height / 2;
+        match self {
+            Self::Disc(_) => {
+                let radius = size;
+                let rim = Vec2::new(radius as f32 + 0.5, height as f32 / 2.);
+                let middle = (height - 1) as f32 / 2. - (height / 2) as f32;
+                let inside = |p: &IVec3| {
+                    let flat = p.xz().as_vec2().length();
+                    let rise = p.y as f32 - middle;
+                    (Vec2::new(flat, rise) / rim).length_squared() < 1.
+                };
+                let cells = layers.flat_map(|y| {
+                    (-radius..=radius).flat_map(move |z| {
+                        let row = -radius..=radius;
+                        row.map(move |x| IVec3::new(x, y, z))
+                    })
+                });
+                cells.filter(inside).collect()
+            },
+            Self::Vein(_) => {
+                let steps = -(size / 2)..size - size / 2;
+                steps
+                    .flat_map(|x| {
+                        layers.clone().map(move |y| IVec3::new(x, y, 0))
+                    })
+                    .collect()
+            },
+        }
+    }
+
+    /// Count the cells above each other in every column of such a form, always in the same
+    /// order from west to east.
+    fn columns(self, size: i32, height: i32) -> Vec<i32> {
+        let width = (2 * size + 1).cast_unsigned() as usize;
+        let mut counts = vec![0; width * width];
+        for cell in self.form(size, height) {
+            let [x, z] = (cell.xz() + size).as_usizevec2().to_array();
+            if let Some(count) = counts.get_mut(x * width + z) {
+                *count += 1;
+            }
+        }
+        counts
+    }
 }
 
 /// One of the ways in which an ore forms lodes of its own.
@@ -106,20 +156,16 @@ impl Formation {
         let sizes = self.shape.sizes();
         let forms = sizes.flat_map(|size| {
             let [least, most] = self.height;
-            (least..=most).map(move |height| self.shape.form(size, height))
+            (least..=most).map(move |height| self.shape.columns(size, height))
         });
         // Every size and every height is as likely as any other one.
         let (mut covered, mut count) = (0., 0.);
-        for cells in forms {
+        let gap = 1. - f64::from(self.fill);
+        for columns in forms {
             // The order of a sum changes its last digits, and every start of a world has to
             // read the same.
-            let mut columns = BTreeMap::<_, i32>::new();
-            for cell in cells {
-                *columns.entry(cell.xz().to_array()).or_default() += 1;
-            }
-            let gap = 1. - f64::from(self.fill);
-            let hit = |&cells: &i32| 1. - gap.powi(cells);
-            covered += columns.values().map(hit).sum::<f64>();
+            let hits = columns.into_iter().filter(|&cells| cells > 0);
+            covered += hits.map(|cells| 1. - gap.powi(cells)).sum::<f64>();
             count += 1.;
         }
         let square = f64::from(self.spacing).powi(2);
@@ -130,8 +176,8 @@ impl Formation {
 /// How an ore gets into the lodes of another one.
 #[derive(Debug, Clone, TypedBuilder)]
 pub(crate) struct Inclusion {
-    /// The place of the other ore in the list.
-    pub parent: usize,
+    /// The other ore.
+    pub parent: OreId,
     /// How deep below the ground the middle of the other lode lies.
     pub depth: [i32; 2],
     /// How many of these lodes hold this ore, where it is densest.
@@ -233,20 +279,11 @@ struct InclusionRule {
 }
 
 impl ConfigFile<'_> {
-    /// Resolve all ores. A pack without the file has none.
-    pub(super) fn ores(&self) -> Result<Option<Ores>, WorldGenError> {
-        if !self.file.exists() {
-            return Ok(None);
-        }
+    /// Resolve all ores.
+    pub(super) fn ores(&self) -> Result<Ores, WorldGenError> {
         let data: OresFile = self.read()?;
-        self.fits("ores", data.ores.len())?;
         // Whatever a world holds, a player can read and keep.
-        if data.ores.len() > Reading::MOST {
-            return Err(self.invalid(format!(
-                "ores must not be more than {}",
-                Reading::MOST
-            )));
-        }
+        self.within("ores", data.ores.len(), Reading::MOST)?;
         let mut kinds: Vec<Ore> = Vec::with_capacity(data.ores.len());
         for (i, rule) in data.ores.iter().enumerate() {
             let path = format!("ores[{i}]");
@@ -263,10 +300,10 @@ impl ConfigFile<'_> {
             let ore = self.ore(rule, &path, &kinds)?;
             kinds.push(ore);
         }
-        Ok(Some(Ores {
+        Ok(Ores {
             crystals: data.crystals,
             kinds: kinds.into(),
-        }))
+        })
     }
 
     /// Resolve one ore, which may only refer to those before it.
@@ -276,7 +313,10 @@ impl ConfigFile<'_> {
         path: &str,
         earlier: &[Ore],
     ) -> Result<Ore, WorldGenError> {
+        /// Every column looks for the lodes of all of them.
+        const FORMATIONS: usize = 16;
         let hosts = self.hosts(rule, path)?;
+        self.within(&format!("{path}.lodes"), rule.lodes.len(), FORMATIONS)?;
         let formations = rule.lodes.iter().enumerate().map(|(i, lode)| {
             self.formation(lode, &format!("{path}.lodes[{i}]"))
         });
@@ -348,6 +388,11 @@ impl ConfigFile<'_> {
                 (rocks.collect(), Grade::ALL.len())
             },
         };
+        let mut seen = HashSet::new();
+        if let Some((code, _)) = rocks.iter().find(|it| !seen.insert(it.0)) {
+            return Err(self
+                .invalid(format!("{path}.hosts must name {code} only once")));
+        }
         let grades = &rule.grades;
         if grades.len() != weights
             || !grades.iter().all(known)
@@ -430,11 +475,7 @@ impl ConfigFile<'_> {
             rule.height,
             1..=LodeShape::WIDEST,
         )?;
-        if rule.spacing <= 0 {
-            return Err(
-                self.invalid(format!("{path}.spacing must be positive"))
-            );
-        }
+        self.spacing(&format!("{path}.spacing"), rule.spacing, 1)?;
         Ok(Formation::builder()
             .place(rule.place)
             .shape(rule.shape)
@@ -472,7 +513,7 @@ impl ConfigFile<'_> {
             )));
         };
         Ok(Inclusion::builder()
-            .parent(parent)
+            .parent(OreId(parent as u16))
             .depth(rule.depth)
             .chance(rule.chance)
             .fill(rule.fill)

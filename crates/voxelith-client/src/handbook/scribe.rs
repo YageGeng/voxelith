@@ -172,7 +172,7 @@ impl<'a> Scribe<'a> {
             Step::Loot { .. } => {
                 self.words.format("handbook.loot", &[blocks()])
             },
-            Step::Buy { trader } => self.words.format(
+            Step::Buy { trader, .. } => self.words.format(
                 "handbook.buy",
                 &[("trader", self.words.trader(trader).to_owned())],
             ),
@@ -459,10 +459,19 @@ impl<'a> Scribe<'a> {
             if matches!(item, Ingredient::Tool(..)) {
                 name
             } else {
-                format!("{name} ×{count}")
+                format!("{name} ×{}", Self::amount(way, count))
             }
         });
         self.list(names.collect())
+    }
+
+    /// Write how many pieces of an input a way takes. A price is a little different in every
+    /// week, on whichever side the coins are.
+    pub(super) fn amount(way: &Way, count: u16) -> String {
+        match &way.step {
+            Step::Buy { price, .. } => Self::range(price),
+            _ => count.to_string(),
+        }
     }
 
     /// List what the files say about an item, as far as it makes a difference in the game.
@@ -476,10 +485,10 @@ impl<'a> Scribe<'a> {
             let args = [("uses", tool.durability.to_string())];
             facts.push(self.words.format("handbook.tool", &args));
             // Recipes take it as well, so its own use needs another place.
-            if matches!(tool.gear, Gear::Rope) {
+            if tool.kind() == ToolKind::Rope {
                 facts.push(self.words.text("handbook.leads").to_owned());
             }
-            if matches!(tool.gear, Gear::Hoe) && tool.sweep > 1 {
+            if tool.kind() == ToolKind::Hoe && tool.sweep > 1 {
                 let args = [("sweep", tool.sweep.to_string())];
                 facts.push(self.words.format("handbook.rows", &args));
             }
@@ -521,7 +530,7 @@ impl<'a> Scribe<'a> {
             (
                 "handbook.crucible",
                 "units",
-                def.crucible.map(|it| it.to_string()),
+                def.crucible.map(|it| it.units.to_string()),
             ),
             ("handbook.mould", "uses", def.uses.map(|it| it.to_string())),
         ] {
@@ -638,7 +647,7 @@ impl<'a> Scribe<'a> {
             return self.words.format("handbook.stabs", &args);
         }
         let tool = def.and_then(|def| def.tool.as_ref());
-        if let Some(tool) = tool.filter(|it| matches!(it.gear, Gear::Sickle)) {
+        if let Some(tool) = tool.filter(|it| it.kind() == ToolKind::Sickle) {
             let args = [("sweep", tool.sweep.to_string())];
             return self.words.format("handbook.reaps", &args);
         }
@@ -659,11 +668,11 @@ impl<'a> Scribe<'a> {
                 "handbook.rings"
             } else if def.fertilizer.is_some() {
                 "handbook.fertilizes"
-            } else if let Some(Gear::Firestarter) = gear {
+            } else if let Some(Gear::Plain(ToolKind::Firestarter)) = gear {
                 "handbook.lights"
             } else if let Some(Gear::Rod(_)) = gear {
                 "handbook.fishes"
-            } else if let Some(Gear::Prospector) = gear {
+            } else if let Some(Gear::Plain(ToolKind::Prospector)) = gear {
                 "handbook.prospects"
             } else if let Some(Gear::Shield(_)) = gear {
                 "handbook.protects"
@@ -765,6 +774,44 @@ mod tests {
             assert_eq!(caption.action, action);
             assert!(caption.details.iter().any(|line| line == extras));
         }
+    }
+
+    /// Prices change in every week, so the page names both ends of them, whether a player
+    /// buys or sells.
+    #[test]
+    fn every_price_is_a_range() {
+        let content = crate::tests::Harness::pack();
+        let lang = Lang::bundled();
+        let scribe = Scribe {
+            content: &content,
+            words: Words {
+                lang: &lang.0,
+                code: "zh_cn",
+            },
+            page: None,
+        };
+        let id = |code| content.items.id(code).unwrap();
+        let (coin, bread) = (id("base:copper-coin"), id("base:bread"));
+        let input = |item, count| {
+            let item = Ingredient::Item(item);
+            vec![Some(voxelith_core::RecipeInput { item, count })]
+        };
+        let trader = "base:farm".to_owned();
+        let price = 5..=7;
+        let buy = Step::Buy {
+            trader: trader.clone(),
+            price: price.clone(),
+        };
+        let bought = Way::builder().step(buy).inputs(input(coin, 6));
+        let bought = bought.output((bread, 1..=1)).build();
+        assert_eq!(Scribe::amount(&bought, 6), "5–7");
+        assert_eq!(scribe.way(&bought).details[0], "铜币 ×5–7");
+        let sold = Way::builder().step(Step::Sell { trader });
+        let sold = sold.inputs(input(bread, 2)).output((coin, price)).build();
+        assert_eq!(
+            scribe.way(&sold).details[..2],
+            ["面包 ×2", "每次得 5–7 个"]
+        );
     }
 
     /// The picture and the text of a way show the same tool, the plainest one that will do,

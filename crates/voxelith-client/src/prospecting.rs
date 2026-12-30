@@ -2,7 +2,7 @@
 use bevy::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Amount, OreSign, ProspectMode, SampleFit, Samples, ToolKind,
+    Amount, Findings, OreSign, ProspectMode, SampleFit, Samples, ToolKind,
 };
 use voxelith_protocol::{NewReading, ProspectNews, Welcome};
 
@@ -10,6 +10,7 @@ use crate::{
     ClientContent, ClientInventory, ClientSet,
     i18n::Locale,
     input::{Action, Keymap},
+    map::Minimap,
     session::SessionResources,
     ui::{Shown, UiFont, palette},
 };
@@ -135,8 +136,8 @@ impl Prospecting {
     }
 
     /// Name one of the steps from poor to rich.
-    pub(crate) fn level(sign: &OreSign) -> &'static str {
-        let known = Self::LEVELS.get(usize::from(sign.level()));
+    fn level(level: u8) -> &'static str {
+        let known = Self::LEVELS.get(usize::from(level));
         known.copied().unwrap_or_default()
     }
 
@@ -144,7 +145,7 @@ impl Prospecting {
     pub(crate) fn sign(locale: &Locale<'_>, sign: &OreSign) -> String {
         let args = [
             ("ore", Self::ore(locale, &sign.ore)),
-            ("level", locale.text(Self::level(sign)).to_owned()),
+            ("level", locale.text(Self::level(sign.level())).to_owned()),
             ("odds", format!("{:.1}", f64::from(sign.odds) / 10.)),
         ];
         locale.format("prospect.sign", &args)
@@ -224,37 +225,37 @@ impl Prospecting {
             ];
             locale.format("prospect.progress", &args)
         });
-        let signs = &new.reading.signs;
+        let (signs, nothing): (Vec<_>, _) = match &new.findings {
+            Findings::Names(ores) => {
+                let ores = ores.iter().map(|ore| Self::ore(locale, ore));
+                (ores.collect(), "prospect.unclear")
+            },
+            Findings::Levels(ores) => {
+                let ores = ores.iter().map(|(ore, level)| {
+                    let level = locale.text(Self::level(*level));
+                    format!("{}  {level}", Self::ore(locale, ore))
+                });
+                (ores.collect(), "prospect.unclear")
+            },
+            Findings::Whole(reading) => {
+                let signs = reading.signs.iter();
+                let signs = signs.map(|sign| Self::sign(locale, sign));
+                (signs.collect(), "prospect.none")
+            },
+        };
         if signs.is_empty() {
-            let key = if new.is_whole() {
-                "prospect.none"
-            } else {
-                "prospect.unclear"
-            };
-            lines.push(locale.text(key).to_owned());
+            lines.push(locale.text(nothing).to_owned());
         }
-        lines.extend(signs.iter().map(|sign| match new.samples {
-            1 => Self::ore(locale, &sign.ore),
-            2 => format!(
-                "{}  {}",
-                Self::ore(locale, &sign.ore),
-                locale.text(Self::level(sign))
-            ),
-            _ => Self::sign(locale, sign),
-        }));
+        lines.extend(signs);
         lines
     }
 }
 
-/// The box beside the crosshair that shows for as long as the pick is in the main hand.
+/// The box below the small map that shows for as long as the pick is in the main hand.
 #[derive(Component)]
 pub(crate) struct ProspectPanel;
 
 impl ProspectPanel {
-    /// Below the place of the small map.
-    const TOP: f32 = 192.;
-    const RIGHT: f32 = 14.;
-
     /// Lay out the empty box.
     pub(crate) fn bundle(font: &UiFont) -> impl Bundle + use<> {
         (
@@ -264,8 +265,8 @@ impl ProspectPanel {
             TextColor(palette::TEXT),
             Node {
                 position_type: PositionType::Absolute,
-                top: px(Self::TOP),
-                right: px(Self::RIGHT),
+                top: px(Minimap::BELOW),
+                right: px(Minimap::MARGIN),
                 max_width: px(320),
                 padding: UiRect::axes(px(12), px(8)),
                 ..default()
@@ -275,7 +276,7 @@ impl ProspectPanel {
         )
     }
 
-    /// Follow the hand, the news and the language.
+    /// Follow the hand, the news, the language and the key that switches.
     pub(crate) fn update(
         prospecting: Res<'_, Prospecting>,
         player: Res<'_, ClientInventory>,
@@ -286,6 +287,7 @@ impl ProspectPanel {
         if !prospecting.is_changed()
             && !player.is_changed()
             && !locale.is_changed()
+            && !keymap.is_changed()
         {
             return;
         }
@@ -315,7 +317,7 @@ mod tests {
     use crate::{Settings, i18n::Lang, tests::Harness};
 
     impl Harness {
-        /// Read the box beside the crosshair while it is on the screen.
+        /// Read the box below the small map while it is on the screen.
         fn finds(&mut self) -> Option<String> {
             self.0.update();
             let world = self.0.world_mut();
@@ -346,6 +348,13 @@ mod tests {
         session.player().inventory.hotbar[0] = pick;
         let title = "探矿镐：密度　[R] 切换\n";
         let idle = format!("{title}挖一块岩石，开始采样");
+        assert_eq!(session.finds(), Some(idle.clone()));
+        // Another key for the switch shows at once, although nothing else has changed.
+        let keys = r#"[{"context": "world", "bindings": {"r": null, "j": "switch_mode"}}]"#;
+        crate::input::Input::bind(&mut session.0, keys);
+        let text = session.finds().unwrap();
+        assert!(text.starts_with("探矿镐：密度　[J] 切换\n"), "{text}");
+        session.0.insert_resource(Keymap::default());
         assert_eq!(session.finds(), Some(idle));
         let signs = [("native-copper", 85, 113), ("coal", 30, 81)];
         let signs = signs.map(|(ore, density, odds)| OreSign {
@@ -382,7 +391,7 @@ mod tests {
             let reading = NewReading::builder()
                 .samples(samples)
                 .fit(fit)
-                .reading(whole.clone().blurred(samples))
+                .findings(Samples::reveal(samples, whole.clone()))
                 .kept(kept)
                 .build();
             let news = ProspectNews::Density(reading);

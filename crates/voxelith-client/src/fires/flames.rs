@@ -188,11 +188,16 @@ impl Flames {
         (assets, content): (Res<'_, ClientAssets>, Res<'_, ClientContent>),
         terrain: TerrainQuery<'_>,
         camera: Single<'_, '_, &CameraView>,
-        fires: Query<'_, '_, (Entity, &FirePit, Option<&Alight>)>,
+        fires: Query<'_, '_, (Entity, Ref<'_, FirePit>, Option<&Alight>)>,
     ) {
+        // Where the smoke of a kiln comes out only depends on the terrain and on its pile.
+        let still = !terrain.chunks.is_changed();
         for (fire, pit, shown) in &fires {
             let away = camera.eye().distance(Emitter::middle(pit.pos));
             let near = away < f64::from(Self::RANGE);
+            if near && still && !pit.is_changed() && shown.is_some() {
+                continue;
+            }
             let next = near
                 .then(|| terrain.cell(pit.pos))
                 .flatten()
@@ -201,7 +206,7 @@ impl Flames {
                         let blocks = &content.0.blocks;
                         Self::kiln(cell.block, pit.pos, pile, &terrain, blocks)
                     },
-                    _ => flames.active(cell.block, pit, rules.content.pit.lit),
+                    _ => flames.active(cell.block, &pit, rules.content.pit.lit),
                 })
                 .unwrap_or_default();
             let shown = shown.copied().unwrap_or_default();
@@ -449,11 +454,11 @@ impl Emitter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Motion, tests::Harness};
+    use crate::{ClientChunks, Motion, tests::Harness};
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
     use bevy_hanabi::SpawnerSettings;
     use std::time::Duration;
-    use voxelith_core::ChunkPos;
+    use voxelith_core::{ChunkPos, ChunkStorage};
 
     /// The block that `Harness::block` places, a few steps in front of the player.
     const PIT: BlockPos = BlockPos(IVec3::new(3, 164, 37));
@@ -544,6 +549,83 @@ mod tests {
                 properties.get_stored(ParticleSheet::PHASE),
                 Some(phase)
             );
+        }
+    }
+
+    /// The flames of a pile come out where the terrain opens, and leave as soon as it closes,
+    /// although nothing else has changed. Nobody looks at it again meanwhile.
+    #[test]
+    fn a_leak_follows_the_terrain() {
+        let (mut session, fire) = Harness::fire("base:firewood-pile-lit");
+        let [pile, earth, air] =
+            ["base:firewood-pile-lit", "base:rammed-earth", "core:air"]
+                .map(|code| session.id(code));
+        let world = session.0.world_mut();
+        let state = Smoulder::builder().logs(32).build();
+        world.get_mut::<FirePit>(fire).unwrap().pile = Some(state);
+        let above = BlockPos(PIT.0 + IVec3::Y);
+        let shown = |session: &mut Harness| {
+            session.0.update();
+            let world = session.0.world();
+            let alight = world.entity(fire).get_ref::<Alight>().unwrap();
+            let tick = alight.last_changed();
+            (alight.0[0].unwrap(), tick)
+        };
+        // Nothing but air is around it at first.
+        for side in Face::ALL.map(Face::normal) {
+            let block = if side == IVec3::Y { air } else { earth };
+            let edit = Harness::edit(BlockPos(PIT.0 + side), block);
+            session.0.world_mut().write_message(edit);
+        }
+        let (open, tick) = shown(&mut session);
+        assert_eq!((open.block, open.at), (pile, PIT));
+        assert_eq!(open.density, Density::Flames);
+        assert_eq!(shown(&mut session).1, tick);
+        for (lid, density, at) in
+            [(earth, Density::Smoke, above), (air, Density::Flames, PIT)]
+        {
+            let edit = Harness::edit(above, lid);
+            session.0.world_mut().write_message(edit);
+            let (plume, _) = shown(&mut session);
+            assert_eq!((plume.density, plume.at), (density, at));
+        }
+    }
+
+    /// Print what a frame costs beside so many kilns that burn quietly.
+    #[test]
+    #[ignore = "a measurement for release builds"]
+    fn measure_quiet_kilns() {
+        let (mut session, _) = Harness::fire("base:firewood-pile-lit");
+        let [pile, earth] = ["base:firewood-pile-lit", "base:rammed-earth"]
+            .map(|code| session.id(code));
+        // Buried in the ground, like people build them.
+        let ground = ChunkStorage::Uniform(earth);
+        let ground = Harness::layer(PIT.chunk(), ground);
+        session.0.world_mut().write_message(ground);
+        let state = Smoulder::builder().logs(32).open(false).build();
+        for place in 0..256 {
+            let step = IVec3::new(place % 16, 0, place / 16);
+            let pos = BlockPos(PIT.0 + step);
+            let world = session.0.world_mut();
+            world.write_message(Harness::edit(pos, pile));
+            let pit = FirePit::builder().pos(pos).fuel_minutes(0);
+            world.spawn(pit.pile(Some(state)).build());
+        }
+        session.0.update();
+        let world = session.0.world_mut();
+        assert!(world.query::<&Alight>().iter(world).count() >= 256);
+        let sync = world.register_system(Flames::sync);
+        // Whenever the terrain changes, somebody has to look at all of them.
+        for (scene, changes) in [("quiet", false), ("new terrain", true)] {
+            let frames = (0..200).map(|_| {
+                if changes {
+                    world.resource_mut::<ClientChunks>().set_changed();
+                }
+                let start = std::time::Instant::now();
+                world.run_system(sync).unwrap();
+                start.elapsed()
+            });
+            println!("256 kilns, {scene}: {:?}", frames.min().unwrap());
         }
     }
 

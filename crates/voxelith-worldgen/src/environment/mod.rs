@@ -178,6 +178,9 @@ impl EnvironmentBlocks {
     }
 }
 
+/// The seasonal states of the four corners of a region, from one hour to the next.
+type History = Vec<[CornerProfile; 4]>;
+
 /// Share region histories between workers without serializing unrelated regions.
 #[derive(TypedBuilder)]
 #[builder(builder_method(vis = ""), builder_type(vis = ""))]
@@ -186,9 +189,9 @@ pub struct EnvironmentModel {
     clock: ClimateClock,
     calendar: CalendarConfig,
     pub blocks: EnvironmentBlocks,
-    corners: LruCache<IVec2, Mutex<CornerSeries>>,
+    corners: LruCache<IVec2, Arc<Mutex<CornerSeries>>>,
     /// Past snow by region, first hour and end, for columns that come back together.
-    histories: LruCache<(RegionPos, i64, i64), Vec<[CornerProfile; 4]>>,
+    histories: LruCache<(RegionPos, i64, i64), Arc<History>>,
 }
 
 impl EnvironmentModel {

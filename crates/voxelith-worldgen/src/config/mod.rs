@@ -2,6 +2,8 @@
 mod aquatic;
 mod beds;
 mod caves;
+// Ruins and houses are drawings with different things in them.
+mod drawing;
 mod landforms;
 mod layers;
 mod ores;
@@ -24,6 +26,7 @@ use layers::Grounds;
 pub(crate) use layers::{
     BlockLayers, Deposit, LayerBlock, LayerGate, MineralOutcrop, Shells,
 };
+pub use ores::OreId;
 pub(crate) use ores::{Formation, Host, LodePlace, LodeShape, Ore, Ores};
 pub(crate) use ruins::{Part, Plan, Ruins};
 use serde::{
@@ -41,7 +44,7 @@ use typed_builder::TypedBuilder;
 pub(crate) use vegetation::{
     Community, Curve, Flower, Plant, Vegetation, Weight,
 };
-use voxelith_core::{BlockId, BlockRegistry};
+use voxelith_core::{BlockId, BlockRegistry, WORLD_HEIGHT};
 
 use crate::seed::{PatchSize, WorldSeed};
 
@@ -178,10 +181,12 @@ impl WorldGenConfig {
             .spawn(spawn)
             .landforms(forms)
             .trees(trees)
-            .ores(file("ores.json").ores()?)
-            .ruins(file("ruins.json").ruins()?)
-            .settlements(file("settlements.json").settlements()?)
-            .caves(file("caves.json").caves()?)
+            .ores(file("ores.json").optional(ConfigFile::ores)?)
+            .ruins(file("ruins.json").optional(ConfigFile::ruins)?)
+            .settlements(
+                file("settlements.json").optional(ConfigFile::settlements)?,
+            )
+            .caves(file("caves.json").optional(ConfigFile::caves)?)
             .vegetation(file("vegetation.json").vegetation()?)
             .build())
     }
@@ -214,6 +219,18 @@ struct ConfigFile<'a> {
 }
 
 impl ConfigFile<'_> {
+    /// The longest side of a square in any grid of a pack, in blocks. The corners of longer
+    /// ones could lie beyond all numbers, and a small chance makes things rare as well.
+    const SPACING: i32 = WORLD_HEIGHT * 32;
+
+    /// Read a file that a pack may do without.
+    fn optional<T>(
+        self,
+        read: impl FnOnce(&Self) -> Result<T, WorldGenError>,
+    ) -> Result<Option<T>, WorldGenError> {
+        self.file.exists().then(|| read(&self)).transpose()
+    }
+
     /// Attach the nested key path to errors and reject trailing documents.
     fn read<T: DeserializeOwned>(&self) -> Result<T, WorldGenError> {
         let bytes =
@@ -264,11 +281,50 @@ impl ConfigFile<'_> {
 
     /// Check that each entry of a list still has noise channels of its own.
     fn fits(&self, path: &str, entries: usize) -> Result<(), WorldGenError> {
-        if entries > WorldSeed::LIST as usize {
+        self.within(path, entries, WorldSeed::LIST as usize)
+    }
+
+    /// Refuse a list with more entries than there is any use for.
+    fn within(
+        &self,
+        path: &str,
+        entries: usize,
+        most: usize,
+    ) -> Result<(), WorldGenError> {
+        if entries > most {
             return Err(self.invalid(format!(
-                "{path} has {entries} entries, expected at most {}",
-                WorldSeed::LIST
+                "{path} has {entries} entries, expected at most {most}"
             )));
+        }
+        Ok(())
+    }
+
+    /// Check the side of the squares in a grid, which have to be at least this wide.
+    fn spacing(
+        &self,
+        path: &str,
+        spacing: i32,
+        least: i32,
+    ) -> Result<(), WorldGenError> {
+        if (least..=Self::SPACING).contains(&spacing) {
+            return Ok(());
+        }
+        Err(self.invalid(format!(
+            "{path} must be at least {least} and at most {}",
+            Self::SPACING
+        )))
+    }
+
+    /// Require a name that none of the earlier entries of the same list has.
+    fn unique<'n>(
+        &self,
+        path: &str,
+        code: &str,
+        mut earlier: impl Iterator<Item = &'n str>,
+    ) -> Result<(), WorldGenError> {
+        if code.trim().is_empty() || earlier.any(|it| it == code) {
+            return Err(self
+                .invalid(format!("{path}.code must be unique and not empty")));
         }
         Ok(())
     }

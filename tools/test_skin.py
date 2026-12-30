@@ -1,17 +1,19 @@
 """Self-check of the traveler, the garments and the traders: what the game and the bare hand rely on."""
 
+import json
 import unittest
+from pathlib import Path
 
 import garments
 import numpy as np
 from canvas import OPAQUE, Grid, skin_face
+from common import PACK
 from figure import PARTS, PLACES
 from skin import FACES, SIDES, SKIN, traveler_skin
-from traders import ClothTrader, FarmTrader, OreTrader, SundriesTrader
+from traders import TRADERS
 
-COATS = (garments.FlaxShirt, garments.ReedCoat, garments.HideCoat)
-TRADERS = (OreTrader, FarmTrader, ClothTrader, SundriesTrader)
-TROUSERS = (garments.FlaxTrousers, garments.ReedLeggings)
+COATS = (garments.FlaxShirt, garments.ReedCoat, garments.HideCoat, garments.WoolCoat)
+TROUSERS = (garments.FlaxTrousers, garments.ReedLeggings, garments.WoolTrousers)
 # Every part that reaches two rows into the one above it
 JOINTS = {
     "hips": "chest",
@@ -102,11 +104,18 @@ class SkinTest(unittest.TestCase):
 
 
 class TraderTest(unittest.TestCase):
-    """Reads the finished sheets of the four traders."""
+    """Reads the finished sheets of the traders."""
 
     def setUp(self) -> None:
         """Paint them all once."""
-        self.traders = {trader.__name__: trader().paint() for trader in TRADERS}
+        self.traders = {name: trader().paint() for name, trader in TRADERS.items()}
+
+    def test_every_price_list_has_a_skin(self) -> None:
+        """Whoever trades in the game wears the sheet of the same name, and nobody else has one."""
+        lists = Path(__file__).parents[1].glob(f"assets/{PACK}/traders/*.json")
+        traders = [json.loads(path.read_text()) for path in lists]
+        skins = {trader["code"]: trader["skin"] for trader in traders}
+        self.assertEqual(skins, {name: f"entity/trader_{name}" for name in TRADERS})
 
     def test_the_skin_has_no_holes(self) -> None:
         """The game refuses a skin with an empty texel, or with a half transparent one anywhere."""
@@ -130,15 +139,13 @@ class TraderTest(unittest.TestCase):
 
     def test_faces_are_even_and_in_sight(self) -> None:
         """Both halves of a face are alike, and no hat, hair or beard covers the eyes."""
-        for trader in TRADERS:
-            sheet = self.traders[trader.__name__]
+        for name, trader in TRADERS.items():
+            sheet = self.traders[name]
             face = SkinTest.face(sheet, "head", "north")
             cover = SkinTest.face(sheet, "head", "north", outer=True)
             # The locks of the hair may differ, and so may what they hide.
             seen = (cover[..., 3] == 0) & (cover[:, ::-1, 3] == 0)
-            np.testing.assert_array_equal(
-                face[seen], face[:, ::-1][seen], trader.__name__
-            )
+            np.testing.assert_array_equal(face[seen], face[:, ::-1][seen], name)
             left, top = trader.head.corner
             eyes = [
                 (left + x, top + y)
@@ -148,7 +155,7 @@ class TraderTest(unittest.TestCase):
             ]
             self.assertTrue(eyes)
             for x, y in eyes:
-                self.assertEqual(cover[y, x, 3], 0, f"{trader.__name__} {x} {y}")
+                self.assertEqual(cover[y, x, 3], 0, f"{name} {x} {y}")
 
     def test_nobody_shares_a_skin(self) -> None:
         """Every trader has a hand and a face unlike the others and the traveler."""

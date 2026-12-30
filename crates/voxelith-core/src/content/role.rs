@@ -87,6 +87,40 @@ impl BlockRole {
             | Self::Plain => false,
         }
     }
+
+    /// Tell whether no wall may be between the block and the hands of a player.
+    ///
+    /// Nobody reaches through one into the coals, for hot metal or for an animal. All other
+    /// blocks only have to be near, as long as nothing else is said about them: either half
+    /// of a trader will do, and some work at a station needs a free sight in its own file.
+    pub fn needs_sight(self) -> bool {
+        match self {
+            Self::Hearth(Hearth::Forge, _)
+            | Self::Pile
+            | Self::Mould
+            | Self::Anvil
+            | Self::Trap(_) => true,
+            Self::Hearth(Hearth::Pit | Hearth::Oven, _)
+            | Self::Berries
+            | Self::Harvest
+            | Self::Bed
+            | Self::Sign
+            | Self::Trader
+            | Self::Door
+            | Self::Station
+            | Self::Container
+            | Self::Pot
+            | Self::Blank
+            | Self::Kiln
+            | Self::Field
+            | Self::Ground
+            | Self::Hive
+            | Self::Cutting
+            | Self::Column
+            | Self::Rope
+            | Self::Plain => false,
+        }
+    }
 }
 
 impl Content {

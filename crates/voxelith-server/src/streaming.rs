@@ -28,6 +28,9 @@ pub(crate) struct Interest {
     center: Option<IVec2>,
     #[builder(default)]
     pending: VecDeque<IVec2>,
+    /// Whether somebody still has to look beyond the view once all of it is sent.
+    #[builder(default)]
+    curious: bool,
     #[builder(default)]
     sent: HashSet<IVec2>,
     /// The last update that has sent any columns, and their bytes. The transport counts them
@@ -74,7 +77,8 @@ impl Interest {
         }
     }
 
-    /// Deliver edits and seasonal deltas only to peers with the base snapshot.
+    /// Tell something about a chunk to everybody who has its base snapshot: an edit, the
+    /// changes of a season, or what a trader there still has.
     pub(crate) fn broadcast<T: Clone + Send + Sync + 'static>(
         clients: &Query<'_, '_, (Entity, &Self)>,
         events: &mut MessageWriter<'_, ToClients<T>>,
@@ -82,7 +86,7 @@ impl Interest {
         event: T,
     ) {
         // Reserve the original allocation for one subscriber. A local game
-        // therefore delivers a large seasonal batch without a deep copy.
+        // therefore gets even a large event without a deep copy.
         let mut targets = clients
             .iter()
             .filter(|(_, interest)| interest.sent.contains(&pos.0.xz()))
@@ -130,6 +134,7 @@ impl Interest {
             .collect();
         missing.sort_unstable_by_key(|&column| self.distance(column));
         self.pending = missing.into();
+        self.curious = true;
     }
 
     /// Withdraw columns outside the buffer and load what the views still miss.
@@ -186,6 +191,8 @@ impl Interest {
             if !interest.pending.is_empty() {
                 let pending = &interest.into_inner().pending;
                 queues.push((queues.len(), pending.iter()));
+            } else if std::mem::take(&mut interest.curious) {
+                requests.look_ahead(center, interest.radius);
             }
         }
         // Take at most one new column per client per round. Resume after the
@@ -323,6 +330,35 @@ mod tests {
             }
             assert_eq!(owners, 1);
         }
+    }
+
+    /// A client gets its whole view first. Then somebody looks beyond it, once for each place.
+    #[test]
+    fn whole_views_look_ahead_once() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut h = crate::tests::Harness::new("curious");
+        let world = h.app.world_mut();
+        let pose = PlayerPose::builder().position(default());
+        let player = world.spawn(pose.yaw(0.).pitch(0.).build()).id();
+        let session = Session {
+            player,
+            allowance: default(),
+        };
+        let interest = Interest::builder().radius(1).build();
+        let client = world.spawn((session, interest)).id();
+        let mut curious = |done: bool| {
+            let mut interest = world.get_mut::<Interest>(client).unwrap();
+            if done {
+                interest.pending.clear();
+            }
+            world.run_system_once(Interest::plan).unwrap();
+            world.get::<Interest>(client).unwrap().curious
+        };
+        assert_eq!(
+            [false, false, true, false].map(&mut curious),
+            [true, true, false, false]
+        );
     }
 
     /// Only missing columns are queued, the own one first, even at the far walls.

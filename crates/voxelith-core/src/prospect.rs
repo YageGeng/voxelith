@@ -1,7 +1,7 @@
 //! What a prospecting pick finds out, by rules that need no world.
 use serde::{Deserialize, Serialize};
 
-use crate::{BlockPos, content::Quotable};
+use crate::{BlockPos, Reading, content::Quotable};
 
 /// The two ways to use a prospecting pick.
 #[derive(
@@ -44,6 +44,20 @@ pub enum SampleFit {
     Far,
 }
 
+/// What a series of samples tells about a place. Fewer of them tell less, and nothing in here
+/// gives the rest away.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Findings {
+    /// Only the richer ores by their codes, in the order of these. Any other order would tell
+    /// more.
+    Names(Vec<String>),
+    /// How rich the land is in every ore, as one of the [steps](crate::OreSign::level), but no numbers.
+    /// The richest ore comes first.
+    Levels(Vec<(String, u8)>),
+    /// Everything that there is to know.
+    Whole(Reading),
+}
+
 /// The samples of rock that make up one reading, with the first one in front.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Samples(Vec<BlockPos>);
@@ -70,6 +84,10 @@ impl Samples {
     const APART: i32 = 4;
     /// All of them have to lie this close to the first one.
     const WITHIN: i32 = 24;
+    /// The poorest [step](crate::OreSign::level) of an ore that a single sample names.
+    const NAMED: u8 = 2;
+    /// The poorest one that two samples tell about.
+    const RATED: u8 = 1;
 
     /// Take another sample, and tell what it is worth.
     pub fn add(&mut self, pos: BlockPos) -> SampleFit {
@@ -103,6 +121,26 @@ impl Samples {
     /// Tell whether the reading is as good as it gets.
     pub fn is_whole(&self) -> bool {
         self.count() >= Self::WHOLE
+    }
+
+    /// Keep what so many good samples can tell of a reading. This is the only place that knows
+    /// what each of them is worth.
+    pub fn reveal(count: u8, reading: Reading) -> Findings {
+        if count >= Self::WHOLE {
+            return Findings::Whole(reading);
+        }
+        let least = if count < 2 { Self::NAMED } else { Self::RATED };
+        let levels = reading.signs.into_iter().map(|sign| {
+            let level = sign.level();
+            (sign.ore, level)
+        });
+        let mut found: Vec<_> =
+            levels.filter(|&(_, level)| level >= least).collect();
+        if count >= 2 {
+            return Findings::Levels(found);
+        }
+        found.sort();
+        Findings::Names(found.into_iter().map(|(ore, _)| ore).collect())
     }
 }
 
@@ -139,9 +177,10 @@ impl Amount {
 
 #[cfg(test)]
 mod tests {
-    use glam::IVec3;
+    use glam::{IVec2, IVec3};
 
     use super::*;
+    use crate::OreSign;
 
     /// Samples count when they are apart from each other and near the first one, also when
     /// they lie below each other.
@@ -167,6 +206,28 @@ mod tests {
             assert_eq!(samples.add(pos), SampleFit::Far);
             assert_eq!((samples.count(), samples.first()), (1, Some(pos)));
         }
+    }
+
+    /// Fewer samples tell less, and nothing in the message gives the rest away.
+    #[test]
+    fn few_samples_blur_a_reading() {
+        let signs = [("tin", 93), ("coal", 55), ("iron", 39), ("zinc", 7)];
+        let signs = signs.map(|(ore, density)| OreSign {
+            ore: ore.to_owned(),
+            density,
+            odds: u16::from(density) * 3,
+        });
+        let whole = Reading {
+            pos: IVec2::new(3, -4),
+            signs: signs.into(),
+        };
+        let told = |samples| Samples::reveal(samples, whole.clone());
+        let is = |ore: &str, level| (ore.to_owned(), level);
+        let names = ["coal", "tin"].map(str::to_owned);
+        assert_eq!(told(1), Findings::Names(names.into()));
+        let levels = [is("tin", 4), is("coal", 2), is("iron", 1)];
+        assert_eq!(told(2), Findings::Levels(levels.into()));
+        assert_eq!(told(Samples::WHOLE), Findings::Whole(whole.clone()));
     }
 
     /// Every number of blocks has one amount, and more blocks never sound like less.

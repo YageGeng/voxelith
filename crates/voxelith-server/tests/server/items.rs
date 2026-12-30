@@ -1,6 +1,6 @@
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, InventoryAction, ItemStack,
+    BlockId, BlockPos, CHUNK_SIZE, Hot, InventoryAction, ItemStack,
 };
 use voxelith_protocol::*;
 use voxelith_server::{ChunkMap, DropSpawn, ItemBody, ServerPlugin, WorldSave};
@@ -144,6 +144,33 @@ fn drops_merge_within_one_block() {
                 && stack.count == 4
                 && stack.spoil == Some(450))
     );
+}
+
+/// Ingots that have cooled down on the ground are like any other, and hot ones are not.
+#[test]
+fn cold_metal_merges_with_the_rest() {
+    for (degrees, piles) in [(21, 1), (900, 2)] {
+        let mut h = Harness::item_floor();
+        let at = h.spawn + DVec3::X * 3.;
+        let cold = h.stack("base:copper-ingot", 1);
+        let hot = ItemStack {
+            hot: Some(Hot::new(degrees, h.hours())),
+            ..cold
+        };
+        for stack in [hot, cold] {
+            let drop = DropSpawn::builder().pos(at).stack(stack);
+            let drop = drop.velocity(Vec3::ZERO).build();
+            h.server.world_mut().write_message(drop);
+        }
+        h.pump(40);
+        let left = h.ground_items();
+        assert_eq!(left.len(), piles, "{degrees}: {left:?}");
+        let count: u16 = left.iter().map(|(_, stack, _)| stack.count).sum();
+        assert_eq!(count, 2);
+        if piles == 1 {
+            assert_eq!(left[0].1.hot, None);
+        }
+    }
 }
 
 /// The youngest stones set the lifetime regardless of the merge sweep direction.

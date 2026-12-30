@@ -114,6 +114,7 @@ impl Harness {
         let hold = Hold {
             slot: Hotbar(0),
             target: None,
+            press: 1,
         };
         self.send(0, HoldUse::Start(hold));
         self.pump(1 + Self::ticks(FoodDef::BITE_DURATION));
@@ -195,6 +196,7 @@ impl Harness {
             HoldUse::Start(Hold {
                 slot: Hotbar(0),
                 target: Some(pos),
+                press: 1,
             }),
         );
     }

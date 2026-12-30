@@ -323,7 +323,14 @@ fn every_request_wakes_the_sleeper() {
         },
         |h| {
             let target = None;
-            h.send(0, HoldUse::Start(Hold { slot: HAND, target }));
+            h.send(
+                0,
+                HoldUse::Start(Hold {
+                    slot: HAND,
+                    target,
+                    press: 1,
+                }),
+            );
         },
         |h| {
             // Letting go of a button in the same tick changes nothing about it.
@@ -403,7 +410,14 @@ fn requests_after_lying_down_wake_at_once() {
             |h, bed, _| {
                 h.interact(0, bed, HAND);
                 let target = None;
-                h.send(0, HoldUse::Start(Hold { slot: HAND, target }));
+                h.send(
+                    0,
+                    HoldUse::Start(Hold {
+                        slot: HAND,
+                        target,
+                        press: 1,
+                    }),
+                );
             },
             true,
         ),
@@ -436,7 +450,7 @@ fn requests_after_lying_down_wake_at_once() {
         h.survival().vitals.satiety = 750.;
         let before = h.hours();
         way(&mut h, bed, door);
-        h.pump_until(|h| h.received::<BedNotice>(0).len() == 2, 200);
+        h.run_until(|h| h.received::<BedNotice>(0).len() == 2, 200);
         let notices = [Lying, if risen { Risen } else { Morning }];
         assert_eq!(h.received::<BedNotice>(0), notices, "round {round}");
         assert_eq!(h.hours() - before < 0.5, risen, "round {round}");
@@ -501,7 +515,14 @@ fn work_and_weapons_wake_the_sleeper() {
             "base:stone-spear",
             |h, _| {
                 let target = None;
-                h.send(0, HoldUse::Start(Hold { slot: HAND, target }));
+                h.send(
+                    0,
+                    HoldUse::Start(Hold {
+                        slot: HAND,
+                        target,
+                        press: 1,
+                    }),
+                );
             },
             |h, _| h.spilled() == [("base:stone-spear", 1)],
         ),
@@ -534,7 +555,14 @@ fn hands_rest_in_bed() {
     h.survival().vitals.satiety = 750.;
     h.send(0, MiningTarget::from(Some(planks)));
     let target = None;
-    h.send(0, HoldUse::Start(Hold { slot: HAND, target }));
+    h.send(
+        0,
+        HoldUse::Start(Hold {
+            slot: HAND,
+            target,
+            press: 1,
+        }),
+    );
     h.pump(5);
     h.interact(0, bed, HAND);
     // Both would be done long before the night passes.
@@ -556,7 +584,7 @@ fn a_pause_stops_the_night() {
     let bed = h.make_bed();
     let before = h.hours();
     h.lie_down(0, bed);
-    h.pump_until(|h| h.hours() > before + 0.2, 120);
+    h.run_until(|h| h.hours() > before + 0.2, 120);
     let start = h.hours();
     h.send(0, Pause(true));
     h.clients[0].update();
@@ -567,7 +595,7 @@ fn a_pause_stops_the_night() {
     h.pump(20);
     assert_eq!(h.hours().to_bits(), paused.to_bits());
     h.send(0, Pause(false));
-    h.pump_until(
+    h.run_until(
         |h| h.received::<BedNotice>(0).last() == Some(&BedNotice::Morning),
         400,
     );

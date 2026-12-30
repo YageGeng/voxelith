@@ -3,8 +3,8 @@ use glam::IVec3;
 use serde_json::{Value, json};
 use voxelith_core::{
     Ash, BlockPos, Brine, Content, DropEntry, FireContent, FireState,
-    FoodCategory, Hearth, HearthDef, ItemStack, PitTop, Rack, RenderLayer,
-    TextureRef, ToolKind,
+    FoodCategory, ForgeDef, Hearth, HearthDef, ItemStack, PitTop, Rack,
+    RenderLayer, TextureRef, ToolKind,
 };
 
 use super::Fixtures;
@@ -266,9 +266,15 @@ fn shipped_fires_keep_their_numbers() {
     let oven = oven.preheat_hours(0.5).fuel_rate(0.5);
     let oven = oven.degrees(900).build();
     assert_eq!((fires.pit, fires.oven), (pit, Some(oven)));
-    let forge = hearth("base:forge").batch(4).cook_hours(0.);
-    let forge = forge.preheat_hours(0.).fuel_rate(1.).degrees(1300);
-    assert_eq!((fires.forge, fires.forge_fuel), (Some(forge.build()), 8.));
+    let forge = ForgeDef::builder()
+        .cold(block("base:forge"))
+        .lit(block("base:forge-lit"))
+        .batch(4);
+    let forge = forge.degrees(1300).fuel_hours(8.).build();
+    assert_eq!(fires.forge, Some(forge));
+    // It heats metal, and nobody finds a rack in there.
+    assert_eq!(fires.def(Hearth::Forge), None);
+    assert_eq!(fires.looks(Hearth::Forge), Some([forge.cold, forge.lit]));
     assert_eq!((fires.fuel_hours, fires.torch.hours), (12., 48.));
     let lamp = fires.lamp.expect("a lamp");
     assert_eq!((lamp.lit, lamp.item), {
@@ -322,6 +328,11 @@ fn fire_files_are_checked() {
         ("oven.cold", json!("fire-pit-lit")),
         ("oven.preheat_hours", json!(-1)),
         ("fuel_hours", json!(0)),
+        // No fire is colder or hotter than any metal can be.
+        ("pit.degrees", json!(0)),
+        ("oven.degrees", json!(3001)),
+        ("forge.degrees", json!(99)),
+        ("forge.batch", json!(0)),
         ("ash.item", json!("nothing")),
         ("ash.hours", json!(0)),
         ("ash.most", json!(256)),

@@ -4,6 +4,7 @@ mod cells;
 mod craft;
 mod disk;
 mod fires;
+mod foundry;
 mod meadow;
 mod news;
 mod player;
@@ -234,6 +235,7 @@ impl Harness {
         Inbox::<WorldNoise>::install(&mut app);
         Inbox::<Progress>::install(&mut app);
         Inbox::<SheetData>::install(&mut app);
+        Inbox::<SurveyReceipt>::install(&mut app);
         Inbox::<WaypointList>::install(&mut app);
         Inbox::<ReadingList>::install(&mut app);
         Inbox::<ProspectNews>::install(&mut app);
@@ -392,6 +394,20 @@ impl Harness {
     /// So many of the last ticks before a test gives up take this long, since a busy disk
     /// needs time and not ticks. The first ones never do.
     const PATIENCE: (usize, Duration) = (40, Duration::from_millis(250));
+
+    /// Go on until something has happened that depends on nothing but the simulated time. For
+    /// whatever has to come from a worker or the disk there is [`Self::pump_until`].
+    pub fn run_until(
+        &mut self,
+        mut done: impl FnMut(&Self) -> bool,
+        max: usize,
+    ) {
+        let happened = (0..max).any(|_| {
+            self.pump(1);
+            done(self)
+        });
+        assert!(happened, "condition not reached after {max} ticks");
+    }
 
     /// Yield to workers while keeping the simulated tick count bounded.
     pub fn pump_until(

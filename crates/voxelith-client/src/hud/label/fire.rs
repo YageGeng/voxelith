@@ -21,8 +21,8 @@ impl Label<'_> {
     ) -> Option<Vec<String>> {
         let locale = self.locale;
         // Both forms go by the name of the cold one, since the rest tells what burns.
-        let hearth = self.content.fire.as_ref()?.def(kind)?;
-        let mut parts = vec![self.block(hearth.cold)?];
+        let [cold, _] = self.content.fire.as_ref()?.looks(kind)?;
+        let mut parts = vec![self.block(cold)?];
         // The title stays bare until the replica arrives.
         let Some(pit) = replica else {
             return Some(parts);

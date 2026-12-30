@@ -1,5 +1,5 @@
 //! Tell players what their prospecting picks find, and keep the readings for their maps.
-use std::collections::BTreeMap;
+use std::{cmp::Reverse, collections::BTreeMap};
 
 use bevy::prelude::*;
 use bevy_replicon::prelude::*;
@@ -109,7 +109,7 @@ impl Prospector {
         let first = self.samples.first().unwrap_or(pos);
         let samples = self.samples.count();
         let whole = self.samples.is_whole();
-        let reading = world.prospect(first.0.xz()).blurred(samples);
+        let reading = world.prospect(first.0.xz());
         if whole {
             self.samples = Samples::default();
         }
@@ -117,18 +117,14 @@ impl Prospector {
         NewReading::builder()
             .samples(samples)
             .fit(fit)
-            .reading(reading)
+            .findings(Samples::reveal(samples, reading))
             .kept(kept)
             .build()
     }
 
-    /// List the cells around a sample.
-    fn around(pos: BlockPos) -> impl Iterator<Item = BlockPos> {
-        const EDGE: i32 = 2 * Amount::RADIUS + 1;
-        (0..EDGE.pow(3)).map(move |i| {
-            let step = IVec3::new(i % EDGE, i / EDGE % EDGE, i / EDGE / EDGE);
-            BlockPos(pos.0 + step - Amount::RADIUS)
-        })
+    /// Name all cells whose ore a sample tells about.
+    fn around(pos: BlockPos) -> Span {
+        Span::around(pos, IVec3::splat(Amount::RADIUS))
     }
 
     /// Tell whether everything around a sample is loaded, as far as there is a world. A part
@@ -138,7 +134,7 @@ impl Prospector {
         chunks: &ChunkMap,
         border: WorldBorder,
     ) -> bool {
-        Span::around(pos, IVec3::splat(Amount::RADIUS))
+        Self::around(pos)
             .chunks()
             .filter(|layer| border.contains_column(layer.0.xz()))
             .all(|layer| chunks.0.contains_key(&layer))
@@ -150,26 +146,45 @@ impl Prospector {
         world: &Generator,
         chunks: &ChunkMap,
     ) -> Vec<(String, Amount)> {
+        let Span { min, max } = Self::around(pos);
         let mut blocks: BTreeMap<u16, u16> = BTreeMap::new();
-        for at in Self::around(pos) {
-            // Neither the sky nor the ground below the world has any chunks.
-            if let Some(cell) = chunks.cell(at) {
-                *blocks.entry(cell.occupant().0).or_default() += 1;
+        // Most cells have the same block as the one before, so they are counted together.
+        let (mut last, mut run) = (BlockId::AIR, 0);
+        // Neither the sky nor the ground below the world has any chunks.
+        for layer in Self::around(pos).chunks() {
+            let Some(chunk) = chunks.0.get(&layer) else {
+                continue;
+            };
+            let own = Span::from(layer);
+            let (min, max) = (min.max(own.min), max.min(own.max));
+            for y in min.y..=max.y {
+                for z in min.z..=max.z {
+                    for x in min.x..=max.x {
+                        let at = BlockPos(IVec3::new(x, y, z)).local();
+                        let block = chunk.cell(at).occupant();
+                        if block != last {
+                            *blocks.entry(last.0).or_default() += run;
+                            (last, run) = (block, 0);
+                        }
+                        run += 1;
+                    }
+                }
             }
         }
+        *blocks.entry(last.0).or_default() += run;
         let mut ores: BTreeMap<&str, u16> = BTreeMap::new();
         for (block, count) in blocks {
             if let Some(ore) = world.ore_in(BlockId(block)) {
                 *ores.entry(ore).or_default() += count;
             }
         }
+        let ores = ores.into_iter();
         let mut ores: Vec<_> = ores
-            .into_iter()
             .filter_map(|(ore, count)| {
                 Some((ore.to_owned(), Amount::of(count)?))
             })
             .collect();
-        ores.sort_by_key(|&(_, amount)| std::cmp::Reverse(amount));
+        ores.sort_by_key(|&(_, amount)| Reverse(amount));
         ores
     }
 

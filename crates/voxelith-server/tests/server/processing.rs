@@ -27,16 +27,10 @@ impl Harness {
         (h, pos)
     }
 
-    /// Tell for each time that the server ended work here whether somebody was in the way.
-    fn stops(&self, pos: BlockPos) -> Vec<bool> {
-        let hold = Hold {
-            slot: Hotbar(0),
-            target: Some(pos),
-        };
+    /// Tell for each time that the server ended work whether somebody was in the way.
+    fn stops(&self) -> Vec<bool> {
         let news = self.received::<WorkStopped>(0).iter();
-        news.inspect(|it| assert_eq!(it.hold, hold))
-            .map(|it| it.crowded)
-            .collect()
+        news.map(|it| it.crowded).collect()
     }
 
     /// Hold the button at a block for some batches of this many seconds.
@@ -44,6 +38,7 @@ impl Harness {
         let hold = Hold {
             slot,
             target: Some(pos),
+            press: 1,
         };
         self.send(0, HoldUse::Start(hold));
         self.pump(2 + Self::ticks(Duration::from_secs_f32(seconds)));
@@ -64,7 +59,7 @@ fn a_quern_grinds_batch_by_batch() {
     let left = seen.inventory.hotbar[0].expect("the last grain");
     assert_eq!(left.count, 1);
     // The client hears of the end, even if more grain came in just now.
-    assert_eq!(h.stops(pos), [false]);
+    assert_eq!(h.stops(), [false]);
     // Letting go loses the batch that is not done yet, but no grain.
     h.in_hand(0, "base:grain", 4);
     h.toil(pos, Hotbar(0), 2.);
@@ -120,7 +115,7 @@ fn a_changed_station_ends_the_work() {
     h.set(pos, cage.into());
     h.pump(Harness::ticks(Duration::from_secs(2)));
     assert_eq!((h.owned(0, "base:carrot"), h.block(pos)), (4, cage));
-    assert_eq!(h.stops(pos), [false]);
+    assert_eq!(h.stops(), [false]);
 }
 
 /// What finds no room in full bags falls to the feet.
@@ -371,7 +366,7 @@ fn a_bin_closes_on_nobody() {
     assert_eq!(h.code(pos), "compost-bin");
     assert_eq!(h.owned(0, "base:rot"), 8);
     // The client hears why, once for each press.
-    assert_eq!(h.stops(pos), [true]);
+    assert_eq!(h.stops(), [true]);
 }
 
 /// The sun turns a pot of sea water into salt, and the pot comes back at once.

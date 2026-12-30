@@ -8,8 +8,8 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, ContentError, Feat,
-    FireContent, FireState, ForgeAction, Hearth, ItemStack, KilnAction,
-    Lighter, PileAction, PitAction, Smoulder, Span,
+    FireContent, FireState, ForgeAction, ItemStack, KilnAction, Lighter,
+    PileAction, PitAction, Span,
 };
 use voxelith_protocol::{FirePit, ForgeWork};
 
@@ -28,12 +28,15 @@ pub(crate) struct Fires {
     // Fire pits and finished kilns show their time to the players.
     #[builder(default, setter(skip))]
     pits: HashMap<BlockPos, Entity>,
-    /// Burning piles of firewood, which have a clock of their own.
+    /// Burning piles of firewood by their columns, which have a clock of their own.
     #[builder(default, setter(skip))]
-    pub(crate) piles: HashSet<BlockPos>,
-    /// Those of them that are new, or around which something has changed since the last look.
+    pub(crate) piles: HashMap<IVec2, HashSet<BlockPos>>,
+    /// Those of them that are new, or that are due for another look.
     #[builder(default, setter(skip))]
     pub(crate) disturbed: HashSet<BlockPos>,
+    /// Where something has changed since the last look, while any pile burns.
+    #[builder(default, setter(skip))]
+    pub(crate) changed: HashSet<BlockPos>,
 }
 
 impl TryFrom<&Content> for Fires {
@@ -104,12 +107,11 @@ impl Fires {
             }
         }
         if blocks.smoulders(block) {
-            if self.piles.insert(pos) {
+            if self.piles.entry(pos.column()).or_default().insert(pos) {
                 self.disturbed.insert(pos);
             }
         } else if blocks.smoulders(old) {
-            self.piles.remove(&pos);
-            self.disturbed.remove(&pos);
+            self.forget_pile(pos);
         }
         if shown(block) {
             self.pits
@@ -132,8 +134,7 @@ impl Fires {
         self.active.remove(&pos);
         for &index in chunk.fires.keys() {
             let cell = pos.block(index);
-            self.piles.remove(&cell);
-            self.disturbed.remove(&cell);
+            self.forget_pile(cell);
             if let Some(entity) = self.pits.remove(&cell) {
                 commands.entity(entity).despawn();
             }
@@ -278,8 +279,7 @@ impl Fires {
                     _ => None,
                 })
                 .pile(match fire {
-                    // The clock moves on when nothing else does, and nobody needs it.
-                    FireState::Pile(pile) => Some(Smoulder { at: 0, ..*pile }),
+                    FireState::Pile(pile) => Some(pile.rounded()),
                     _ => None,
                 })
                 .build();
@@ -304,19 +304,10 @@ impl Edits<'_, '_> {
         pos: BlockPos,
         drill: &ItemStack,
     ) -> bool {
-        let Ok(block) = self.reach().target(player, pos) else {
+        let Ok(block) = self.reach().station(player, pos) else {
             return false;
         };
-        if self.reach().unhidden(pos).is_err() {
-            return false;
-        }
         let blocks = self.terrain.fires.blocks;
-        // Nobody sets coal or firewood on fire through a wall.
-        let forge = matches!(blocks.hearth(block), Some((Hearth::Forge, _)));
-        let pile = blocks.charring.is_some_and(|it| it.is_pile(block));
-        if (forge || pile) && self.reach().exposed(player, pos).is_err() {
-            return false;
-        }
         if let Some((_, lit)) = blocks.hearth(block) {
             let fire = self.terrain.chunks.fire(pos);
             if let Some(FireState::Forge(forge)) = fire {
@@ -456,7 +447,9 @@ mod tests {
         let mut fires = Fires::try_from(&*content).unwrap();
         let cell = |x, y, z| BlockPos(IVec3::new(x, y, z));
         let [here, there] = [cell(0, 60, 0), cell(500, 60, 0)];
-        fires.piles.extend([here, there]);
+        for pile in [here, there] {
+            fires.piles.entry(pile.column()).or_default().insert(pile);
+        }
         for (at, expected) in [
             (cell(250, 60, 0), None),
             (cell(1, 200, 0), None),
@@ -467,10 +460,106 @@ mod tests {
             (cell(501, 59, 0), Some(there)),
         ] {
             fires.disturb(at);
-            let looked = std::mem::take(&mut fires.disturbed);
+            let looked = fires.take_disturbed();
             assert_eq!(looked.into_iter().collect::<Vec<_>>(), {
                 Vec::from_iter(expected)
             });
+        }
+    }
+
+    /// Many changes at once find the same kilns as each of them alone would, across all
+    /// borders of columns.
+    #[test]
+    fn a_batch_disturbs_what_its_changes_do() {
+        let content = crate::tests::Harness::pack();
+        let mut fires = Fires::try_from(&*content).unwrap();
+        let mut random = fastrand::Rng::with_seed(7);
+        for spread in [40, 100, 300] {
+            let mut cell = || {
+                let mut place = |most| random.i32(-most..most);
+                BlockPos(IVec3::new(
+                    place(spread),
+                    place(90) + 90,
+                    place(spread),
+                ))
+            };
+            let mut piles: HashSet<_> = (0..200).map(|_| cell()).collect();
+            let mut changes: Vec<_> = (0..30).map(|_| cell()).collect();
+            // From the first cell of a column two others are near enough.
+            changes.push(BlockPos(IVec3::ZERO));
+            for far in [Fires::NEAR, Fires::NEAR + 1] {
+                piles.insert(BlockPos(IVec3::new(-far, 0, far)));
+                piles.insert(BlockPos(IVec3::new(far, 0, -far)));
+            }
+            let expected: HashSet<_> = piles
+                .iter()
+                .filter(|&&pile| {
+                    changes.iter().any(|&it| Fires::reaches(it, pile))
+                })
+                .copied()
+                .collect();
+            assert!(!expected.is_empty() && expected.len() < piles.len());
+            fires.piles.clear();
+            for &pile in &piles {
+                fires.piles.entry(pile.column()).or_default().insert(pile);
+            }
+            for &at in &changes {
+                fires.disturb(at);
+            }
+            assert_eq!(fires.take_disturbed(), expected, "{spread}");
+            assert!(fires.take_disturbed().is_empty());
+        }
+    }
+
+    /// Print what a felled tree and a broken roof cost among thousands of kilns, near and
+    /// far, next to a look at every kiln for each change.
+    #[test]
+    #[ignore = "a measurement for release builds"]
+    fn measure_changes_among_kilns() {
+        let content = crate::tests::Harness::pack();
+        let cell = |x, y, z| BlockPos(IVec3::new(x, y, z));
+        for (scene, far) in [("near", 0), ("far", 1000)] {
+            let mut fires = Fires::try_from(&*content).unwrap();
+            for it in 0..8192 {
+                let pile = cell(far + it % 128, 60, 2 * (it / 128));
+                fires.piles.entry(pile.column()).or_default().insert(pile);
+            }
+            for (edit, [x, y, z]) in
+                [("tree", [7, 12, 7]), ("roof", [32, 1, 32])]
+            {
+                let changes: Vec<_> = (0..x * y * z)
+                    .map(|it| cell(it % x, 70 + it / x / z, it / x % z))
+                    .collect();
+                let time = |look: &mut dyn FnMut() -> usize| {
+                    let times = (0..20).map(|_| {
+                        let start = std::time::Instant::now();
+                        std::hint::black_box(look());
+                        start.elapsed()
+                    });
+                    times.min().unwrap()
+                };
+                let one_by_one = time(&mut || {
+                    let mut found: HashSet<BlockPos> = HashSet::new();
+                    for &at in &changes {
+                        let piles = fires.piles.values().flatten();
+                        found.extend(
+                            piles.filter(|&&it| Fires::reaches(at, it)),
+                        );
+                    }
+                    found.len()
+                });
+                let together = time(&mut || {
+                    for &at in &changes {
+                        fires.disturb(at);
+                    }
+                    fires.take_disturbed().len()
+                });
+                println!(
+                    "{scene} {edit}, {} cells: {one_by_one:?} one by one, \
+                     {together:?} together",
+                    changes.len()
+                );
+            }
         }
     }
 

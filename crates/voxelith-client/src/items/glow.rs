@@ -24,8 +24,6 @@ impl Glow {
     /// Each one is a mesh of its own.
     const HELD: [(f64, f64); 4] =
         [(400., 540.), (680., 800.), (900., 1000.), (1080., 1200.)];
-    /// How many looks an item has by its heat, and the cold one comes first.
-    pub(super) const STAGES: usize = 1 + Self::HELD.len();
 
     /// Tell how something of so many degrees looks. Everything that does not glow yet is one
     /// look, and so is everything beyond the last color.
@@ -65,6 +63,21 @@ impl Glow {
             }
         }
         color
+    }
+
+    /// Choose the tint and the picture of a surface that is this hot.
+    ///
+    /// Glowing metal is nothing but its color, because the picture of the cold one would darken
+    /// it. So nobody has to look for the picture then.
+    pub(crate) fn shade(
+        self,
+        white: UvRect,
+        picture: impl FnOnce() -> [UvRect; 6],
+    ) -> (Vec3, [UvRect; 6]) {
+        match self.color() {
+            Some(color) => (color, [white; 6]),
+            None => (Vec3::ONE, picture()),
+        }
     }
 
     /// Let glowing metal be as bright in the dark, whatever the light around it.
@@ -154,7 +167,7 @@ mod tests {
         let steps = steps.map(Glow::stage);
         assert_eq!(steps, [0, 0, 1, 2, 3, 3, 4, 4]);
         let looks: Vec<_> = Glow::stages().collect();
-        assert_eq!(looks.len(), Glow::STAGES);
+        assert_eq!(looks.len(), 1 + Glow::HELD.len());
         let colors: Vec<_> = looks
             .iter()
             .flatten()

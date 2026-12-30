@@ -3,22 +3,24 @@ mod area;
 mod craft;
 mod menu;
 mod mining;
+mod saved;
 mod spoil;
-
-use std::time::Duration;
+mod use_action;
 
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    Armor, BlockId, BlockPos, BlockRole, BowDef, Container, Content, FireState,
-    FoodDef, Force, GarmentSlot, Gear, Hot, ItemId, ItemRegistry, Lighter,
-    Load, Pot, ProcessId, Quality, ToolKind, WeaponDef, content::Quotable,
+    Armor, BlockPos, BowDef, Container, Content, Force, GarmentSlot, Gear, Hot,
+    ItemId, ItemRegistry, Load, Pot, Quality, ToolKind,
 };
 
 use area::Area;
+use craft::Journal;
 pub use menu::ContainerMenu;
 pub use mining::MiningTool;
+pub use saved::SavedStack;
+pub use use_action::UseAction;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TypedBuilder,
@@ -87,230 +89,6 @@ pub enum HeldSlot {
     Offhand,
     /// The basket on the back can only be put down, together with its contents.
     Basket,
-}
-
-/// A bite follows an item type, while the others bind one specific tool.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UseAction {
-    Eat(ItemId),
-    Ignite {
-        pos: BlockPos,
-        drill: ItemStack,
-    },
-    /// Aim with this weapon, which then leaves the hand.
-    Throw(ItemStack),
-    /// Draw this bow, and shoot on the release instead of after some time.
-    Draw(ItemStack),
-    /// Cut up the carcass in sight with this knife.
-    Butcher(ItemStack),
-    /// Tie the animal in sight to this rope.
-    Tether(ItemStack),
-    /// Milk the animal in sight into this kind of vessel.
-    Milk(ItemId),
-    /// Take the wool off the animal in sight with these shears.
-    Shear(ItemStack),
-    /// Hang this kind of bell on the animal in sight.
-    Hang(ItemId),
-    /// Work on this kind of item at a station.
-    Process {
-        pos: BlockPos,
-        item: ItemId,
-        /// Goes on while a chain turns into its next block, but with nothing else.
-        process: ProcessId,
-        duration: Duration,
-    },
-    /// Pour the metal in this crucible into a mould.
-    Pour {
-        pos: BlockPos,
-        crucible: ItemStack,
-    },
-    /// Repair this tool or armor on an anvil.
-    Mend {
-        pos: BlockPos,
-        worn: ItemStack,
-        /// What the other hand works with.
-        hammer: ItemId,
-    },
-    /// Wash what is in this pan, and fill it again and again from the bags.
-    Pan {
-        pan: ItemStack,
-        stretch: Duration,
-    },
-}
-
-impl Quotable for UseAction {
-    /// Tell how long the work on an animal takes.
-    fn rule(field: &str) -> Option<f64> {
-        Some(match field {
-            "butchers" => Self::BUTCHERING.as_secs_f64(),
-            "milks" => Self::MILKING.as_secs_f64(),
-            "shears" => Self::SHEARING.as_secs_f64(),
-            "pours" => Self::POURING.as_secs_f64(),
-            "mends" => Self::MENDING.as_secs_f64(),
-            _ => return None,
-        })
-    }
-}
-
-impl UseAction {
-    /// How long a knife takes to get through a carcass.
-    pub const BUTCHERING: Duration = Duration::from_millis(2500);
-    pub const TETHERING: Duration = Duration::from_millis(1000);
-    pub const MILKING: Duration = Duration::from_millis(2000);
-    pub const SHEARING: Duration = Duration::from_millis(3000);
-    pub const HANGING: Duration = Duration::from_millis(500);
-    pub const POURING: Duration = Duration::from_millis(1000);
-    pub const MENDING: Duration = Duration::from_millis(2000);
-
-    /// Tell what a hand with this stack does to an animal in sight.
-    pub fn handling(stack: &ItemStack, content: &Content) -> Option<Self> {
-        match stack.usable_tool(&content.items) {
-            Some(ToolKind::Knife) => Some(Self::Butcher(*stack)),
-            Some(ToolKind::Rope) => Some(Self::Tether(*stack)),
-            Some(ToolKind::Shears) => Some(Self::Shear(*stack)),
-            _ if content.animals.is_bell(stack.item) => {
-                Some(Self::Hang(stack.item))
-            },
-            _ => content
-                .animals
-                .is_milked_into(stack.item)
-                .then_some(Self::Milk(stack.item)),
-        }
-    }
-
-    /// Choose what a hand goes on doing with this stack while the button stays down, when
-    /// it is not about a block.
-    ///
-    /// Both ends of a session take the order from here. Whether an animal or an arrow is
-    /// there for it is another question.
-    pub fn bare(
-        stack: &ItemStack,
-        hungry: bool,
-        content: &Content,
-    ) -> Option<Self> {
-        if let Some(work) = Self::handling(stack, content) {
-            return Some(work);
-        }
-        // Grain needs a pot, so it is nothing to bite into.
-        let def = content.items.def(stack.item)?;
-        if hungry && def.edible().is_some() {
-            return Some(Self::Eat(stack.item));
-        }
-        if let Some((_, pan)) = content.items.pan(stack.item) {
-            let stretch = pan.stretch;
-            return Some(Self::Pan {
-                pan: *stack,
-                stretch,
-            });
-        }
-        match stack.usable_gear(&content.items)? {
-            Gear::Spear(_) => Some(Self::Throw(*stack)),
-            Gear::Bow { .. } => Some(Self::Draw(*stack)),
-            _ => None,
-        }
-    }
-
-    /// Choose what a hand goes on doing with this stack at a block, whatever state a fire
-    /// or a kiln there is in. The other hand can have to help.
-    pub fn at(
-        pos: BlockPos,
-        block: BlockId,
-        (stack, other): (&ItemStack, Option<&ItemStack>),
-        content: &Content,
-    ) -> Option<Self> {
-        match content.role(block) {
-            BlockRole::Hearth(..) | BlockRole::Kiln | BlockRole::Pile => {
-                match content.fire?.lighter(stack, &content.items)? {
-                    Lighter::Drill(drill) => Some(Self::Ignite { pos, drill }),
-                    // A torch needs no time.
-                    Lighter::Torch => None,
-                }
-            },
-            BlockRole::Station => {
-                let processing = &content.processing;
-                let process =
-                    processing.find(block, Some(stack), &content.items)?;
-                Some(process.hold(pos, stack.item))
-            },
-            BlockRole::Mould => {
-                let crucible = *stack;
-                crucible.blend().map(|_| Self::Pour { pos, crucible })
-            },
-            BlockRole::Anvil => {
-                let (worn, hammer) = (*stack, other?.item);
-                worn.mended(content)
-                    .map(|_| Self::Mend { pos, worn, hammer })
-            },
-            BlockRole::Berries
-            | BlockRole::Harvest
-            | BlockRole::Trap(_)
-            | BlockRole::Bed
-            | BlockRole::Sign
-            | BlockRole::Trader
-            | BlockRole::Door
-            | BlockRole::Container
-            | BlockRole::Pot
-            | BlockRole::Blank
-            | BlockRole::Field
-            | BlockRole::Ground
-            | BlockRole::Hive
-            | BlockRole::Cutting
-            | BlockRole::Column
-            | BlockRole::Rope
-            | BlockRole::Plain => None,
-        }
-    }
-
-    /// Name the block that it is about, if there is one.
-    pub fn target(self) -> Option<BlockPos> {
-        match self {
-            Self::Ignite { pos, .. }
-            | Self::Process { pos, .. }
-            | Self::Mend { pos, .. }
-            | Self::Pour { pos, .. } => Some(pos),
-            Self::Eat(_)
-            | Self::Throw(_)
-            | Self::Draw(_)
-            | Self::Butcher(_)
-            | Self::Tether(_)
-            | Self::Milk(_)
-            | Self::Shear(_)
-            | Self::Hang(_)
-            | Self::Pan { .. } => None,
-        }
-    }
-
-    /// Tell whether it needs an animal in sight, dead or alive.
-    pub fn needs_animal(self) -> bool {
-        matches!(
-            self,
-            Self::Butcher(_)
-                | Self::Tether(_)
-                | Self::Milk(_)
-                | Self::Shear(_)
-                | Self::Hang(_)
-        )
-    }
-
-    /// Time every hold identically for prediction and completion.
-    pub fn duration(self) -> Duration {
-        match self {
-            Self::Eat(_) => FoodDef::BITE_DURATION,
-            Self::Ignite { .. } => FireState::IGNITE_DURATION,
-            Self::Throw(_) => WeaponDef::AIM_DURATION,
-            // The release ends it, not the time.
-            Self::Draw(_) => Duration::MAX,
-            Self::Butcher(_) => Self::BUTCHERING,
-            Self::Tether(_) => Self::TETHERING,
-            Self::Milk(_) => Self::MILKING,
-            Self::Shear(_) => Self::SHEARING,
-            Self::Hang(_) => Self::HANGING,
-            Self::Process { duration, .. } => duration,
-            Self::Pour { .. } => Self::POURING,
-            Self::Mend { .. } => Self::MENDING,
-            Self::Pan { stretch, .. } => stretch,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -542,146 +320,6 @@ impl Container {
     }
 }
 
-/// Save the qualified code because pack edits can reassign every runtime ID.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TypedBuilder)]
-pub struct SavedStack {
-    pub item: String,
-    pub count: u16,
-    #[builder(default)]
-    pub durability: Option<u16>,
-    /// Fresh-equivalent minutes are present only on food.
-    #[builder(default)]
-    pub spoil: Option<u32>,
-    /// The codes of the ingredients of a meal.
-    #[builder(default)]
-    pub meal: Option<Meal<String>>,
-    #[builder(default)]
-    pub quality: Quality,
-    #[builder(default)]
-    pub hot: Option<Hot>,
-    /// With codes in place of all items.
-    #[builder(default)]
-    pub load: Option<Load<String>>,
-    #[builder(default)]
-    pub mends: u8,
-}
-
-impl From<(ItemStack, &Content)> for SavedStack {
-    /// Freeze the stack against the registry that issued its ID.
-    fn from((stack, content): (ItemStack, &Content)) -> Self {
-        let code = |item| {
-            let def = content.items.def(item).expect("registered runtime item");
-            def.code.clone()
-        };
-        // Keep age with the saved code across registry changes.
-        Self::builder()
-            .item(code(stack.item))
-            .count(stack.count)
-            .durability(stack.durability)
-            .spoil(stack.spoil)
-            .meal(stack.meal.map(|meal| meal.map(|item| Some(code(item)))))
-            .quality(stack.quality)
-            .hot(stack.hot)
-            .load(stack.load.and_then(|it| it.map(|item| Some(code(item)))))
-            .mends(stack.mends)
-            .build()
-    }
-}
-
-impl SavedStack {
-    /// Refuse a stack without anything in it, and a meal that no vessel holds. A pack can
-    /// change the size of a stack, so any other count is only too many for one slot.
-    pub(crate) fn is_valid(&self) -> bool {
-        let portions = |meal: &Meal<String>| {
-            (1..=Pot::PORTIONS).contains(&meal.portions.into())
-        };
-        self.count > 0 && self.meal.as_ref().is_none_or(portions)
-    }
-
-    /// Discard only the missing item so removed packs cannot invalidate an entire save.
-    pub fn resolve(self, content: &Content) -> Option<ItemStack> {
-        if self.count == 0 {
-            tracing::warn!("dropping an empty saved stack of {}", self.item);
-            return None;
-        }
-        let Some(item) = content.items.id(&self.item) else {
-            tracing::warn!("dropping unknown saved item {}", self.item);
-            return None;
-        };
-        // Pack edits can change food or tool status and lower maximum durability.
-        let def = content
-            .items
-            .def(item)
-            .expect("saved code resolved to a registered item");
-        // Nothing is left in a pan that has been washed out.
-        let washed = def.panful.as_ref().filter(|_| self.durability == Some(0));
-        if let Some(pan) = washed {
-            return Some(
-                ItemStack::builder().item(pan.leaves).count(1).build(),
-            );
-        }
-        let is_meal = def.food.as_ref().is_some_and(FoodDef::is_meal);
-        if is_meal && self.meal.is_none() {
-            tracing::warn!(
-                "dropping a saved {} without any ingredients",
-                self.item
-            );
-            return None;
-        }
-        let meal = self.meal.filter(|_| is_meal).map(|meal| {
-            meal.map(|code| {
-                let item = content.items.id(&code);
-                if item.is_none() {
-                    tracing::warn!(
-                        "a saved {} lost its unknown ingredient {code}",
-                        self.item
-                    );
-                }
-                item
-            })
-        });
-        let load = self.load.and_then(|load| {
-            Some(load)
-                .filter(Load::is_valid)
-                .and_then(|load| load.map(|code| content.items.id(&code)))
-                .filter(|load| load.fits(item, self.count, content))
-                .or_else(|| {
-                    tracing::warn!(
-                        "a saved {} lost metal that it cannot have",
-                        self.item
-                    );
-                    None
-                })
-        });
-        // Only wear and repairs together tell how much is left.
-        let mends = def.patch().map_or(0, |_| self.mends);
-        let most = def.lasts(self.quality);
-        let most = most.map(|new| ItemStack::worn_down(new, mends));
-        if most == Some(0) {
-            tracing::warn!(
-                "dropping a saved {} after too many repairs",
-                self.item
-            );
-            return None;
-        }
-        Some(
-            ItemStack::builder()
-                .item(item)
-                .count(self.count)
-                .durability(
-                    most.map(|max| self.durability.unwrap_or(max).min(max)),
-                )
-                .mends(mends)
-                .spoil(def.food.map(|_| self.spoil.unwrap_or_default()))
-                .meal(meal)
-                .quality(self.quality)
-                .hot(self.hot)
-                .load(load)
-                .build(),
-        )
-    }
-}
-
 /// Keep one slot layout for runtime snapshots and code-based player saves.
 pub type Inventory = InventoryData<ItemStack>;
 pub type SavedInventory = InventoryData<SavedStack>;
@@ -742,28 +380,6 @@ impl<S> InventoryData<S> {
             *to = from.take().and_then(&convert);
         }
         mapped
-    }
-}
-
-impl From<(&Inventory, &Content)> for SavedInventory {
-    /// Translate all storage areas before the player snapshot leaves the session.
-    fn from((inventory, content): (&Inventory, &Content)) -> Self {
-        inventory
-            .clone()
-            .map_stacks(|stack| Some(SavedStack::from((stack, content))))
-    }
-}
-
-impl SavedInventory {
-    /// Refuse a damaged file before any slot of it counts.
-    pub fn is_valid(&self) -> bool {
-        usize::from(self.selected) < self.hotbar.len()
-            && self.stacks().all(SavedStack::is_valid)
-    }
-
-    /// Resolve the saved codes against the current session's content.
-    pub fn resolve(self, content: &Content) -> Inventory {
-        self.map_stacks(|stack| stack.resolve(content))
     }
 }
 
@@ -880,11 +496,13 @@ impl ItemStack {
 
 impl ItemStack {
     /// Merge across all destinations before opening any new stacks. No cell gets more than
-    /// the room there, which goes by the numbers of the group and the cell.
+    /// the room there, which goes by the numbers of the group and the cell. Whoever wants to
+    /// take it back notes what each changed cell held.
     fn store(
         mut self,
         groups: &mut [&mut [Slot]],
         room: impl Fn(usize, usize) -> u16,
+        mut note: impl FnMut(usize, usize, Slot),
     ) -> Slot {
         if self.count == 0 {
             return None;
@@ -896,7 +514,12 @@ impl ItemStack {
                     if slot.is_none() != empty {
                         continue;
                     }
-                    self.count -= self.put(slot, room(i, j));
+                    let before = *slot;
+                    let moved = self.put(slot, room(i, j));
+                    if moved > 0 {
+                        note(i, j, before);
+                    }
+                    self.count -= moved;
                     if self.count == 0 {
                         return None;
                     }
@@ -912,14 +535,27 @@ impl Inventory {
     ///
     /// A basket goes onto the back instead, and its slots are the last to fill.
     pub fn insert(&mut self, stack: ItemStack, content: &Content) -> Slot {
+        self.stow(stack, content, None)
+    }
+
+    /// Insert a stack, and note every cell that changes if anybody wants to know.
+    fn stow(
+        &mut self,
+        stack: ItemStack,
+        content: &Content,
+        journal: Option<&mut Journal>,
+    ) -> Slot {
         if content.carrier(stack.item).is_some() {
+            if let Some(journal) = journal {
+                journal.note((Area::Basket, 0), self.basket);
+            }
             return self.wear(stack, content);
         }
         let mut menu = ContainerMenu::builder()
             .inventory(self)
             .content(content)
             .build();
-        menu.store(Area::CraftOutput, stack)
+        menu.store(Area::CraftOutput, stack, journal)
     }
 
     /// Add up the degrees by which the clothes warm the player.

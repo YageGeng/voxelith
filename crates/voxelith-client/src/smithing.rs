@@ -1,13 +1,10 @@
 //! Mirror the metal on the anvils of the loaded world, and draw how hot it is and what is
 //! left to do.
-use bevy::{
-    ecs::system::SystemParam, math::DVec3, platform::collections::HashSet,
-    prelude::*,
-};
+use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     Bar, BlockDef, BlockId, BlockPos, Content, Face, Facing, HammerMode,
-    ItemStack, RenderLayer, VoxelFace, Workpiece,
+    ItemStack, VoxelFace, Workpiece,
 };
 use voxelith_mesh::{ChunkMeshData, PackedTint};
 use voxelith_protocol::{Noise, WorldNoise};
@@ -15,10 +12,11 @@ use voxelith_protocol::{Noise, WorldNoise};
 use crate::{
     ClientAssets, ClientClock, ClientContent, ClientLight, ClientSet,
     ClientState, Paused, WorldCamera,
-    blanks::{BlankMesher, Framed},
+    blanks::BlankMesher,
     chunks::{Notes, TerrainQuery},
     cord::Cords,
     items::Glow,
+    models::{CellMesher, CellModel},
     render::{RenderOrigin, Terrain},
     session::SessionResources,
 };
@@ -35,7 +33,8 @@ impl Plugin for SmithingPlugin {
         app.session_resource::<Hammering>().add_systems(
             Update,
             (
-                AnvilModel::sync.in_set(ClientSet::Present),
+                CellModel::<AnvilMesher<'static>>::sync
+                    .in_set(ClientSet::Present),
                 Sparks::fly
                     .after(WorldCamera::follow)
                     .in_set(ClientSet::Present)
@@ -100,52 +99,14 @@ struct Shown {
     glow: Glow,
 }
 
-/// The model of the metal on one anvil together with the state that it shows.
-#[derive(Component)]
-struct AnvilModel {
-    pos: BlockPos,
-    shown: Shown,
-}
-
-/// Look up the anvils and what lies on them.
-#[derive(SystemParam)]
-struct Smithy<'w> {
-    content: Res<'w, ClientContent>,
-    anvils: Res<'w, Anvils>,
-    clock: Res<'w, ClientClock>,
-    light: Res<'w, ClientLight>,
-    terrain: TerrainQuery<'w>,
-}
-
-impl Smithy<'_> {
-    /// Look at one anvil. Only metal shows, which a changed pack may not know any more.
-    fn look(&self, pos: BlockPos) -> Option<Shown> {
-        let stack = *self.anvils.get(pos)?;
-        let content = &self.content.0;
-        content.workpiece(&stack)?;
-        let block = self.terrain.target(pos)?;
-        content.blocks.def(block)?.anvil()?;
-        let hours = self.clock.now().total_hours;
-        let degrees = stack.degrees(hours);
-        // The anvil itself lets no light into its cell.
-        let light = self.light.sample(BlockPos(pos.0 + IVec3::Y));
-        Some(
-            Shown::builder()
-                .block(block)
-                // The color tells the heat.
-                .stack(ItemStack { hot: None, ..stack })
-                .light(light)
-                .glow(Glow::new(degrees))
-                .build(),
-        )
-    }
-}
-
 /// Draw metal in the color of its heat, with green frames where it is missing and purple ones
 /// where it is too much.
 #[derive(SystemParam)]
 struct AnvilMesher<'w> {
     content: Res<'w, ClientContent>,
+    clock: Res<'w, ClientClock>,
+    light: Res<'w, ClientLight>,
+    terrain: TerrainQuery<'w>,
     assets: Res<'w, ClientAssets>,
     meshes: ResMut<'w, Assets<Mesh>>,
     frames: ResMut<'w, Assets<GizmoAsset>>,
@@ -158,35 +119,6 @@ impl AnvilMesher<'_> {
     const FRAMES: [Color; 2] =
         [Color::srgb(0.16, 0.95, 0.3), Color::srgb(0.5, 0., 0.85)];
 
-    /// Upload the metal in its color.
-    fn draw(&mut self, shown: &Shown) -> Handle<Mesh> {
-        let content = &self.content.0;
-        let piece = content.workpiece(&shown.stack).expect("checked metal");
-        let def = content.blocks.def(shown.block).expect("checked anvil");
-        let data = self.metal(&piece, def, shown);
-        self.meshes.add(Terrain::mesh(data))
-    }
-
-    /// Upload the frames around everything that is left to do, however hot it is.
-    fn frame(&mut self, shown: &Shown) -> Handle<GizmoAsset> {
-        let content = &self.content.0;
-        let piece = content.workpiece(&shown.stack).expect("checked metal");
-        let def = content.blocks.def(shown.block).expect("checked anvil");
-        let mut frames = GizmoAsset::new();
-        if let Some((shape, billet)) = piece.shape {
-            let layers = billet.bar.layers().into_iter();
-            let goals = shape.goal.layers();
-            for (y, (now, goal)) in
-                (def.working_face()..).zip(layers.zip(goals))
-            {
-                let [missing, extra] = Self::FRAMES;
-                BlankMesher::outline(&mut frames, y, &(goal - now), missing);
-                BlankMesher::outline(&mut frames, y, &(now - goal), extra);
-            }
-        }
-        self.frames.add(frames)
-    }
-
     /// Show every open side of the metal, on top of its anvil.
     fn metal(
         &self,
@@ -195,18 +127,16 @@ impl AnvilMesher<'_> {
         shown: &Shown,
     ) -> ChunkMeshData {
         let atlas = &self.assets.atlas;
-        let glow = shown.glow.color();
         let billet = self.content.0.items.def(piece.billet);
         let billet = billet.expect("the piece of a metal");
-        let uvs = match (glow, &billet.model) {
-            (Some(_), _) => [atlas.white(); 6],
-            (None, Some(model)) => {
-                model.textures.each_ref().map(|it| atlas.uv(it.path()))
-            },
-            (None, None) => [atlas.uv(&billet.texture); 6],
+        let picture = || {
+            let Some(model) = &billet.model else {
+                return [atlas.uv(&billet.texture); 6];
+            };
+            model.textures.each_ref().map(|it| atlas.uv(it.path()))
         };
+        let (color, uvs) = shown.glow.shade(atlas.white(), picture);
         let light = shown.glow.level(shown.light);
-        let color = glow.unwrap_or(Vec3::ONE);
         let bar = piece.bar();
         let face = anvil.working_face();
         let sides = Self::sides(&bar).map(|(side, at, height)| {
@@ -239,54 +169,72 @@ impl AnvilMesher<'_> {
     }
 }
 
-impl AnvilModel {
-    /// Thin lines would drown in the glow.
-    const LINE: f32 = 3.;
+impl CellMesher for AnvilMesher<'static> {
+    type Note = ItemStack;
+    type Look = Shown;
 
-    /// Keep one model on every loaded anvil and rebuild it only for a visible change.
-    fn sync(
-        mut commands: Commands<'_, '_>,
-        smithy: Smithy<'_>,
-        (origin, terrain): (Res<'_, RenderOrigin>, Res<'_, Terrain>),
-        mut mesher: AnvilMesher<'_>,
-        mut models: Query<'_, '_, (Entity, &mut Self, &mut Mesh3d, &mut Gizmo)>,
-        mut missing: Local<'_, HashSet<BlockPos>>,
-    ) {
-        missing.extend(smithy.anvils.iter().map(|(pos, _)| pos));
-        for (entity, mut model, mut mesh, mut frames) in &mut models {
-            let Some(next) = smithy.look(model.pos) else {
-                commands.entity(entity).despawn();
-                continue;
-            };
-            missing.remove(&model.pos);
-            let last = model.shown;
-            if last != next {
-                model.shown = next;
-                mesh.0 = mesher.draw(&next);
-            }
-            if (last.block, last.stack) != (next.block, next.stack) {
-                frames.handle = mesher.frame(&next);
+    /// Thin lines would drown in the glow.
+    const FRAMED: Option<f32> = Some(3.);
+
+    /// Look at one anvil. Only metal shows, which a changed pack may not know any more.
+    fn look(
+        this: &AnvilMesher<'_>,
+        pos: BlockPos,
+        &stack: &ItemStack,
+    ) -> Option<Shown> {
+        let content = &this.content.0;
+        content.workpiece(&stack)?;
+        let block = this.terrain.target(pos)?;
+        content.blocks.def(block)?.anvil()?;
+        let degrees = stack.degrees(this.clock.now().total_hours);
+        // The anvil itself lets no light into its cell.
+        let light = this.light.sample(BlockPos(pos.0 + IVec3::Y));
+        Some(
+            Shown::builder()
+                .block(block)
+                // The color tells the heat.
+                .stack(ItemStack { hot: None, ..stack })
+                .light(light)
+                .glow(Glow::new(degrees))
+                .build(),
+        )
+    }
+
+    /// Upload the metal in its color.
+    fn draw(this: &mut AnvilMesher<'_>, shown: &Shown) -> Handle<Mesh> {
+        let content = &this.content.0;
+        let piece = content.workpiece(&shown.stack).expect("checked metal");
+        let def = content.blocks.def(shown.block).expect("checked anvil");
+        let data = this.metal(&piece, def, shown);
+        this.meshes.add(Terrain::mesh(data))
+    }
+
+    /// Upload the frames around everything that is left to do, however hot it is.
+    fn frame(
+        this: &mut AnvilMesher<'_>,
+        shown: &Shown,
+        last: Option<&Shown>,
+    ) -> Option<Handle<GizmoAsset>> {
+        let work = |it: &Shown| (it.block, it.stack);
+        if last.is_some_and(|last| work(last) == work(shown)) {
+            return None;
+        }
+        let content = &this.content.0;
+        let piece = content.workpiece(&shown.stack).expect("checked metal");
+        let def = content.blocks.def(shown.block).expect("checked anvil");
+        let mut frames = GizmoAsset::new();
+        if let Some((shape, billet)) = piece.shape {
+            let layers = billet.bar.layers().into_iter();
+            let goals = shape.goal.layers();
+            for (y, (now, goal)) in
+                (def.working_face()..).zip(layers.zip(goals))
+            {
+                let [missing, extra] = AnvilMesher::FRAMES;
+                BlankMesher::outline(&mut frames, y, &(goal - now), missing);
+                BlankMesher::outline(&mut frames, y, &(now - goal), extra);
             }
         }
-        for pos in missing.drain() {
-            let Some(shown) = smithy.look(pos) else {
-                continue;
-            };
-            let handle = mesher.frame(&shown);
-            let mesh = Mesh3d(mesher.draw(&shown));
-            let layer = RenderLayer::Opaque;
-            let model = terrain.spawn(&mut commands, &origin, pos, layer, mesh);
-            let frames = Gizmo {
-                handle,
-                // Many lines share a plane with the metal or the anvil.
-                depth_bias: -0.001,
-                ..default()
-            };
-            let this = Self { pos, shown };
-            commands
-                .entity(model)
-                .insert((this, frames, Framed(Self::LINE)));
-        }
+        Some(this.frames.add(frames))
     }
 }
 
@@ -450,8 +398,12 @@ mod tests {
         /// each color frame the voxels that are left to do.
         fn forged(&mut self) -> Option<(Entity, Vec3, [usize; 2])> {
             let world = self.0.world_mut();
-            let mut models =
-                world.query::<(Entity, &AnvilModel, &Mesh3d, &Gizmo)>();
+            let mut models = world.query::<(
+                Entity,
+                &CellModel<AnvilMesher<'static>>,
+                &Mesh3d,
+                &Gizmo,
+            )>();
             let mut models = models.iter(world);
             let (id, _, mesh, frames) = models.next()?;
             assert!(models.next().is_none(), "two models on one anvil");
@@ -553,7 +505,7 @@ mod tests {
         let handles = |session: &mut Harness| {
             let world = session.0.world_mut();
             let mut models =
-                world.query_filtered::<(&Mesh3d, &Gizmo), With<AnvilModel>>();
+                world.query_filtered::<(&Mesh3d, &Gizmo), With<CellModel<AnvilMesher<'static>>>>();
             let (mesh, frames) = models.single(world).unwrap();
             (mesh.0.clone(), frames.handle.clone())
         };

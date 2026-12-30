@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    Bar, Billet, BlockPos, Content, Face, Facing, Gear, HeldSlot, Inventory,
-    ItemId, ItemStack, Load, Metal, Ray, ShapeBox, VoxelLayer,
+    Bar, Billet, BlockId, BlockPos, BlockRole, Content, Face, Facing, HeldSlot,
+    Inventory, ItemId, ItemStack, Load, Metal, Ray, ShapeBox, ToolKind,
+    VoxelLayer,
 };
 
 /// What a hammer does to the metal under it.
@@ -67,27 +68,16 @@ impl Bar {
     /// An ingot that nobody has struck, seven voxels long, three wide and two high.
     pub const WHOLE: Self = {
         const ROW: u16 = 0x0fe0;
-        const LAYER: [u16; Bar::ROWS] = [0, 0, 0, ROW, ROW, ROW, 0, 0];
-        Self([LAYER, LAYER, [0; Bar::ROWS]])
+        Self([[0; Bar::ROWS], [0, 0, 0, ROW, ROW, ROW, 0, 0]])
     };
 
     /// Count the voxels on top of each other in one column. There are none beyond the edge.
     pub fn height(&self, (x, z): (u8, u8)) -> u8 {
-        let filled = self.0.iter().filter(|rows| {
-            rows.get(usize::from(z))
-                .is_some_and(|row| x < VoxelLayer::SIZE && row >> x & 1 != 0)
+        let [low, high] = self.0.each_ref().map(|rows| {
+            let row = rows.get(usize::from(z)).copied().unwrap_or_default();
+            u8::from(x < VoxelLayer::SIZE && row >> x & 1 != 0)
         });
-        filled.count() as u8
-    }
-
-    /// Check that every voxel lies right on top of another one, or on the anvil.
-    pub fn is_stacked(&self) -> bool {
-        self.0.is_sorted_by(|below, above| {
-            below
-                .iter()
-                .zip(above)
-                .all(|(below, above)| above & !below == 0)
-        })
+        low + 2 * high
     }
 
     /// Visit all columns of the working face, row by row.
@@ -96,15 +86,11 @@ impl Bar {
             .flat_map(|z| (0..VoxelLayer::SIZE).map(move |x| (x, z)))
     }
 
-    /// Add a voxel on top of a column, or take the highest one away.
+    /// Give a column another height.
     fn set_height(&mut self, (x, z): (u8, u8), height: u8) {
-        for (layer, rows) in (0..).zip(&mut self.0) {
+        for (digit, rows) in (0..).zip(&mut self.0) {
             let row = rows.get_mut(usize::from(z)).expect("on the anvil");
-            if layer < height {
-                *row |= 1 << x;
-            } else {
-                *row &= !(1 << x);
-            }
+            *row = *row & !(1 << x) | u16::from(height >> digit & 1) << x;
         }
     }
 
@@ -131,14 +117,13 @@ impl Bar {
         ray: &Ray,
         pos: BlockPos,
     ) -> Option<(u8, u8)> {
-        let hits = Self::columns().filter_map(|at| {
-            let height = self.height(at);
+        let filled = Self::columns().filter(|&at| self.height(at) > 0);
+        let hits = filled.filter_map(|at| {
             let column = ShapeBox {
-                max: Self::voxel(face, at, height.max(1)).max,
+                max: Self::voxel(face, at, self.height(at)).max,
                 ..Self::voxel(face, at, 1)
             };
-            let entry =
-                ray.enter(&column.to_aabb(pos)).filter(|_| height > 0)?;
+            let entry = ray.enter(&column.to_aabb(pos))?;
             Some((entry.distance_squared(ray.origin), at))
         });
         let nearest = hits.min_by(|(a, _), (b, _)| a.total_cmp(b));
@@ -182,10 +167,33 @@ impl Forging<'_> {
         x + z
     }
 
-    /// Measure how far a column is from the next one that needs metal, if any does.
-    fn gap(&self, at: (u8, u8)) -> Option<u32> {
-        let open = Bar::columns().filter(|&open| self.lacks(open));
-        open.map(|open| Self::distance(at, open)).min()
+    /// Mark every column that still needs metal, row by row.
+    fn open(&self) -> [u16; Bar::ROWS] {
+        let mut open = [0; Bar::ROWS];
+        let [[low, high], [less, more]] = [&self.now.0, &self.goal.0];
+        let now = low.iter().zip(high);
+        let goal = less.iter().zip(more);
+        for (row, ((low, high), (less, more))) in
+            open.iter_mut().zip(now.zip(goal))
+        {
+            // The high digits decide, and the low ones only where those are alike.
+            *row = more & !high | !(more ^ high) & less & !low;
+        }
+        open
+    }
+
+    /// Measure how far a column is from the nearest of these, if there is any.
+    ///
+    /// One blow asks this for hundreds of columns, so it looks at whole rows at once.
+    fn gap(open: &[u16; Bar::ROWS], (x, z): (u8, u8)) -> Option<u32> {
+        let rows = (0..).zip(open).filter(|(_, row)| **row != 0);
+        rows.map(|(row, &open)| {
+            // Both ways count from the column itself, and an empty way is longer than a row.
+            let east = (open >> x).trailing_zeros();
+            let west = (open << (VoxelLayer::SIZE - 1 - x)).leading_zeros();
+            Self::distance((0, z), (east.min(west) as u8, row))
+        })
+        .min()
     }
 
     /// Press down the highest layer that has no place around the aimed column.
@@ -211,13 +219,16 @@ impl Forging<'_> {
             if self.now.height(from) != top {
                 continue;
             }
-            let Some(gap) = self.gap(from) else { break };
+            let open = self.open();
+            let Some(gap) = Self::gap(&open, from) else {
+                break;
+            };
             let to = Bar::columns()
                 .filter(|&to| {
                     area(to, Self::FLOW, from) && self.now.height(to) < top
                 })
                 .filter_map(|to| {
-                    let left = self.gap(to)?;
+                    let left = Self::gap(&open, to)?;
                     // Metal on top of the piece is easier to move than beside it.
                     let beside = self.goal.height(to) == 0;
                     let far = Self::distance(from, to);
@@ -331,9 +342,7 @@ impl Smithing {
     /// Check that a blow can still finish this shape. The metal may be out of an old save, and
     /// another pack may have made it the very shape that no blow leads to any more.
     pub fn fits(&self, billet: &Billet<ItemId>) -> bool {
-        billet.bar.is_stacked()
-            && billet.bar.count() >= self.goal.count()
-            && billet.bar != self.goal
+        billet.bar.count() >= self.goal.count() && billet.bar != self.goal
     }
 
     /// Count the voxels that are still missing, and those that nobody needs.
@@ -405,6 +414,157 @@ impl Metal {
         let enough = f64::from(self.forges());
         stack.degrees(hours) >= enough
     }
+
+    /// Tell whether an anvil or a hammer of this tier is hard enough for it.
+    pub(crate) fn yields_to(&self, tier: u8) -> bool {
+        tier >= self.anvil
+    }
+}
+
+/// What players can do at an anvil depends on this, for the server and for the clients.
+#[derive(Clone, Copy, Debug, TypedBuilder)]
+pub struct AnvilView<'a> {
+    content: &'a Content,
+    pub tier: u8,
+    /// How high its working face is, in pixels.
+    pub face: u8,
+    /// Whatever lies on it.
+    #[builder(default)]
+    pub metal: Option<ItemStack>,
+}
+
+/// What a click with the main hand does at an anvil.
+#[derive(Clone, Copy, Debug)]
+pub enum AnvilAction<'a> {
+    /// Lay this piece out of the hand on the anvil.
+    Lay(Workpiece<'a>),
+    /// Take what lies there into the empty hand.
+    Take,
+}
+
+/// Why nobody can work on an anvil here and now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnvilStop {
+    /// Nothing lies there.
+    Empty,
+    /// There is metal on it already.
+    Taken,
+    /// No hammer makes anything of what lies there.
+    Useless,
+    /// This metal takes a harder anvil.
+    Soft,
+    /// It is too hot to touch without tongs.
+    Tongs,
+    /// Nobody has chosen what becomes of it.
+    Shape,
+    /// It takes a hammer of this tier in the main hand.
+    Hammer(u8),
+    /// No hammer moves it any more.
+    Cold,
+}
+
+/// A piece in work together with its metal and what it has to become.
+pub type Forgework<'a> = (&'a Metal, &'a Smithing, Billet<ItemId>);
+
+impl AnvilStop {
+    /// Name the text that explains it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Empty => "anvil.use",
+            Self::Taken => "mend.taken",
+            Self::Useless => "anvil.take",
+            Self::Soft => "anvil.soft",
+            Self::Tongs => "anvil.tongs",
+            Self::Shape => "knapping.choose",
+            Self::Hammer(_) => "hammer.needed",
+            Self::Cold => "smithing.cold",
+        }
+    }
+}
+
+impl Content {
+    /// Look at a block as an anvil with this on it, if it is one.
+    pub fn anvil(
+        &self,
+        block: BlockId,
+        metal: Option<ItemStack>,
+    ) -> Option<AnvilView<'_>> {
+        // Whatever a player cannot use as an anvil is none, or the wrong rules would guard it.
+        if self.role(block) != BlockRole::Anvil {
+            return None;
+        }
+        let def = self.blocks.def(block)?;
+        Some(
+            AnvilView::builder()
+                .content(self)
+                .tier(def.anvil()?)
+                .face(def.working_face())
+                .metal(metal)
+                .build(),
+        )
+    }
+}
+
+impl<'a> AnvilView<'a> {
+    /// Recognize the metal on an anvil that can take its blows.
+    pub fn piece(&self) -> Result<Workpiece<'a>, AnvilStop> {
+        let stack = self.metal.ok_or(AnvilStop::Empty)?;
+        let piece = self.content.workpiece(&stack);
+        let piece = piece.ok_or(AnvilStop::Useless)?;
+        if !piece.metal.yields_to(self.tier) {
+            return Err(AnvilStop::Soft);
+        }
+        Ok(piece)
+    }
+
+    /// Find what the hammer in the main hand is there for, however cold the metal is.
+    pub fn in_work(
+        &self,
+        bags: &Inventory,
+    ) -> Result<Forgework<'a>, AnvilStop> {
+        let Workpiece { metal, shape, .. } = self.piece()?;
+        let (shape, billet) = shape.ok_or(AnvilStop::Shape)?;
+        if !bags.can_forge(bags.main_hand(), self.content, metal) {
+            return Err(AnvilStop::Hammer(metal.anvil));
+        }
+        Ok((metal, shape, billet))
+    }
+
+    /// Decide whether the hammer in the main hand moves the metal at this world hour, by the
+    /// same rule on both ends. Only the shape knows whether a blow helps.
+    pub fn struck_by(
+        &self,
+        bags: &Inventory,
+        hours: f64,
+    ) -> Result<Forgework<'a>, AnvilStop> {
+        let work = self.in_work(bags)?;
+        let soft = |stack: &ItemStack| work.0.is_soft(stack, hours);
+        self.metal.filter(soft).map(|_| work).ok_or(AnvilStop::Cold)
+    }
+
+    /// Decide what a click with the main hand does, by the same rule on both ends. Without an
+    /// answer the hand is there for something else.
+    pub fn used_by(
+        &self,
+        bags: &Inventory,
+        hours: f64,
+    ) -> Option<Result<AnvilAction<'a>, AnvilStop>> {
+        let items = &self.content.items;
+        let (moved, action) = match (bags.held(bags.main_hand()), self.metal) {
+            (Some(held), None) => {
+                let piece = self.content.workpiece(held)?;
+                if !piece.metal.yields_to(self.tier) {
+                    return Some(Err(AnvilStop::Soft));
+                }
+                (*held, AnvilAction::Lay(piece))
+            },
+            (None, Some(metal)) => (metal, AnvilAction::Take),
+            (Some(_), Some(_)) => return Some(Err(AnvilStop::Taken)),
+            (None, None) => return None,
+        };
+        let free = bags.can_touch(&moved, hours, items);
+        Some(free.then_some(action).ok_or(AnvilStop::Tongs))
+    }
 }
 
 impl Inventory {
@@ -417,10 +577,11 @@ impl Inventory {
     ) -> bool {
         let held = self.held(slot);
         held.is_some_and(|stack| {
-            let hammer = stack.usable_gear(&content.items);
+            let hammer = stack.usable_tool(&content.items);
             let def = content.items.def(stack.item);
             let tier = def.and_then(|def| def.tool.as_ref()).map(|it| it.tier);
-            matches!(hammer, Some(Gear::Hammer)) && tier >= Some(metal.anvil)
+            hammer == Some(ToolKind::Hammer)
+                && tier.is_some_and(|tier| metal.yields_to(tier))
         })
     }
 }
@@ -453,10 +614,10 @@ mod tests {
         /// not have its place yet.
         fn effort(&self, bar: Bar) -> u32 {
             let goal = &self.goal;
-            let work = Forging { now: bar, goal };
+            let open = Forging { now: bar, goal }.open();
             let ways = Bar::columns().map(|at| {
                 let spare = bar.height(at).saturating_sub(goal.height(at));
-                u32::from(spare) * work.gap(at).unwrap_or(0)
+                u32::from(spare) * Forging::gap(&open, at).unwrap_or(0)
             });
             1000 * self.left(&bar).0 + ways.sum::<u32>()
         }
@@ -534,7 +695,6 @@ mod tests {
         fn checked(&self, before: Bar, blow: HammerBlow) -> Option<Bar> {
             let after = self.strike(before, blow)?;
             assert!(before.height(blow.at) > 0, "no metal at {blow:?}");
-            assert!(after.is_stacked(), "{after:?}");
             let cut = u32::from(blow.mode == HammerMode::Split);
             assert_eq!(after.count() + cut, before.count());
             assert!(after.count() >= self.goal.count());
@@ -668,8 +828,9 @@ mod tests {
     impl Smithing {
         /// Ask for a flat piece with these rows, the first of them in the middle.
         fn flat(rows: [u16; 2]) -> Self {
-            let mut goal = Bar([[0; Bar::ROWS]; Bar::HEIGHT]);
-            goal.0[0][3..5].copy_from_slice(&rows);
+            let mut layers = [[0; Bar::ROWS]; Bar::HEIGHT];
+            layers[0][3..5].copy_from_slice(&rows);
+            let goal = Bar::stacked(layers).unwrap();
             Self::builder()
                 .metal(ItemId(1))
                 .output(ItemId(2))
@@ -682,7 +843,7 @@ mod tests {
     impl Bar {
         /// Lay these columns down with their heights.
         fn of(columns: &[((u8, u8), u8)]) -> Self {
-            let mut bar = Self([[0; Self::ROWS]; Self::HEIGHT]);
+            let mut bar = Self([[0; Self::ROWS]; 2]);
             for &(at, height) in columns {
                 bar.set_height(at, height);
             }
@@ -796,11 +957,68 @@ mod tests {
     #[test]
     fn a_whole_ingot_is_a_bar() {
         assert_eq!(Bar::WHOLE.count(), Bar::INGOT);
-        assert!(Bar::WHOLE.is_stacked());
         assert_eq!(Bar::WHOLE.height((5, 3)), 2);
         assert_eq!(Bar::WHOLE.height((11, 5)), 2);
         assert_eq!(Bar::WHOLE.height((4, 3)) + Bar::WHOLE.height((12, 3)), 0);
-        let floating = Bar([[0; Bar::ROWS], [1; Bar::ROWS], [0; Bar::ROWS]]);
-        assert!(!floating.is_stacked());
+        let layer = |row| [row; Bar::ROWS];
+        for floating in [[0, 1, 0], [1, 0, 1], [1, 3, 0], [2, 2, 3]] {
+            assert_eq!(Bar::stacked(floating.map(layer)), None);
+        }
+    }
+
+    /// Both digits of a height go their way together, whatever is beside them.
+    #[test]
+    fn heights_survive_every_change() {
+        let mut rng = fastrand::Rng::with_seed(7);
+        let mut bar = Bar::of(&[]);
+        let mut heights = HashMap::new();
+        for _ in 0..5000 {
+            let at = (rng.u8(..16), rng.u8(..8));
+            let height = rng.u8(..=3);
+            bar.set_height(at, height);
+            heights.insert(at, height);
+        }
+        for at in Bar::columns() {
+            assert_eq!(bar.height(at), heights.get(&at).copied().unwrap_or(0));
+        }
+        let sum: u8 = heights.values().map(|&it| it / 3).sum();
+        assert!(sum > 0, "no column is full");
+        let voxels: u32 = heights.values().map(|&it| u32::from(it)).sum();
+        assert_eq!(bar.count(), voxels);
+        let [ground, middle, top] = bar.layers();
+        assert_eq!(ground.count() + middle.count() + top.count(), voxels);
+        for (at @ (x, z), height) in heights {
+            let layers = [ground, middle, top]
+                .iter()
+                .filter(|layer| layer.has(x, z + Bar::FIRST as u8))
+                .count();
+            assert_eq!(layers, usize::from(height), "{at:?}");
+        }
+        assert_eq!(bar.height((16, 0)) + bar.height((0, 8)), 0);
+    }
+
+    /// Looking at whole rows finds the same gaps as looking at every column.
+    #[test]
+    fn gaps_are_as_near_as_they_look() {
+        let mut rng = fastrand::Rng::with_seed(11);
+        for round in 0..300 {
+            let mut bar = || {
+                let mut bar = Bar::of(&[]);
+                for at in Bar::columns() {
+                    if rng.u32(..300) < round {
+                        bar.set_height(at, rng.u8(..=3));
+                    }
+                }
+                bar
+            };
+            let (now, goal) = (bar(), bar());
+            let work = Forging { now, goal: &goal };
+            let open = work.open();
+            for at in Bar::columns() {
+                let lacking = Bar::columns().filter(|&it| work.lacks(it));
+                let nearest = lacking.map(|it| Forging::distance(at, it)).min();
+                assert_eq!(Forging::gap(&open, at), nearest, "{at:?}");
+            }
+        }
     }
 }

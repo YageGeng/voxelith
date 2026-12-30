@@ -379,8 +379,9 @@ pub struct FellingTime {
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
 pub struct WorkStopped {
-    /// What the player held, because the hand may already do something else.
-    pub hold: Hold,
+    /// The number of the press that began it, see [`Hold::press`]. The same hand may already
+    /// do the same again.
+    pub press: u32,
     /// Somebody stands where the lid of the station would close.
     pub crowded: bool,
 }
@@ -509,6 +510,8 @@ pub struct Hold {
     /// Every hold remains bound to this hand for the entire hold.
     pub slot: HeldSlot,
     pub target: Option<BlockPos>,
+    /// Counts the presses of a client. The server only sends it back in [`WorkStopped`].
+    pub press: u32,
 }
 
 #[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

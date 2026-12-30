@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use voxelith_core::{
     Amount, BlockId, BlockPos, Feat, GameMode,
     HeldSlot::{Hotbar, Offhand},
-    MapRule, ProspectMode, SampleFit,
+    MapRule, ProspectMode, SampleFit, Samples,
 };
 use voxelith_protocol::{
     Hold, HoldUse, MiningTarget, NewReading, ProspectNews, ReadingList,
@@ -75,7 +75,7 @@ fn three_samples_make_a_reading() {
         let expected = NewReading::builder()
             .samples(samples)
             .fit(fit)
-            .reading(whole.clone().blurred(samples))
+            .findings(Samples::reveal(samples, whole.clone()))
             .kept(samples == 3)
             .build();
         assert!(!h.deeds().feats.contains(&Feat::Prospect));
@@ -248,7 +248,14 @@ fn a_hammer_crushes_ore() {
             _ => (Some(chunks), Some(tool)),
         };
         let target = Some(pos);
-        h.send(0, HoldUse::Start(Hold { slot, target }));
+        h.send(
+            0,
+            HoldUse::Start(Hold {
+                slot,
+                target,
+                press: 1,
+            }),
+        );
         // Each of the three takes exactly 0.8 seconds, and the message one tick.
         h.pump(1 + 3 * Harness::ticks(Duration::from_millis(800)));
         let gain = nuggets(&mut h) - before;

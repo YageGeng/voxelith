@@ -1,9 +1,9 @@
 //! Lay metal on an anvil, take it off, and hit it with a hammer.
 use voxelith_core::{
-    BlockDef, BlockId, BlockPos, HammerBlow, ItemStack, Ray, Smithing,
-    ToolKind, UseAction, Workpiece,
+    AnvilAction, AnvilStop, AnvilView, BlockId, BlockPos, HammerBlow,
+    ItemStack, Ray, Smithing, ToolKind, UseAction, Workpiece,
 };
-use voxelith_protocol::{CraftAction, Interact, PlayerPose};
+use voxelith_protocol::{CraftAction, PlayerPose};
 
 use super::{
     Aim, Interaction,
@@ -12,16 +12,20 @@ use super::{
 };
 
 impl Interaction<'_, '_> {
-    /// Look at the metal under the crosshair.
-    pub(super) fn aimed_metal(
-        &self,
-    ) -> Option<(BlockPos, ItemStack, Workpiece<'_>)> {
+    /// Look at the anvil under the crosshair by the rules that the server shares.
+    pub(super) fn aimed_anvil(&self) -> Option<(BlockPos, AnvilView<'_>)> {
+        let Aim::Anvil { pos, block, stack } = *self.target.aim else {
+            return None;
+        };
+        Some((pos, self.target.content.0.anvil(block, stack)?))
+    }
+
+    /// Look at the metal under the crosshair, even if this anvil is too soft for it.
+    pub(super) fn aimed_metal(&self) -> Option<(BlockPos, Workpiece<'_>)> {
         let Aim::Anvil { pos, stack, .. } = *self.target.aim else {
             return None;
         };
-        let stack = stack?;
-        let piece = self.target.content.0.workpiece(&stack)?;
-        Some((pos, stack, piece))
+        Some((pos, self.target.content.0.workpiece(&stack?)?))
     }
 
     /// Find the blow of the hammer along this ray, if the server would let it through.
@@ -30,24 +34,11 @@ impl Interaction<'_, '_> {
         ray: &Ray,
         pose: &PlayerPose,
     ) -> Option<Stroke> {
-        let content = &self.target.content.0;
-        let (pos, stack, piece) = self.aimed_metal()?;
-        let Aim::Anvil { block, .. } = *self.target.aim else {
-            return None;
-        };
-        let (shape, billet) = piece.shape?;
+        let (pos, anvil) = self.aimed_anvil()?;
         let hours = self.target.clock.now().total_hours;
-        let bags = &self.player.inventory;
-        if !bags.can_forge(bags.main_hand(), content, piece.metal)
-            || !piece.metal.is_soft(&stack, hours)
-        {
-            return None;
-        }
-        let anvil = content.blocks.def(block)?;
-        if anvil.anvil() < Some(piece.metal.anvil) {
-            return None;
-        }
-        let face = anvil.working_face();
+        let work = anvil.struck_by(&self.player.inventory, hours);
+        let (_, shape, billet) = work.ok()?;
+        let face = anvil.face;
         let blow = HammerBlow {
             at: billet.bar.aimed(face, ray, pos)?,
             mode: self.hammering.mode,
@@ -62,14 +53,14 @@ impl Interaction<'_, '_> {
 
     /// Repair what is in the main hand on an empty anvil. Anything else can go beside it as a
     /// block, and a spear that is as good as new still flies.
-    fn mend(&self, pos: BlockPos, block: BlockId, worn: ItemStack) -> Verdict {
+    fn mend(&self, pos: BlockPos, tier: u8, worn: ItemStack) -> Verdict {
         let content = &self.target.content.0;
         let bags = &self.player.inventory;
         let def = content.items.def(worn.item);
-        let tier = content.blocks.def(block).and_then(BlockDef::anvil);
-        let intact = def.is_none_or(|def| worn.durability >= worn.lasts(def));
-        let mending = tier.filter(|_| !intact);
-        match mending.and_then(|tier| bags.mending((tier, false), content)) {
+        if def.is_none_or(|def| worn.durability >= worn.lasts(def)) {
+            return Verdict::Pass;
+        }
+        match bags.mending((tier, false), content) {
             None => Verdict::Pass,
             Some(Ok(_)) => {
                 let mend = bags.offhand.map(|hammer| {
@@ -92,8 +83,12 @@ impl Interaction<'_, '_> {
         let tool = held.and_then(|stack| stack.usable_tool(items));
         match tool {
             Some(ToolKind::Hammer) => {
+                // The label names the way to hit only for what this hammer can work on.
+                let told = self
+                    .aimed_anvil()
+                    .is_some_and(|(_, anvil)| anvil.in_work(bags).is_ok());
                 self.hammering.mode = self.hammering.mode.next();
-                if self.aimed_metal().is_none() {
+                if !told {
                     self.notice.say(self.hammering.key());
                 }
             },
@@ -112,54 +107,36 @@ impl Interaction<'_, '_> {
         &self,
         pos: BlockPos,
         block: BlockId,
-        on_anvil: Option<ItemStack>,
+        metal: Option<ItemStack>,
     ) -> Verdict {
-        const BARE: Verdict = Verdict::Stop(Some("anvil.tongs"));
         let content = &self.target.content.0;
         let bags = &self.player.inventory;
-        let slot = bags.main_hand();
+        let main = bags.main_hand();
         let hours = self.target.clock.now().total_hours;
-        let held = bags.held(slot);
-        let request = Interact::builder()
-            .pos(pos)
-            .slot(slot)
-            .expected_item(held.map(|stack| stack.item))
-            .build();
-        match (held, on_anvil) {
-            (None, Some(metal)) => {
-                if bags.can_touch(&metal, hours, &content.items) {
-                    Verdict::Act(RightClick::Interact(request))
-                } else {
-                    BARE
-                }
+        let Some(anvil) = content.anvil(block, metal) else {
+            return Verdict::Pass;
+        };
+        match (anvil.used_by(bags, hours), bags.held(main)) {
+            // The shapes are there as soon as the metal is.
+            (Some(Ok(AnvilAction::Lay(piece))), _) if piece.is_open() => {
+                Verdict::Act(RightClick::Forge(self.request(pos, main)))
             },
-            (Some(held), None) => match content.workpiece(held) {
-                None => self.mend(pos, block, *held),
-                Some(piece)
-                    if content.blocks.def(block).and_then(BlockDef::anvil)
-                        < Some(piece.metal.anvil) =>
-                {
-                    Verdict::Stop(Some("anvil.soft"))
-                },
-                Some(_) if !bags.can_touch(held, hours, &content.items) => BARE,
-                Some(piece) if piece.is_open() => {
-                    Verdict::Act(RightClick::Forge(request))
-                },
-                Some(_) => Verdict::Act(RightClick::Interact(request)),
-            },
-            (Some(held), Some(metal)) => {
-                let piece = content.workpiece(&metal);
+            (Some(Ok(_)), _) => Verdict::Act(self.interact(pos, main)),
+            (Some(Err(AnvilStop::Taken)), Some(held)) => {
                 let hammer = held.usable_tool(&content.items);
-                match piece {
-                    Some(piece) if piece.is_open() => {
+                match anvil.piece() {
+                    Ok(piece) if piece.is_open() => {
                         Verdict::Act(RightClick::Open(pos))
                     },
-                    Some(_) if hammer == Some(ToolKind::Hammer) => {
+                    Ok(_) if hammer == Some(ToolKind::Hammer) => {
                         Verdict::Act(RightClick::Turn)
                     },
-                    _ => Verdict::Stop(None),
+                    Ok(_) => Verdict::Stop(None),
+                    Err(stop) => Verdict::Stop(Some(stop.key())),
                 }
             },
+            (Some(Err(stop)), _) => Verdict::Stop(Some(stop.key())),
+            (None, Some(held)) => self.mend(pos, anvil.tier, *held),
             (None, None) => Verdict::Pass,
         }
     }
@@ -169,9 +146,9 @@ impl Interaction<'_, '_> {
 mod tests {
     use bevy::{ecs::system::SystemState, math::DVec3, prelude::*};
     use voxelith_core::{
-        Billet, Face, Facing, HammerMode, HeldSlot, Load, RayHit,
+        Bar, Billet, Face, Facing, HammerMode, HeldSlot, Load, RayHit,
     };
-    use voxelith_protocol::Craft;
+    use voxelith_protocol::{Craft, Interact};
 
     use super::*;
     use crate::{
@@ -301,8 +278,10 @@ mod tests {
         let Some(Load::Billet(billet)) = whole.load else {
             unreachable!("a chosen shape");
         };
-        let mut bar = billet.bar;
-        bar.0[1][3] = 0;
+        let (row, empty) = (0x0fe0, [0; Bar::ROWS]);
+        let ground = [0, 0, 0, row, row, row, 0, 0];
+        let above = [0, 0, 0, 0, row, row, 0, 0];
+        let bar = Bar::stacked([ground, above, empty]).unwrap();
         let begun = ItemStack {
             load: Some(Load::Billet(Billet {
                 bar,
@@ -418,6 +397,37 @@ mod tests {
                 assert_eq!(said, expected.filter(|_| code == "copper-hammer"));
             }
             session.0.world_mut().resource_mut::<Notice>().clear();
+        }
+    }
+
+    /// The remark only stays away while the label tells the new mode itself, which it does for
+    /// what this hammer can work on, however cold that is.
+    #[test]
+    fn the_key_never_goes_unanswered() {
+        let mut session = Harness::smithy();
+        let saw = |degrees| Some((degrees, Some("copper-saw-blade")));
+        for (metal, code, quiet) in [
+            (saw(1000), "copper-hammer", true),
+            (saw(20), "copper-hammer", true),
+            (saw(1000), "stone-hammer", false),
+            // Nobody has chosen its shape yet.
+            (Some((1000, None)), "copper-hammer", false),
+            (None, "copper-hammer", false),
+        ] {
+            let metal = metal.map(|(heat, shape)| session.metal(heat, shape));
+            session.lay(metal);
+            let hammer = session.stack_of(code);
+            session.at_the_anvil(Some(hammer), false);
+            // Aim at the anvil without any click on it.
+            session.blow_at((8, 4));
+            let world = session.0.world_mut();
+            world.resource_mut::<Notice>().clear();
+            let mut state = SystemState::<Interaction<'_, '_>>::new(world);
+            state.get_mut(world).unwrap().switch_mode();
+            let mode = world.resource::<Hammering>().key();
+            let said = world.resource::<Notice>().key();
+            let expected = (!quiet).then_some(mode);
+            assert_eq!(said, expected, "{metal:?} {code}");
         }
     }
 

@@ -272,7 +272,11 @@ impl ItemShape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ClientContent, items::ItemVisuals, tests::Harness};
+    use crate::{
+        ClientContent,
+        items::{ItemVisuals, Stage},
+        tests::Harness,
+    };
     use voxelith_mesh::ColumnTints;
 
     /// Every model keeps its proportions. The longest edge of most things has the same
@@ -380,8 +384,7 @@ mod tests {
         let shapes = &world.resource::<ItemVisuals>().shapes;
         for (look, shape) in shapes {
             let def = items.def(look.item).unwrap();
-            let float = def.gear().and_then(Gear::float);
-            if float.is_some() && look.stage > 0 {
+            if look.stage == Stage::Float {
                 // It has a size of its own, but stands on the origin like all others.
                 let base = shape.frame.apply(shape.frame.base);
                 assert_eq!(base, Vec3::ZERO, "{}", def.code);
@@ -390,7 +393,7 @@ mod tests {
             let rest = &shapes[&look.item.into()];
             assert_eq!(shape.size, rest.size, "{}", def.code);
             assert_eq!(shape.frame.base, rest.frame.base, "{}", def.code);
-            if look.stage > 0 {
+            if look.stage != Stage::Rest {
                 continue;
             }
             let Frame { base, edges, .. } = shape.frame;

@@ -7,7 +7,7 @@ use typed_builder::TypedBuilder;
 use super::{
     BlockDef, Content, ContentError, Ingredient, ItemRegistry, RecipeInput,
     def::Remap,
-    index::BlockIndex,
+    index::Index,
     pack::{Known, PackBook, PackFile},
     recipes::{InputFile, OutputFile, RecipeLoader},
 };
@@ -53,7 +53,7 @@ pub struct Process {
 pub struct ProcessBook {
     processes: Vec<Process>,
     /// Finds the processes by their station.
-    index: BlockIndex,
+    index: Index,
 }
 
 #[derive(Deserialize)]
@@ -339,7 +339,7 @@ impl ProcessBook {
         let turned = process.looks.iter().copied();
         let turned = turned.filter(|&look| look != process.station);
         for block in std::iter::once(process.station).chain(turned) {
-            self.index.add(block, place);
+            self.index.add(block.0, place);
         }
         self.processes.push(process);
     }
@@ -361,8 +361,8 @@ impl ProcessBook {
 
     /// List what a block is there for, whatever the hand holds.
     pub fn at(&self, station: BlockId) -> impl Iterator<Item = &Process> {
-        let places = self.index.places(station);
-        places.filter_map(|place| self.processes.get(place))
+        let places = self.index.places(station.0).iter();
+        places.filter_map(|&place| self.processes.get(place))
     }
 
     /// Find what this hand does at a block. The stack can still be too small for a batch.

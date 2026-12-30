@@ -21,11 +21,6 @@ impl Harness {
         h.in_hand(0, tool, 1);
         (h, pos)
     }
-
-    /// Read how many uses the tool in the first slot of a player has left.
-    pub(super) fn uses(&mut self, player: usize) -> Option<u16> {
-        self.player(player).inventory.hotbar[0]?.durability
-    }
 }
 
 /// Clients forget what they know of a field together with its old block, so the state of a

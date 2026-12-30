@@ -286,9 +286,11 @@ class OreOverlayPainter:
         self.target_cover = target_cover
         self.style = ORE_STYLES[ore]
         # Share the underlying rock pattern seed per ore so grades visually grow in place.
-        seed_key = "gold_v2" if ore == "gold" else ore
-        self.rng = random.Random(f"ore_overlay:{seed_key}")
-        self.grade_rng = random.Random(f"ore_overlay:{seed_key}:{grade}")
+        # Fresh RNG instances are created on every paint() call so plain and crystal
+        # variants never share mutable random state.
+        self.seed_key = "gold_v2" if ore == "gold" else ore
+        self.rng = random.Random()
+        self.grade_rng = random.Random()
 
     def _mask(self) -> list[list[bool]]:
         """Generate a toroidal boolean ore-body mask whose dilated footprint hits target_cover."""
@@ -590,6 +592,9 @@ class OreOverlayPainter:
 
     def paint(self, *, crystal: bool) -> Grid:
         """Render the finished 32x32 transparent RGBA ore overlay."""
+        # Re-seed per call so output depends solely on (ore, grade, crystal), never call order.
+        self.rng = random.Random(f"ore_overlay:{self.seed_key}")
+        self.grade_rng = random.Random(f"ore_overlay:{self.seed_key}:{self.grade}")
         mask = self._mask()
         rows = blank_canvas()
         tone_field = periodic_field(self.rng, ((8, 0.7), (4, 0.6), (2, 0.3)))
@@ -734,13 +739,15 @@ class OreOverlayPainter:
             placed.append((cx, cy))
             tilt = rng.choice((-1, 1))
             # Draw a 4-to-5 pixel faceted crystal prism with dark base contour & bright tip glint.
+            # Keep the lit facet directly under the glint and the dark facet one pixel right
+            # for both tilt directions so right-leaning crystals match left-leaning silhouettes.
             prism = [
                 (0, 0, st.crystal_dark),
                 (1, 0, st.crystal_mid),
                 (0, -1, st.crystal_mid),
                 (1, -1, st.crystal_light),
                 (tilt, -2, st.crystal_light),
-                (tilt + (1 if tilt < 0 else 0), -2, st.crystal_dark),
+                (tilt + 1, -2, st.crystal_dark),
                 (tilt, -3, st.crystal_glint),
             ]
             # Rim outline beneath the prism so the crystal pops cleanly above the rock.

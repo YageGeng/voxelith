@@ -428,7 +428,7 @@ impl Thought<'_, '_, '_> {
         let holder = holder.filter(|it| it.rope).copied();
         let away = holder.map(|it| it.at.distance(animal.own.pos));
         let away = away.filter(|&away| away <= Leash::LENGTH);
-        let free = leash.until.is_some_and(|until| self.now >= until);
+        let free = leash.is_fought_off(self.now);
         let (Some(holder), Some(away), false) = (holder, away, free) else {
             tracing::debug!("a {} slipped off its rope", def.code);
             let who = leash.holder;

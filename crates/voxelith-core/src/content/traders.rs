@@ -1,5 +1,5 @@
 //! Read who trades with players, and what they sell and buy.
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
@@ -28,7 +28,7 @@ pub struct Ware {
 /// One side of a price list, of which every week shows a part.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wares {
-    /// How many of them a week has at the most.
+    /// How many of them a week has. There can be fewer on a server that knows less.
     pub shown: usize,
     pub all: Box<[Ware]>,
 }
@@ -54,7 +54,7 @@ pub struct Trader {
 
 /// Every trader of all packs. Packs can do without any.
 #[derive(Debug, Clone, Default)]
-pub struct TraderBook(Vec<Trader>);
+pub struct TraderBook(Vec<Arc<Trader>>);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,6 +95,18 @@ impl WaresFile {
         file: &PackFile<'_>,
         items: &ItemRegistry,
     ) -> Result<Wares, ContentError> {
+        file.check([
+            (
+                (1..=Trader::SHOWN).contains(&self.shown),
+                format!("{side}.shown"),
+                "expected 1 to 9 wares, which is one row on the screen",
+            ),
+            (
+                (self.shown..=Trader::WARES).contains(&self.all.len()),
+                format!("{side}.all"),
+                "expected at least as many wares as a week shows, and 64 at the most",
+            ),
+        ])?;
         let key = |i: usize, field: &str| format!("{side}.all[{i}].{field}");
         let wares = self.all.iter().enumerate().map(|(i, ware)| {
             let item = file.product(&key(i, "item"), &ware.item, items)?;
@@ -136,11 +148,6 @@ impl WaresFile {
             &format!("{side}.all"),
             all.iter().map(|it| it.item),
         )?;
-        file.check([(
-            (1..=Trader::SHOWN).contains(&self.shown),
-            format!("{side}.shown"),
-            "expected 1 to 9 wares, which is one row on the screen",
-        )])?;
         Ok(Wares {
             shown: self.shown,
             all,
@@ -185,9 +192,21 @@ impl PackBook for TraderBook {
         let posts = posts.collect::<Result<_, _>>()?;
         let items = known.items;
         let coin = file.product("coin", &raw.coin, items)?;
+        // Coins from a trader are always new, so they must not have an age. A deal can bring
+        // thousands of them, and whatever finds no room falls down in stacks.
+        let plain = items.def(coin).is_some_and(|def| {
+            def.food.is_none()
+                && def.durability().is_none()
+                && def.max_stack >= Trader::CHANGE
+        });
+        file.check([(
+            plain,
+            "coin",
+            "expected something in stacks of 50 or more that neither spoils nor wears",
+        )])?;
         let holds = raw.holds.as_ref();
         let holds = holds.map(|name| file.item("holds", name, items));
-        self.0.push(
+        self.0.push(Arc::new(
             Trader::builder()
                 .code(code)
                 .posts(posts)
@@ -198,14 +217,14 @@ impl PackBook for TraderBook {
                 .sells(raw.sells.link("sells", coin, file, items)?)
                 .buys(raw.buys.link("buys", coin, file, items)?)
                 .build(),
-        );
+        ));
         Ok(())
     }
 
     /// Leave out what a server lacks, and a trader without any money or place.
     fn remapped(&self, ids: &Remap<'_>) -> Self {
         let traders = self.0.iter().filter_map(|it| it.remapped(ids));
-        Self(traders.collect())
+        Self(traders.map(Arc::new).collect())
     }
 }
 
@@ -227,7 +246,11 @@ impl Trader {
     /// The most coins for one lot.
     const DEAREST: u16 = 1000;
     /// The most lots of one ware in a week.
-    const LOTS: u16 = 64;
+    pub(crate) const LOTS: u16 = 64;
+    /// The most wares in one list. Each of them costs a look in every week.
+    const WARES: usize = 64;
+    /// The least size of a stack of coins.
+    const CHANGE: u16 = 50;
     /// The most wares on one side, which is how many slots lie beside each other.
     pub const SHOWN: usize = 9;
 
@@ -263,12 +286,15 @@ impl Trader {
 
 impl TraderBook {
     /// List all professions in the order of the packs.
-    pub fn iter(&self) -> impl Iterator<Item = &Trader> {
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<Trader>> {
         self.0.iter()
     }
 
     /// List those who can stand in the place of a block, whichever way it faces.
-    pub(crate) fn at(&self, kind: BlockId) -> impl Iterator<Item = &Trader> {
+    pub(crate) fn at(
+        &self,
+        kind: BlockId,
+    ) -> impl Iterator<Item = &Arc<Trader>> {
         self.0.iter().filter(move |it| it.posts.contains(&kind))
     }
 }

@@ -138,15 +138,67 @@ fn piles_yield_by_their_history() {
     }
 }
 
+/// A closed kiln has something new to tell only ten times per hour, and so does an open one.
+/// Whoever reads that never hears of more time than has passed.
+#[test]
+fn a_replica_changes_every_tenth_of_an_hour() {
+    for open in [false, true] {
+        let mut pile = Smoulder::builder().logs(32).at(7200).open(open).build();
+        let (mut news, mut shown) = (0, pile.rounded());
+        for minute in 1..=24 * 60 {
+            let now = 7200 + minute * 60;
+            pile.pass(now, if open { 60 } else { 0 }, |_| false);
+            let next = pile.rounded();
+            assert!(next.charred <= pile.charred && next.aired <= pile.aired);
+            assert!((pile.hours() - next.hours()) < 0.1);
+            // Charcoal is there from the same minute on.
+            assert_eq!(
+                pile.hours() < Smoulder::RIPE,
+                next.hours() < Smoulder::RIPE
+            );
+            news += u32::from(std::mem::replace(&mut shown, next) != next);
+        }
+        assert!((24 * 10..24 * 14).contains(&news), "{open} {news}");
+        assert_eq!((shown.at, shown.logs), (0, 32));
+    }
+}
+
+/// Whatever the label says about the charcoal is what comes out in the same minute, in small
+/// and large kilns, beside empty space and after some time in the open.
+#[test]
+fn a_replica_promises_what_comes_out() {
+    for (logs, piles, hollow, aired) in
+        [(32, 1, false, 0), (32, 9, false, 0), (8, 1, true, 0)]
+            .into_iter()
+            .chain((1..9).map(|i| (32, 9, false, i * 1700 + 13)))
+    {
+        let pile = Smoulder::builder().logs(logs).at(7200).open(false);
+        let mut pile = pile.piles(piles).hollow(hollow).aired(aired).build();
+        for minute in 1..=48 * 60 {
+            pile.pass(7200 + minute * 60, 0, |_| false);
+            let shown = pile.rounded();
+            assert_eq!(shown.stage(), pile.stage(), "{logs} {aired} {minute}");
+            assert_eq!(shown.yields(), pile.yields(), "{aired} {minute}");
+        }
+    }
+}
+
 /// One long absence adds up to the same as every minute of somebody who stays, whatever the
 /// weather, and no clock can run back.
 #[test]
 fn absence_chars_like_presence() {
-    let rain = |hour: u32| hour % 5 < 2;
-    for (open, wet) in [(false, false), (false, true), (true, true)] {
+    let rain = |hour: u64| hour % 5 < 2;
+    // The second world is so old that its seconds do not fit into 32 bits any more.
+    for (age, open, wet) in [
+        (1000, false, false),
+        (1000, false, true),
+        (1000, true, true),
+        (1_200_000, false, false),
+        (1_193_040, false, true),
+    ] {
         let start = Smoulder::builder()
             .logs(32)
-            .at(1000 * 3600 + 917)
+            .at(age * 3600 + 917)
             .open(open)
             .wet(wet)
             .build();
@@ -175,7 +227,7 @@ fn absence_chars_like_presence() {
     soaked.pass(7200 + 36_000, 0, |_| true);
     assert_eq!((dry.hours(), soaked.hours()), (10., 7.));
     // The last second of all time is no reason to panic.
-    dry.pass(u32::MAX, 0, |_| true);
+    dry.pass(u64::MAX, 0, |_| true);
     assert_eq!(dry.hours(), 48.);
 }
 
@@ -337,7 +389,7 @@ fn heat_follows_the_weight() {
     let smithy = Smithy::load();
     let burn = |work: ItemStack, hours: f64, steps: u32| {
         let mut forge = Forge::builder().fuel_hours(8.).build();
-        forge.put(work, true, 0.);
+        forge.put(work, true, 0.).unwrap();
         let mut state = FireState::Forge(forge);
         for _ in 0..steps {
             state.burn((hours / f64::from(steps)) as f32, &smithy.0);
@@ -374,7 +426,7 @@ fn heat_follows_the_weight() {
     // The fuel ends the heat, and then the clock cools it.
     let mut forge = FireState::Forge(Forge::builder().fuel_hours(0.5).build());
     if let FireState::Forge(forge) = &mut forge {
-        forge.put(copper(100), true, 10.);
+        forge.put(copper(100), true, 10.).unwrap();
     }
     assert!(forge.burn(3., &smithy.0).went_out);
     let FireState::Forge(mut forge) = forge else {
@@ -389,6 +441,29 @@ fn heat_follows_the_weight() {
     assert_eq!(forge.work, None);
 }
 
+/// Whatever finds no room in the coals stays with whoever has brought it.
+#[test]
+fn forges_refuse_what_has_no_room() {
+    let smithy = Smithy::load();
+    let ingot = smithy.stack("copper-ingot", 1);
+    let melt = |code: &str| Melt {
+        metal: smithy.stack(&format!("{code}-ingot"), 1).item,
+        units: 5,
+    };
+    let mut forge = Forge::builder().build();
+    let empty = forge;
+    assert_eq!(forge.fill(melt("tin"), true, 0.), Err(ForgeStop::Taken));
+    assert_eq!(forge, empty);
+    forge.put(smithy.crucible(0, 20, 0.), true, 0.).unwrap();
+    for metal in ["copper", "tin", "bismuth", "silver"] {
+        forge.fill(melt(metal), true, 0.).unwrap();
+    }
+    let full = forge;
+    assert_eq!(forge.fill(melt("gold"), true, 0.), Err(ForgeStop::Mixed));
+    assert_eq!(forge.put(ingot, true, 0.), Err(ForgeStop::Taken));
+    assert_eq!(forge, full);
+}
+
 /// Cold pieces cool the melt by their weight, however many handfuls they come in.
 #[test]
 fn nuggets_share_the_heat() {
@@ -396,9 +471,9 @@ fn nuggets_share_the_heat() {
     let metal = smithy.stack("copper-ingot", 1).item;
     let fill = |steps: &[u16], start: ItemStack| {
         let mut forge = Forge::builder().build();
-        forge.put(start, true, 0.);
+        forge.put(start, true, 0.).unwrap();
         for &units in steps {
-            forge.fill(Melt { metal, units }, true, 0.);
+            forge.fill(Melt { metal, units }, true, 0.).unwrap();
         }
         (forge.work.unwrap().blend().unwrap().units(), forge.heat)
     };
@@ -424,7 +499,7 @@ fn small_batches_save_no_coal() {
     let metal = smithy.stack("copper-ingot", 1).item;
     let hours = |batch: u16| {
         let mut forge = Forge::builder().fuel_hours(8.).build();
-        forge.put(smithy.crucible(0, 20, 0.), true, 0.);
+        forge.put(smithy.crucible(0, 20, 0.), true, 0.).unwrap();
         let mut state = FireState::Forge(forge);
         let (mut left, mut spent) = (300, 0);
         while left > 0 {
@@ -434,7 +509,7 @@ fn small_batches_save_no_coal() {
                 unreachable!()
             };
             forge.fuel_hours = 8.;
-            forge.fill(Melt { metal, units }, true, 0.);
+            forge.fill(Melt { metal, units }, true, 0.).unwrap();
             // It has to stay liquid on its way to the mould.
             while !matches!(&state, FireState::Forge(it) if it.heat >= 1184.) {
                 state.burn(0.001, content);

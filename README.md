@@ -4,7 +4,7 @@
 
 Voxelith 是用 Rust 和 Bevy 构建的体素游戏。单人世界按种子生成，昼夜、四季和天气随游戏时间变化。你可以徒步穿过丘陵和森林，游过湖泊，挖开土层寻找不同的岩石，也可以飞行和自由搭建。
 
-客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v39 同步区块、石坯和黏土坯、砧上的金属和模具里的金属液、告示牌的文字、背包、箱子、掉落物、动物、生命体征、火塘、锻炉和窑。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
+客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v40 同步区块、石坯和黏土坯、砧上的金属和模具里的金属液、告示牌的文字、背包、箱子、掉落物、动物、生命体征、火塘、锻炉和窑。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
 
 ## 运行
 
@@ -130,7 +130,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 | 字段 | 含义 |
 | --- | --- |
-| `pit`、`oven` | 火塘和烤炉。`cold`、`lit` 是没点着和点着的方块，`batch` 最多放几件食物，`cook_hours` 烤多久，燃料按火塘烧多少小时计。只有烤炉能写 `fuel_rate`（一小时烧掉多少燃料，不写是 1）和 `preheat_hours`（要先热多久）。`degrees` 是火有多热，只用来告诉玩家熔不熔得了金属。点着的方块不能写 `state`，也不能是物品能直接放下的 |
+| `pit`、`oven` | 火塘和烤炉。`cold`、`lit` 是没点着和点着的方块，`batch` 最多放几件食物，`cook_hours` 烤多久，燃料按火塘烧多少小时计。只有烤炉能写 `fuel_rate`（一小时烧掉多少燃料，不写是 1）和 `preheat_hours`（要先热多久）。`degrees` 是火有多热，100 到 3000 之间，只用来告诉玩家熔不熔得了金属。点着的方块不能写 `state`，也不能是物品能直接放下的 |
 | `fuel_hours` | 火塘和烤炉最多存多少燃料 |
 | `ash` | 每烧 `hours` 小时留下一份 `item`，最多留 `most` 份，不超过 255 |
 | `torch` | `lit`、`spent` 是点着和燃尽的火把，方块和物品同名。`hours` 是能烧多久，`stick` 是能在火上点成火把的物品 |
@@ -146,10 +146,10 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 | 目录 | 一个文件写什么 |
 | --- | --- |
-| `metals/` | 一种金属，见[铜](assets/content/base/metals/copper.json)。`ingot`、`bits`、`billet` 是锭、碎块和锻件，`melts` 是熔点，`anvil` 是要几级的砧，也是要几级的锤子。`smelts` 列出能放进坩埚的东西和每件的单位数，一块锭是 100 单位。不能锻打的金属不写 `billet` 和 `anvil`，见[锡](assets/content/base/metals/tin.json)。合金写 `alloy`，列出两到四种纯金属，每种最少和最多占百分之几，见[锡青铜](assets/content/base/metals/tin-bronze.json)。`spoils` 只有一种金属能写：配比不对的都变成它，它再熔时只当写着的那种金属算，见[劣质青铜](assets/content/base/metals/poor-bronze.json)。内容包里有两种以上金属时，必须有一种写 `spoils`，每种碎块的单位数也必须一样 |
-| `casting/` | 一种模具，见[镐头](assets/content/base/casting/pickaxe.json)。`mould` 是模具方块，型腔就是它的[黏土图样](#黏土图样)里被黏土围住的空格，每一层单独看，通到边缘的不算。`outputs` 按金属写成品，`units` 是要多少单位，`uses` 是能浇几次 |
+| `metals/` | 一种金属，见[铜](assets/content/base/metals/copper.json)。`ingot`、`bits`、`billet` 是锭、碎块和锻件，`melts` 是熔点，`anvil` 是要几级的砧，也是要几级的锤子，从 1 起，而且要真有这么硬的砧。`smelts` 列出能放进坩埚的东西和每件的单位数，一块锭是 100 单位。不能锻打的金属不写 `billet` 和 `anvil`，见[锡](assets/content/base/metals/tin.json)。合金写 `alloy`，列出两到四种纯金属，每种最少和最多占百分之几，见[锡青铜](assets/content/base/metals/tin-bronze.json)。`spoils` 只有一种金属能写：配比不对的都变成它，它再熔时只当写着的那种金属算，见[劣质青铜](assets/content/base/metals/poor-bronze.json)。内容包里有两种以上金属时，必须有一种写 `spoils`，每种碎块的单位数也必须一样 |
+| `casting/` | 一种模具，见[镐头](assets/content/base/casting/pickaxe.json)。`mould` 是模具方块，型腔就是它的[黏土图样](#黏土图样)里被黏土围住的空格，每一层单独看，通到边缘的不算。`outputs` 按金属写成品，`units` 是要多少单位（1 到 10000），`uses` 是能浇几次 |
 | `smithing/` | 一种能锻打的形状，见[斧头](assets/content/base/smithing/axe-head.json)。`outputs` 按金属写成品。`layers` 从下往上最多 3 层，每层 8 行、每行 16 个字符，`#` 是要有铜的地方。一共不超过 42 个体素，不能悬空，要连成一块。`count` 是一块锭打几件，不写是 1 |
-| `traders/` | 一种商人，见[矿石商人](assets/content/base/traders/ore.json)。`posts` 是他站的方块，那种方块要写 `state.furniture` 为 `trader`，能朝四个方向，有上半格；`skin` 是整张皮肤，`holds` 是手里拿的，`coin` 是当钱用的物品，`purse` 是一周开始时最少和最多带多少钱。`sells` 和 `buys` 各有 `all` 和每周露面的样数 `shown`（最多 9）。每一样写 `item`、一份几个 `count`、一份多少钱 `price`、一周最少和最多几份 `lots`，以及抽中的权重 `weight`。价钱每周在标价上下约两成里变，取整数。站在同一种方块上的几种商人按每 7 天一换轮流来 |
+| `traders/` | 一种商人，见[矿石商人](assets/content/base/traders/ore.json)。`posts` 是他站的方块，那种方块要写 `state.furniture` 为 `trader`，能朝四个方向，有上半格；`skin` 是整张皮肤，`holds` 是手里拿的，`coin` 是当钱用的物品，要能叠 50 个以上，不会坏也不磨损，`purse` 是一周开始时最少和最多带多少钱。`sells` 和 `buys` 各有 `all` 和每周露面的样数 `shown`（最多 9），`all` 至少有这么多样，最多 64 样，一种物品只能写一次。每一样写 `item`、一份几个 `count`、一份多少钱 `price`、一周最少和最多几份 `lots`，以及抽中的权重 `weight`。价钱每周在标价上下约两成里变，取整数。站在同一种方块上的几种商人按每 7 天一换轮流来 |
 
 坩埚是写了 `crucible` 的物品，见[坩埚](assets/content/base/items/crucible.json)。带 `tongs` 标签的物品放在副手能夹烫的东西。方块写 `craft.anvil` 就是砧，数字是等级，它的形状要有一块长 16、宽 8、高不超过 13 的平顶。
 
@@ -300,8 +300,8 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | `input`、`seconds` | 手里要有的一批材料，和按住多少秒，0.1–60。两个都不写，就是空手单击取出来 |
 | `outputs` | 得到的物品，可以没有 |
 | `becomes` | 可选，做完以后方块变成什么。空手取的时候必须写 |
-| `tool` | 可选。另一只手要拿的工具，写法和配方里一样，例如 `{"tool": "hammer", "tier": 2}`，每批磨 1 点耐久 |
-| `crushes` | 可选。写 `true` 时，产物是原料自己的 `crushes`，每次一块，见[砸矿](assets/content/base/processing/crush-ore.json)。配方也能写，这时不写 `output`，见[合成格里砸矿](assets/content/base/recipes/crush-ore.json)。配方写 `salvages` 时，给写着 `contains` 的每样东西各出一个配方，旁边只写一件工具，见[拆解](assets/content/base/recipes/salvage.json)。配方也能写 `variants`，占位符要出现在产物里 |
+| `tool` | 可选。另一只手要拿的工具，写法和配方里一样，例如 `{"tool": "hammer", "tier": 2}`，每批磨 1 点耐久。配方和加工台都一样：至少要有一种工具符合，能叠放的东西（例如绳子）不能当工具 |
+| `crushes` | 可选。写 `true` 时，产物是原料自己的 `crushes`，每次一块，见[砸矿](assets/content/base/processing/crush-ore.json)。配方也能写，这时不写 `output`，见[合成格里砸矿](assets/content/base/recipes/crush-ore.json)。配方写 `salvages` 时，给写着 `contains` 的每样东西各出一个配方，旁边只写一件工具，一样写着 `contains` 的东西都没有时会报错，见[拆解](assets/content/base/recipes/salvage.json)。配方也能写 `variants`，占位符要出现在产物里 |
 | `exposed` | 可选。写 `true` 时，隔着墙够不着，比如食槽和鸡窝 |
 
 同一种方块上，两件事不能收同一种材料。要等几天的步骤，写在变成的那个方块的 `becomes` 里，见[发酵中的堆肥箱](assets/content/base/blocks/compost-bin-full.json)。
@@ -316,11 +316,11 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 ### 遗迹的图样
 
-[`worldgen/ruins.json`](assets/content/base/worldgen/ruins.json) 决定遗迹的疏密和样子。`spacing` 是每多少格最多一处，`chance` 是这一处真的有的几率。`plans` 里每个图样有权重 `weight` 和几层字符图，字符的意思写在图例里：当地的岩石、风化砖、两者混砌、破罐、水、挖空的地下室（`hollow`），或者指定一种方块。指定的方块要能放在岩石上，不能是液体，也不能是门那样成对的；埋在地里的那几层只能用岩石、风化砖、水、挖空的格子和整格的实心方块，下面是墙的那一格也能放罐子和家具。加一种遗迹只要加一个图样。写错时启动就会报出是哪一层的哪一格。
+[`worldgen/ruins.json`](assets/content/base/worldgen/ruins.json) 决定遗迹的疏密和样子。`spacing` 是每多少格最多一处，`chance` 是这一处真的有的几率。`spacing` 最多 12288，图样最多 256 个，每个最多 64 层。`plans` 里每个图样有权重 `weight` 和几层字符图，字符的意思写在图例里：当地的岩石、风化砖、两者混砌、破罐、水、挖空的地下室（`hollow`），或者指定一种方块。指定的方块要能放在岩石上，不能是液体，也不能是门那样成对的；埋在地里的那几层只能用岩石、风化砖、水、挖空的格子和整格的实心方块，下面是墙的那一格也能放罐子和家具。加一种遗迹只要加一个图样。写错时启动就会报出是哪一层的哪一格。
 
 ### 营地和聚落的图样
 
-[`worldgen/settlements.json`](assets/content/base/worldgen/settlements.json) 决定还有人住的地方。`houses` 里是房子，也是一层层的字符图，但是整座房子在同一个高度上：`.` 保留原来的地，空格清空，别的字符在图例里写成 `block` 和它在没转过的房子里的朝向 `facing`。`buried` 是埋在地里的层数，最上面那层就是地板，地势低的地方用 `foundation` 垫起来。门和床的两半都要画。`kinds` 是聚落的种类：`spacing` 是每多少格最多一处，`chance` 是真的有的几率，`tries` 是一个格子里最多看几个地方，`known` 表示商人会指路。`lots` 是每座房子的位置 `at`、转几个直角 `turn`，`optional` 的地不平就不盖。写在前面的种类先选地方，后面的离它至少 96 格。
+[`worldgen/settlements.json`](assets/content/base/worldgen/settlements.json) 决定还有人住的地方。`houses` 里是房子，也是一层层的字符图，但是整座房子在同一个高度上：`.` 保留原来的地，空格清空，别的字符在图例里写成 `block` 和它在没转过的房子里的朝向 `facing`。`buried` 是埋在地里的层数，最上面那层就是地板，地势低的地方用 `foundation` 垫起来。门和床的两半都要画。`kinds` 是聚落的种类：`spacing` 是每多少格最多一处，`chance` 是真的有的几率，`tries` 是一个格子里最多看几个地方，`known` 表示商人会指路。`lots` 是每座房子的位置 `at`、转几个直角 `turn`，`optional` 的地不平就不盖。写在前面的种类先选地方，后面的离它至少 96 格。`spacing` 最多 12288，房子最多 64 座，种类最多 256 种，每种最多 64 块地。
 
 ### 岩层、矿和洞穴
 
@@ -335,7 +335,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | `grades`、`deepening` | 四档品位的比例，以及越深品位越好的程度（0 到 1） |
 | `patch`、`cover` | 矿田的大小（格）和占整个世界的比例 |
 | `stones` | 地面上的含矿小石 |
-| `lodes` | 单独成矿的几种方式。`place` 是贴着地表的 `outcrop`、地面以下几格的 `shallow`、海平面以下几格的 `sea_level`、任意深度的 `any`；`shape` 是圆盘 `disc`（半径）或石英脉那样的 `vein`（长度）；`height` 是厚度，`fill` 是里面矿的比例。每个边长 `spacing` 的方格最多一处，`chance` 是矿田中心的几率 |
+| `lodes` | 单独成矿的几种方式。`place` 是贴着地表的 `outcrop`、地面以下几格的 `shallow`、海平面以下几格的 `sea_level`、任意深度的 `any`；`shape` 是圆盘 `disc`（半径）或石英脉那样的 `vein`（长度）；`height` 是厚度，`fill` 是里面矿的比例。每个边长 `spacing`（最多 12288）的方格最多一处，`chance` 是矿田中心的几率。一种矿最多写 16 条 |
 | `silent` | 可选。写 `true` 时，探矿镐的密度读不出它。只要有一种矿体的深度是 `any`，就必须写 `true` |
 | `child` | 长在另一种矿里：`of` 是哪一种，`depth` 是深度，`chance` 和 `fill` 同上 |
 
@@ -385,7 +385,7 @@ cargo run --release -p voxelith-worldgen --example caves -- --seed 8 --radius 70
 
 物品写上 `garment` 就能穿，见[亚麻上衣](assets/content/base/items/flax-shirt.json)。`slot` 是 `upper`（上装）或 `lower`（下装），`warmth` 是崭新时保暖几度，`hours` 是能穿几个游戏小时，`texture` 是盖在人物皮肤上的贴图。修补用普通的无序配方，把同一件衣服写进材料和 `carries`，见[修补亚麻上衣](assets/content/base/recipes/flax-shirt-mending.json)。
 
-`slot` 写 `armor` 就是护甲，见[木甲](assets/content/base/items/wooden-armor.json)。它不写 `warmth` 和 `hours`，改写 `blows`（能挨几下）和 `armor`：`flat` 是每次先减几点，`share` 是剩下的再减几成，`level` 是护甲等级。攻击每高一级，`share` 少四分之一，最少剩四分之一；挨一下至少 0.5 点。`slows` 和 `hunger` 可以不写，是走路慢几成和多饿几成，见[铜鳞甲](assets/content/base/items/copper-scale-armor.json)。盾是 `kind` 为 `shield` 的工具，另写 `shield`：`lowered` 和 `raised` 是垂着和蹲下时各挡几点，见[木盾](assets/content/base/items/wooden-shield.json)。
+`slot` 写 `armor` 就是护甲，见[木甲](assets/content/base/items/wooden-armor.json)。它不写 `warmth` 和 `hours`，改写 `blows`（能挨几下）和 `armor`：`flat` 是每次先减几点，`share` 是剩下的再减几成，`level` 是护甲等级。攻击每高一级，`share` 少四分之一，最少剩四分之一；挨一下至少 0.5 点。`slows` 和 `hunger` 可以不写，是走路慢几成和多饿几成，见[铜鳞甲](assets/content/base/items/copper-scale-armor.json)。带 `metal-armor` 标签的护甲才算进 `armor` 目标。盾是 `kind` 为 `shield` 的工具，另写 `shield`：`lowered` 和 `raised` 是垂着和蹲下时各挡几点，见[木盾](assets/content/base/items/wooden-shield.json)。
 
 ### 人物的动作
 
@@ -819,7 +819,7 @@ S _ S
 S R S
 ```
 
-**梯子**贴着实心的墙放，墙没了就掉。**绳子**直接能放：对准方块的底面或者墙，按右键挂上。对着挂好的绳子再用一根，就接在最下面，爬在绳上也能接，最多 32 段。敲掉一段，它下面的全部掉下来，每段还你一根。背包里一格能放 16 根。
+**梯子**贴着实心的墙放，墙没了就掉。**绳子**直接能放：对准方块的底面或者墙，按右键挂上。对着挂好的绳子再用一根，就接在最下面，爬在绳上也能接，最多 32 段。敲掉一段，它下面的全部掉下来，每段还你一根，牵过动物的旧绳子还是那么旧。背包里一格能放 16 根。
 
 两样都按空格上、按 Shift 下。掉落时抓住它们不会摔伤，脚手架不行。
 
@@ -1216,7 +1216,7 @@ P 是木板，S 是树枝，F 是亚麻纤维，C 是毛布，Y 是毛线，L �
 
 - **旅行商人的营地**：红白条的帐篷，门口有画着铜币的旗。从出生点出发，到最近一处的中位数约 300 格。每 7 天换一个人来，矿石、农产、布料、杂货四种商人轮着来。
 - **聚落**：几座房子围着一口井，中位数约 700 格远。矿石、农产、布料三个商人一直住在那里。地方够平时还有一间客舍，里面的床谁都能睡。
-- 右键商人打开交易界面。上面一排他卖，下面一排他收，格子下面写着价钱和这周还剩几份。点一下成交一份，按住 Shift 点能成交几份就成交几份。界面上还写着最近的聚落在哪个方向。
+- 右键商人打开交易界面。上面一排他卖，下面一排他收，格子下面写着价钱和这周还剩几份。点一下成交一份，按住 Shift 点能成交几份就成交几份。只认左键。界面上还写着最近的聚落在哪个方向。
 - 每 7 天换一批货，价钱在标价上下约两成里变，取整数。商人的钱花完就不收了，玩家买东西会让他有钱。
 - 食物要有 50% 以上的新鲜，工具和衣服要有 95% 以上的耐久，修过的不收。
 - 同一样东西，卖价总比收价高，来回倒卖不赚钱。买齐铜镐和铜锤的 40 粒铜，按标价要 112 个币，还是自己找便宜。
@@ -1453,7 +1453,7 @@ P 是木板，S 是树枝，F 是亚麻纤维，C 是毛布，Y 是毛线，L �
 
 Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 更改。所有世界共用一份 `settings.json`。世界列表读取数据目录下的 `saves/<文件夹名>/`，新建时根据世界名生成文件夹名，重名时加编号。通过 `--world` 指定的目录如果在列表之外，再次打开时仍需指定路径。
 
-服务端每 60 秒自动保存，暂停或有玩家离开时也会保存。每次保存先写入 `journal.bin`，再逐个替换文件，中途崩溃时下次打开会自动补完，不会只存下一半。区块、动物、掉落物和日志都带校验和，损坏时会说明是哪个文件：损坏的动物、掉落物和地图文件改名保留，世界照常打开；日志损坏时世界打不开，原件不动。关闭窗口或在终端按一次 Ctrl+C 时，客户端会等服务端完成最终保存后再退出。
+服务端每 60 秒自动保存，暂停或有玩家离开时也会保存。每次保存先写入 `journal.bin`，再逐个替换文件，中途崩溃时下次打开会自动补完，不会只存下一半。地图不在里面，排在最后一张张写：写不进去时留在内存里，下次保存再试，不妨碍别的文件。退出时仍写不进去的那部分要重新探。区块、动物、掉落物和日志都带校验和，损坏时会说明是哪个文件：损坏的动物、掉落物和地图文件改名保留，世界照常打开；日志损坏时世界打不开，原件不动。关闭窗口或在终端按一次 Ctrl+C 时，客户端会等服务端完成最终保存后再退出。
 
 ```text
 ~/.local/share/voxelith/
@@ -1462,7 +1462,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 └── saves/<文件夹名>/
     ├── world.json               格式版本、名称、最后游玩时间、种子、边界、日历、开局季节、游戏时间、模式、死亡惩罚、玩家互伤、地图、淘洗和矿藏的规则
     ├── session.lock             世界运行期间的独占锁，同一个世界不能同时打开两次
-    ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、雪下、水里和花盆里的东西、浆果采摘和芦苇割下的时刻、掉落物、箱子和储物罐的内容、没做完的石坯和黏土坯、告示牌的文字、火塘、坑窑和火把的状态、保存时间（调色板使用方块代码）
+    ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、雪下、水里和花盆里的东西、挂着的绳子还能用几次、浆果采摘和芦苇割下的时刻、掉落物、箱子和储物罐的内容、没做完的石坯和黏土坯、告示牌的文字、火塘、坑窑和火把的状态、保存时间（调色板使用方块代码）
     ├── drops.bin                还没有加载的区块里的掉落物，第一次出现这种掉落物时创建
     ├── wildlife/<x>_<z>.bin     一列地块里的动物：每一头的性别、年龄、代数、父母、性状、体重、妊娠、喂养状态、生命和位置，每一群的存量，水里还有多少鱼，蜂箱攒到哪里
     ├── maps/<name>.<x>.<z>.bin  一个玩家的地图，每个文件是 256×256 格。只删这个目录，地形要重新探，路标还在
@@ -1470,11 +1470,11 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
     └── playlog/<name>.csv       游玩记录，只留在本机
 ```
 
-`world.json` 的 `rules` 对象保存世界规则，其中 `name` 是显示名称。顶层的 `last_played` 是每次保存时更新的 Unix 时间戳（秒），`total_hours` 是已过去的游戏小时数，`stalls` 记着这一周和各个商人做了几笔买卖。下面是种子为 1 的新世界示例。
+`world.json` 的 `rules` 对象保存世界规则，其中 `name` 是显示名称。顶层的 `last_played` 是每次保存时更新的 Unix 时间戳（秒），`total_hours` 是已过去的游戏小时数，`stalls` 记着这一周和各个商人做了几笔买卖，按职业和物品代码记，不合理的条目在读取时丢掉。下面是种子为 1 的新世界示例。
 
 ```json
 {
-  "format_version": 34,
+  "format_version": 35,
   "last_played": 1797756926,
   "total_hours": 1518.0,
   "rules": {
@@ -1495,7 +1495,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 }
 ```
 
-**仅支持存档格式 34，其他版本无法打开，也不提供迁移。** `rules.start_season` 是 `"late-summer"` 或 `"spring"`，决定新世界的日期和出生点，建好以后不要改。玩家文件中的 `inventory.offhand` 保存副手物品，`inventory.basket` 和 `inventory.bag` 保存篮子和里面的东西，`inventory.garments` 保存穿着的衣服，顶层的 `bed` 是重生的床，没有就是 `null`。`world.json` 里一天的长度必须是 10–120 分钟，一个月 3–30 天，超出范围的世界会显示“无法读取”和原因。`deeds` 记着得到过的每种物品和做到过的事，手册的目标按它打勾。
+**仅支持存档格式 35，其他版本无法打开，也不提供迁移。** `rules.start_season` 是 `"late-summer"` 或 `"spring"`，决定新世界的日期和出生点，建好以后不要改。玩家文件中的 `inventory.offhand` 保存副手物品，`inventory.basket` 和 `inventory.bag` 保存篮子和里面的东西，`inventory.garments` 保存穿着的衣服，顶层的 `bed` 是重生的床，没有就是 `null`。`world.json` 里一天的长度必须是 10–120 分钟，一个月 3–30 天，超出范围的世界会显示“无法读取”和原因。`deeds` 记着得到过的每种物品和做到过的事，手册的目标按它打勾。
 
 `playlog/<name>.csv` 记录生存模式下每个玩家的进度，用来调整前期节奏，删掉不影响游戏。它记下第一次得到石刀、石斧、手提篮、烤牛肝菌、储物罐和第一次点着火的时间（是不是第一次以玩家文件的 `deeds` 为准），超过 5 分钟没有新发现的时段，死因，以及每个游戏日饱食度、燃料和工具耐久的进出和装不下东西的次数。
 
@@ -1505,11 +1505,11 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 
 重新加载区块时，服务端按经过的游戏时间补算火塘和烤炉的燃料、烤制和炖煮的进度，以及坑窑和火把的剩余时间，不补算这段时间的雨水影响。耕地和庄稼逐小时补算，雨、雪和气温都算在内，结果和一直留在旁边一样。耕地在玩家改动同一列、庄稼换阶段时以及每 12 个游戏小时存一次，崩溃后从上次的记录接着补算。
 
-客户端和服务端必须使用相同的**协议 v39**，内容包的规则也必须一样：`Welcome` 带着内容包 JSON 的指纹，不同就拒绝进入。指纹算上包的先后，不算翻译、手册、世界生成、贴图、声音、人物动作和只有客户端读的动物模型。`PlaceBlock`、`Interact` 和 `Hold` 的 `slot` 字段，以及 `InventoryAction::Swap` 的 `with` 字段，都用 `HeldSlot` 指明快捷栏格子、副手或背着的篮子，篮子只能用来放置。`PlaceBlock` 和 `Interact` 还用 `expected_item` 携带点击时该格的物品 ID，空手为 `None`。服务端发现物品不符就拒绝操作并同步背包。仅切换选格时，放置仍从原格扣除。雪下的植物和水里的东西通过区块快照 `ChunkData.cells.inner`、单格修改 `BlockChanged` 和批量更新 `BlockBatch` 同步。门和栅栏的每种样子都有自己的方块编号，开关门就是普通的方块变化。选了形状的石坯和黏土坯记在 `ChunkData.blanks` 里，之后的每次变化用 `BlankChanged` 发送。砧上的铜和用过的模具记在 `ChunkData.anvils` 和 `ChunkData.casts` 里，变化用 `AnvilChanged` 和 `CastChanged` 发送，敲锤子用 `CraftAction::Strike`，带着打法和方向。告示牌的文字记在 `ChunkData.signs` 里，玩家用 `WriteSign` 提交，服务端检查后用 `SignChanged` 通知。耕地的水分、养分和停长原因记在 `ChunkData.farms` 里，之后每小时有变化的用 `FarmBatch` 发送。区块快照、方块、坯和告示牌文字的变化以及卸载都通过 `TerrainEvent` 按发生顺序发送，离开视野的地形按整列卸载，损坏的一层用 `TerrainEvent::Damaged` 说明。客户端来不及处理时，服务端暂缓发送新的地形。
+客户端和服务端必须使用相同的**协议 v40**，内容包的规则也必须一样：`Welcome` 带着内容包 JSON 的指纹，不同就拒绝进入。指纹算上包的先后，不算翻译、手册、世界生成、贴图、声音、人物动作和只有客户端读的动物模型。`PlaceBlock`、`Interact` 和 `Hold` 的 `slot` 字段，以及 `InventoryAction::Swap` 的 `with` 字段，都用 `HeldSlot` 指明快捷栏格子、副手或背着的篮子，篮子只能用来放置。`PlaceBlock` 和 `Interact` 还用 `expected_item` 携带点击时该格的物品 ID，空手为 `None`。服务端发现物品不符就拒绝操作并同步背包。仅切换选格时，放置仍从原格扣除。雪下的植物和水里的东西通过区块快照 `ChunkData.cells.inner`、单格修改 `BlockChanged` 和批量更新 `BlockBatch` 同步。门和栅栏的每种样子都有自己的方块编号，开关门就是普通的方块变化。选了形状的石坯和黏土坯记在 `ChunkData.blanks` 里，之后的每次变化用 `BlankChanged` 发送。砧上的铜和用过的模具记在 `ChunkData.anvils` 和 `ChunkData.casts` 里，变化用 `AnvilChanged` 和 `CastChanged` 发送，敲锤子用 `CraftAction::Strike`，带着打法和方向。告示牌的文字记在 `ChunkData.signs` 里，玩家用 `WriteSign` 提交，服务端检查后用 `SignChanged` 通知。耕地的水分、养分和停长原因记在 `ChunkData.farms` 里，之后每小时有变化的用 `FarmBatch` 发送。区块快照、方块、坯和告示牌文字的变化以及卸载都通过 `TerrainEvent` 按发生顺序发送，离开视野的地形按整列卸载，损坏的一层用 `TerrainEvent::Damaged` 说明。客户端来不及处理时，服务端暂缓发送新的地形。
 
-地图由客户端画，服务端存：客户端用 `Survey` 交上一列的图，用 `SheetRequest` 要一张图幅，服务端用 `SheetData` 回复；`WaypointRequest` 新建、修改或删除路标，服务端用 `WaypointList` 发回全部路标。这些消息暂停时也处理，服务端只收玩家附近的列。进入世界时服务端用 `ReadingList` 发回以前的探矿读数。采样要世界在走：`MiningTarget` 带着探矿镐的用法，每采一个样本，服务端用 `ProspectNews` 告诉本人结果。
+地图由客户端画，服务端存：客户端用 `Survey` 交上一列的图，用 `SheetRequest` 要一张图幅，服务端用 `SheetData` 回复，同一张在路上的几个请求共用一条。`whole` 为假是说现在读不了，客户端隔 2 到 32 秒再问，连第一次最多 6 次。世界规则允许地图时，每个 `Survey` 都有一条 `SurveyReceipt`，只说明处理过了，超出限额或太远的不会收下；`WaypointRequest` 新建、修改或删除路标，服务端用 `WaypointList` 发回全部路标。这些消息暂停时也处理，服务端只收玩家附近的列，每个玩家同时最多读 16 张图幅。进入世界时服务端用 `ReadingList` 发回以前的探矿读数。采样要世界在走：`MiningTarget` 带着探矿镐的用法，每采一个样本，服务端用 `ProspectNews` 告诉本人结果。
 
-客户端用 `Pause` 暂停或恢复单人世界，用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘、收获、浇水、装水、施肥、翻地、夯土以及火塘、烤炉、坑窑、堆肥箱和盐盘的单次右键操作使用 `Interact`，选择坯的形状、每敲一下或抹一下都使用 `Craft`，持续点火、进食、磨面这类加工、淘洗和投石矛使用 `HoldUse`，刺使用 `Stab`。投出的石矛是带 `ItemHeading` 的掉落物，这个组件记录它的朝向。右键门或床也用 `Interact`，右键商人也是，服务端用 `StallView` 告诉这一周还剩几份，用 `VillageHint` 补上最近的聚落在哪里，成交用 `TradeRequest`。货和价钱两端各自算出来，不用传。不能动的地方用 `LandTaken` 说明。服务端用 `BedNotice` 说明躺下、醒来或睡不了的原因，客户端用 `Rise` 起床。手册目标的完成情况由服务端判断，进入世界和有新进展时用 `Progress` 发给本人。服务端通过 `FirePit` 同步火塘和烤炉的燃料、炉温、灰和架上食物，火塘上的陶锅和里面的食材，以及坑窑还要烧多久，烧伤的伤害类型为 `Fire`，石矛为 `Spear`，冻伤为 `Cold`，狼为 `Wolf`，生肉中毒为 `Poison`，牲畜踢为 `Kick`。动物是带 `AnimalLook`、`AnimalPose` 和 `AnimalAct` 的实体，能养的还有 `AnimalCare`，写着代数、体重和缺什么。动物、掉落物、火塘和其他玩家，每个客户端只收到自己 6 列以内的。每个客户端每 tick 最多处理 64 个动作和 256 条移动，超出的一律拒绝：动作太多时重发背包，移动太多时发一次位置纠正。`PlayerPose.posture` 报告站立、蹲下、放平游泳和飞行，服务端按它决定碰撞盒和眼睛的高度。放平只在水里开始，离开水后只有头顶站不下时才能保持，屠宰、套绳、挤奶和拉弓用 `HoldUse`，其中 `Release` 是按键抬起、会把箭射出去，`Cancel` 是其他原因的中断，抱起用 `Interact`，放下用带朝向的 `SetDown`，抚摸和抱起幼崽用 `Pat`，都由服务端按位置和视线判定。`AnimalCall` 告诉附近的客户端哪里响起了什么叫声。背包和箱子的操作都使用 `InventoryRequest`，服务端按顺序发送 `InventorySnapshot`，一并返回背包和打开的箱子。客户端只重放 `ack` 尚未确认的请求。
+客户端用 `Pause` 暂停或恢复单人世界，用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘、收获、浇水、装水、施肥、翻地、夯土以及火塘、烤炉、坑窑、堆肥箱和盐盘的单次右键操作使用 `Interact`，选择坯的形状、每敲一下或抹一下都使用 `Craft`，持续点火、进食、磨面这类加工、淘洗和投石矛使用 `HoldUse`，刺使用 `Stab`。每次按下带一个递增的 `press`，服务端提前结束时用 `WorkStopped` 原样带回。投出的石矛是带 `ItemHeading` 的掉落物，这个组件记录它的朝向。右键门或床也用 `Interact`，右键商人也是，服务端用 `StallView` 告诉这一周还剩几份，用 `VillageHint` 补上最近的聚落在哪里，成交用 `TradeRequest`，写明位置、职业、周、买或卖、物品和最多几份，对不上就拒绝。货和价钱两端各自算出来，不用传。不能动的地方用 `LandTaken` 说明。服务端用 `BedNotice` 说明躺下、醒来或睡不了的原因，客户端用 `Rise` 起床。手册目标的完成情况由服务端判断，进入世界和有新进展时用 `Progress` 发给本人。服务端通过 `FirePit` 同步火塘和烤炉的燃料、炉温、灰和架上食物，火塘上的陶锅和里面的食材，以及坑窑还要烧多久，烧伤的伤害类型为 `Fire`，石矛为 `Spear`，冻伤为 `Cold`，狼为 `Wolf`，生肉中毒为 `Poison`，牲畜踢为 `Kick`。动物是带 `AnimalLook`、`AnimalPose` 和 `AnimalAct` 的实体，能养的还有 `AnimalCare`，写着代数、体重和缺什么。动物、掉落物、火塘和其他玩家，每个客户端只收到自己 6 列以内的。每个客户端每 tick 最多处理 64 个动作和 256 条移动，超出的一律拒绝：动作太多时重发背包，移动太多时发一次位置纠正。`PlayerPose.posture` 报告站立、蹲下、放平游泳和飞行，服务端按它决定碰撞盒和眼睛的高度。放平只在水里开始，离开水后只有头顶站不下时才能保持，屠宰、套绳、挤奶和拉弓用 `HoldUse`，其中 `Release` 是按键抬起、会把箭射出去，`Cancel` 是其他原因的中断，抱起用 `Interact`，放下用带朝向的 `SetDown`，抚摸和抱起幼崽用 `Pat`，都由服务端按位置和视线判定。`AnimalCall` 告诉附近的客户端哪里响起了什么叫声。背包和箱子的操作都使用 `InventoryRequest`，服务端按顺序发送 `InventorySnapshot`，一并返回背包和打开的箱子。客户端只重放 `ack` 尚未确认的请求。
 
 ### 切换游戏模式
 

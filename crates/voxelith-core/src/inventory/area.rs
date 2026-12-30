@@ -3,7 +3,8 @@ use std::slice;
 
 use typed_builder::TypedBuilder;
 
-use super::{InventoryData, SlotRef};
+use super::{Inventory, InventoryData, ItemStack, SlotRef};
+use crate::Content;
 
 /// A group of cells that share all their rules.
 ///
@@ -45,6 +46,10 @@ pub(super) struct AreaRule {
     /// Closing the screen sends everything away from here.
     #[builder(setter(strip_bool))]
     pub returns: bool,
+    /// A trader takes what lies here. What a player wears, holds or has put down on a screen
+    /// is not for sale.
+    #[builder(setter(strip_bool))]
+    pub sells: bool,
 }
 
 impl Area {
@@ -79,18 +84,21 @@ impl Area {
                 .closed(&[Self::Garment, Self::Hotbar])
                 .open(&[Self::Chest])
                 .collects()
+                .sells()
                 .build(),
             Self::Hotbar => rule
                 .slot(SlotRef::Hotbar)
                 .closed(&[Self::Garment, Self::Backpack, Self::BasketCell])
                 .open(&[Self::Chest])
                 .collects()
+                .sells()
                 .build(),
             Self::BasketCell => rule
                 .slot(SlotRef::BasketCell)
                 .closed(&[Self::Garment, Self::Backpack, Self::Hotbar])
                 .open(&[Self::Chest])
                 .collects()
+                .sells()
                 .build(),
             // It sends items away but never receives any on its own.
             Self::Offhand => rule
@@ -182,11 +190,93 @@ impl<S> InventoryData<S> {
             .flat_map(|(_, slots)| slots)
     }
 
+    /// Look at all cells by area, in the same order.
+    fn areas(&self) -> [(Area, &[Option<S>]); Area::STORED] {
+        areas!(self, &[], slice::from_ref)
+    }
+
     /// Look at every stack a player carries, in the same order.
     pub fn stacks(&self) -> impl Iterator<Item = &S> {
-        let areas: [(Area, &[Option<S>]); Area::STORED] =
-            areas!(self, &[], slice::from_ref);
-        areas.into_iter().flat_map(|(_, slots)| slots).flatten()
+        let areas = self.areas().into_iter();
+        areas.flat_map(|(_, slots)| slots).flatten()
+    }
+}
+
+impl Area {
+    /// Tell how many cells of this area a trader looks into, if the basket has so many.
+    fn for_sale(self, basket: usize) -> usize {
+        match self {
+            _ if !self.rule().sells => 0,
+            Self::BasketCell => basket,
+            _ => usize::MAX,
+        }
+    }
+}
+
+impl Inventory {
+    /// Count the matching things in the bags that can be sold.
+    pub(crate) fn count_wares(
+        &self,
+        content: &Content,
+        wanted: impl Fn(&ItemStack) -> bool,
+    ) -> u32 {
+        let basket = self.basket_room(content);
+        let areas = self.areas().into_iter();
+        let cells = areas
+            .flat_map(|(area, slots)| slots.iter().take(area.for_sale(basket)));
+        let wares = cells.flatten().filter(|it| wanted(it));
+        wares.map(|it| u32::from(it.count)).sum()
+    }
+
+    /// Take so many of the matching things out of the bags, or nothing at all if there are
+    /// too few of them.
+    pub(crate) fn spend(
+        &mut self,
+        count: u32,
+        content: &Content,
+        wanted: impl Fn(&ItemStack) -> bool,
+    ) -> bool {
+        if self.count_wares(content, &wanted) < count {
+            return false;
+        }
+        let basket = self.basket_room(content);
+        let areas = self.areas_mut(&mut []).into_iter();
+        let cells = areas.flat_map(|(area, slots)| {
+            slots.iter_mut().take(area.for_sale(basket))
+        });
+        ItemStack::draw(cells, count, wanted) == 0
+    }
+
+    /// Count the cells that the basket on the back adds.
+    fn basket_room(&self, content: &Content) -> usize {
+        self.bag_layout(content).map_or(0, |it| it.slots.into())
+    }
+}
+
+impl ItemStack {
+    /// Take so many of the matching things out of these cells, one cell after the other, and
+    /// return how many are missing.
+    pub(crate) fn draw<'a>(
+        cells: impl Iterator<Item = &'a mut Option<Self>>,
+        mut count: u32,
+        wanted: impl Fn(&Self) -> bool,
+    ) -> u32 {
+        for cell in cells {
+            if count == 0 {
+                break;
+            }
+            let Some(stack) = cell.filter(&wanted) else {
+                continue;
+            };
+            let taken = count.min(stack.count.into());
+            count -= taken;
+            let left = stack.count - taken as u16;
+            *cell = (left > 0).then_some(Self {
+                count: left,
+                ..stack
+            });
+        }
+        count
     }
 }
 

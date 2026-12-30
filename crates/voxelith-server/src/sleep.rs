@@ -1,23 +1,25 @@
 //! Beds: where a player returns after death, and who sleeps through the night.
-use std::time::Duration;
+use std::{sync::Arc, task::Poll, time::Duration};
 
 use bevy::{
     ecs::system::SystemParam,
     math::DVec3,
     platform::collections::{HashMap, HashSet, hash_map::Entry},
     prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CellState, Feat, Furniture, GameMode,
-    Night,
+    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CellState, ChunkCells,
+    ChunkPos, Feat, Furniture, GameMode, Night,
 };
 use voxelith_protocol::{
     BedNotice, Craft, HoldUse, InventoryRequest, LineRequest, MiningTarget,
     Pat, PlaceBlock, PlayerPose, Posture, Rise, SetDown, Stab, TradeRequest,
     WriteSign,
 };
+use voxelith_worldgen::Generator;
 
 use crate::{
     ChunkMap, HeldUse, PlayerInventory, PlayerVitals, WorldClock,
@@ -284,36 +286,112 @@ pub(crate) struct BedSearch<'w> {
     notices: MessageWriter<'w, ToClients<BedNotice>>,
 }
 
+/// The layers of a column from the bottom to the top.
+type NewColumn = [ChunkCells; CHUNK_LAYERS as usize];
+
+/// New land around a bed far away, as far as a search for the bed has missed any.
+#[derive(Default)]
+struct BedLand {
+    columns: HashMap<IVec2, NewColumn>,
+    coming: Option<(IVec2, Task<NewColumn>)>,
+}
+
+/// The land around the beds of all who wait to come back to life. It gets ready in the
+/// background, because working out the caves there takes longer than a tick.
+#[derive(Default)]
+pub(crate) struct BedLands(HashMap<BlockPos, BedLand>);
+
+impl BedLands {
+    /// Tell whether some land around a bed is still on its way.
+    fn is_coming(&mut self, bed: BlockPos) -> bool {
+        let Some(land) = self.0.get_mut(&bed) else {
+            return false;
+        };
+        if let Some((column, task)) = &mut land.coming
+            && let Some(layers) = check_ready(task)
+        {
+            land.columns.insert(*column, layers);
+            land.coming = None;
+        }
+        land.coming.is_some()
+    }
+
+    /// Begin to work out a column around a bed.
+    fn fetch(&mut self, bed: BlockPos, column: IVec2, world: &Arc<Generator>) {
+        let world = Arc::clone(world);
+        let job = async move { world.generate_column(column) };
+        let task = AsyncComputeTaskPool::get().spawn(job);
+        self.0.entry(bed).or_default().coming = Some((column, task));
+    }
+
+    /// Forget the land around all other beds. Nobody waits for it any more.
+    pub(crate) fn keep(&mut self, beds: &HashSet<BlockPos>) {
+        self.0.retain(|bed, _| beds.contains(bed));
+    }
+
+    /// Lend a layer of the new land around a bed.
+    fn layer(&self, bed: BlockPos, pos: ChunkPos) -> Option<&ChunkCells> {
+        let layer = usize::try_from(pos.0.y).ok()?;
+        self.0.get(&bed)?.columns.get(&pos.0.xz())?.get(layer)
+    }
+}
+
+/// Why nobody has found room on a bed.
+#[derive(Debug, PartialEq)]
+enum Unfit {
+    /// The bed is no use, and the player hears why.
+    Told(BedNotice),
+    /// Nobody has worked out this column yet, which takes longer than a tick.
+    Unknown(IVec2),
+}
+
+impl From<BedNotice> for Unfit {
+    /// Pass a reason on.
+    fn from(reason: BedNotice) -> Self {
+        Self::Told(reason)
+    }
+}
+
 impl BedSearch<'_> {
-    /// Find where a player returns to life, or tell that player why the bed is no use.
+    /// Find where a player returns to life, or tell that player why the bed is no use. Land
+    /// that nobody has ever seen has to get ready first.
     pub(crate) fn place(
         &mut self,
         client: ClientId,
         bed: &mut RespawnBed,
-    ) -> Option<DVec3> {
-        let pos = bed.0?;
-        self.stand(pos)
-            .inspect_err(|&reason| {
-                tracing::info!(
-                    "client {client:?} lost the bed at {pos:?}: {reason:?}"
-                );
-                // A blocked bed can still be cleared, and a disk can recover.
-                if reason == BedNotice::Missing {
-                    bed.0 = None;
-                }
-                self.notices.write(ToClients {
-                    targets: SendTargets::Single(client),
-                    message: reason,
-                });
-            })
-            .ok()
+        (lands, world): (&mut BedLands, &Arc<Generator>),
+    ) -> Poll<Option<DVec3>> {
+        let Some(pos) = bed.0 else {
+            return Poll::Ready(None);
+        };
+        if lands.is_coming(pos) {
+            return Poll::Pending;
+        }
+        let reason = match self.stand(pos, lands) {
+            Ok(place) => return Poll::Ready(Some(place)),
+            Err(Unfit::Unknown(column)) => {
+                lands.fetch(pos, column, world);
+                return Poll::Pending;
+            },
+            Err(Unfit::Told(reason)) => reason,
+        };
+        tracing::info!("client {client:?} lost the bed at {pos:?}: {reason:?}");
+        // A blocked bed can still be cleared, and a disk can recover.
+        if reason == BedNotice::Missing {
+            bed.0 = None;
+        }
+        self.notices.write(ToClients {
+            targets: SendTargets::Single(client),
+            message: reason,
+        });
+        Poll::Ready(None)
     }
 
     /// Find room to stand on either half of a bed, or the reason why there is none.
-    fn stand(&self, bed: BlockPos) -> Result<DVec3, BedNotice> {
+    fn stand(&self, bed: BlockPos, lands: &BedLands) -> Result<DVec3, Unfit> {
         let blocks = &self.registry.0.blocks;
         let mut unloaded = HashMap::new();
-        let mut cell = |pos: BlockPos| {
+        let mut cell = |pos: BlockPos| -> Result<CellState, Unfit> {
             let layer = pos.chunk();
             // There is nothing but air above the world.
             if !layer.in_world() {
@@ -328,10 +406,13 @@ impl BedSearch<'_> {
                     tracing::debug!("reading {layer:?} for the bed at {bed:?}");
                     let chunk = self.queue.unloaded_chunk(layer);
                     // A disk that fails says nothing about the bed.
-                    slot.insert(chunk.map_err(|err| {
+                    let chunk = chunk.map_err(|err| {
                         tracing::error!("cannot look for a bed: {err}");
                         BedNotice::Unreadable
-                    })?)
+                    })?;
+                    let new = || lands.layer(bed, layer).cloned();
+                    let chunk = chunk.or_else(|| Some(new()?.into()));
+                    slot.insert(chunk.ok_or(Unfit::Unknown(layer.0.xz()))?)
                 },
             };
             Ok(chunk.cell(pos.local()))
@@ -345,7 +426,7 @@ impl BedSearch<'_> {
             let other = BlockPos(bed.0 + partner.side.normal());
             // Half a bed is none, however it came to that.
             if cell(other)?.occupant() != partner.block {
-                return Err(BedNotice::Missing);
+                return Err(BedNotice::Missing.into());
             }
             halves.push(other);
         }
@@ -377,7 +458,7 @@ impl BedSearch<'_> {
                 return Ok(feet);
             }
         }
-        Err(BedNotice::Blocked)
+        Err(BedNotice::Blocked.into())
     }
 }
 
@@ -385,10 +466,14 @@ impl BedSearch<'_> {
 mod tests {
     use std::any::type_name;
 
-    use bevy::{ecs::system::RunSystemOnce, state::app::StatesPlugin};
+    use bevy::{
+        ecs::system::{RunSystemOnce, SystemState},
+        state::app::StatesPlugin,
+    };
     use bevy_replicon::shared::message::registry::RemoteMessageRegistry;
     use voxelith_core::{
-        Bargain, HeldSlot, InventoryAction, ItemStack, SignText, TradeSide,
+        Bargain, Chunk, Face, HeldSlot, InventoryAction, ItemId, ItemStack,
+        SignText, TradeSide, Visit,
     };
     use voxelith_protocol::{
         CraftAction, Hello, Hold, Interact, Pause, PlayerMove, ProtocolPlugin,
@@ -396,7 +481,56 @@ mod tests {
     };
 
     use super::*;
-    use crate::tests::Harness;
+    use crate::{WorldSave, tests::Harness};
+
+    /// Only the land that a search has missed gets ready, and stays there for all who come
+    /// back to the same bed, until nobody waits for it any more.
+    #[test]
+    fn land_around_a_bed_waits_for_the_dead() {
+        let mut h = Harness::new("bed-lands");
+        let world = h.app.world_mut();
+        let land = Arc::clone(&world.resource::<WorldSave>().generator);
+        let content = Arc::clone(&world.resource::<Registry>().0);
+        // The head of somebody on this bed reaches into the next layer, which nobody has seen.
+        let bed = BlockPos(IVec3::new(31, 190, 5));
+        let mut halves = content.blocks.iter().filter_map(|(id, def)| {
+            let partner = def.partner()?;
+            let own = def.furniture() == Some(Furniture::Bed);
+            (own && partner.side == Face::North).then_some((id, partner))
+        });
+        let (foot, head) = halves.next().expect("a bed to the north");
+        let mut layer = Chunk::uniform(BlockId::AIR);
+        layer.set_environment(bed.local(), foot);
+        let pillow = BlockPos(bed.0 + head.side.normal());
+        layer.set_environment(pillow.local(), head.block);
+        let mut chunks = world.resource_mut::<ChunkMap>();
+        chunks.0.insert(bed.chunk(), layer);
+        let mut lands = BedLands::default();
+        let mut state = SystemState::<BedSearch<'_>>::new(world);
+        let mut search = |lands: &mut BedLands| {
+            let mut beds = state.get_mut(world).unwrap();
+            let mut own = RespawnBed(Some(bed));
+            beds.place(ClientId::Server, &mut own, (lands, &land))
+        };
+        assert_eq!(search(&mut lands), Poll::Pending);
+        let began = std::time::Instant::now();
+        let place = loop {
+            if let Poll::Ready(place) = search(&mut lands) {
+                break place.expect("room on the bed");
+            }
+            assert!(began.elapsed().as_secs() < 60, "no land");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(BlockPos::from(place), bed);
+        // The next column does not matter to this bed.
+        let known = lands.0[&bed].columns.keys().copied();
+        assert_eq!(known.collect::<Vec<_>>(), [bed.column()]);
+        assert_eq!(search(&mut lands), Poll::Ready(Some(place)));
+        lands.keep(&HashSet::from_iter([bed]));
+        assert_eq!(search(&mut lands), Poll::Ready(Some(place)));
+        lands.keep(&HashSet::default());
+        assert_eq!(search(&mut lands), Poll::Pending);
+    }
 
     /// What one kind of client message does to somebody in bed.
     struct Kind {
@@ -447,7 +581,11 @@ mod tests {
             let rod = ItemStack::fresh(rod, 1, content).expect("known");
             let slot = HeldSlot::Hotbar(0);
             let pos = BlockPos(IVec3::Y);
-            let hold = Hold { slot, target: None };
+            let hold = Hold {
+                slot,
+                target: None,
+                press: 1,
+            };
             let hello = Hello {
                 protocol_version: 0,
                 player_name: String::new(),
@@ -465,12 +603,15 @@ mod tests {
                 .expected_item(None)
                 .build();
             let trade = TradeRequest {
-                foot: pos,
-                week: 0,
+                visit: Visit {
+                    foot: pos,
+                    trader: String::new(),
+                    week: 0,
+                },
                 bargain: Bargain {
                     side: TradeSide::Sells,
-                    index: 0,
-                    all: false,
+                    item: ItemId(0),
+                    most: std::num::NonZeroU16::MIN,
                 },
             };
             let click = Interact::builder()
