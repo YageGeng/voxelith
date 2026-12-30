@@ -7,6 +7,7 @@ use std::time::Duration;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     ClickButton, Content, InventoryAction, ItemId, ItemStack, SlotRef,
+    TradeSide,
 };
 
 use crate::{ClientInventory, inventory::Actions};
@@ -18,6 +19,8 @@ pub(super) enum Pointed {
     Creative(ItemId),
     /// A shape for the open blank.
     Shape(ItemId),
+    /// A line in the list of a trader.
+    Offer(TradeSide, u8),
     /// The panel around its slots, where clicks do nothing.
     Frame,
     /// Beyond the panel, where a click throws the carried stack.

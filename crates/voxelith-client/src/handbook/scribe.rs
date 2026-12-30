@@ -172,6 +172,14 @@ impl<'a> Scribe<'a> {
             Step::Loot { .. } => {
                 self.words.format("handbook.loot", &[blocks()])
             },
+            Step::Buy { trader } => self.words.format(
+                "handbook.buy",
+                &[("trader", self.words.trader(trader).to_owned())],
+            ),
+            Step::Sell { trader } => self.words.format(
+                "handbook.sell",
+                &[("trader", self.words.trader(trader).to_owned())],
+            ),
             Step::Pick { .. } => {
                 self.words.format("handbook.pick", &[blocks()])
             },
@@ -296,6 +304,11 @@ impl<'a> Scribe<'a> {
             Step::Loot { chance } => {
                 details.push(self.chance(*chance));
                 details.extend(count("handbook.count"));
+            },
+            Step::Buy { .. } | Step::Sell { .. } => {
+                details.push(self.inputs(way));
+                details.extend(count("handbook.count"));
+                details.push(self.words.text("handbook.haggle").to_owned());
             },
             Step::Pick { .. } => {
                 details.extend(count("handbook.count"));

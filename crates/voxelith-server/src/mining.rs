@@ -15,6 +15,7 @@ use voxelith_protocol::{FellingTime, MiningTarget};
 
 use crate::{
     Edits, PlayerInventory, WorldRules, WorldSave,
+    edits::Reach,
     felling::{Felling, Trunk},
     fields::Swath,
     prospecting::{Prospector, Sampled},
@@ -57,6 +58,20 @@ impl Foreman<'_, '_> {
                 message: FellingTime { pos, seconds },
             });
         }
+    }
+
+    /// Turn a player away. Without any time to go there are no cracks on the screen either.
+    fn refuse(
+        &mut self,
+        edits: &mut Edits<'_, '_>,
+        player: Entity,
+        pos: BlockPos,
+        (work, reason): (&'static str, &'static str),
+    ) {
+        if reason == Reach::CLAIMED {
+            self.announce(player, pos, 0.);
+        }
+        edits.reports.refuse(player, work, Some(pos), reason);
     }
 }
 
@@ -103,7 +118,7 @@ impl Mining {
             let block = match Self::target(&edits, id, pos) {
                 Ok(block) => block,
                 Err(reason) => {
-                    edits.reports.refuse(id, "mining", Some(pos), reason);
+                    foreman.refuse(&mut edits, id, pos, ("mining", reason));
                     continue;
                 },
             };
@@ -125,10 +140,15 @@ impl Mining {
             let felling = Felling::at(&save.generator, (pos, block), held);
             // Creative players wait for nothing, so the end of the work looks at the tree.
             if let Some(felling) = felling.as_ref().filter(|_| single > 0.) {
-                let trunk = match felling.standing(&edits.terrain.chunks) {
+                let trunk = match felling.standing(&edits.reach()) {
                     Ok(trunk) => trunk,
                     Err(reason) => {
-                        edits.reports.refuse(id, "felling", Some(pos), reason);
+                        foreman.refuse(
+                            &mut edits,
+                            id,
+                            pos,
+                            ("felling", reason),
+                        );
                         continue;
                     },
                 };
@@ -178,7 +198,7 @@ impl Mining {
             let trunk = mining
                 .felling
                 .as_ref()
-                .map(|it| it.standing(&edits.terrain.chunks));
+                .map(|it| it.standing(&edits.reach()));
             if let Some((felling, Ok(trunk))) =
                 mining.felling.as_ref().zip(trunk.as_ref())
             {

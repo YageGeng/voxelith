@@ -390,7 +390,7 @@ fn impossible_looks_rejected() {
         assert!(message.contains(&place), "{field} {value}: {message}");
         // Only the reason tells that the other file has to change.
         if block == "bed-head" {
-            let reason = "the other half of a bed cannot have state.furniture";
+            let reason = "the other half of a bed or a trader cannot have";
             assert!(message.contains(reason), "{message}");
         }
     }

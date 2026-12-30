@@ -2,6 +2,8 @@
 // Render camera-local arms separately from the joints of the body.
 mod hands;
 mod held;
+// The figures of others, who trade with players.
+mod keeper;
 mod motion;
 mod pose;
 mod traveler;
@@ -12,7 +14,7 @@ use voxelith_core::{BlockPos, HeldSlot, Inventory, ItemId, ItemStack};
 use voxelith_protocol::Posture;
 
 use crate::{
-    ClientLight, ClientSet, ClientState, Motion, Paused,
+    ClientLight, ClientSet, ClientState, Motion, Paused, TerrainMaterial,
     interaction::{HandActions, Swing},
     items::ItemRenderer,
     render::{RenderOrigin, Terrain},
@@ -23,8 +25,10 @@ use crate::{
 use hands::{Arm, Trail, ViewArms};
 // Terrain installation owns the buffer shared by the traveller and the world.
 pub(crate) use held::{Hand, HeldLight};
+pub(crate) use keeper::KeeperPlugin;
 use pose::{AvatarInput, Gait};
 pub(crate) use pose::{Grasp, HandInput, Tackling};
+use traveler::Traveler;
 pub(crate) use wardrobe::{AvatarSkin, Wardrobe};
 
 /// Share one side across input, rig joints, mirrored meshes and hand animation.
@@ -147,14 +151,17 @@ pub(crate) struct LocalAvatar {
     swing: Swing,
 }
 
+/// The arms before the eye of the local player, which are thicker than those of the body.
+/// Nobody sees those of anybody else.
+#[derive(Component)]
+struct Sleeves([Mesh3d; 2]);
+
 /// Each traveller owns its motion history.
 #[derive(Component)]
 pub(crate) struct Avatar {
     gait: Gait,
     /// The entity of every joint, in the order of the skeleton.
     joints: Vec<Entity>,
-    /// The arms before the eye, which are thicker than those of the body.
-    sleeves: [Mesh3d; 2],
 }
 
 /// One rigid part of the traveller.
@@ -273,7 +280,24 @@ impl Avatar {
             .grounded(motion.grounded)
             .build();
         let traveler = &skin.wardrobe.traveler;
-        let root = commands.spawn_empty().id();
+        let sleeves = Side::ALL.map(|side| {
+            Mesh3d(meshes.add(Terrain::mesh(traveler.sleeve(side))))
+        });
+        let own = (LocalAvatar::default(), Sleeves(sleeves));
+        let mut root = commands.spawn((own, Visibility::Hidden));
+        Self::assemble(&mut root, traveler, &skin.body, input, &mut meshes);
+    }
+
+    /// Hang all parts of a figure from its root, in the look of this sheet.
+    fn assemble(
+        root: &mut EntityCommands<'_>,
+        traveler: &Traveler,
+        look: &Handle<TerrainMaterial>,
+        input: AvatarInput,
+        meshes: &mut Assets<Mesh>,
+    ) {
+        let own = root.id();
+        let mut commands = root.commands();
         let mut joints: Vec<Entity> = Vec::new();
         for part in &traveler.skeleton.parts {
             // Every parent comes before its parts.
@@ -281,28 +305,22 @@ impl Avatar {
             let mesh = Terrain::mesh(traveler.skeleton.mesh(part));
             let joint = commands.spawn((
                 Joint,
-                ChildOf(above.unwrap_or(root)),
+                ChildOf(above.unwrap_or(own)),
                 Transform::default(),
                 Mesh3d(meshes.add(mesh)),
                 MeshTag::default(),
-                MeshMaterial3d(skin.body.clone()),
+                MeshMaterial3d(look.clone()),
             ));
             joints.push(joint.id());
         }
-        let sleeves = Side::ALL.map(|side| {
-            Mesh3d(meshes.add(Terrain::mesh(traveler.sleeve(side))))
-        });
-        commands.entity(root).insert((
+        root.insert((
             DespawnOnExit(crate::AppState::Session),
-            LocalAvatar::default(),
             Self {
                 gait: Gait::from(&input),
                 joints,
-                sleeves,
             },
             input,
             Transform::default(),
-            Visibility::Hidden,
         ));
     }
 

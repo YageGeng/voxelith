@@ -88,6 +88,9 @@ impl Survey {
         for (i, (&annual, &rain)) in annual.enumerate() {
             let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
             let p = pos * CHUNK_SIZE + IVec2::new(x.into(), z.into());
+            if self.world.is_built(p) {
+                continue;
+            }
             let y = self.world.surface_height(p.x, p.y);
             let at = |h: i32| column.cell(x, y + h, z);
             let ground = at(0).block;

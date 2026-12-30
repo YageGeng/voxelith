@@ -9,7 +9,7 @@ use voxelith_core::{
 use voxelith_protocol::{TerrainEvent, TreeFelled};
 use voxelith_worldgen::{Generator, GrownTree};
 
-use crate::{ChunkMap, Edits, Interest, PlayerInventory};
+use crate::{Edits, Interest, PlayerInventory, edits::Reach};
 
 /// The natural tree under an axe, looked up once when the work begins.
 pub(crate) struct Felling {
@@ -46,13 +46,16 @@ impl Felling {
     /// Collect what would come down now.
     ///
     /// A tree that reaches into a chunk out of memory stays, or a part of it would float.
+    /// One that reaches over the land of others stays as well.
     pub(crate) fn standing(
         &self,
-        chunks: &ChunkMap,
+        reach: &Reach<'_>,
     ) -> Result<Trunk, &'static str> {
         let mut left = HashMap::with_capacity(self.tree.cells.len());
         for &(pos, block) in &self.tree.cells {
-            let cell = chunks.cell(pos).ok_or("the tree is not loaded")?;
+            // The land of a column that is not there would be unknown as well.
+            let cell = reach.cell(pos)?;
+            reach.unclaimed(pos)?;
             if cell == block.into() {
                 left.insert(pos, block);
             }

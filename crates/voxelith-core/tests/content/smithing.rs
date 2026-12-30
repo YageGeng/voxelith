@@ -340,6 +340,10 @@ fn metal_goes_round_without_growing() {
             worth.insert(id, (metal, units * u32::from(count) * tenths / 10));
         }
     }
+    // Five coins make as much as one bit.
+    let coin = items.id("base:copper-coin").unwrap();
+    let copper = items.id("base:copper-ingot").unwrap();
+    worth.insert(coin, (copper, 10));
     for casting in content.castings.all() {
         for &(metal, output) in &casting.outputs {
             let units = u32::from(casting.units) * 10;

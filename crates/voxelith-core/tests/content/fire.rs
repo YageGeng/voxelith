@@ -60,6 +60,8 @@ fn fire_content_loads() {
             block.light_emission,
             match code {
                 "base:torch" => 14,
+                // Nobody has to look after these.
+                "base:lantern" | "base:lantern-hanging" => 13,
                 "base:oil-lamp" => 15,
                 "base:oven-lit" => 13,
                 "base:fire-pit-lit" | "base:kiln-lit" => 15,

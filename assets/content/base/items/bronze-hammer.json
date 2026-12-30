@@ -3,10 +3,10 @@
     "tin": {},
     "bismuth": {"tool.durability": 880},
     "black": {"tool.durability": 880},
-    "poor": {"tool.durability": 560, "tool.tier": 2}
+    "poor": {"tags": ["bronze-tools"], "tool.durability": 560, "tool.tier": 2}
   },
   "code": "{variant}-bronze-hammer",
-  "tags": ["bronze-tools"],
+  "tags": ["bronze-tools", "bronze-hammers"],
   "texture": "item/{variant}_bronze_hammer",
   "grip": "handle",
   "model": {"boxes": [

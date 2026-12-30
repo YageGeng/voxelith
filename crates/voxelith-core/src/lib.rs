@@ -48,6 +48,8 @@ mod shape;
 mod sign;
 // Strike hot metal by the same rules on both ends.
 mod smithing;
+// Trade by the same rule on the screen and on the server.
+mod trade;
 // Keep survival rules independent of the server's simulation clock.
 mod vitals;
 // Share the layers of a cell between blanks, saves and their meshes.
@@ -84,8 +86,9 @@ pub use content::{
     ProcessId, Prowl, Recipe, RecipeBook, RecipeInput, RecipeShape, Regrowth,
     RenderLayer, SeasonTint, Shield, Shot, Sickness, SmithingBook, StableBook,
     Step, StoreKind, SwordDef, TagId, Territory, TextureRef, Thrust,
-    TintSample, ToolDef, ToolKind, Translations, Trap, TrapBook, WaterUse, Way,
-    Ways, WeaponDef, WildCrop, WindMode, Wool, Yield,
+    TintSample, ToolDef, ToolKind, Trader, TraderBook, Translations, Trap,
+    TrapBook, Ware, Wares, WaterUse, Way, Ways, WeaponDef, WildCrop, WindMode,
+    Wool, Yield,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -132,6 +135,8 @@ pub use school::{Plenty, School};
 pub use shape::{BlockShape, ShapeBox, VoxelFace};
 pub use sign::{SignText, SignTextError};
 pub use smithing::{HammerBlow, HammerMode, Smithing, Workpiece};
+// Let both ends work out the same goods and prices.
+pub use trade::{Bargain, Dealings, Offer, Stall, TradeSide, TradeStop};
 // Expose the same vitals types to simulation, saves and replication.
 pub use vitals::{
     DamageCause, Exposure, FallTracker, Nourishment, Nutrition, Vitals,

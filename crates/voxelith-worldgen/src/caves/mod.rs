@@ -431,9 +431,10 @@ mod tests {
         let [old, new] = [asked, pack.world(0)].map(|world| {
             let world = world.with_ores(Abundance::Rich);
             let ways = world.caves_in(-near, near).map(|it| it.ways.clone());
-            (ways.collect::<Vec<_>>(), world.generate_column(column))
+            let ways = ways.collect::<Vec<_>>();
+            (ways, world.generate_column(column))
         });
-        assert!(old.0 == new.0 && old.1 == new.1);
+        assert!(old == new);
     }
 
     /// A cave with fewer halls than the pack wants is none at all, and there is nothing to

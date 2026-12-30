@@ -1,0 +1,13 @@
+{
+  "code": "painted-vessel",
+  "hardness": 1.0,
+  "support": "below",
+  "container": {"slots": 12, "spoilage": 0.5},
+  "solid": true,
+  "shape": {"pattern": "storage-vessel"},
+  "textures": {
+    "all": "block/clay_fired",
+    "sides": "block/painted_vessel_side",
+    "up": "block/painted_vessel_top"
+  }
+}

@@ -535,9 +535,10 @@ impl Generator {
     /// Change how many lodes there are, which the rules of a world decide.
     pub fn with_ores(mut self, abundance: Abundance) -> Self {
         self.rules.abundance = abundance;
-        // Caves lead to the lodes, and the ground and the spawn follow the caves.
+        // Caves lead to the lodes, and the ground, the houses and the spawn follow the caves.
         self.caves = LruCache::new(Self::CAVE_CAPACITY);
         self.columns = LruCache::new(Self::COLUMN_CAPACITY);
+        self.villages = LruCache::new(Self::VILLAGE_CAPACITY);
         self.spawn = OnceLock::new();
         self
     }
@@ -629,7 +630,7 @@ impl ColumnPass<'_> {
                     && surface.water_depth() <= 0
                     && site.vacant(cells)
                     && !self.is_shaded(&site, cells)
-                    && !self.world.is_ruin(p)
+                    && !self.world.is_built(p)
                     && rules.vegetation.attachments.is_attached(
                         stones,
                         cells.at(site.ground).into(),
@@ -1060,7 +1061,7 @@ mod tests {
                     let block = column.at(place(y)).block;
                     assert!(!world.rules().trees.is_leaf(block), "{p}");
                 }
-                assert!(!world.is_ruin(p));
+                assert!(!world.is_built(p));
             }
         }
         assert!(counts.iter().sum::<i32>() > 20, "{counts:?}");

@@ -29,6 +29,7 @@ mod registry;
 mod role;
 mod smithing;
 mod stables;
+mod traders;
 mod traps;
 mod variants;
 
@@ -82,6 +83,7 @@ pub use role::BlockRole;
 pub use smithing::SmithingBook;
 pub use stables::{StableBook, StoreKind};
 use thiserror::Error;
+pub use traders::{Trader, TraderBook, Ware, Wares};
 pub use traps::{Trap, TrapBook};
 use typed_builder::TypedBuilder;
 
@@ -154,6 +156,8 @@ pub struct Content {
     pub traps: TrapBook,
     /// Troughs, nests and dung. Packs can do without any.
     pub stables: StableBook,
+    /// Who trades with players. Packs can do without any.
+    pub traders: TraderBook,
     /// Packs can do without bees.
     #[builder(default)]
     pub bees: Option<Apiary>,
@@ -219,6 +223,7 @@ impl Content {
         let animals = AnimalBook::load(&packs, known)?;
         let traps = TrapBook::load(&packs, known)?;
         let stables = StableBook::load(&packs, known)?;
+        let traders = TraderBook::load(&packs, known)?;
         let bees = <Option<Apiary>>::load(&packs, known)?;
         let handbook = Handbook::load(&packs, known)?;
         let motions = MotionBook::load(&packs, known)?;
@@ -238,6 +243,7 @@ impl Content {
             .animals(animals)
             .traps(traps)
             .stables(stables)
+            .traders(traders)
             .bees(bees)
             .handbook(handbook)
             .motions(motions)
@@ -356,6 +362,7 @@ impl Content {
             .animals(self.animals.remapped(&ids))
             .traps(self.traps.remapped(&ids))
             .stables(self.stables.remapped(&ids))
+            .traders(self.traders.remapped(&ids))
             .bees(self.bees.remapped(&ids))
             .handbook(self.handbook.remapped(&ids))
             .motions(self.motions.remapped(&ids))

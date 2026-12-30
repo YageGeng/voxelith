@@ -22,6 +22,8 @@ mod ruins;
 // Loose items and forage keep priority over decorative ground cover.
 mod scatter;
 mod seed;
+// People still live in these, and keep the land around them for themselves.
+mod settlements;
 // Tree placement and spawn selection both read the cached terrain.
 mod spawn;
 mod trees;
@@ -38,7 +40,7 @@ use column::{ColumnPass, ColumnSites, ColumnTerrain, PoolFields};
 use config::{
     Bed, BlockLayers, Caves, Deposit, GenDirection, Growth, Landform,
     LayerBlock, LayerGate, Ores, RockGroup, RockStrata, Ruins, SeaBed,
-    SpawnRules, Stratum, TreeSpecies, Trees, Vegetation,
+    Settlements, SpawnRules, Stratum, TreeSpecies, Trees, Vegetation,
 };
 pub use config::{WorldGenConfig, WorldGenError};
 // Both surface extraction and server edits use the negotiated environment IDs.
@@ -53,6 +55,8 @@ pub use lodes::OreId;
 use lodes::{Lode, LodeSite, OreField};
 use region::{RegionFields, RegionMaps, RegionPos};
 use seed::{Field2, Field3, NoisePatch, WorldSeed};
+pub use settlements::Estate;
+use settlements::{Village, VillageSite};
 use trees::TreeRoot;
 use typed_builder::TypedBuilder;
 use vegetation::FlowerPatch;
@@ -83,6 +87,8 @@ pub struct Generator {
     trees: LruCache<IVec3, Tree>,
     // A lode often lies in several columns as well. Most sites turn out to have none.
     lodes: LruCache<LodeSite, Option<Arc<Lode>>>,
+    // One village or none for each square of its kind.
+    villages: LruCache<(VillageSite, u32), Option<Arc<Village>>>,
 }
 
 /// Immutable terrain inputs shared by sampling and decoration, separate from the caches.
@@ -111,6 +117,8 @@ struct ColumnRules {
     #[builder(default)]
     ruins: Option<Ruins>,
     #[builder(default)]
+    settlements: Option<Settlements>,
+    #[builder(default)]
     caves: Option<(Caves, Field3)>,
     // Each plant retains its fields and calibrated thresholds for every column.
     vegetation: Vegetation<FlowerPatch, AquaticPatch>,
@@ -127,6 +135,9 @@ impl Generator {
     const TREE_CAPACITY: usize = 2048;
     // About as many sites pass their draw in the same area.
     const LODE_CAPACITY: usize = 2048;
+    // A wide view crosses a few squares of each kind, with up to 32 places in every one. The
+    // way to the nearest village can take 25 squares.
+    const VILLAGE_CAPACITY: usize = 4096;
 
     /// Borrow the same seeded pack for all stages of a column pass.
     fn rules(&self) -> &ColumnRules {
@@ -161,6 +172,7 @@ impl Generator {
             .trees(config.trees)
             .ores(config.ores.map(|ores| ores.seeded(seed)))
             .ruins(config.ruins)
+            .settlements(config.settlements)
             .caves(
                 config
                     .caves
@@ -178,6 +190,7 @@ impl Generator {
             .regions(LruCache::new(Self::REGION_CAPACITY))
             .trees(LruCache::new(Self::TREE_CAPACITY))
             .lodes(LruCache::new(Self::LODE_CAPACITY))
+            .villages(LruCache::new(Self::VILLAGE_CAPACITY))
             .build()
     }
 

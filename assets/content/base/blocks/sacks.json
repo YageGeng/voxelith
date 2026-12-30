@@ -1,0 +1,30 @@
+{
+  "code": "sacks",
+  "hardness": 0.6,
+  "support": "below",
+  "no_item": true,
+  "solid": true,
+  "drops": [
+    {"item": "flax-fiber", "count": [1, 2], "chance": 0.6}
+  ],
+  "shape": {
+    "boxes": [
+      [1, 0, 1, 9, 9, 9],
+      [2, 9, 2, 8, 12, 8],
+      {"box": [3, 12, 3, 7, 13, 7], "texture": "block/lantern_wood"},
+      [2, 13, 2, 8, 15, 8],
+      [8, 0, 2, 15, 7, 9],
+      [9, 7, 3, 14, 10, 8],
+      {"box": [10, 10, 4, 13, 11, 7], "texture": "block/lantern_wood"},
+      [9, 11, 3, 14, 12, 8],
+      [4, 0, 8, 11, 6, 15],
+      [5, 6, 9, 10, 8, 14],
+      {"box": [6, 8, 10, 9, 9, 13], "texture": "block/lantern_wood"},
+      [5, 9, 9, 10, 10, 14]
+    ]
+  },
+  "textures": {
+    "all": "block/sacks_body",
+    "up": "block/sacks_top"
+  }
+}

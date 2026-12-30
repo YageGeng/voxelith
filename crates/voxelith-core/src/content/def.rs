@@ -421,6 +421,8 @@ pub enum Furniture {
     Bed,
     /// Players can write on the front of this block, which always has a facing.
     Sign,
+    /// Somebody stands in the place of both halves of this block and trades with players.
+    Trader,
 }
 
 /// Land as nature makes it. Neither fields nor walls of rammed earth are any.

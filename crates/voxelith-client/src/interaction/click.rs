@@ -205,6 +205,8 @@ impl Interaction<'_, '_> {
                 interact(pos)
             },
             Aim::Fixture(pos) if plain => interact(pos),
+            // Nobody puts anything down on a trader.
+            Aim::Trader { pos, .. } => interact(pos),
             // It takes both hands to lift the animal out. The label tells as much.
             Aim::Trap { pos, .. } if plain => {
                 if inventory.is_empty_handed() {
@@ -465,6 +467,7 @@ impl Interaction<'_, '_> {
             | Aim::Trap { .. }
             | Aim::Container { .. }
             | Aim::Sign { .. }
+            | Aim::Trader { .. }
             | Aim::Blank { .. }
             | Aim::Anvil { .. }
             | Aim::Cutting { .. }
@@ -2350,7 +2353,7 @@ mod tests {
     fn both_ends_agree_on_every_kind_of_block() {
         use std::collections::BTreeMap;
         use voxelith_core::{BlockDef, Ingredient, WaterUse};
-        use voxelith_protocol::BedNotice;
+        use voxelith_protocol::{BedNotice, StallView};
         use voxelith_server::ServerPlugin;
         let dir = tempfile::tempdir().unwrap();
         let (mut app, mut server, pos) = Harness::placement_scene(dir.path());
@@ -2449,6 +2452,7 @@ mod tests {
                 world.resource_mut::<Messages<InventoryRequest>>().clear();
                 world.resource_mut::<Messages<HoldUse>>().clear();
                 world.resource_mut::<Messages<BedNotice>>().clear();
+                world.resource_mut::<Messages<StallView>>().clear();
                 // Ask the server for the click whether or not the client would.
                 let before = Harness::traces(&mut server, pos);
                 world.write_message(
@@ -2465,6 +2469,10 @@ mod tests {
                 let mut told =
                     app.world_mut().resource_mut::<Messages<BedNotice>>();
                 let told = told.drain().count() > 0;
+                // A trader only shows the goods.
+                let mut shown =
+                    app.world_mut().resource_mut::<Messages<StallView>>();
+                let told = told || shown.drain().count() > 0;
                 let done = told || Harness::traces(&mut server, pos) != before;
                 let case = format!("{name:?} at {} ({kind})", def.code);
                 if done != click {

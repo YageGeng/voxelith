@@ -84,6 +84,11 @@ impl<'a> Words<'a> {
         self.lang.block_name(self.code, def)
     }
 
+    /// Name a trader by the profession.
+    pub(crate) fn trader(self, code: &'a str) -> &'a str {
+        self.lang.trader_name(self.code, code)
+    }
+
     /// Tell what a piece adds to each portion of a meal, with a text of the caller's choice.
     pub(crate) fn stewed(self, key: &str, food: &PlainFood) -> Option<String> {
         let args = [("satiety", food.stew?.to_string())];

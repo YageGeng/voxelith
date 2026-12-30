@@ -1002,3 +1002,85 @@ fn invalid_ruins_name_the_field() {
     WorldGenConfig::load(&fixture.root, &fixture.registry).unwrap();
     fs::remove_dir_all(fixture.root).unwrap();
 }
+
+/// A pack may do without villages, but every mistake in their houses has its place.
+#[test]
+fn invalid_settlements_name_the_field() {
+    let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
+    let registry = Fixture::bundled_blocks();
+    let fixture = Fixture { root, registry };
+    let fixture = fixture.editable("settlements").unwrap();
+    let file = fixture.root.join("base/worldgen/settlements.json");
+    let good = json!({
+        "foundation": "base:cobblestone",
+        "legend": {
+            "p": {"block": "base:planks"},
+            "d": {"block": "base:door", "facing": "south"},
+            "D": {"block": "base:door-upper", "facing": "south"}
+        },
+        "houses": [{
+            "code": "hut", "buried": 1,
+            "layers": [["ppp", "ppp"], ["p p", "pdp"], ["p p", "pDp"]]
+        }],
+        "kinds": [{
+            "code": "farm", "spacing": 100, "chance": 1, "tries": 4,
+            "lots": [
+                {"house": "hut", "at": [0, 0]},
+                {"house": "hut", "at": [9, 0], "turn": 1, "optional": true}
+            ]
+        }]
+    });
+    let load = |rules: &serde_json::Value| {
+        fs::write(&file, rules.to_string()).unwrap();
+        WorldGenConfig::load(&fixture.root, &fixture.registry)
+    };
+    load(&good).unwrap();
+    for (path, value, expected) in [
+        ("/foundation", json!("base:torch"), "is no full solid block"),
+        ("/legend/ ", json!({"block": "base:planks"}), "legend must"),
+        (
+            "/legend/p/block",
+            json!("base:x"),
+            "houses[0].layers[0][0][0]",
+        ),
+        ("/legend/p/facing", json!("up"), "legend.p.facing"),
+        ("/houses/0/buried", json!(0), "houses[0].buried"),
+        ("/houses/0/buried", json!(3), "houses[0].buried"),
+        ("/houses/0/layers/1", json!(["p p"]), "houses[0].layers"),
+        ("/houses/0/layers/2/1", json!("p?p"), "layers[2][1][1]"),
+        ("/kinds/0/spacing", json!(20), "kinds[0].spacing"),
+        ("/kinds/0/chance", json!(2), "chance: expected a share"),
+        ("/kinds/0/tries", json!(0), "kinds[0].tries"),
+        ("/kinds/0/tries", json!(33), "kinds[0].tries"),
+        ("/kinds/0/lots/0/house", json!("inn"), "there is no inn"),
+        ("/kinds/0/lots/1/turn", json!(4), "lots[1].turn"),
+        ("/kinds/0/lots/1/at", json!([2, 1]), "on another lot"),
+        // Side by side only until the settlement turns, because no cell is in the middle.
+        ("/kinds/0/lots/1/at", json!([0, 2]), "on another lot"),
+        ("/kinds/0/lots/1/at", json!([i32::MAX, 0]), "lots[1].at"),
+        (
+            "/kinds/0/lots/0/optional",
+            json!(true),
+            "must not be optional",
+        ),
+    ] {
+        let mut rules = good.clone();
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        match rules.pointer_mut(parent).unwrap() {
+            serde_json::Value::Array(list) => {
+                list[key.parse::<usize>().unwrap()] = value;
+            },
+            fields => fields[key] = value,
+        }
+        let message = load(&rules).unwrap_err().to_string();
+        assert!(message.contains(expected), "{path}: {message}");
+    }
+    let mut twice = good.clone();
+    let hut = twice["houses"][0].clone();
+    twice["houses"].as_array_mut().unwrap().push(hut);
+    let message = load(&twice).unwrap_err().to_string();
+    assert!(message.contains("houses[1].code"), "{message}");
+    fs::remove_file(&file).unwrap();
+    WorldGenConfig::load(&fixture.root, &fixture.registry).unwrap();
+    fs::remove_dir_all(fixture.root).unwrap();
+}

@@ -27,9 +27,9 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockPos, BlockRegistry, Chunk, ChunkPos, Content, Deeds, Fauna, GameMode,
-    Herd, MapSheet, Plight, Readings, SavedInventory, SavedItem, Vitals,
-    Waypoints, WorldBorder,
+    BlockPos, BlockRegistry, Chunk, ChunkPos, Content, Dealings, Deeds, Fauna,
+    GameMode, Herd, MapSheet, Plight, Readings, SavedInventory, SavedItem,
+    Vitals, Waypoints, WorldBorder,
 };
 use voxelith_protocol::PlayerPose;
 use voxelith_worldgen::{Generator, WorldGenConfig};
@@ -93,6 +93,9 @@ struct Metadata {
     total_hours: f64,
     // Keep the session rules together across creation, saves and offline renames.
     rules: WorldRules,
+    /// What has changed hands with traders in the week of each of them.
+    #[serde(default)]
+    stalls: Vec<(BlockPos, Dealings)>,
 }
 
 // Read the version independently because other formats have different fields.
@@ -153,7 +156,11 @@ impl ServerError {
 
 impl Metadata {
     /// Record the same header for initial creation and every journaled snapshot.
-    fn new(rules: WorldRules, time: GameTime) -> Self {
+    fn new(
+        rules: WorldRules,
+        time: GameTime,
+        stalls: Vec<(BlockPos, Dealings)>,
+    ) -> Self {
         // Wall time orders saves even when the simulated clock is paused.
         let last_played = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -164,6 +171,7 @@ impl Metadata {
             .last_played(last_played)
             .total_hours(time.total_hours)
             .rules(rules)
+            .stalls(stalls)
             .build()
     }
 
@@ -194,11 +202,14 @@ impl Metadata {
 ///
 /// Startup can still fail on the content pack, which must not leave a new
 /// world behind.
+#[derive(TypedBuilder)]
+#[builder(builder_method(vis = ""), builder_type(vis = ""))]
 pub struct OpenWorld {
     // Existing worlds are locked before their first byte is read.
     pub(crate) save: WorldSave,
     pub(crate) rules: WorldRules,
     pub(crate) time: GameTime,
+    pub(crate) stalls: Vec<(BlockPos, Dealings)>,
 }
 
 impl OpenWorld {
@@ -229,13 +240,15 @@ impl OpenWorld {
         if lock.is_some() {
             Journal::recover(dir)?;
         }
-        let (rules, time) = if let Some(bytes) = WorldSave::read(&path)? {
+        let (rules, time, stalls) = if let Some(bytes) = WorldSave::read(&path)?
+        {
             let meta = Metadata::decode(&path, &bytes)?;
             (
                 meta.rules,
                 GameTime {
                     total_hours: meta.total_hours,
                 },
+                meta.stalls,
             )
         } else {
             // A catalog entry can disappear between selection and admission.
@@ -247,6 +260,7 @@ impl OpenWorld {
             (
                 creation.clone(),
                 creation.calendar.new_world_in(creation.start_season),
+                Vec::new(),
             )
         };
         let generator = Generator::new(rules.seed, rules.border, terrain)
@@ -258,7 +272,8 @@ impl OpenWorld {
             .border(WorldBorder(rules.border))
             .lock(lock.map(Arc::new))
             .build();
-        Ok(Self { save, rules, time })
+        let world = Self::builder().save(save).rules(rules);
+        Ok(world.time(time).stalls(stalls).build())
     }
 
     /// Write a new world, or adopt the existing one, and keep it locked.
@@ -269,6 +284,7 @@ impl OpenWorld {
             mut save,
             rules,
             time,
+            stalls: _,
         } = self;
         let dir = &save.dir;
         let action = if save.lock.is_some() {
@@ -282,7 +298,7 @@ impl OpenWorld {
             if path.exists() {
                 return Err(ServerError::at(&path, "world already exists"));
             }
-            let header = Metadata::new(rules.clone(), time);
+            let header = Metadata::new(rules.clone(), time, Vec::new());
             WorldSave::write_json(&path, &header)?;
             save.lock = Some(Arc::new(lock));
             "created"

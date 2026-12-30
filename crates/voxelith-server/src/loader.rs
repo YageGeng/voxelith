@@ -15,7 +15,7 @@ use voxelith_core::{
     LocalIndex,
 };
 use voxelith_protocol::ColumnClimate;
-use voxelith_worldgen::ColumnEnvironment;
+use voxelith_worldgen::{ColumnEnvironment, Estate};
 
 use crate::{
     Interest, ItemBody, ServerError, WorldClock, WorldSave,
@@ -124,6 +124,7 @@ struct LoadedColumn {
     // The main thread checks support only after installing all new siblings.
     changed: Vec<BlockPos>,
     climate: ColumnClimate,
+    estate: Estate,
     // Nothing if their file is damaged, and an error if nobody could read it.
     fauna: Result<Option<Fauna>, ServerError>,
     // A damaged column cannot take part in seasonal changes.
@@ -216,6 +217,7 @@ impl ColumnJob {
             .layers(layers)
             .changed(changed)
             .climate((column, &generator.column_climate(column)).into())
+            .estate(generator.estate(column))
             .fauna(fauna)
             .potentials(potentials)
             .build()
@@ -228,6 +230,8 @@ pub(crate) struct ColumnLoader {
     tasks: HashMap<IVec2, Task<LoadedColumn>>,
     // Every resident column has a grid, even if all of its layers are damaged.
     climates: HashMap<IVec2, ColumnClimate>,
+    // Every resident column also knows whose land it is, so nobody has to wait for that.
+    estates: HashMap<IVec2, Estate>,
     failed: HashSet<ChunkPos>,
 }
 
@@ -254,12 +258,19 @@ impl ColumnLoader {
         });
         let watched = |column| clients.iter().any(|i| i.covers(column));
         self.climates.retain(|&column, _| watched(column));
+        self.estates.retain(|&column, _| watched(column));
         self.failed.retain(|pos| watched(pos.0.xz()));
     }
 
     /// Find the grid of a resident column, which every published column has.
     pub(crate) fn climate(&self, column: IVec2) -> Option<&ColumnClimate> {
         self.climates.get(&column)
+    }
+
+    /// Tell whether a cell of a resident column belongs to people who live there.
+    pub(crate) fn is_claimed(&self, pos: BlockPos) -> bool {
+        let estate = self.estates.get(&pos.column());
+        estate.is_some_and(|estate| estate.contains(pos))
     }
 
     /// Tell whether this column or one next to it is still on its way.
@@ -281,6 +292,7 @@ impl ColumnLoader {
         let Self {
             tasks,
             climates,
+            estates,
             failed,
         } = &mut *jobs;
         let mut finished: Vec<_> = tasks
@@ -298,6 +310,7 @@ impl ColumnLoader {
                 layers,
                 changed,
                 climate,
+                estate,
                 fauna,
                 potentials,
             }) = tasks.get_mut(&column).and_then(check_ready)
@@ -306,6 +319,7 @@ impl ColumnLoader {
             };
             tasks.remove(&column);
             climates.insert(column, climate);
+            estates.insert(column, estate);
             // The land goes on without those that nobody can read. Their file must not get lost
             // with the next save.
             let fauna = fauna.and_then(|fauna| match fauna {

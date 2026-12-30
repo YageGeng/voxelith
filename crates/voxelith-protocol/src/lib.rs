@@ -6,6 +6,7 @@ mod map;
 mod player;
 mod session;
 mod terrain;
+mod trade;
 
 use bevy::prelude::*;
 use bevy_replicon::prelude::*;
@@ -24,9 +25,10 @@ pub use map::*;
 pub use player::*;
 pub use session::*;
 pub use terrain::*;
+pub use trade::*;
 
-/// Version 36 lets players prospect for ore.
-pub const PROTOCOL_VERSION: u32 = 37;
+/// Version 38 lets players trade.
+pub const PROTOCOL_VERSION: u32 = 38;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -50,6 +52,7 @@ impl Plugin for ProtocolPlugin {
             .add_client_message::<Interact>(Channel::Ordered)
             .add_client_message::<Craft>(Channel::Ordered)
             .add_client_message::<WriteSign>(Channel::Ordered)
+            .add_client_message::<TradeRequest>(Channel::Ordered)
             .add_client_message::<Stab>(Channel::Ordered)
             .add_client_message::<SetDown>(Channel::Ordered)
             .add_client_message::<Pat>(Channel::Ordered)
@@ -69,6 +72,9 @@ impl Plugin for ProtocolPlugin {
             .add_server_message::<Hurt>(Channel::Ordered)
             .add_server_message::<BodyWarmth>(Channel::Ordered)
             .add_server_message::<Progress>(Channel::Ordered)
+            .add_server_message::<StallView>(Channel::Ordered)
+            .add_server_message::<VillageHint>(Channel::Ordered)
+            .add_server_message::<LandTaken>(Channel::Ordered)
             .add_server_message::<Welcome>(Channel::Ordered)
             // Confirm the effective radius before publishing the new subscription.
             .add_server_message::<ViewDistanceConfirmed>(Channel::Ordered)

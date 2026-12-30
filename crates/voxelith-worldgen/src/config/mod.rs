@@ -6,6 +6,7 @@ mod landforms;
 mod layers;
 mod ores;
 mod ruins;
+mod settlements;
 mod spawn;
 mod strata;
 mod trees;
@@ -29,6 +30,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, Error},
 };
+pub(crate) use settlements::{House, Lot, Settlement, Settlements};
 pub(crate) use spawn::SpawnRules;
 pub(crate) use strata::{GenDirection, RockGroup, RockStrata, Stratum};
 use thiserror::Error;
@@ -89,6 +91,8 @@ pub struct WorldGenConfig {
     #[builder(default)]
     pub(crate) ruins: Option<Ruins>,
     #[builder(default)]
+    pub(crate) settlements: Option<Settlements>,
+    #[builder(default)]
     pub(crate) caves: Option<Caves>,
     // The final placement pass uses the same resolved IDs as trees and scatter.
     pub(crate) vegetation: Vegetation,
@@ -96,13 +100,14 @@ pub struct WorldGenConfig {
 
 impl WorldGenConfig {
     /// The only files that anybody reads.
-    const FILES: [&str; 8] = [
+    const FILES: [&str; 9] = [
         "blocklayers.json",
         "caves.json",
         "landforms.json",
         "ores.json",
         "rockstrata.json",
         "ruins.json",
+        "settlements.json",
         "trees.json",
         "vegetation.json",
     ];
@@ -175,6 +180,7 @@ impl WorldGenConfig {
             .trees(trees)
             .ores(file("ores.json").ores()?)
             .ruins(file("ruins.json").ruins()?)
+            .settlements(file("settlements.json").settlements()?)
             .caves(file("caves.json").caves()?)
             .vegetation(file("vegetation.json").vegetation()?)
             .build())

@@ -77,6 +77,8 @@ pub enum Feat {
     Prospect,
     /// Found ore around a single sample.
     Probe,
+    /// Bought something from a trader or sold something to one.
+    Trade,
 }
 
 /// Everything that a player has done for the first time in survival mode.

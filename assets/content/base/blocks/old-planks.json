@@ -1,0 +1,13 @@
+{
+  "code": "old-planks",
+  "hardness": 1.5,
+  "tool": "axe",
+  "tier": 0,
+  "drops": [
+    {"item": "old-planks", "count": [1, 1], "chance": 1.0}
+  ],
+  "solid": true,
+  "textures": {
+    "all": "block/old_planks"
+  }
+}

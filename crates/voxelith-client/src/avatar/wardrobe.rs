@@ -17,10 +17,14 @@ use crate::{
 };
 
 /// The traveller, the bare skin and the sheet of every garment, all of one layout.
+#[derive(TypedBuilder)]
 pub(crate) struct Wardrobe {
     pub(super) traveler: Traveler,
     skin: RgbaImage,
     garments: HashMap<PathBuf, RgbaImage>,
+    /// The whole look of every trader, by the code of the profession, until the materials
+    /// take them over.
+    traders: Vec<(String, RgbaImage)>,
 }
 
 impl Wardrobe {
@@ -39,11 +43,13 @@ impl Wardrobe {
                 Ok((path, sheet))
             })
             .collect::<Result<_, String>>()?;
-        Ok(Self {
-            traveler,
-            skin,
-            garments,
-        })
+        let traders = content.traders.iter().map(|trader| {
+            let sheet = traveler.load_sheet(&trader.skin, false)?;
+            Ok((trader.code.clone(), sheet))
+        });
+        let traders = traders.collect::<Result<_, String>>()?;
+        let wardrobe = Self::builder().traveler(traveler).skin(skin);
+        Ok(wardrobe.garments(garments).traders(traders).build())
     }
 
     /// Paint the garments over the skin in their order. Every texel is opaque or empty.
@@ -72,21 +78,39 @@ pub(crate) struct AvatarSkin {
     pub hand: Handle<TerrainMaterial>,
     #[builder(default)]
     pub texture: Handle<Image>,
+    /// What covers each trader, by the code of the profession.
+    #[builder(default)]
+    pub traders: HashMap<String, Handle<TerrainMaterial>>,
     pub wardrobe: Wardrobe,
 }
 
 impl AvatarSkin {
     /// Dress the traveller once, after the terrain has published its materials.
-    pub(crate) fn install(app: &mut App, wardrobe: Wardrobe) {
+    pub(crate) fn install(app: &mut App, mut wardrobe: Wardrobe) {
         let world = app.world_mut();
         let texture = world
             .resource_mut::<Assets<Image>>()
             .add(wardrobe.dressed([]));
-        let [body, hand] = world.resource_scope(
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let looks: Vec<_> = wardrobe
+            .traders
+            .drain(..)
+            .map(|(code, sheet)| (code, images.add(PixelArt(sheet))))
+            .collect();
+        let ([body, hand], traders) = world.resource_scope(
             |world, mut materials: Mut<'_, Assets<TerrainMaterial>>| {
                 let terrain = world.resource::<Terrain>();
-                let sleeve = TerrainProjection::Sleeve;
-                terrain.cutout(&mut materials, texture.clone(), sleeve)
+                let mut cover = |sheet| {
+                    let sleeve = TerrainProjection::Sleeve;
+                    terrain.cutout(&mut materials, sheet, sleeve)
+                };
+                let own = cover(texture.clone());
+                // Nobody sees the arms of a trader from their own eyes.
+                let traders = looks.into_iter().map(|(code, sheet)| {
+                    let [body, _] = cover(sheet);
+                    (code, body)
+                });
+                (own, traders.collect())
             },
         );
         world.insert_resource(
@@ -94,6 +118,7 @@ impl AvatarSkin {
                 .body(body)
                 .hand(hand)
                 .texture(texture)
+                .traders(traders)
                 .wardrobe(wardrobe)
                 .build(),
         );

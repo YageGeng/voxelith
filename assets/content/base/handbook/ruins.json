@@ -8,6 +8,7 @@
     "cracked-vessel-arctic", "weathered-bricks-sandstone", "weathered-bricks-limestone",
     "weathered-bricks-slate", "weathered-bricks-basalt", "weathered-bricks-andesite",
     "weathered-bricks-granite", "bony-soil", "skeleton", "broken-chest", "torch-stand",
-    "copper-nugget", "tin-nugget", "quartz-shard", "flint"
+    "copper-nugget", "tin-nugget", "quartz-shard", "flint",
+    "old-planks", "old-table", "old-chair", "painted-vessel"
   ]
 }

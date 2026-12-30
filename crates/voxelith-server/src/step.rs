@@ -216,6 +216,7 @@ mod tests {
         save::SaveQueue,
         sleep::Sleep,
         tests::Harness,
+        trading::{Hints, Market},
         views::Locale,
         wildlife::{
             Arms, Beasts, Fishery, Herds, Hives, Minds, Shoals, Swarm, Traps,
@@ -291,6 +292,7 @@ mod tests {
                      block",
                 ),
                 Self::new(PlayerInventory::receive, REQUEST),
+                Self::new(Market::trade, REQUEST),
                 Self::new(HeldUse::eat, HANDS),
                 Self::new(HeldUse::ignite, HANDS),
                 Self::new(HeldUse::throw, HANDS),
@@ -400,6 +402,8 @@ mod tests {
                 Self::new(Record::publish, NEWS),
                 Self::new(Budget::settle, "answers requests, once per tick"),
                 Self::new(PlayerInventory::flush, NEWS),
+                Self::new(Market::warn, NEWS),
+                Self::new(Hints::tell, NEWS),
                 Self::new(Fires::publish, NEWS),
                 Self::new(Locale::follow, NEWS),
                 Self::new(
@@ -536,6 +540,11 @@ mod tests {
             (
                 "hands settle before they act",
                 at!(PlayerInventory::receive),
+                at!(HeldUse::eat),
+            ),
+            (
+                "goods change hands before they are used",
+                at!(Market::trade),
                 at!(HeldUse::eat),
             ),
             (

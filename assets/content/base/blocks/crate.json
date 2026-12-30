@@ -1,0 +1,29 @@
+{
+  "code": "crate",
+  "hardness": 1.5,
+  "tool": "axe",
+  "support": "below",
+  "no_item": true,
+  "solid": true,
+  "drops": [
+    {"item": "planks", "count": [1, 2], "chance": 1.0}
+  ],
+  "shape": {
+    "boxes": [
+      [1, 0, 1, 15, 14, 15],
+      [0, 0, 0, 2, 14, 2],
+      [14, 0, 0, 16, 14, 2],
+      [0, 0, 14, 2, 14, 16],
+      [14, 0, 14, 16, 14, 16],
+      [0, 12, 2, 1, 14, 14],
+      [15, 12, 2, 16, 14, 14],
+      [2, 12, 0, 14, 14, 1],
+      [2, 12, 15, 14, 14, 16]
+    ]
+  },
+  "textures": {
+    "all": "block/crate_side",
+    "up": "block/crate_top",
+    "down": "block/crate_top"
+  }
+}

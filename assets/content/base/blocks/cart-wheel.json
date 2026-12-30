@@ -1,0 +1,24 @@
+{
+  "code": "cart-wheel",
+  "state": {
+    "facing": true
+  },
+  "hardness": 1.5,
+  "tool": "axe",
+  "support": "below",
+  "no_item": true,
+  "solid": true,
+  "render": "cutout",
+  "drops": [
+    {"item": "stick", "count": [1, 2], "chance": 1.0}
+  ],
+  "shape": {
+    "boxes": [
+      [1, 0, 10, 15, 14, 15]
+    ]
+  },
+  "textures": {
+    "all": "block/clear"
+  },
+  "models": ["cart-wheel"]
+}

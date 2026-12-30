@@ -535,6 +535,10 @@ fn pools_never_spill_across_column_seams() {
             else {
                 continue;
             };
+            // Walls stand in the shallowest of these waters.
+            if world.is_built(p) {
+                continue;
+            }
             let column = p.div_euclid(size);
             wet.insert(column);
             let depth = 1 + i32::from(at(p, top - 1) == water);

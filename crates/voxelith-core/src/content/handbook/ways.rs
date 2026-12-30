@@ -9,7 +9,7 @@ use typed_builder::TypedBuilder;
 use crate::{
     AnimalId, Bar, BlockDef, BlockId, Charring, Content, FireContent, FishSize,
     FoodCategory, GameMode, Gear, Hearth, Ingredient, ItemId, RecipeInput,
-    RecipeShape, Smoulder, ToolKind, Work,
+    RecipeShape, Smoulder, ToolKind, Ware, Work,
 };
 
 /// What a player does, or what happens by itself.
@@ -25,6 +25,14 @@ pub enum Step {
     /// Break a vessel that somebody has left behind, which may hold this.
     Loot {
         chance: f32,
+    },
+    /// Get it from a trader for coins, in a week in which this one has it.
+    Buy {
+        trader: String,
+    },
+    /// Give it to a trader for coins, in a week in which this one takes it.
+    Sell {
+        trader: String,
     },
     /// Pick the fruit of a bush in these local months.
     Pick {
@@ -185,6 +193,7 @@ impl From<&Content> for Ways {
         ways.change(content);
         ways.mine(content);
         ways.loot(content);
+        ways.trade(content);
         ways.index(content);
         ways
     }
@@ -886,6 +895,36 @@ impl Ways {
         }
     }
 
+    /// Take over the price lists of all traders, one way for each ware.
+    fn trade(&mut self, content: &Content) {
+        for trader in content.traders.iter() {
+            let input = |item, count| {
+                let item = Ingredient::Item(item);
+                vec![Some(RecipeInput { item, count })]
+            };
+            let price = |ware: &Ware| ware.haggled(0.)..=ware.haggled(1.);
+            let buys = trader.sells.all.iter().map(|ware| {
+                Way::builder()
+                    .step(Step::Buy {
+                        trader: trader.code.clone(),
+                    })
+                    .inputs(input(trader.coin, ware.price))
+                    .output((ware.item, ware.count..=ware.count))
+                    .build()
+            });
+            let sells = trader.buys.all.iter().map(|ware| {
+                Way::builder()
+                    .step(Step::Sell {
+                        trader: trader.code.clone(),
+                    })
+                    .inputs(input(ware.item, ware.count))
+                    .output((trader.coin, price(ware)))
+                    .build()
+            });
+            self.all.extend(buys.chain(sells));
+        }
+    }
+
     /// Forget that a placed item gives itself back, if anything else gives it as well.
     fn drop_echoes(&mut self, content: &Content, start: usize) {
         let own = |way: &Way| {
@@ -986,7 +1025,11 @@ impl Ways {
             .filter_map(|tag| content.items.tag_name(tag));
         let animals = content.animals.iter();
         let animals = animals.map(|(_, def)| def.name_key());
+        let traders = content.traders.iter();
+        let traders =
+            traders.map(|it| format!("trader.{}", it.code.replace(':', ".")));
         blocks
+            .chain(traders)
             .chain(tags.chain(sections).map(|tag| format!("tag.{tag}")))
             .chain(animals)
             .collect()

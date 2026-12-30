@@ -7,7 +7,7 @@ moves a texel by half a step or less, so it only shows where the light turns fro
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import sin
 
 from canvas import (
@@ -127,10 +127,18 @@ OCHRE = Material.of((70, 42, 24), (146, 98, 50), (184, 134, 76), leather)
 STRAP = Material.of((40, 25, 21), (88, 55, 37), (124, 84, 56), leather)
 ROLL = Material.of((44, 56, 56), (98, 118, 108), (132, 150, 136), linen)
 TROUSERS = Material.of((30, 38, 58), (64, 82, 110), (94, 114, 142), twill)
-# What the letters in the end of the rolled blanket stand for
-WINDINGS = {"r": ROLL, "d": STRAP}
 LACE: RGB = (176, 148, 104)
 BRASS = Material.of((112, 68, 26), (214, 152, 56), (246, 206, 110), plain)
+
+
+@dataclass(frozen=True)
+class Dyes:
+    """What a figure is made of below its coat. The defaults are those of the traveler."""
+
+    skin: Material = SKIN
+    under: Material = UNDER
+    trousers: Material = TROUSERS
+    boots: Material = OCHRE
 
 
 class Sheet:
@@ -166,6 +174,11 @@ class Sheet:
 
                 self.face(part, side, texel, outer)
                 around += width
+
+    def lay(self, rows: Grid) -> None:
+        """Put the opaque texels of another sheet on top, such as those of a garment."""
+        cloth = rows[..., 3] > 0
+        self.rows[cloth] = rows[cloth]
 
     def mirror(self) -> None:
         """Copy every limb from the right to the left."""
@@ -298,52 +311,82 @@ def lock_light(side: str, x: int, y: int) -> float:
     return light
 
 
-def paint_head(sheet: Sheet) -> None:
-    """Paint the face, the ears and two layers of hair."""
+@dataclass(frozen=True)
+class Head:
+    """The skin and the hair of a head. The defaults are those of the traveler."""
 
-    def head(spot: Spot) -> RGB:
+    skin: Material = SKIN
+    hair: Material = HAIR
+    hang: Mapping[str, Sequence[int]] = field(default_factory=lambda: HANG)
+    # The features with their colors, from this corner of the front
+    face: Sequence[str] = FACE
+    colors: Mapping[str, RGB] = field(default_factory=lambda: FACE_COLORS)
+    corner: tuple[int, int] = FACE_CORNER
+    relief: Sequence[str] = RELIEF
+
+    def below(self, spot: Spot) -> RGB:
         """Paint the skin and the dark hair below the outer locks."""
         side, x, y = spot.side, spot.x, spot.y
-        hang = HANG[side][x]
+        hang = self.hang[side][x]
         if y < hang - 1 or side == "south":
-            return HAIR.tone(lock_light(side, x, y) - 1.8)
+            return self.hair.tone(lock_light(side, x, y) - 1.8)
         light = 0.0 if side == "north" else -0.2 - 0.08 * y
         # The hair and the jaw throw soft shadows.
         light -= 1.3 if y <= hang else 0.0
         light -= {12: 0.4, 13: 1.4}.get(y, 0.0)
         if side == "north":
-            light += RELIEF_LIGHT[motif(RELIEF, x, y - RELIEF_TOP)]
-            key = motif(FACE, x - FACE_CORNER[0], y - FACE_CORNER[1])
+            light += RELIEF_LIGHT[motif(self.relief, x, y - RELIEF_TOP)]
+            key = motif(self.face, x - self.corner[0], y - self.corner[1])
             if key != ".":
-                return FACE_COLORS[key]
+                return self.colors[key]
         else:
             column = x if side == "east" else spot.width - 1 - x
             ear = motif(EAR, column - EAR_CORNER[0], y - EAR_CORNER[1])
             light = EAR_LIGHT.get(ear, light)
-        return SKIN.tone(light)
+        return self.skin.tone(light)
 
-    def hair(spot: Spot) -> RGB | None:
+    def locks(self, spot: Spot) -> RGB | None:
         """Cut the outer locks into a fringe, strands beside the face and ragged ends."""
         side, x, y = spot.side, spot.x, spot.y
-        if y >= HANG[side][x]:
+        if y >= self.hang[side][x]:
             return None
-        return HAIR.tone(lock_light(side, x, y))
+        return self.hair.tone(lock_light(side, x, y))
 
-    def crown(x: int, y: int) -> RGB | None:
+    def crown(self, x: int, y: int) -> RGB:
         """Comb the hair from the parting to both sides."""
         away = abs(x - PARTING)
         if away == 0 and 3 < y < 12:
-            return HAIR.tone(-3.0)
+            return self.hair.tone(-3.0)
         lock, place = divmod(y + (away + 1) // 3, 3)
         light = 0.9 - 0.15 * away + 1.4 * (scatter(lock, away // 4, 37) - 0.5)
-        return HAIR.tone(light - (0.9 if place == 0 else 0.0))
+        return self.hair.tone(light - (0.9 if place == 0 else 0.0))
+
+    def paint(self, sheet: Sheet) -> None:
+        """Paint the face, the ears and two layers of hair."""
+        sheet.wrap((("head", 0),), self.below)
+        sheet.wrap((("head", 0),), self.locks, outer=True)
+        sheet.cap("head", "up", self.hair, -3.0)
+        sheet.face("head", "up", self.crown, outer=True)
+        sheet.cap("head", "down", self.skin, -3.0)
+
+
+def paint_bun(sheet: Sheet, hair: Material = HAIR) -> None:
+    """Wind the hair into a knot on the crown."""
 
     def bun(spot: Spot) -> RGB:
-        """Wind the hair into a knot above a cord."""
+        """Turn the strands above a cord."""
         if spot.y == BUN_CORD:
             return STRAP.tone(-3.0)
         turn = (spot.around + 2 * spot.y) % 6 < 2
-        return HAIR.tone(1.4 - 0.7 * spot.y - (1.4 if turn else 0.0))
+        return hair.tone(1.4 - 0.7 * spot.y - (1.4 if turn else 0.0))
+
+    sheet.wrap((("bun", 0),), bun)
+    sheet.cap("bun", "up", hair, 1.2)
+    sheet.cap("bun", "down", hair, -2.5)
+
+
+def paint_locks(sheet: Sheet) -> None:
+    """Paint the braid, the loose locks and the fringe that stand off the head."""
 
     def braid(spot: Spot) -> RGB | None:
         """Let two strands cross in turn down to a cord, and leave the end loose."""
@@ -370,9 +413,7 @@ def paint_head(sheet: Sheet) -> None:
         streak = 1.8 * (scatter(spot.around // 2, spot.y // 3, 71) - 0.5)
         return HAIR.tone(0.8 + streak - 0.9 * (spot.x % 2) - 0.1 * spot.y)
 
-    sheet.wrap((("head", 0),), head)
     for piece, paint in {
-        "bun": bun,
         "braid": braid,
         "lock_r": lock,
         "lock_l": lock,
@@ -381,10 +422,6 @@ def paint_head(sheet: Sheet) -> None:
         sheet.wrap(((piece, 0),), paint)
         sheet.cap(piece, "up", HAIR, 1.2)
         sheet.cap(piece, "down", HAIR, -2.5)
-    sheet.wrap((("head", 0),), hair, outer=True)
-    sheet.cap("head", "up", HAIR, -3.0)
-    sheet.face("head", "up", crown, outer=True)
-    sheet.cap("head", "down", SKIN, -3.0)
 
 
 def paint_neck(sheet: Sheet) -> None:
@@ -543,14 +580,27 @@ def paint_belt(sheet: Sheet) -> None:
     sheet.wrap((("hips", 14),), belt, outer=True)
 
 
-def paint_trunk(sheet: Sheet) -> None:
-    """Paint the undershirt and the trousers, and over them the coat with its belt and skirt."""
+def paint_under(sheet: Sheet, dyes: Dyes) -> None:
+    """Paint the undershirt and the trousers on the trunk."""
 
     def under(spot: Spot) -> RGB:
         """Paint what lies on the skin."""
         if spot.y >= BELT.stop:
-            return TROUSERS.at(spot, -1.4)
-        return UNDER.at(spot, 0.2 - 0.3 * spot.y)
+            return dyes.trousers.at(spot, -1.4)
+        return dyes.under.at(spot, 0.2 - 0.3 * spot.y)
+
+    sheet.wrap(TRUNK, under)
+    for part, end, material in (
+        ("chest", "up", dyes.under),
+        ("chest", "down", dyes.under),
+        ("hips", "up", dyes.under),
+        ("hips", "down", dyes.trousers),
+    ):
+        sheet.cap(part, end, material, -2.0)
+
+
+def paint_coat(sheet: Sheet) -> None:
+    """Paint the coat of the traveler with its belt and skirt."""
 
     def coat(spot: Spot) -> RGB | None:
         """Sew the yoke, the straps and the seams on the cloth, and leave the front open."""
@@ -579,7 +629,6 @@ def paint_trunk(sheet: Sheet) -> None:
             light -= 1.0
         return COAT.at(spot, light)
 
-    sheet.wrap(TRUNK, under)
     sheet.wrap(TRUNK, coat, outer=True)
     paint_belt(sheet)
     paint_skirt(
@@ -589,17 +638,10 @@ def paint_trunk(sheet: Sheet) -> None:
         lambda spot: PATCH.at(spot, skirt_light(spot)),
     )
     sheet.face("chest", "up", shoulder, outer=True)
-    for part, end, material in (
-        ("chest", "up", UNDER),
-        ("chest", "down", UNDER),
-        ("hips", "up", UNDER),
-        ("hips", "down", TROUSERS),
-    ):
-        sheet.cap(part, end, material, -2.0)
 
 
-def paint_gear(sheet: Sheet) -> None:
-    """Paint the pouch and the rolled blanket that hang on the belt over every coat."""
+def paint_pouch(sheet: Sheet, material: Material = OCHRE) -> None:
+    """Paint the pouch that hangs on the belt over every coat."""
 
     def pouch(spot: Spot) -> RGB:
         """Close the pouch with a flap and a button."""
@@ -607,27 +649,34 @@ def paint_gear(sheet: Sheet) -> None:
         if key == "g":
             return BRASS.tone(0.5)
         side = 0.0 if spot.side == "north" else -1.2
-        return OCHRE.at(spot, POUCH_LIGHT[key] + side - 0.2 * spot.y)
+        return material.at(spot, POUCH_LIGHT[key] + side - 0.2 * spot.y)
+
+    sheet.wrap((("pouch", 0),), pouch)
+    sheet.cap("pouch", "up", material, 0.4)
+    sheet.cap("pouch", "down", material, -2.5)
+
+
+def paint_roll(sheet: Sheet, material: Material = ROLL) -> None:
+    """Paint the rolled blanket that hangs on the back of the belt."""
+    # What the letters in the end of the roll stand for
+    windings = {"r": material, "d": STRAP}
 
     def roll(spot: Spot) -> RGB:
         """Tie the blanket with two straps, and show its windings at both ends."""
         if spot.across:
-            return WINDINGS[motif(ROLL_END, spot.x, spot.y)].at(spot, 0.0)
+            return windings[motif(ROLL_END, spot.x, spot.y)].at(spot, 0.0)
         if spot.half in ROLL_STRAPS:
             return STRAP.at(spot, 0.8 - 0.5 * spot.y)
-        return ROLL.at(spot, (1.4, 0.6, -0.4, -1.8)[spot.y] + folds(spot.x, 0))
+        return material.at(spot, (1.4, 0.6, -0.4, -1.8)[spot.y] + folds(spot.x, 0))
 
     def roll_top(x: int, y: int) -> RGB:
         """Run the straps on over the top."""
         strap = min(x, 11 - x) in ROLL_STRAPS
-        return (STRAP if strap else ROLL).at(Spot("up", x, y, x, 12), 1.2)
+        return (STRAP if strap else material).at(Spot("up", x, y, x, 12), 1.2)
 
-    sheet.wrap((("pouch", 0),), pouch)
-    sheet.cap("pouch", "up", OCHRE, 0.4)
-    sheet.cap("pouch", "down", OCHRE, -2.5)
     sheet.wrap((("roll", 0),), roll)
     sheet.face("roll", "up", roll_top, outer=False)
-    sheet.cap("roll", "down", ROLL, -2.5)
+    sheet.cap("roll", "down", material, -2.5)
 
 
 # --- The limbs --------------------------------------------------------------------------------
@@ -654,8 +703,15 @@ SOLE = 35
 SHOE = 32
 
 
+def paint_hands(sheet: Sheet, skin: Material = SKIN) -> None:
+    """Paint plain hands. The first person sees them from all sides, so they have one color."""
+    sheet.wrap((("hand_r", 0),), lambda _: skin.tone(0.0))
+    for end in ("up", "down"):
+        sheet.cap("hand_r", end, skin)
+
+
 def paint_arms(sheet: Sheet) -> None:
-    """Paint a short coat sleeve over a long one, a bracer and a plain hand."""
+    """Paint a short coat sleeve over a long one, and a bracer."""
 
     def under(spot: Spot) -> RGB:
         """Paint the long sleeve on the skin, down to a line of bare wrist."""
@@ -699,13 +755,9 @@ def paint_arms(sheet: Sheet) -> None:
     sheet.cap("upper_arm_r", "down", UNDER, -1.0)
     sheet.cap("forearm_r", "up", UNDER)
     sheet.cap("forearm_r", "down", SKIN)
-    # The first person sees the bare hand from all sides, so it has one color.
-    sheet.wrap((("hand_r", 0),), lambda _: SKIN.tone(0.0))
-    for end in ("up", "down"):
-        sheet.cap("hand_r", end, SKIN)
 
 
-def paint_legs(sheet: Sheet) -> None:
+def paint_legs(sheet: Sheet, dyes: Dyes) -> None:
     """Paint the trousers and the laced boots."""
 
     def leg(spot: Spot) -> RGB:
@@ -714,7 +766,7 @@ def paint_legs(sheet: Sheet) -> None:
         if spot.y <= TROUSER_END:
             worn = 0.7 if spot.side == "north" and 11 <= spot.y <= 17 else 0.0
             seam = 1.6 if spot.side == "east" and spot.x == 4 else 0.0
-            return TROUSERS.at(spot, light + worn - seam)
+            return dyes.trousers.at(spot, light + worn - seam)
         if spot.y == SOLE:
             return STRAP.tone(-4.0)
         if spot.side == "north" and spot.x in TONGUE and spot.y < SHOE:
@@ -727,7 +779,7 @@ def paint_legs(sheet: Sheet) -> None:
                 return STRAP.at(spot, light + (0.8 if spot.y == SHOE else 0.0))
         # The hide is pale beside the laces and darkens toward the ankle.
         beside = spot.side == "north" and spot.x in (2, 5)
-        return OCHRE.at(spot, light + 0.6 + 0.8 * beside - 0.12 * (spot.y - 22))
+        return dyes.boots.at(spot, light + 0.6 + 0.8 * beside - 0.12 * (spot.y - 22))
 
     def fold(spot: Spot) -> RGB | None:
         """Turn the top of the boot over."""
@@ -738,11 +790,11 @@ def paint_legs(sheet: Sheet) -> None:
 
     sheet.wrap(LEG, leg)
     sheet.wrap(LEG[1:2], fold, outer=True)
-    sheet.cap("thigh_r", "up", TROUSERS, -1.0)
-    sheet.cap("thigh_r", "down", TROUSERS, -1.0)
-    sheet.cap("shin_r", "up", TROUSERS)
-    sheet.cap("shin_r", "down", OCHRE, -1.0)
-    sheet.cap("foot_r", "up", OCHRE, -1.0)
+    sheet.cap("thigh_r", "up", dyes.trousers, -1.0)
+    sheet.cap("thigh_r", "down", dyes.trousers, -1.0)
+    sheet.cap("shin_r", "up", dyes.trousers)
+    sheet.cap("shin_r", "down", dyes.boots, -1.0)
+    sheet.cap("foot_r", "up", dyes.boots, -1.0)
     sheet.cap("foot_r", "down", STRAP, -4.0)
 
 
@@ -761,13 +813,18 @@ def paint_knee(sheet: Sheet) -> None:
 
 def traveler_skin() -> Grid:
     """Paint the whole traveler."""
-    sheet = Sheet()
-    paint_head(sheet)
+    sheet, dyes = Sheet(), Dyes()
+    Head().paint(sheet)
+    paint_bun(sheet)
+    paint_locks(sheet)
     paint_neck(sheet)
-    paint_trunk(sheet)
-    paint_gear(sheet)
+    paint_under(sheet, dyes)
+    paint_coat(sheet)
+    paint_pouch(sheet)
+    paint_roll(sheet)
     paint_arms(sheet)
-    paint_legs(sheet)
+    paint_hands(sheet)
+    paint_legs(sheet, dyes)
     sheet.mirror()
     paint_knee(sheet)
     return sheet.rows

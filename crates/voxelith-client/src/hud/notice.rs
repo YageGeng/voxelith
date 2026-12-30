@@ -1,5 +1,6 @@
 //! Say something to the player for a moment, such as why a pot stays empty.
 use bevy::prelude::*;
+use voxelith_protocol::LandTaken;
 
 /// The last remark, by its text key, and the seconds for which it stays on the screen.
 #[derive(Resource, Default)]
@@ -21,6 +22,16 @@ impl Notice {
     /// Name the text that is due right now.
     pub(crate) fn key(&self) -> Option<&'static str> {
         self.0.map(|(key, _)| key)
+    }
+
+    /// Tell why nothing happens on the land of others.
+    pub(crate) fn warn(
+        mut notice: ResMut<'_, Self>,
+        mut news: MessageReader<'_, '_, LandTaken>,
+    ) {
+        if news.read().count() > 0 {
+            notice.say("land.taken");
+        }
     }
 
     /// Let the remark run out.

@@ -400,7 +400,7 @@ impl<'a> Survey<'a> {
         let own = [center.div_euclid(IVec2::splat(CHUNK_SIZE))].into_iter();
         Self::study(self.world, &mut self.supplies, own, Supplies::of);
         if !matches!(self.floor(center), Floor::Dry(y) if y == ground.y + 1)
-            || self.world.is_ruin(center)
+            || self.world.is_built(center)
         {
             return None;
         }

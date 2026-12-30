@@ -45,6 +45,7 @@ fn shipped_languages_are_complete() {
             "meal.base.",
             "death.base.",
             "ingredient.",
+            "trader.",
         ];
         assert!(en.keys().all(|key| {
             names_content

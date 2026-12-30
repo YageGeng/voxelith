@@ -1,5 +1,6 @@
 {
   "code": "copper-prospecting-pick",
+  "tags": ["prospecting-picks"],
   "texture": "item/copper_prospecting_pick",
   "grip": "handle",
   "model": {"boxes": [

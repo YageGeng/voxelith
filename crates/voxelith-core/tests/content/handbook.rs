@@ -1,5 +1,5 @@
 //! Guides, the values in their texts, and the pages that make themselves.
-use std::{path::Path, sync::LazyLock};
+use std::{fs, path::Path, sync::LazyLock};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -241,6 +241,28 @@ fn the_base_pack_has_no_gaps() {
     );
 }
 
+/// The item pages name the traders, so a name that no language has is a gap as well.
+#[test]
+fn traders_need_a_name() {
+    let root = TempDir::new().unwrap();
+    let bundled = Path::new(BlockRegistry::BUNDLED_CONTENT);
+    let [lang, head] = ["base/lang", "base/pack.json"];
+    fs::create_dir_all(root.path().join(lang)).unwrap();
+    fs::copy(bundled.join(head), root.path().join(head)).unwrap();
+    for locale in ["zh_cn", "en_us"] {
+        let file = format!("{lang}/{locale}.json");
+        let texts = fs::read(bundled.join(&file)).unwrap();
+        let mut texts: Value = serde_json::from_slice(&texts).unwrap();
+        let name = texts.as_object_mut().unwrap().remove("trader.base.ore");
+        assert!(name.is_some());
+        fs::write(root.path().join(&file), texts.to_string()).unwrap();
+    }
+    let lang = Translations::load(root.path()).unwrap();
+    let gaps = Base::load().content.handbook_gaps(&lang);
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    assert!(gaps.iter().all(|gap| gap.contains("trader.base.ore")));
+}
+
 /// Every shipped text takes its numbers and names from the rules, in both languages.
 #[test]
 fn shipped_guides_are_filled_in() {
@@ -252,7 +274,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 63);
+        assert_eq!(texts.len(), 65);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -750,7 +772,9 @@ fn ways_follow_the_rules() {
     };
     let hearths = [cook(Hearth::Pit, 0.25), cook(Hearth::Oven, 0.5)];
     assert_eq!(steps(sources("roasted-potato")), hearths);
-    assert_eq!(steps(sources("bread")), hearths[1..]);
+    let trader = "base:farm".to_owned();
+    let bread = [cook(Hearth::Oven, 0.5), Step::Buy { trader }];
+    assert_eq!(steps(sources("bread")), bread);
     assert!(!steps(sources("crock")).contains(&Step::Craft));
     let pickles = base.item("pickles");
     assert!(
@@ -885,6 +909,31 @@ fn sources_keep_their_word() {
                                         && entry.applies(hand)
                                 })
                         })
+                    })
+                },
+                Step::Buy { trader } | Step::Sell { trader } => {
+                    let mut all = content.traders.iter();
+                    let trader = all.find(|it| it.code == *trader);
+                    let trader = trader.expect(code);
+                    let given = *inputs[0];
+                    let sells = matches!(way.step, Step::Buy { .. });
+                    let wares =
+                        if sells { &trader.sells } else { &trader.buys };
+                    wares.all.iter().any(|ware| {
+                        let coins = Ingredient::Item(trader.coin);
+                        let goods = Ingredient::Item(ware.item);
+                        if sells {
+                            ware.item == id
+                                && *count == (ware.count..=ware.count)
+                                && (given.item, given.count)
+                                    == (coins, ware.price)
+                        } else {
+                            id == trader.coin
+                                && *count
+                                    == (ware.haggled(0.)..=ware.haggled(1.))
+                                && (given.item, given.count)
+                                    == (goods, ware.count)
+                        }
                     })
                 },
                 Step::Loot { chance } => {

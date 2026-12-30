@@ -1,0 +1,27 @@
+{
+  "code": "copper-coin",
+  "texture": "item/copper_coin",
+  "max_stack": 100,
+  "display_size": 0.24,
+  "model": {
+    "boxes": [
+      [5, 0, 5, 11, 1, 7],
+      [5, 0, 9, 11, 1, 11],
+      [5, 0, 7, 7, 1, 9],
+      [9, 0, 7, 11, 1, 9],
+      {"box": [6, 1, 5, 12, 2, 7], "texture": "item3d/copper_coin_edge"},
+      {"box": [6, 1, 9, 12, 2, 11], "texture": "item3d/copper_coin_edge"},
+      {"box": [6, 1, 7, 8, 2, 9], "texture": "item3d/copper_coin_edge"},
+      {"box": [10, 1, 7, 12, 2, 9], "texture": "item3d/copper_coin_edge"},
+      [5, 2, 6, 11, 3, 8],
+      [5, 2, 10, 11, 3, 12],
+      [5, 2, 8, 7, 3, 10],
+      [9, 2, 8, 11, 3, 10]
+    ]
+  },
+  "textures": {
+    "all": "item3d/copper_coin_edge",
+    "up": "item3d/copper_coin_face",
+    "down": "item3d/copper_coin_face"
+  }
+}

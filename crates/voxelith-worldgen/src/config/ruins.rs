@@ -19,6 +19,8 @@ pub(crate) enum Part {
     Masonry,
     /// Fresh water in a hole of the ground.
     Water,
+    /// Nothing at all, for a cellar in the ground.
+    Hollow,
     /// One of the vessels that suit the climate.
     Vessel,
     /// Any other block, with one look for each [`Facing`].
@@ -60,6 +62,14 @@ impl Plan {
     /// Count all layers, also those in the ground.
     pub(crate) fn height(&self) -> usize {
         self.layers.len()
+    }
+
+    /// Tell whether there is a cellar, which needs dry and rather level ground.
+    pub(crate) fn has_cellar(&self) -> bool {
+        self.layers
+            .iter()
+            .flatten()
+            .any(|it| *it == Some(Part::Hollow))
     }
 
     /// Read one vertical line from the lowest layer upwards.
@@ -125,6 +135,7 @@ enum PartRule {
     Bricks,
     Masonry,
     Water,
+    Hollow,
     Vessel,
     Block(String),
 }
@@ -141,7 +152,9 @@ struct PlanRule {
 
 impl ConfigFile<'_> {
     /// The character that leaves a cell as it is.
-    const OPEN: char = '.';
+    pub(super) const OPEN: char = '.';
+    /// The character that leaves nothing in a cell.
+    pub(super) const CLEAR: char = ' ';
 
     /// Resolve the materials and draw all plans. A pack without the file has no ruins.
     pub(super) fn ruins(&self) -> Result<Option<Ruins>, WorldGenError> {
@@ -275,20 +288,8 @@ impl ConfigFile<'_> {
         rock: BlockId,
     ) -> Result<Plan, WorldGenError> {
         self.positive(rule.weight, path)?;
-        let rows = rule.layers.first().map_or(0, Vec::len);
-        let width = rule.layers.first().and_then(|layer| layer.first());
-        let width = width.map_or(0, |row| row.chars().count());
-        let sides = 1..=Plan::WIDEST as usize;
-        let even = rule.layers.iter().all(|layer| {
-            layer.len() == rows
-                && layer.iter().all(|row| row.chars().count() == width)
-        });
-        if !sides.contains(&rows) || !sides.contains(&width) || !even {
-            return Err(self.invalid(format!(
-                "{path}.layers must all have the same size of 1 to {} cells",
-                Plan::WIDEST
-            )));
-        }
+        let size = self.even_layers(&rule.layers, path)?;
+        let area = (size.x * size.y).cast_unsigned() as usize;
         if rule.buried >= rule.layers.len() {
             return Err(self.invalid(format!(
                 "{path}.buried must leave a layer above the ground"
@@ -296,7 +297,7 @@ impl ConfigFile<'_> {
         }
         let mut layers: Vec<Box<[Option<Part>]>> = Vec::new();
         for (height, layer) in rule.layers.iter().enumerate() {
-            let mut cells = Vec::with_capacity(rows * width);
+            let mut cells = Vec::with_capacity(area);
             for (z, row) in layer.iter().enumerate() {
                 for (x, key) in row.chars().enumerate() {
                     if key == Self::OPEN {
@@ -309,19 +310,25 @@ impl ConfigFile<'_> {
                             "{cell}: the legend lacks {key:?}"
                         )));
                     };
-                    let part = if height < rule.buried {
+                    let below = height.checked_sub(1);
+                    let below = below.and_then(|it| layers.get(it));
+                    let below = below.and_then(|it| *it.get(cells.len())?);
+                    let walled = below.is_some_and(Part::is_wall);
+                    // Things in a cellar stand on its floor.
+                    let stands = walled
+                        && matches!(
+                            part,
+                            PartRule::Vessel | PartRule::Block(_)
+                        );
+                    let part = if height < rule.buried && !stands {
                         self.buried(part, &cell)?
                     } else {
                         // The first layer above the ground rests on it, the others on walls.
                         // Every line follows its own ground, so no arch would hold.
-                        let below = height.checked_sub(1);
-                        let below = below.and_then(|it| layers.get(it));
-                        let below =
-                            below.and_then(|it| *it.get(cells.len())?);
+                        let open = [Part::Water, Part::Hollow].map(Some);
                         let ground =
-                            height == rule.buried && below != Some(Part::Water);
-                        let rests = ground || below.is_some_and(Part::is_wall);
-                        self.raised(part, &cell, rests, rock)?
+                            height == rule.buried && !open.contains(&below);
+                        self.raised(part, &cell, ground || walled, rock)?
                     };
                     cells.push(Some(part));
                 }
@@ -331,7 +338,7 @@ impl ConfigFile<'_> {
         Ok(Plan::builder()
             .code(rule.code.clone())
             .weight(rule.weight)
-            .size(IVec2::new(width as i32, rows as i32))
+            .size(size)
             .buried(rule.buried)
             .layers(layers.into())
             .build())
@@ -348,9 +355,10 @@ impl ConfigFile<'_> {
             PartRule::Bricks => Part::Bricks,
             PartRule::Masonry => Part::Masonry,
             PartRule::Water => Part::Water,
+            PartRule::Hollow => Part::Hollow,
             PartRule::Vessel => {
                 return Err(self.invalid(format!(
-                    "{path}: a vessel has to stand above the ground"
+                    "{path}: a vessel has to stand above the ground or on the floor of a cellar"
                 )));
             },
             PartRule::Block(code) => Part::Block([self.cube(code, path)?; 4]),
@@ -369,9 +377,9 @@ impl ConfigFile<'_> {
             PartRule::Rock => Part::Rock,
             PartRule::Bricks => Part::Bricks,
             PartRule::Masonry => Part::Masonry,
-            PartRule::Water => {
+            PartRule::Water | PartRule::Hollow => {
                 return Err(self.invalid(format!(
-                    "{path}: water has to lie in the ground"
+                    "{path}: water and hollows have to lie in the ground"
                 )));
             },
             PartRule::Vessel => Part::Vessel,

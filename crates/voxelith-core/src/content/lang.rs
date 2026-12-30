@@ -97,6 +97,11 @@ impl Translations {
         self.name(locale, "block", def.family())
     }
 
+    /// Trader name in `locale`, by the code of the profession.
+    pub fn trader_name<'a>(&'a self, locale: &str, code: &'a str) -> &'a str {
+        self.name(locale, "trader", code)
+    }
+
     /// Derive the key of a definition from its code, which also stands in for a missing text.
     fn name<'a>(&'a self, locale: &str, kind: &str, code: &'a str) -> &'a str {
         let key = format!("{kind}.{}", code.replace(':', "."));

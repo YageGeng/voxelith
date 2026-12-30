@@ -1,0 +1,31 @@
+{
+  "code": "stall-counter",
+  "state": {
+    "facing": true
+  },
+  "hardness": 1.5,
+  "tool": "axe",
+  "support": "below",
+  "no_item": true,
+  "solid": true,
+  "drops": [
+    {"item": "planks", "count": [1, 2], "chance": 1.0}
+  ],
+  "shape": {
+    "boxes": [
+      [0, 0, 1, 2, 12, 3],
+      [14, 0, 1, 16, 12, 3],
+      [0, 0, 13, 2, 12, 15],
+      [14, 0, 13, 16, 12, 15],
+      [2, 4, 2, 14, 6, 14],
+      [2, 6, 13, 14, 12, 15],
+      [0, 12, 0, 16, 15, 16],
+      {"box": [0, 3, 15, 16, 12, 16], "texture": "block/stall_apron"}
+    ]
+  },
+  "textures": {
+    "all": "block/crate_top",
+    "up": "block/crate_top",
+    "down": "block/crate_top"
+  }
+}

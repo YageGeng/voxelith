@@ -1,0 +1,10 @@
+{
+  "textures": {"wheel": "block/cart_wheel_ring"},
+  "cards": [
+    {"texture": "wheel", "from": [1, 0, 10.6], "to": [15, 14, 10.6], "uv": [0, 0, 28, 28], "pivot": [8, 0, 11.4], "rotate": [-14, 0, 0], "shade": [0.84, 1]},
+    {"texture": "wheel", "from": [1, 0, 11], "to": [15, 14, 11], "uv": [0, 0, 28, 28], "pivot": [8, 0, 11.4], "rotate": [-14, 0, 0], "shade": [0.84, 1]},
+    {"texture": "wheel", "from": [1, 0, 11.4], "to": [15, 14, 11.4], "uv": [0, 0, 28, 28], "pivot": [8, 0, 11.4], "rotate": [-14, 0, 0], "shade": [0.84, 1]},
+    {"texture": "wheel", "from": [1, 0, 11.8], "to": [15, 14, 11.8], "uv": [0, 0, 28, 28], "pivot": [8, 0, 11.4], "rotate": [-14, 0, 0], "shade": [0.84, 1]},
+    {"texture": "wheel", "from": [1, 0, 12.2], "to": [15, 14, 12.2], "uv": [0, 0, 28, 28], "pivot": [8, 0, 11.4], "rotate": [-14, 0, 0], "shade": [0.84, 1]}
+  ]
+}

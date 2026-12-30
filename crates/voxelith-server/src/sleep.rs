@@ -15,7 +15,8 @@ use voxelith_core::{
 };
 use voxelith_protocol::{
     BedNotice, Craft, HoldUse, InventoryRequest, LineRequest, MiningTarget,
-    Pat, PlaceBlock, PlayerPose, Posture, Rise, SetDown, Stab, WriteSign,
+    Pat, PlaceBlock, PlayerPose, Posture, Rise, SetDown, Stab, TradeRequest,
+    WriteSign,
 };
 
 use crate::{
@@ -74,6 +75,7 @@ pub(crate) struct Stirrings<'w, 's> {
     signs: MessageReader<'w, 's, FromClient<WriteSign>>,
     stabs: MessageReader<'w, 's, FromClient<Stab>>,
     inventory: MessageReader<'w, 's, FromClient<InventoryRequest>>,
+    trades: MessageReader<'w, 's, FromClient<TradeRequest>>,
     targets: MessageReader<'w, 's, FromClient<MiningTarget>>,
     holds: MessageReader<'w, 's, FromClient<HoldUse>>,
     lines: MessageReader<'w, 's, FromClient<LineRequest>>,
@@ -86,6 +88,7 @@ impl Stirrings<'_, '_> {
     fn before_clicks(&mut self) -> HashSet<ClientId> {
         (self.placed.read().map(|sent| sent.client_id))
             .chain(self.inventory.read().map(|sent| sent.client_id))
+            .chain(self.trades.read().map(|sent| sent.client_id))
             .collect()
     }
 
@@ -384,7 +387,9 @@ mod tests {
 
     use bevy::{ecs::system::RunSystemOnce, state::app::StatesPlugin};
     use bevy_replicon::shared::message::registry::RemoteMessageRegistry;
-    use voxelith_core::{HeldSlot, InventoryAction, ItemStack, SignText};
+    use voxelith_core::{
+        Bargain, HeldSlot, InventoryAction, ItemStack, SignText, TradeSide,
+    };
     use voxelith_protocol::{
         CraftAction, Hello, Hold, Interact, Pause, PlayerMove, ProtocolPlugin,
         Respawn, SheetRequest, Survey, ViewDistance, WaypointRequest,
@@ -459,6 +464,15 @@ mod tests {
                 .slot(slot)
                 .expected_item(None)
                 .build();
+            let trade = TradeRequest {
+                foot: pos,
+                week: 0,
+                bargain: Bargain {
+                    side: TradeSide::Sells,
+                    index: 0,
+                    all: false,
+                },
+            };
             let click = Interact::builder()
                 .pos(pos)
                 .slot(slot)
@@ -500,6 +514,7 @@ mod tests {
                 Self::new(h, Respawn, Some("only the dead can ask for it")),
                 Self::new(h, click, Some("`Beds::stir` answers each click")),
                 Self::new(h, request, None),
+                Self::new(h, trade, None),
                 Self::new(h, MiningTarget::from(Some(pos)), None),
                 Self::new(h, HoldUse::Start(hold), None),
                 Self::new(h, place, None),

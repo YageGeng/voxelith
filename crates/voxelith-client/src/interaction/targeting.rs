@@ -141,6 +141,11 @@ pub(crate) enum Aim {
         pos: BlockPos,
         block: BlockId,
     },
+    /// Either half of the place of a trader.
+    Trader {
+        pos: BlockPos,
+        block: BlockId,
+    },
     /// Any part of a column that grows at the top and falls from the bottom.
     Column(BlockId),
     /// Any part of a rope that grows at the bottom and falls from the top.
@@ -294,6 +299,7 @@ impl Targeting<'_, '_> {
                 BlockRole::Door | BlockRole::Bed => Some(Aim::Fixture(pos)),
                 BlockRole::Trap(_) => Some(Aim::Trap { pos, block }),
                 BlockRole::Sign => Some(Aim::Sign { pos, block }),
+                BlockRole::Trader => Some(Aim::Trader { pos, block }),
                 BlockRole::Column => Some(Aim::Column(block)),
                 BlockRole::Rope => Some(Aim::Rope(block)),
                 BlockRole::Pot => {

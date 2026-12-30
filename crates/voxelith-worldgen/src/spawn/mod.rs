@@ -99,7 +99,7 @@ impl Generator {
     }
 
     /// Visit every cell at this Chebyshev distance from the origin exactly once.
-    fn ring(radius: i32) -> impl Iterator<Item = IVec2> {
+    pub(crate) fn ring(radius: i32) -> impl Iterator<Item = IVec2> {
         // Each side starts on one corner and leaves the next to its successor.
         let sides = [IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y, IVec2::X];
         let corners = [(1, -1), (1, 1), (-1, 1), (-1, -1)];
@@ -328,7 +328,7 @@ mod tests {
                 continue;
             };
             let corner = ruin.area.min;
-            assert!(world.is_ruin(corner) && !bare.is_ruin(corner));
+            assert!(world.is_built(corner) && !bare.is_built(corner));
             let y = world.surface_height(corner.x, corner.y);
             let ground = corner.extend(y).xzy();
             assert!(Survey::new(&world).provisions(ground).is_none());
@@ -338,7 +338,7 @@ mod tests {
         for seed in 0..4 {
             let world = Bundled::load().world(seed);
             let spawn = world.spawn_point().floor().as_ivec3();
-            assert!(!world.is_ruin(spawn.xz()), "{seed}");
+            assert!(!world.is_built(spawn.xz()), "{seed}");
         }
     }
 

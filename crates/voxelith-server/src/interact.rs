@@ -2,7 +2,8 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, BlockRole, Feat, Hearth, HeldSlot, ItemStack, Trap,
+    BlockDef, BlockId, BlockPos, BlockRole, Feat, Hearth, HeldSlot, ItemStack,
+    Trap,
 };
 use voxelith_protocol::{Interact, PlayerPose};
 
@@ -13,6 +14,7 @@ use crate::{
     edits::Reach,
     luck::Luck,
     sleep::Beds,
+    trading::Market,
     wildlife::{Hands, Lifting},
     world::Half,
 };
@@ -23,6 +25,7 @@ pub(crate) struct Interactions<'w, 's> {
     edits: Edits<'w, 's>,
     beds: Beds<'w, 's>,
     lifting: Lifting<'w, 's>,
+    market: Market<'w>,
     rng: Local<'s, Luck>,
     // What the tools have changed in this tick, where a second one comes too late.
     worked: Local<'s, Vec<BlockPos>>,
@@ -96,9 +99,9 @@ impl Interactions<'_, '_> {
             return;
         }
         // A crop can be ripe or dead since the last job, but only a valid click may ask.
-        let block = self.edits.reach().target(id, pos).and_then(|_| {
+        let block = self.edits.reach().touch(id, pos).and_then(|_| {
             self.edits.catch_up(pos);
-            self.edits.reach().target(id, pos)
+            self.edits.reach().touch(id, pos)
         });
         let whole = self.edits.reach().unhidden(pos);
         let block = match whole.and(block) {
@@ -110,6 +113,18 @@ impl Interactions<'_, '_> {
         };
         let content = self.edits.content();
         let role = content.role(block);
+        // Everybody may go in and out, sleep and trade where other people live. Their water
+        // is their own.
+        let gate = content.blocks.def(block).and_then(BlockDef::flow);
+        let welcome = match role {
+            BlockRole::Door => gate.is_none(),
+            BlockRole::Bed | BlockRole::Trader => true,
+            _ => false,
+        };
+        if !welcome && let Err(reason) = self.edits.reach().unclaimed(pos) {
+            self.edits.reports.refuse(id, "click", Some(pos), reason);
+            return;
+        }
         // Harvest is always a main-hand action, independent of its contents.
         let main = matches!(slot, HeldSlot::Hotbar(_));
         let ripe = matches!(role, BlockRole::Berries | BlockRole::Harvest);
@@ -146,6 +161,13 @@ impl Interactions<'_, '_> {
                     self.edits.reports.refuse(id, "sleep", Some(pos), reason);
                 } else {
                     self.beds.lie_down(client, id, pose, pos);
+                }
+            },
+            BlockRole::Trader => {
+                let by = (client, id);
+                let shown = self.market.greet(by, pos, &self.edits);
+                if let Err(reason) = shown {
+                    self.edits.reports.refuse(id, "trade", Some(pos), reason);
                 }
             },
             BlockRole::Door => {

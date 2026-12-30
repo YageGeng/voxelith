@@ -62,7 +62,8 @@ impl Edits<'_, '_> {
                 return;
             },
             Some(PitAction::Light(Lighter::Torch)) => {
-                return self.light(id, pos);
+                self.light(id, pos);
+                return;
             },
             // Ignition requires a timed HoldUse, never a single Interact.
             Some(PitAction::Light(Lighter::Drill(_))) => return,

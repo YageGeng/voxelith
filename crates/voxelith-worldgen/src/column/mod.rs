@@ -540,15 +540,17 @@ impl<'a> ColumnPass<'a> {
         self.plant(&mut cells);
         // Walls keep clear of the trees, and nothing smaller gets into the walls.
         self.build_ruins(&sites.surfaces, &mut cells);
+        // Houses have floors of their own, so nothing grows on the ground below them.
+        let surfaces = self.build_villages(&sites.surfaces, &mut cells);
         // The first signs of ore keep their place before any other loose stones.
-        self.mark_lodes(&lodes, &sites.surfaces, &mut cells);
+        self.mark_lodes(&lodes, &surfaces, &mut cells);
         // Recheck real air after flooding and tree overhangs have been resolved.
-        self.scatter(&sites.surfaces, &mut cells);
-        self.plant_water(&sites.surfaces, &mut cells);
+        self.scatter(&surfaces, &mut cells);
+        self.plant_water(&surfaces, &mut cells);
         // Outcrops yield to everything so far, and no ground cover grows below them.
-        self.crop_out(&sites.surfaces, &mut cells);
+        self.crop_out(&surfaces, &mut cells);
         // Fill only the gaps left by trees, loose items, bushes and water plants.
-        self.vegetate(&sites.surfaces, &mut cells);
+        self.vegetate(&surfaces, &mut cells);
         // Nothing grows up into a nest any more.
         self.settle_bees(&sites, &mut cells);
         cells.into()

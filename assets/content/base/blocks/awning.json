@@ -1,0 +1,17 @@
+{
+  "code": "awning",
+  "hardness": 0.4,
+  "no_item": true,
+  "solid": true,
+  "drops": [
+    {"item": "flax-fiber", "count": [1, 2], "chance": 0.5}
+  ],
+  "shape": {
+    "boxes": [
+      [0, 0, 0, 16, 2, 16]
+    ]
+  },
+  "textures": {
+    "all": "block/awning_stripe"
+  }
+}

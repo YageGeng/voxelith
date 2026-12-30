@@ -129,10 +129,11 @@ impl BlockLinks<'_> {
         if main.partner().is_some() || other.partner().is_some() {
             return Err(invalid("a block cannot belong to both of two pairs"));
         }
-        let bed = main.furniture().filter(|it| *it == Furniture::Bed);
-        if bed.is_some() && other.furniture().is_some() {
+        let shared = [Furniture::Bed, Furniture::Trader];
+        let used = main.furniture().filter(|it| shared.contains(it));
+        if used.is_some() && other.furniture().is_some() {
             return Err(invalid(
-                "the other half of a bed cannot have state.furniture of its own",
+                "the other half of a bed or a trader cannot have state.furniture of its own",
             ));
         }
         let side = match at {
@@ -153,7 +154,7 @@ impl BlockLinks<'_> {
             block: id,
             side: side.opposite(),
         });
-        other.furniture = other.furniture.or(bed);
+        other.furniture = other.furniture.or(used);
         other.bedding = bedding;
         Ok(())
     }

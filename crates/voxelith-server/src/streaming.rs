@@ -75,11 +75,11 @@ impl Interest {
     }
 
     /// Deliver edits and seasonal deltas only to peers with the base snapshot.
-    pub(crate) fn broadcast(
+    pub(crate) fn broadcast<T: Clone + Send + Sync + 'static>(
         clients: &Query<'_, '_, (Entity, &Self)>,
-        events: &mut MessageWriter<'_, ToClients<TerrainEvent>>,
+        events: &mut MessageWriter<'_, ToClients<T>>,
         pos: ChunkPos,
-        event: TerrainEvent,
+        event: T,
     ) {
         // Reserve the original allocation for one subscriber. A local game
         // therefore delivers a large seasonal batch without a deep copy.

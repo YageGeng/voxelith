@@ -13,8 +13,8 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, Fauna, MapSheet,
-    MapTile, SavedItem,
+    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, Dealings, Fauna,
+    MapSheet, MapTile, SavedItem,
 };
 use voxelith_protocol::{PlayerName, PlayerPose, Posture};
 
@@ -26,6 +26,7 @@ use crate::{
     items::{ItemSnapshots, LiveItem},
     rooms::ServerRooms,
     sleep::RespawnBed,
+    trading::Stalls,
     wildlife::{Arms, HerdSnapshots},
     world::Registry,
 };
@@ -62,6 +63,8 @@ struct Snapshots {
     // All drops outside of the layers in memory. Without them, only the backpack that they
     // came from would reach the disk.
     strays: Option<Vec<SavedItem>>,
+    // Belongs to the header of the world, and is only written together with the time.
+    stalls: Vec<(BlockPos, Dealings)>,
 }
 
 impl Snapshots {
@@ -116,8 +119,12 @@ impl Snapshots {
         }
         if let Some(time) = self.time {
             let path = save.dir.join("world.json");
-            let bytes = serde_json::to_vec(&Metadata::new(rules, time))
-                .map_err(|e| ServerError::at(&path, e))?;
+            let bytes = serde_json::to_vec(&Metadata::new(
+                rules,
+                time,
+                self.stalls.clone(),
+            ))
+            .map_err(|e| ServerError::at(&path, e))?;
             push(&path, bytes);
         }
         journal
@@ -350,10 +357,11 @@ impl SaveQueue {
     /// Include current players and live edits as well as previously failed writes.
     fn capture(
         &mut self,
-        (chunks, rooms, herds): (
+        (chunks, rooms, herds, stalls): (
             &mut ChunkMap,
             &mut ServerRooms,
             &mut HerdSnapshots<'_, '_>,
+            &mut Stalls,
         ),
         mut snapshots: ItemSnapshots,
         players: &Query<'_, '_, SavedPlayer<'_>>,
@@ -374,6 +382,7 @@ impl SaveQueue {
             self.latest.strays = Some(strays);
         }
         self.latest.fauna.extend(herds.changed());
+        self.latest.stalls = stalls.current(time.total_hours);
         let mut result = Ok(());
         for player in players {
             if let Err(err) = self.player(player, time) {
@@ -389,17 +398,18 @@ impl SaveQueue {
     pub fn autosave(
         clock: Res<'_, WorldClock>,
         mut queue: ResMut<'_, Self>,
-        (mut chunks, mut rooms, mut herds): (
+        (mut chunks, mut rooms, mut herds, mut stalls): (
             ResMut<'_, ChunkMap>,
             ResMut<'_, ServerRooms>,
             HerdSnapshots<'_, '_>,
+            ResMut<'_, Stalls>,
         ),
         players: Query<'_, '_, SavedPlayer<'_>>,
         items: Query<'_, '_, LiveItem<'_>>,
     ) {
         queue.requested = false;
         if let Err(err) = queue.capture(
-            (&mut chunks, &mut rooms, &mut herds),
+            (&mut chunks, &mut rooms, &mut herds, &mut stalls),
             ItemSnapshots::from(&items),
             &players,
             clock.time(),
@@ -537,10 +547,11 @@ impl SaveQueue {
     pub fn flush(
         clock: Res<'_, WorldClock>,
         mut queue: ResMut<'_, Self>,
-        (mut chunks, mut rooms, mut herds): (
+        (mut chunks, mut rooms, mut herds, mut stalls): (
             ResMut<'_, ChunkMap>,
             ResMut<'_, ServerRooms>,
             HerdSnapshots<'_, '_>,
+            ResMut<'_, Stalls>,
         ),
         players: Query<'_, '_, SavedPlayer<'_>>,
         items: Query<'_, '_, LiveItem<'_>>,
@@ -551,7 +562,7 @@ impl SaveQueue {
             queue.confirm(saved);
         }
         let captured = queue.capture(
-            (&mut chunks, &mut rooms, &mut herds),
+            (&mut chunks, &mut rooms, &mut herds, &mut stalls),
             ItemSnapshots::from(&items).last_copy(),
             &players,
             clock.time(),

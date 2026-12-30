@@ -24,7 +24,7 @@ use bevy::{
 };
 use death_screen::DeathScreen;
 pub(crate) use vitals::VitalBar;
-use voxelith_core::{FoodDef, ItemId, ItemStack, SlotRef};
+use voxelith_core::{FoodDef, ItemId, ItemStack, SlotRef, TradeSide};
 pub(crate) use widgets::{Embedded, ScrollTrack, Style};
 
 use crate::{ClientContent, ClientInventory, ClientSet, ClientState};
@@ -141,6 +141,12 @@ pub(crate) enum Slot {
     Creative(ItemId),
     /// A finished piece that a blank can turn into.
     Shape(ItemId),
+    /// A line in the list of a trader, with what changes hands at once.
+    Offer {
+        side: TradeSide,
+        index: u8,
+        stack: (ItemId, u16),
+    },
     Cursor,
 }
 
@@ -201,6 +207,7 @@ impl Slot {
                     .spoil(content.0.items.def(item)?.food.map(|_| 0))
                     .build(),
             ),
+            Self::Offer { stack, .. } => Self::goods(stack, content),
             Self::Cursor => player.inventory.cursor,
         }
     }

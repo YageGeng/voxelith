@@ -18,6 +18,7 @@ import pottery
 import skin
 import sky
 import soundgen
+import traders
 import ui
 from animals import bear, chicken, cow, deer, goat, pig, rabbit, sheep, wolf
 from blocks import (
@@ -38,6 +39,7 @@ from blocks import (
     smithing,
     soil,
     terrain,
+    trade,
     traps,
     vessels,
     walls,
@@ -60,6 +62,7 @@ from flora.crops import (
 from items import (
     bronze,
     chunks,
+    coins,
     food,
     gear,
     metal,
@@ -91,6 +94,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
             smithing,
             weaving,
             mining,
+            trade,
         ),
         *(
             produce,
@@ -103,10 +107,11 @@ MODULES: dict[str, Callable[[Output], None]] = {
             chunks,
             metal,
             bronze,
+            coins,
             textiles,
         ),
         *(rabbit, chicken, pig, deer, wolf, sheep, goat, cow, bear),
-        *(figure, skin, garments, sky, ui, soundgen),
+        *(figure, skin, garments, traders, sky, ui, soundgen),
     )
 }
 

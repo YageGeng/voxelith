@@ -45,7 +45,9 @@ impl Edits<'_, '_> {
             Some(KilnAction::Cover(stage)) => {
                 self.cover(player, pos, stage, slot, inventory);
             },
-            Some(KilnAction::Light(Lighter::Torch)) => self.light(player, pos),
+            Some(KilnAction::Light(Lighter::Torch)) => {
+                self.light(player, pos);
+            },
             // Rubbing takes a timed HoldUse, and too little material waits for more.
             Some(KilnAction::Light(Lighter::Drill(_)) | KilnAction::TooFew)
             | None => {},

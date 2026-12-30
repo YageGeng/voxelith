@@ -9,6 +9,7 @@ mod pot;
 mod shapes;
 mod sign;
 mod tooltip;
+mod trade;
 
 use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition};
 use voxelith_core::{
@@ -26,6 +27,7 @@ use self::{
     shapes::{Offers, ShapeRow, ShapeTitle},
     sign::SignEditor,
     tooltip::Tooltip,
+    trade::{Counter, TradePart},
 };
 use super::{Embedded, Slot, UiFont, palette};
 use crate::{
@@ -57,6 +59,8 @@ pub(crate) enum InventoryScreen {
     Shapes(BlockPos),
     /// The editor for the text of the sign in this cell, apart from the panel.
     Sign(BlockPos),
+    /// The goods of the trader whose feet are in this cell, above the backpack.
+    Trade(BlockPos),
 }
 
 /// Ask for the screen of a blank, an anvil or a sign, which can still be on its way to the ground.
@@ -116,6 +120,7 @@ enum Section {
     /// The off-hand, the backpack and the hotbar below one of the first three.
     Storage,
     Shapes,
+    Trade,
 }
 
 impl Section {
@@ -128,6 +133,9 @@ impl Section {
             },
             InventoryScreen::Pot => {
                 matches!(self, Self::Pot | Self::Storage)
+            },
+            InventoryScreen::Trade(_) => {
+                matches!(self, Self::Trade | Self::Storage)
             },
             _ => matches!(self, Self::Craft | Self::Storage),
         }
@@ -564,6 +572,9 @@ impl InventoryScreen {
             .spawn(Section::Pot.column(margin))
             .with_children(|pot| PotPart::spawn(pot, font, icons));
         parent
+            .spawn(Section::Trade.column(margin))
+            .with_children(|trade| TradePart::spawn(trade, font));
+        parent
             .spawn(Section::Craft.column(UiRect::ZERO))
             .with_children(|craft| Self::crafting(craft, layout, font));
         parent
@@ -701,6 +712,8 @@ impl Plugin for InventoryPlugin {
         // The session initializes the panel before play begins.
         app.session_resource::<InventoryScreen>()
             .session_resource::<SpreadPreview>()
+            .session_resource::<Counter>()
+            .session_resource::<trade::OnOffer>()
             .add_message::<OpenScreen>()
             .add_systems(OnEnter(ClientState::Playing), InventoryScreen::spawn)
             .add_systems(
@@ -710,6 +723,7 @@ impl Plugin for InventoryPlugin {
                         InventoryScreen::settle.in_set(ClientSet::Input),
                         InventoryScreen::track_chest.in_set(ClientSet::Input),
                         InventoryScreen::track_block.in_set(ClientSet::Input),
+                        TradePart::track.in_set(ClientSet::Input),
                         SignEditor::keys.in_set(ClientSet::Input),
                         InventoryScreen::interact
                             .run_if(in_state(ClientState::Playing)),
@@ -725,6 +739,7 @@ impl Plugin for InventoryPlugin {
                         (Bag::show, SlotOutline::show),
                         GarmentPanel::show,
                         InventoryScreen::show_shapes,
+                        (TradePart::fill, TradePart::write).chain(),
                         PotPart::show,
                         NutritionPanel::show,
                         SignEditor::show,
@@ -785,6 +800,9 @@ mod tests {
                 Slot::Cell(SlotRef::Garment(i)) => (9, u16::from(i)),
                 Slot::Creative(item) => (5, item.0),
                 Slot::Shape(item) => (6, item.0),
+                Slot::Offer { side, index, .. } => {
+                    (10 + side as u8, u16::from(index))
+                },
                 Slot::Cursor => (7, 0),
             };
             Vec2::new(f32::from(column), row as f32) * 20. + 20.

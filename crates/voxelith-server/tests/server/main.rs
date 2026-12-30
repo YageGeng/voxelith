@@ -66,6 +66,8 @@ mod lamps;
 // Char firewood, melt copper and cast it, with every kind of trouble in between.
 mod metal;
 mod support;
+// Buy, sell, and leave the houses of others alone.
+mod trading;
 // Mine and place out of a private inventory, which the server alone counts.
 mod inventory;
 // Exercise the authoritative drop lifecycle over the local transport.

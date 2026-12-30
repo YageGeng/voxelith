@@ -526,11 +526,17 @@ impl HeldUse {
             match action.progress(&player.inventory, allowed, &time) {
                 Progress::Waiting => continue,
                 Progress::Done => {
-                    edits.light(id, pos);
                     // As with mining, creative tools never pay for a successful use.
-                    player.wear(action.slot, edits.content());
+                    if edits.light(id, pos) {
+                        player.wear(action.slot, edits.content());
+                    }
                 },
-                Progress::Broken => {},
+                Progress::Broken => {
+                    let barred = edits.reach().target(id, pos).err();
+                    if let Some(reason) = barred {
+                        edits.reports.refuse(id, "light", Some(pos), reason);
+                    }
+                },
             }
             commands.entity(id).remove::<Self>();
         }

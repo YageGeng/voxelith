@@ -1,0 +1,16 @@
+{
+  "ingredients": [
+    "copper-coin",
+    "copper-coin",
+    "copper-coin",
+    "copper-coin",
+    "copper-coin",
+    {
+      "tool": "chisel"
+    }
+  ],
+  "output": {
+    "item": "copper-bits",
+    "count": 1
+  }
+}

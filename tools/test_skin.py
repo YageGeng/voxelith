@@ -1,4 +1,4 @@
-"""Self-check of the traveler and the garments: what the game and the bare hand rely on."""
+"""Self-check of the traveler, the garments and the traders: what the game and the bare hand rely on."""
 
 import unittest
 
@@ -7,8 +7,10 @@ import numpy as np
 from canvas import OPAQUE, Grid, skin_face
 from figure import PARTS, PLACES
 from skin import FACES, SIDES, SKIN, traveler_skin
+from traders import ClothTrader, FarmTrader, OreTrader, SundriesTrader
 
 COATS = (garments.FlaxShirt, garments.ReedCoat, garments.HideCoat)
+TRADERS = (OreTrader, FarmTrader, ClothTrader, SundriesTrader)
 TROUSERS = (garments.FlaxTrousers, garments.ReedLeggings)
 # Every part that reaches two rows into the one above it
 JOINTS = {
@@ -97,6 +99,63 @@ class SkinTest(unittest.TestCase):
             for part in ("thigh_l", "thigh_r"):
                 for side in FACES:
                     self.assertTrue(self.face(trousers, part, side)[..., 3].all())
+
+
+class TraderTest(unittest.TestCase):
+    """Reads the finished sheets of the four traders."""
+
+    def setUp(self) -> None:
+        """Paint them all once."""
+        self.traders = {trader.__name__: trader().paint() for trader in TRADERS}
+
+    def test_the_skin_has_no_holes(self) -> None:
+        """The game refuses a skin with an empty texel, or with a half transparent one anywhere."""
+        for name, sheet in self.traders.items():
+            self.assertLessEqual(set(np.unique(sheet[..., 3])), {0, OPAQUE}, name)
+            for part in PARTS:
+                for side in FACES:
+                    skin = SkinTest.face(sheet, part.name, side)
+                    self.assertTrue(skin[..., 3].all(), f"{name} {part.name} {side}")
+
+    def test_joints_match(self) -> None:
+        """Both layers go on from an upper part to the lower one."""
+        for name, sheet in self.traders.items():
+            for lower, upper in JOINTS.items():
+                for side in SIDES:
+                    for outer in (False, True):
+                        above = SkinTest.face(sheet, upper, side, outer)[-2:]
+                        below = SkinTest.face(sheet, lower, side, outer)[:2]
+                        what = f"{name} {lower} {side} {outer}"
+                        np.testing.assert_array_equal(above, below, what)
+
+    def test_faces_are_even_and_in_sight(self) -> None:
+        """Both halves of a face are alike, and no hat, hair or beard covers the eyes."""
+        for trader in TRADERS:
+            sheet = self.traders[trader.__name__]
+            face = SkinTest.face(sheet, "head", "north")
+            cover = SkinTest.face(sheet, "head", "north", outer=True)
+            # The locks of the hair may differ, and so may what they hide.
+            seen = (cover[..., 3] == 0) & (cover[:, ::-1, 3] == 0)
+            np.testing.assert_array_equal(
+                face[seen], face[:, ::-1][seen], trader.__name__
+            )
+            left, top = trader.head.corner
+            eyes = [
+                (left + x, top + y)
+                for y, row in enumerate(trader.head.face)
+                for x, key in enumerate(row)
+                if key in "wpi"
+            ]
+            self.assertTrue(eyes)
+            for x, y in eyes:
+                self.assertEqual(cover[y, x, 3], 0, f"{trader.__name__} {x} {y}")
+
+    def test_nobody_shares_a_skin(self) -> None:
+        """Every trader has a hand and a face unlike the others and the traveler."""
+        sheets = [traveler_skin(), *self.traders.values()]
+        for part, side in (("hand_r", "east"), ("head", "north")):
+            looks = {SkinTest.face(sheet, part, side).tobytes() for sheet in sheets}
+            self.assertEqual(len(looks), len(sheets), part)
 
 
 if __name__ == "__main__":

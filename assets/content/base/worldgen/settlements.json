@@ -1,0 +1,520 @@
+{
+  "foundation": "base:cobblestone",
+  "legend": {
+    "p": {"block": "base:planks"},
+    "c": {"block": "base:cobblestone"},
+    "l": {"block": "base:log-oak"},
+    "w": {"block": "base:wattle-and-daub"},
+    "y": {"block": "base:plaster-white"},
+    "h": {"block": "base:thatch"},
+    "g": {"block": "base:glass"},
+    "v": {"block": "base:gravel"},
+    "D": {"block": "base:door", "facing": "south"},
+    "d": {"block": "base:door-upper", "facing": "south"},
+    "n": {"block": "base:lantern"},
+    "N": {"block": "base:lantern-hanging"},
+    "u": {"block": "base:crate"},
+    "s": {"block": "base:sacks"},
+    "b": {"block": "base:barrel"},
+    "k": {"block": "base:stall-counter", "facing": "south"},
+    "a": {"block": "base:awning"},
+    "f": {"block": "base:fence-planks"},
+    "q": {"block": "base:straw-bale"},
+    "F": {"block": "base:trader-farm", "facing": "south"},
+    "O": {"block": "base:trader-ore", "facing": "south"},
+    "C": {"block": "base:trader-cloth", "facing": "south"},
+    "T": {"block": "base:trader-camp", "facing": "south"},
+    "1": {"block": "base:trader-farm-upper", "facing": "south"},
+    "2": {"block": "base:trader-ore-upper", "facing": "south"},
+    "3": {"block": "base:trader-cloth-upper", "facing": "south"},
+    "4": {"block": "base:trader-camp-upper", "facing": "south"},
+    "P": {"block": "base:banner-pole", "facing": "south"},
+    "Q": {"block": "base:banner-pole-upper", "facing": "south"},
+    "W": {"block": "base:cart-wheel", "facing": "south"},
+    "o": {"block": "base:loom", "facing": "south"},
+    "i": {"block": "base:spinning-wheel", "facing": "west"},
+    "A": {"block": "base:hay-bed", "facing": "east"},
+    "B": {"block": "base:hay-bed-head", "facing": "east"},
+    "e": {"block": "base:hay-bed", "facing": "north"},
+    "E": {"block": "base:hay-bed-head", "facing": "north"},
+    "m": {"block": "base:wool-carpet"},
+    "r": {"block": "base:cloth-red"},
+    "t": {"block": "base:cloth-white"},
+    "x": {"block": "base:cloth-blue"},
+    "z": {"block": "base:cloth-yellow"},
+    "~": {"block": "base:water-fresh"},
+    "S": {"block": "base:planks-spruce"},
+    "R": {"block": "base:cloth-brown"}
+  },
+  "houses": [
+    {
+      "code": "farmhouse",
+      "buried": 1,
+      "layers": [
+        [
+          ".........",
+          "ccccccccc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "ccccccccc",
+          "....c...."
+        ],
+        [
+          ".........",
+          "lcccccccl",
+          "cqqs bsuc",
+          "c   F  sc",
+          "c  kkk  c",
+          "c       c",
+          "cb      c",
+          "lcccDcccl",
+          ".... ...."
+        ],
+        [
+          ".........",
+          "lwwwwwwwl",
+          "wq      w",
+          "w   1   w",
+          "g     N g",
+          "w       w",
+          "w       w",
+          "lwgwdwgwl",
+          ".... ...."
+        ],
+        [
+          "hhhhhhhhh",
+          "lwwwwwwwl",
+          "w       w",
+          "w       w",
+          "wlllllllw",
+          "w       w",
+          "w       w",
+          "lwwwwwwwl",
+          "hhhhhhhhh"
+        ],
+        [
+          ".........",
+          "hhhhhhhhh",
+          "w       w",
+          "w       w",
+          "w       w",
+          "w       w",
+          "w       w",
+          "hhhhhhhhh",
+          "........."
+        ],
+        [
+          ".........",
+          "         ",
+          "hhhhhhhhh",
+          "w       w",
+          "w       w",
+          "w       w",
+          "hhhhhhhhh",
+          "         ",
+          "........."
+        ],
+        [
+          ".........",
+          "         ",
+          "         ",
+          "hhhhhhhhh",
+          "w       w",
+          "hhhhhhhhh",
+          "         ",
+          "         ",
+          "........."
+        ],
+        [
+          ".........",
+          ".........",
+          ".........",
+          ".........",
+          "hhhhhhhhh",
+          ".........",
+          ".........",
+          ".........",
+          "........."
+        ]
+      ]
+    },
+    {
+      "code": "weaver-house",
+      "buried": 1,
+      "layers": [
+        [
+          ".........",
+          "ccccccccc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "ccccccccc",
+          "....c...."
+        ],
+        [
+          ".........",
+          "lcccccccl",
+          "cxz   txc",
+          "c   C   c",
+          "c  kkk  c",
+          "co mmm ic",
+          "c  mmm  c",
+          "lcccDcccl",
+          ".... ...."
+        ],
+        [
+          ".........",
+          "lyyyyyyyl",
+          "yr     zy",
+          "y   3   y",
+          "g     N g",
+          "y       y",
+          "y       y",
+          "lygydygyl",
+          ".... ...."
+        ],
+        [
+          "SSSSSSSSS",
+          "lyyyyyyyl",
+          "y       y",
+          "y       y",
+          "yllllllly",
+          "y       y",
+          "y       y",
+          "lyyyyyyyl",
+          "SSSSSSSSS"
+        ],
+        [
+          ".........",
+          "SSSSSSSSS",
+          "y       y",
+          "y       y",
+          "y       y",
+          "y       y",
+          "y       y",
+          "SSSSSSSSS",
+          "........."
+        ],
+        [
+          ".........",
+          "         ",
+          "SSSSSSSSS",
+          "y       y",
+          "y       y",
+          "y       y",
+          "SSSSSSSSS",
+          "         ",
+          "........."
+        ],
+        [
+          ".........",
+          "         ",
+          "         ",
+          "SSSSSSSSS",
+          "y       y",
+          "SSSSSSSSS",
+          "         ",
+          "         ",
+          "........."
+        ],
+        [
+          ".........",
+          ".........",
+          ".........",
+          ".........",
+          "SSSSSSSSS",
+          ".........",
+          ".........",
+          ".........",
+          "........."
+        ]
+      ]
+    },
+    {
+      "code": "guest-house",
+      "buried": 1,
+      "layers": [
+        [
+          ".........",
+          "ccccccccc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "ccccccccc",
+          "....c...."
+        ],
+        [
+          ".........",
+          "lcccccccl",
+          "cEuE bABc",
+          "ce e    c",
+          "c       c",
+          "c  mmm  c",
+          "cq     uc",
+          "lcccDcccl",
+          ".... ...."
+        ],
+        [
+          ".........",
+          "lwwwwwwwl",
+          "w       w",
+          "w       w",
+          "g   N   g",
+          "w       w",
+          "w       w",
+          "lwgwdwgwl",
+          ".... ...."
+        ],
+        [
+          "hhhhhhhhh",
+          "lwwwwwwwl",
+          "w       w",
+          "w       w",
+          "wlllllllw",
+          "w       w",
+          "w       w",
+          "lwwwwwwwl",
+          "hhhhhhhhh"
+        ],
+        [
+          ".........",
+          "hhhhhhhhh",
+          "w       w",
+          "w       w",
+          "w       w",
+          "w       w",
+          "w       w",
+          "hhhhhhhhh",
+          "........."
+        ],
+        [
+          ".........",
+          "         ",
+          "hhhhhhhhh",
+          "w       w",
+          "w       w",
+          "w       w",
+          "hhhhhhhhh",
+          "         ",
+          "........."
+        ],
+        [
+          ".........",
+          "         ",
+          "         ",
+          "hhhhhhhhh",
+          "w       w",
+          "hhhhhhhhh",
+          "         ",
+          "         ",
+          "........."
+        ],
+        [
+          ".........",
+          ".........",
+          ".........",
+          ".........",
+          "hhhhhhhhh",
+          ".........",
+          ".........",
+          ".........",
+          "........."
+        ]
+      ]
+    },
+    {
+      "code": "village-square",
+      "buried": 1,
+      "layers": [
+        [
+          "...vvvvvvv...",
+          "..vvvvvvvvv..",
+          ".vvvvvvvvvvv.",
+          "vvvvvvvvvvvvv",
+          "vvvvvvvvvvvvv",
+          "vvvvvvvvvvvvv",
+          "vvvvvvvvvvvvv",
+          "vvvvvcccvvvvv",
+          "vvvvvc~cvvvvv",
+          "vvvvvcccvvvvv",
+          ".vvvvvvvvvvv.",
+          "..vvvvvvvvv..",
+          "...vvvvvvv..."
+        ],
+        [
+          "...       ...",
+          ".. fub suf ..",
+          ".     O     .",
+          "    kkkkk    ",
+          "   f     f   ",
+          " P         P ",
+          "             ",
+          "     ccc     ",
+          "     c c     ",
+          "     ccc     ",
+          ".  n     n  .",
+          "..         ..",
+          "...       ..."
+        ],
+        [
+          "...       ...",
+          ".. f     f ..",
+          ".     2     .",
+          "             ",
+          "   f     f   ",
+          " Q         Q ",
+          "             ",
+          "             ",
+          "     f f     ",
+          "             ",
+          ".           .",
+          "..         ..",
+          "...       ..."
+        ],
+        [
+          "...       ...",
+          ".. f     f ..",
+          ".           .",
+          "             ",
+          "   f     f   ",
+          "             ",
+          "             ",
+          "             ",
+          "     f f     ",
+          "             ",
+          ".           .",
+          "..         ..",
+          "...       ..."
+        ],
+        [
+          ".............",
+          "...aaaaaaa...",
+          "...aaaaaaa...",
+          "...aaaaaaa...",
+          "...aaaaaaa...",
+          ".............",
+          ".............",
+          ".....hhh.....",
+          ".....hhh.....",
+          ".....hhh.....",
+          ".............",
+          ".............",
+          "............."
+        ]
+      ]
+    },
+    {
+      "code": "traveller-camp",
+      "buried": 1,
+      "layers": [
+        [
+          ".............",
+          "..vvvvvvvvv..",
+          ".vpppppvvvvv.",
+          ".vpppppvvvvv.",
+          ".vpppppvvvvv.",
+          ".vpppppvvvvv.",
+          ".vvvvvvvvvvv.",
+          ".vvvvvvvvvvv.",
+          "..vvvvvvvvv..",
+          "...vvvvvvv...",
+          "............."
+        ],
+        [
+          ".............",
+          ".rRRRRRr   ..",
+          ".tE  but pp .",
+          ".re   sr pp .",
+          ".t     t pp .",
+          ".r     r pp .",
+          ".        WW .",
+          ".    T      .",
+          ".  Pkkk n   .",
+          "..         ..",
+          "............."
+        ],
+        [
+          ".............",
+          "..rRRRr    ..",
+          ". t   t  us .",
+          ". r   r  b  .",
+          ". t   t     .",
+          ". r   r     .",
+          ".           .",
+          ".    4      .",
+          ".  Q        .",
+          "..         ..",
+          "............."
+        ],
+        [
+          ".............",
+          ".. rRr     ..",
+          ".  t t      .",
+          ".  r r      .",
+          ".  tNt      .",
+          ".  r r      .",
+          ".           .",
+          ".           .",
+          ".           .",
+          "..         ..",
+          "............."
+        ],
+        [
+          ".............",
+          "....r........",
+          "....t........",
+          "....r........",
+          "....t........",
+          "....r........",
+          ".............",
+          ".............",
+          ".............",
+          ".............",
+          "............."
+        ],
+        [
+          ".............",
+          ".............",
+          ".............",
+          ".............",
+          ".............",
+          ".............",
+          ".............",
+          ".............",
+          ".............",
+          ".............",
+          "............."
+        ]
+      ]
+    }
+  ],
+  "kinds": [
+    {
+      "code": "village",
+      "spacing": 1536,
+      "chance": 1,
+      "tries": 32,
+      "known": true,
+      "lots": [
+        {"house": "village-square", "at": [0, 0]},
+        {"house": "farmhouse", "at": [-15, 1], "turn": 3},
+        {"house": "weaver-house", "at": [15, 1], "turn": 1},
+        {"house": "guest-house", "at": [0, -15], "optional": true}
+      ]
+    },
+    {
+      "code": "camp",
+      "spacing": 640,
+      "chance": 0.9,
+      "tries": 12,
+      "lots": [{"house": "traveller-camp", "at": [0, 0]}]
+    }
+  ]
+}

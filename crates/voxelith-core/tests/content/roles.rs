@@ -39,6 +39,11 @@ fn every_block_has_its_role() {
              wild-beet wild-carrot wild-corn wild-flax wild-grain wild-potato \
              wild-pumpkin wild-soybean wild-sunflower",
         ),
+        (
+            "Trader",
+            "trader-ore trader-ore-upper trader-farm trader-farm-upper \
+             trader-cloth trader-cloth-upper trader-camp trader-camp-upper",
+        ),
         ("Trap", "basket-trap-shut cage-trap-shut"),
         ("Bed", "hay-bed hay-bed-head wool-bed wool-bed-head"),
         ("Sign", "sign"),
@@ -83,7 +88,8 @@ fn every_block_has_its_role() {
         ),
         (
             "Container",
-            "basket chest granary mineral-bin reed-chest storage-vessel",
+            "basket chest granary mineral-bin painted-vessel reed-chest \
+             storage-vessel",
         ),
         ("Pot", "flowerpot"),
         ("Blank", "clay-lump stone-blank"),

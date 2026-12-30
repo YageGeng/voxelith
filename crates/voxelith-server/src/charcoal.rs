@@ -47,7 +47,9 @@ impl Edits<'_, '_> {
                 inventory.spend(slot, Charring::BUNDLE.into());
                 self.apply(pos, grown.into());
             },
-            Some(PileAction::Light(Lighter::Torch)) => self.light(player, pos),
+            Some(PileAction::Light(Lighter::Torch)) => {
+                self.light(player, pos);
+            },
             // Rubbing takes a timed HoldUse, and a few logs wait for more.
             Some(PileAction::Light(Lighter::Drill(_)) | PileAction::TooFew)
             | None => {
@@ -57,7 +59,7 @@ impl Edits<'_, '_> {
         }
     }
 
-    /// Set a pile on fire together with those that touch it.
+    /// Set a pile on fire together with those that touch it, and tell whether they burn.
     ///
     /// The burning ones fill their cells, so nobody can stand on a low one meanwhile.
     pub(crate) fn light_piles(
@@ -65,24 +67,31 @@ impl Edits<'_, '_> {
         player: Entity,
         pos: BlockPos,
         charring: Charring,
-    ) {
+    ) -> bool {
         let cold = |at| {
             let block = self.terrain.block(at);
             block.is_some_and(|block| charring.logs(block).is_some())
         };
         let piles = Charring::joined(pos, Charring::MOST, cold);
         let lit = charring.lit;
+        // Those of other people would burn down together with them.
+        let ours = piles.iter().map(|&at| self.reach().unclaimed(at));
+        if let Err(reason) = ours.collect::<Result<(), _>>() {
+            self.reports.refuse(player, "pile", Some(pos), reason);
+            return false;
+        }
         if piles
             .iter()
             .any(|&at| self.reach().overlaps_player(at, lit, BlockId::AIR))
         {
             let reason = "player overlap";
             self.reports.refuse(player, "pile", Some(pos), reason);
-            return;
+            return false;
         }
         tracing::debug!("{player} lit {} piles at {pos:?}", piles.len());
         let cells = piles.iter().map(|&at| (at, CellState::from(lit)));
         self.apply_all(&cells.collect::<Vec<_>>());
+        true
     }
 }
 

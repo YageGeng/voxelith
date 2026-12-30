@@ -1,0 +1,60 @@
+{
+  "code": "metal-age",
+  "order": 43,
+  "icon": "tin-bronze-anvil",
+  "about": [
+    "tin-bronze-anvil",
+    "tin-bronze-pickaxe"
+  ],
+  "goals": [
+    {
+      "code": "charcoal",
+      "feat": "char"
+    },
+    {
+      "code": "cast",
+      "feat": "cast"
+    },
+    {
+      "code": "forge",
+      "feat": "forge"
+    },
+    {
+      "code": "prospect",
+      "feat": "prospect"
+    },
+    {
+      "code": "lode",
+      "feat": "probe"
+    },
+    {
+      "code": "tools",
+      "obtain": [
+        {
+          "tag": "bronze-pickaxes"
+        },
+        {
+          "tag": "bronze-hammers"
+        },
+        {
+          "tag": "prospecting-picks"
+        }
+      ]
+    },
+    {
+      "code": "anvil",
+      "feat": "anvil"
+    },
+    {
+      "code": "clothes",
+      "obtain": [
+        "wool-coat",
+        "wool-trousers"
+      ]
+    },
+    {
+      "code": "trade",
+      "feat": "trade"
+    }
+  ]
+}

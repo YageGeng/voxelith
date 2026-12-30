@@ -1,0 +1,19 @@
+{
+  "variants": ["ore", "farm", "cloth", "camp"],
+  "code": "trader-{variant}",
+  "no_item": true,
+  "hardness": -1,
+  "drops": [],
+  "support": "below",
+  "solid": true,
+  "porous": true,
+  "render": "cutout",
+  "light_opacity": 0,
+  "state": {
+    "facing": true,
+    "furniture": "trader",
+    "partner": {"block": "trader-{variant}-upper", "at": "up"}
+  },
+  "shape": {"boxes": [[3, 0, 3, 13, 16, 13]]},
+  "textures": {"all": "block/clear"}
+}

@@ -6,7 +6,7 @@ use voxelith_core::{BlockPos, Individual, Plight};
 
 use super::{Animal, Arms, Voices, Wildlife};
 use crate::{
-    WorldClock, environment::Environment, terrain::TerrainWriter,
+    ColumnLoader, WorldClock, environment::Environment, terrain::TerrainWriter,
     world::Registry,
 };
 
@@ -18,6 +18,8 @@ pub(crate) struct Traps<'w, 's> {
     pub(super) terrain: TerrainWriter<'w, 's>,
     pub(super) environment: ResMut<'w, Environment>,
     clock: Res<'w, WorldClock>,
+    // Every column has brought along whose land it is.
+    pub(super) loader: Res<'w, ColumnLoader>,
     pub(super) voices: Voices<'w, 's>,
 }
 

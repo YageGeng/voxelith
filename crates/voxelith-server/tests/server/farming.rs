@@ -28,7 +28,7 @@ impl Harness {
     }
 
     /// Read the record of some farmland.
-    fn farm(&self, soil: BlockPos) -> Farm {
+    pub(super) fn farm(&self, soil: BlockPos) -> Farm {
         let farms = &self.layer(soil).farms;
         *farms.get(&soil.local()).expect("a record of the farmland")
     }

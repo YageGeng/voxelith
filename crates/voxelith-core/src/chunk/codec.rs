@@ -252,7 +252,7 @@ impl Chunk {
     /// accept or reject the entire world before loading individual chunks.
     ///
     /// In version 32, players keep what they have read with a prospecting pick.
-    pub const SAVE_FORMAT: u32 = 33;
+    pub const SAVE_FORMAT: u32 = 34;
 
     /// Every hour that a world can reach. Beyond that they get too coarse to count them one
     /// by one, and nobody could replay the time since a much earlier one.

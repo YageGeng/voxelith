@@ -400,6 +400,17 @@ fn only_rooted_blocks_need_support() {
                 "base:crushing-stone",
                 "base:crucible-",
                 "base:mould-",
+                "base:trader-",
+                "base:lantern",
+                "base:banner-pole",
+                "base:crate",
+                "base:sacks",
+                "base:barrel",
+                "base:stall-counter",
+                "base:cart-wheel",
+                "base:old-table",
+                "base:old-chair",
+                "base:painted-vessel",
             ]
             .iter()
             .any(|prefix| code.starts_with(prefix));
@@ -409,7 +420,7 @@ fn only_rooted_blocks_need_support() {
             });
         // The only thing from the wild that hangs in a tree.
         let support = match block.family() {
-            "base:wild-beehive" => BlockSupport::Above,
+            "base:wild-beehive" | "base:lantern-hanging" => BlockSupport::Above,
             "base:ladder" => BlockSupport::Wall,
             "base:rope-hanging" => BlockSupport::Hang,
             _ => support,

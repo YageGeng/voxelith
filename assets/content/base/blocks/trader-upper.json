@@ -1,0 +1,14 @@
+{
+  "variants": ["ore", "farm", "cloth", "camp"],
+  "code": "trader-{variant}-upper",
+  "no_item": true,
+  "hardness": -1,
+  "drops": [],
+  "solid": true,
+  "porous": true,
+  "render": "cutout",
+  "light_opacity": 0,
+  "state": {"facing": true},
+  "shape": {"boxes": [[3, 0, 3, 13, 14, 13]]},
+  "textures": {"all": "block/clear"}
+}

@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// Inclusive horizontal bounds in world blocks, independent of Bevy.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct IRect {
     pub min: IVec2,
     pub max: IVec2,
@@ -31,6 +31,16 @@ impl IRect {
         (self.min.y..=self.max.y).flat_map(move |z| {
             (self.min.x..=self.max.x).map(move |x| IVec2::new(x, z))
         })
+    }
+
+    /// List the columns with a share of the area.
+    pub(crate) fn columns(self) -> impl Iterator<Item = IVec2> {
+        let size = IVec2::splat(CHUNK_SIZE);
+        Self {
+            min: self.min.div_euclid(size),
+            max: self.max.div_euclid(size),
+        }
+        .cells()
     }
 
     /// List the places in the column that begins here, with their vertical lines.

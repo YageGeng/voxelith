@@ -87,6 +87,12 @@ impl Traps<'_, '_> {
             let Some(cell) = traps.terrain.cell(at) else {
                 continue;
             };
+            // Nobody could clean up on the land of others.
+            if matches!(chore, Chore::Eat(_) | Chore::Soil(_))
+                && traps.loader.is_claimed(at)
+            {
+                continue;
+            }
             let block = cell.block;
             let trap = content.traps.of(block);
             let next = match chore {

@@ -4,6 +4,7 @@ use voxelith_core::{
     Content, Firmness, FoodDef, Hot, ItemStack, Quality, SlotRef, Work,
 };
 
+use super::trade::Desk;
 use crate::{
     ClientInventory, LocalWeather,
     climate::ClientClock,
@@ -166,7 +167,7 @@ impl Tooltip {
             Res<'_, ClientInventory>,
             Res<'_, ClientClock>,
         ),
-        (names, mut larder): (ItemNames<'_>, Larder<'_>),
+        (names, mut larder, desk): (ItemNames<'_>, Larder<'_>, Desk<'_>),
         slots: Query<'_, '_, (&Slot, &Displayed, &RelativeCursorPosition)>,
         mut floating: Single<'_, '_, &mut Node, With<FloatingStack>>,
         tooltip: Single<'_, '_, (&mut Text, &mut Visibility), With<Self>>,
@@ -209,7 +210,17 @@ impl Tooltip {
                     })
                 };
                 let hours = clock.now().total_hours;
-                Self::label(shown.0.as_ref()?, hours, rate, &names)
+                let label = Self::label(shown.0.as_ref()?, hours, rate, &names);
+                let Slot::Offer { side, index, .. } = *slot else {
+                    return label;
+                };
+                // The price of the goods comes below everything about them.
+                let bargain = desk.explain(
+                    (side, index),
+                    &player.inventory,
+                    &names.locale,
+                )?;
+                Some(format!("{}\n{bargain}", label?))
             });
         let (mut text, mut visibility) = tooltip.into_inner();
         visibility.set_if_neq(Visibility::shown(label.is_some()));

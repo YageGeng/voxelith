@@ -8,7 +8,8 @@ use voxelith_core::{
 use voxelith_protocol::{Carrying, PlaceBlock, PlayerPose};
 
 use crate::{
-    ChunkMap, DropSpawn, PlayerInventory, PlayerVitals, WorldClock, WorldRules,
+    ChunkMap, ColumnLoader, DropSpawn, PlayerInventory, PlayerVitals,
+    WorldClock, WorldRules,
     budget::{Request, Requests},
     environment::Environment,
     reports::Reports,
@@ -25,6 +26,8 @@ pub(crate) struct Edits<'w, 's> {
     pub(crate) clock: Res<'w, WorldClock>,
     // Edit targets use the same border as movement and streaming.
     rules: Res<'w, WorldRules>,
+    // Every column has brought along whose land it is.
+    loader: Res<'w, ColumnLoader>,
     // Share every committed write with fire and attachment handling.
     pub(crate) terrain: TerrainWriter<'w, 's>,
     players: Query<'w, 's, Reacher>,
@@ -41,12 +44,16 @@ pub(crate) struct Reach<'a> {
     chunks: &'a ChunkMap,
     content: &'a Content,
     border: WorldBorder,
+    land: &'a ColumnLoader,
     players: &'a Query<'a, 'a, Reacher>,
 }
 
 impl Reach<'_> {
     /// Why somebody with an animal in the arms can do nothing else.
     pub(crate) const LADEN: &'static str = "both arms carry an animal";
+
+    /// Why nobody can change anything where other people live.
+    pub(crate) const CLAIMED: &'static str = "this land belongs to somebody";
 
     /// Why nobody can do anything along a sight that is no number.
     pub(crate) const BLIND: &'static str = "no direction";
@@ -66,10 +73,30 @@ impl Reach<'_> {
         Ok(())
     }
 
-    /// Share reach, border and residency checks across clicks, holds and terrain edits.
+    /// Share reach, border and residency checks across holds and terrain edits.
     ///
-    /// Returns the block that a player aims at, which may stand in water.
+    /// Returns the block that a player aims at, which may stand in water. Nobody may change
+    /// anything on the land of others, or use what they have there.
     pub(crate) fn target(
+        &self,
+        player: Entity,
+        pos: BlockPos,
+    ) -> Result<BlockId, &'static str> {
+        let block = self.touch(player, pos)?;
+        self.unclaimed(pos)?;
+        Ok(block)
+    }
+
+    /// Require land that belongs to nobody.
+    pub(crate) fn unclaimed(&self, pos: BlockPos) -> Result<(), &'static str> {
+        if self.land.is_claimed(pos) {
+            return Err(Self::CLAIMED);
+        }
+        Ok(())
+    }
+
+    /// Run the same checks for whatever a player may do in the house of somebody else.
+    pub(crate) fn touch(
         &self,
         player: Entity,
         pos: BlockPos,
@@ -223,6 +250,7 @@ impl Reach<'_> {
     ) -> Result<CellState, &'static str> {
         let old = self.cell(pos)?;
         self.unhidden(pos)?;
+        self.unclaimed(pos)?;
         let blocks = &self.content.blocks;
         if !blocks.makes_room(old) {
             return Err("occupied cell");
@@ -255,6 +283,7 @@ impl Edits<'_, '_> {
             .chunks(&self.terrain.chunks)
             .content(self.content())
             .border(WorldBorder(self.rules.border))
+            .land(&self.loader)
             .players(&self.players)
             .build()
     }
@@ -736,6 +765,7 @@ impl Edits<'_, '_> {
             let at = BlockPos(pos.0 + across * step);
             if done.contains(&at)
                 || self.reach().cell(at).is_err()
+                || self.reach().unclaimed(at).is_err()
                 || self.reach().unhidden(at).is_err()
             {
                 continue;

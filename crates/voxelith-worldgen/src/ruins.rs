@@ -22,6 +22,17 @@ pub(crate) struct Ruin<'a> {
     turn: u8,
     pub rock: BlockId,
     bricks: BlockId,
+    /// The highest ground, by which a cellar lies level under all of the house. Without one,
+    /// every wall stands on its own ground.
+    #[builder(default)]
+    level: Option<i32>,
+}
+
+/// What the land has to say about a ruin on it.
+struct Footing {
+    rock: BlockId,
+    bricks: BlockId,
+    highest: i32,
 }
 
 impl Ruin<'_> {
@@ -111,8 +122,13 @@ impl Generator {
         if !area.touches(near) || area.contains(IVec2::ZERO) {
             return None;
         }
-        let (rock, bricks) = self.building_site(ruins, plan, area)?;
+        let Footing {
+            rock,
+            bricks,
+            highest,
+        } = self.building_site(ruins, plan, area)?;
         let ruin = Ruin::builder().plan(plan).area(area).turn(turn);
+        let ruin = ruin.level(plan.has_cellar().then_some(highest));
         Some(ruin.rock(rock).bricks(bricks).build())
     }
 
@@ -122,22 +138,23 @@ impl Generator {
         ruins: &Ruins,
         plan: &Plan,
         area: IRect,
-    ) -> Option<(BlockId, BlockId)> {
+    ) -> Option<Footing> {
         let rules = self.rules();
         let inside =
             |p: IVec2| rules.border.contains_block(BlockPos(p.extend(0).xzy()));
         if !inside(area.min) || !inside(area.max) {
             return None;
         }
-        let size = IVec2::splat(CHUNK_SIZE);
         let middle = (area.min + area.max).div_euclid(IVec2::splat(2));
         let (mut low, mut high) = (i32::MAX, i32::MIN);
         let mut found = None;
-        let (start, end) =
-            (area.min.div_euclid(size), area.max.div_euclid(size));
-        let columns = (start.y..=end.y)
-            .flat_map(|z| (start.x..=end.x).map(move |x| IVec2::new(x, z)));
-        for column in columns {
+        // A cellar would fill with water, and steps in the ground would open its walls.
+        let [rise, depth] = if plan.has_cellar() {
+            [1, 0]
+        } else {
+            [Ruins::RISE, Ruins::DEPTH]
+        };
+        for column in area.columns() {
             let sites = self.terrain(column);
             if sites.roots.iter().any(|root| area.contains(root.pos.xz())) {
                 return None;
@@ -150,9 +167,7 @@ impl Generator {
                     return None;
                 }
                 (low, high) = (low.min(surface.y), high.max(surface.y));
-                if high - low > Ruins::RISE
-                    || surface.water_depth() > Ruins::DEPTH
-                {
+                if high - low > rise || surface.water_depth() > depth {
                     return None;
                 }
                 if p == middle {
@@ -171,12 +186,20 @@ impl Generator {
         // The ground must be deep enough for the buried layers, and the sky high enough.
         let top = high + plan.height() as i32;
         let fits = low >= plan.buried as i32 && top < WORLD_HEIGHT;
-        found.filter(|_| fits)
+        // People who still live here have cleared away everything old.
+        let (rock, bricks) =
+            found.filter(|_| fits && !self.is_settled(area))?;
+        Some(Footing {
+            rock,
+            bricks,
+            highest: high,
+        })
     }
 
-    /// Tell whether a place belongs to a ruin, also where nothing is left of it.
-    pub(crate) fn is_ruin(&self, p: IVec2) -> bool {
-        self.ruins_near(IRect { min: p, max: p }).next().is_some()
+    /// Tell whether a place belongs to a building, also where nothing is left of it.
+    pub fn is_built(&self, p: IVec2) -> bool {
+        let area = IRect { min: p, max: p };
+        self.is_settled(area) || self.ruins_near(area).next().is_some()
     }
 }
 
@@ -234,12 +257,21 @@ impl ColumnPass<'_> {
         // Nothing crumbles below the ground.
         let end = (top + 1).saturating_sub(lost).max(buried);
         let wet = site.surface.water_depth() > 0;
+        // Steps would be too high to climb if they followed the ground above them. Whatever
+        // lies beside the house still rests on that.
+        let level = ruin.level.filter(|_| {
+            let mut below = ruin.plan.line(place).take(buried);
+            below.any(|part| part.is_some())
+        });
+        let raised = level.map_or(0, |level| level - site.surface.y);
+        let ground =
+            site.ground + raised.cast_unsigned() as usize * COLUMN_CELLS;
         for (layer, part) in ruin.plan.line(place).enumerate().take(end) {
             // Nothing but walls stands in the water.
             let Some(part) = part.filter(|part| !wet || part.is_wall()) else {
                 continue;
             };
-            let cell = (site.ground + (layer + 1) * COLUMN_CELLS)
+            let cell = (ground + (layer + 1) * COLUMN_CELLS)
                 .checked_sub(buried * COLUMN_CELLS)
                 .expect("checked depth of the ground");
             let old = cells.at(cell);
@@ -261,6 +293,7 @@ impl ColumnPass<'_> {
                 },
                 Part::Masonry => Some(ruin.rock),
                 Part::Water => Some(rules.layers.fresh_water),
+                Part::Hollow => Some(BlockId::AIR),
                 Part::Vessel => ruins.vessel(site.surface.temperature, unit),
                 Part::Block(looks) => {
                     let turn = draw.hash(WorldSeed::RUIN_PART) % 4;
@@ -285,7 +318,7 @@ mod tests {
     use crate::tests::Bundled;
     use glam::{DVec3, IVec3};
     use voxelith_core::{
-        CELL_COUNT, CellState, ChunkCells, LocalIndex, SEA_LEVEL,
+        CELL_COUNT, CellState, ChunkCells, LocalIndex, SEA_LEVEL, WorldBorder,
     };
 
     impl IRect {
@@ -300,13 +333,6 @@ mod tests {
         /// Find the place in the middle.
         fn middle(self) -> IVec2 {
             (self.min + self.max).div_euclid(IVec2::splat(2))
-        }
-
-        /// List the columns with a share of the area.
-        fn columns(self) -> Vec<IVec2> {
-            let columns = self.cells().map(|p| BlockPos(p.extend(0).xzy()));
-            let columns: HashSet<_> = columns.map(|p| p.column()).collect();
-            columns.into_iter().collect()
         }
     }
 
@@ -324,9 +350,8 @@ mod tests {
     impl Land {
         /// Generate the columns of an area, all of them in one world.
         fn of(world: &Generator, area: IRect) -> Self {
-            let columns = area.columns().into_iter();
             Self(
-                columns
+                area.columns()
                     .map(|p| (p, world.generate_column(p).into()))
                     .collect(),
             )
@@ -348,7 +373,7 @@ mod tests {
         let world = pack.world(3);
         let mut counts = HashSet::new();
         for ruin in world.ruins_near(IRect::around(900)) {
-            let columns = ruin.area.columns();
+            let columns: Vec<_> = ruin.area.columns().collect();
             if columns.len() == 1 || counts.contains(&columns.len()) {
                 continue;
             }
@@ -426,6 +451,35 @@ mod tests {
         assert!(vessels > 50 && wet > 50, "{vessels} {wet}");
     }
 
+    /// A cellar is level under uneven ground, so every step of its stairs is one block high.
+    #[test]
+    fn cellars_are_level() {
+        let pack = Bundled::load();
+        let mut uneven = 0;
+        for seed in 0..=3 {
+            let world = pack.world(seed);
+            for ruin in world.ruins_near(IRect::around(1500)) {
+                let Some(level) = ruin.level else { continue };
+                let land = Land::of(&world, ruin.area);
+                let lowest = ruin.area.cells().map(|p| world.surface(p).y);
+                uneven += u32::from(lowest.min() < Some(level));
+                let bottom = level - ruin.plan.buried as i32 + 1;
+                for p in ruin.area.cells() {
+                    let line = ruin.plan.line(ruin.cell(p));
+                    let line = (bottom..=level).zip(line);
+                    for (y, part) in line {
+                        let Some(part) = part else { continue };
+                        let block = land.cell(p, y).block;
+                        let empty = block == BlockId::AIR;
+                        let hollow = matches!(part, Part::Hollow);
+                        assert_eq!(empty, hollow, "{seed}: {p}, {y}");
+                    }
+                }
+            }
+        }
+        assert!(uneven > 3, "{uneven}");
+    }
+
     /// A ruin gives way to every tree, and changes nothing that is not on its own land.
     #[test]
     fn ruins_leave_the_trees_alone() {
@@ -439,7 +493,7 @@ mod tests {
         let mut shaded = 0;
         for ruin in world.ruins_near(IRect::around(1200)) {
             let [new, old] = [&world, &bare].map(|it| Land::of(it, ruin.area));
-            for p in ruin.area.columns().into_iter().flat_map(|column| {
+            for p in ruin.area.columns().flat_map(|column| {
                 let min = column * CHUNK_SIZE;
                 let max = min + CHUNK_SIZE - 1;
                 IRect { min, max }.cells()
@@ -493,19 +547,25 @@ mod tests {
     #[test]
     fn walls_are_of_the_rock_below() {
         let mut pack = Bundled::load();
-        let world = pack.world(5);
+        let config = pack.config.clone();
         let ruins = pack.config.ruins.take().unwrap();
-        let bare = pack.world(5);
         let known: Vec<_> = ruins.rocks.iter().map(|it| it.0).collect();
         let mut pools = 0;
-        for ruin in world.ruins_near(IRect::around(1500)) {
-            let p = ruin.area.middle();
-            let surface = world.surface(p);
-            pools += usize::from(surface.pool_depth > 0);
-            let land = Land::of(&bare, IRect { min: p, max: p });
-            let line = (0..=surface.y).rev().map(|y| land.cell(p, y).block);
-            let rock = line.into_iter().find(|id| known.contains(id));
-            assert_eq!(rock, Some(ruin.rock), "{p}");
+        // Hardly any ruin stands in a raised pool.
+        for seed in 5..=7 {
+            let border = WorldBorder::DEFAULT_RADIUS;
+            let world = Generator::new(seed, border, config.clone());
+            let bare = pack.world(seed);
+            for ruin in world.ruins_near(IRect::around(1200)) {
+                let p = ruin.area.middle();
+                let surface = world.surface(p);
+                pools += usize::from(surface.pool_depth > 0);
+                let land = Land::of(&bare, IRect { min: p, max: p });
+                let line = (0..=surface.y).rev();
+                let mut line = line.map(|y| land.cell(p, y).block);
+                let rock = line.find(|id| known.contains(id));
+                assert_eq!(rock, Some(ruin.rock), "{p}");
+            }
         }
         assert!(pools > 0);
     }
@@ -517,7 +577,7 @@ mod tests {
         let mut pack = Bundled::load();
         // The shipped rules would put a broken corner onto the origin of this world.
         let world = Generator::new(152_423, 7, pack.config.clone());
-        assert!(!world.is_ruin(IVec2::ZERO));
+        assert!(!world.is_built(IVec2::ZERO));
         let y = world.surface_height(0, 0).max(SEA_LEVEL - 1) + 1;
         let origin = DVec3::new(0.5, f64::from(y), 0.5);
         assert_eq!(world.spawn_point(), origin);
@@ -526,9 +586,9 @@ mod tests {
         ruins.spacing = 32;
         for seed in 0..20 {
             let world = Generator::new(seed, 7, pack.config.clone());
-            assert!(!world.is_ruin(IVec2::ZERO), "{seed}");
+            assert!(!world.is_built(IVec2::ZERO), "{seed}");
             let spawn = world.spawn_point().floor().as_ivec3();
-            assert!(!world.is_ruin(spawn.xz()), "{seed}: {spawn}");
+            assert!(!world.is_built(spawn.xz()), "{seed}: {spawn}");
         }
     }
 

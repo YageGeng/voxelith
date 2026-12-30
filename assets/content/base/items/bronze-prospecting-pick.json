@@ -6,7 +6,7 @@
     "poor": {"tool.durability": 420, "tool.speed": 2.7, "tool.tier": 2}
   },
   "code": "{variant}-bronze-prospecting-pick",
-  "tags": ["bronze-tools"],
+  "tags": ["bronze-tools", "prospecting-picks"],
   "texture": "item/{variant}_bronze_prospecting_pick",
   "grip": "handle",
   "model": {"boxes": [

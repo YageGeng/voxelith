@@ -123,6 +123,14 @@ impl WorldSeed {
     /// Take the blocks off the top of a wall, one channel for each of them.
     pub(crate) const RUIN_DECAY: u32 = Self::RUIN_PLAN + 5;
 
+    /// Decide whether a square has a settlement, and look at one place after the other, with
+    /// its turn and its offsets. Every kind has channels of its own.
+    pub(crate) const SETTLEMENT: u32 = (1 << 28) + Self::LIST;
+    /// The channels of one place.
+    pub(crate) const SETTLEMENT_TRY: u32 = 3;
+    /// The channels of one kind.
+    pub(crate) const SETTLEMENT_KIND: u32 = 1 << 8;
+
     /// Jitter the outcrops of each mineral on a wide grid of their own, in pack order.
     pub(crate) const OUTCROP_JITTER: [u32; 2] =
         [1 << 30, (1 << 30) + Self::LIST];

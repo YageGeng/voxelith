@@ -246,6 +246,7 @@ impl UseAction {
             | BlockRole::Trap(_)
             | BlockRole::Bed
             | BlockRole::Sign
+            | BlockRole::Trader
             | BlockRole::Door
             | BlockRole::Container
             | BlockRole::Pot

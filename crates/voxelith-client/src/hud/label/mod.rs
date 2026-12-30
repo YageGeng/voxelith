@@ -61,6 +61,7 @@ impl Label<'_> {
             Aim::Column(block) => hint(block, "column.use"),
             Aim::Rope(block) => hint(block, "rope.use"),
             Aim::Sign { block, .. } => hint(block, "sign.use"),
+            Aim::Trader { block, .. } => hint(block, "trade.use"),
             Aim::Trap { block, .. } => hint(block, "trap.use"),
             _ => None,
         }

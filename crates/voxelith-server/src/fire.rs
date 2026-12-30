@@ -353,8 +353,9 @@ impl Edits<'_, '_> {
         matches!(action, Some(KilnAction::Light(Lighter::Drill(_))))
     }
 
-    /// Light a pit or a kiln, whose fuel and stage the caller has checked.
-    pub(crate) fn light(&mut self, player: Entity, pos: BlockPos) {
+    /// Light a pit or a kiln, whose fuel and stage the caller has checked. Tell whether it
+    /// burns.
+    pub(crate) fn light(&mut self, player: Entity, pos: BlockPos) -> bool {
         let blocks = self.terrain.fires.blocks;
         let cell = self.terrain.cell(pos);
         if let Some(charring) = blocks.charring
@@ -369,7 +370,8 @@ impl Edits<'_, '_> {
         {
             forge.settle(false, hours);
         }
-        if let Some(lit) = cell.and_then(|cell| blocks.kindled(cell)) {
+        let lit = cell.and_then(|cell| blocks.kindled(cell));
+        if let Some(lit) = lit {
             tracing::debug!("{player} lit the fire at {pos:?}");
             // A kiln needs a flame that somebody has made before.
             if blocks.hearth(lit.block).is_some() {
@@ -377,6 +379,7 @@ impl Edits<'_, '_> {
             }
             self.apply(pos, lit);
         }
+        lit.is_some()
     }
 }
 

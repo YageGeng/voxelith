@@ -20,6 +20,7 @@ use crate::{
     luck::Luck,
     save::{OpenWorld, SaveQueue},
     spoilage::SettledHour,
+    trading::{Hints, Stalls},
     world::Registry,
 };
 
@@ -79,6 +80,7 @@ impl ServerConfig {
         // Resolve fire variants before accepting edits or loading saved fires.
         let fires = Fires::try_from(registry.as_ref())?;
         // Publish a new header only after every content check has passed.
+        let stalls = Stalls::from(world.stalls.clone());
         let (save, rules, time) = world.commit()?;
         // A damaged file gets another name, which needs the lock.
         let strays = save.load_strays(&registry)?;
@@ -101,6 +103,8 @@ impl ServerConfig {
         .insert_resource(rules)
         .insert_resource(save)
         .insert_resource(fires)
+        .insert_resource(stalls)
+        .init_resource::<Hints>()
         .insert_resource(Registry(registry))
         .add_plugins((
             MinimalPlugins.build().disable::<ScheduleRunnerPlugin>(),

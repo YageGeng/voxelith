@@ -224,7 +224,10 @@ impl Interaction<'_, '_> {
                 let items = &self.target.content.0.items;
                 let gear = input.tool.def(items).and_then(ItemDef::gear);
                 let own = felling.filter(|felling| {
-                    felling.pos == input.pos && matches!(gear, Some(Gear::Axe))
+                    // Land of others gives way to no tool at all.
+                    let never = felling.seconds == 0.;
+                    felling.pos == input.pos
+                        && (never || matches!(gear, Some(Gear::Axe)))
                 });
                 if let Some(felling) = own {
                     self.progress.stretch(felling.seconds);

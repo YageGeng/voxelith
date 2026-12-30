@@ -370,7 +370,7 @@ impl BedNotice {
 #[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FellingTime {
     pub pos: BlockPos,
-    /// Counted from the start of the attempt.
+    /// Counted from the start of the attempt. Nothing at all where nobody may mine.
     pub seconds: f32,
 }
 

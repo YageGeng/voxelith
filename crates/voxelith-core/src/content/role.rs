@@ -17,6 +17,8 @@ pub enum BlockRole {
     /// Either half of a bed.
     Bed,
     Sign,
+    /// Either half of the place of a trader.
+    Trader,
     /// Either half of something that opens and closes.
     Door,
     /// A fire pit, an oven or a forge, and whether it burns.
@@ -65,6 +67,7 @@ impl BlockRole {
             | Self::Trap(_)
             | Self::Bed
             | Self::Sign
+            | Self::Trader
             | Self::Door
             | Self::Hearth(..)
             | Self::Station
@@ -109,6 +112,7 @@ impl Content {
         match def.furniture() {
             Some(Furniture::Bed) => return BlockRole::Bed,
             Some(Furniture::Sign) => return BlockRole::Sign,
+            Some(Furniture::Trader) => return BlockRole::Trader,
             None => {},
         }
         if def.toggles().is_some() {

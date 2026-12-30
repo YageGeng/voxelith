@@ -96,6 +96,8 @@ class Coat:
     # The caps of the parts, which only show in the gaps of a bent arm
     lining: Material
     hem: Mapping[str, Sequence[int]] = LONG_HEM
+    # The last row of the sleeves
+    wrist: int = WRIST
 
     def beside_neckline(self, spot: Spot) -> bool:
         """Tell the border around the neckline."""
@@ -140,7 +142,7 @@ class Coat:
 
         def sleeve(spot: Spot) -> RGB | None:
             """Paint down to the wrist."""
-            if spot.y > WRIST:
+            if spot.y > self.wrist:
                 return None
             return self.sleeve(spot, limb_light(spot) + 0.7 - 0.04 * spot.y)
 

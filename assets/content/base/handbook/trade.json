@@ -1,0 +1,32 @@
+{
+  "code": "trade",
+  "order": 123,
+  "icon": "copper-coin",
+  "about": [
+    "copper-coin",
+    "trader-ore",
+    "trader-ore-upper",
+    "trader-farm",
+    "trader-farm-upper",
+    "trader-cloth",
+    "trader-cloth-upper",
+    "trader-camp",
+    "trader-camp-upper",
+    "lantern",
+    "lantern-hanging",
+    "banner-pole",
+    "banner-pole-upper",
+    "crate",
+    "sacks",
+    "barrel",
+    "stall-counter",
+    "cart-wheel",
+    "awning"
+  ],
+  "goals": [
+    {
+      "code": "trade",
+      "feat": "trade"
+    }
+  ]
+}

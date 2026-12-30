@@ -40,7 +40,8 @@ impl Edits<'_, '_> {
             // Ignition by hand requires a timed HoldUse, never a single Interact.
             (Some(Ok(ForgeAction::Light(Lighter::Drill(_)))), _) => return,
             (Some(Ok(ForgeAction::Light(Lighter::Torch))), _) => {
-                return self.light(id, pos);
+                self.light(id, pos);
+                return;
             },
             (Some(Ok(ForgeAction::AddFuel(hours))), _) => {
                 forge.fuel_hours += hours;

@@ -217,6 +217,7 @@ impl Edits<'_, '_> {
         cells.sort_by_key(|it| it.length_squared());
         for at in cells.into_iter().map(|step| BlockPos(root.0 + step)) {
             if self.reach().cell(at).is_err()
+                || self.reach().unclaimed(at).is_err()
                 || self.reach().unhidden(at).is_err()
             {
                 continue;
@@ -320,6 +321,9 @@ impl Edits<'_, '_> {
             // A job in flight still holds it.
             self.environment.edited(column);
         }
+        let ours = cells.map(|at| self.reach().unclaimed(at).is_ok());
+        let cells = cells.into_iter().zip(ours);
+        let cells = cells.filter_map(|(at, ours)| ours.then_some(at));
         self.terrain
             .edit_farms(cells, |farm, crop| farm.soak(crop, temperature));
     }

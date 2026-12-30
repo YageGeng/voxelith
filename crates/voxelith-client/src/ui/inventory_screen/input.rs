@@ -6,13 +6,17 @@ use bevy::{
     ui::{CalculatedClip, RelativeCursorPosition, UiGlobalTransform},
 };
 use voxelith_core::{
-    BlockPos, ClickButton, GameMode, HeldSlot, InventoryAction, ItemId, SlotRef,
+    Bargain, BlockPos, ClickButton, GameMode, HeldSlot, InventoryAction,
+    ItemId, SlotRef,
 };
+
+use voxelith_protocol::TradeRequest;
 
 use super::{
     Catalog, Frame, Slot, SpreadPreview,
     catalog::CatalogBar,
     gesture::{Cells, MenuMouse, Pointed},
+    trade::{Desk, OnOffer},
 };
 use crate::{
     Paused,
@@ -84,6 +88,10 @@ pub(super) struct ScreenInput<'w, 's> {
     wheel: Local<'s, Wheel>,
     /// Where the wheel turned last, since a part of a notch belongs to one place.
     turned: Local<'s, Option<Pointed>>,
+    /// Bargains go to the trader on the screen instead of the inventory.
+    desk: Desk<'w>,
+    goods: Res<'w, OnOffer>,
+    trades: MessageWriter<'w, TradeRequest>,
     /// The chest under the current gesture.
     chest: Local<'s, Option<BlockPos>>,
 }
@@ -123,6 +131,9 @@ impl ScreenInput<'_, '_> {
             Some((&Slot::Cell(slot), ..)) => Pointed::Cell(slot),
             Some((&Slot::Creative(item), ..)) => Pointed::Creative(item),
             Some((&Slot::Shape(item), ..)) => Pointed::Shape(item),
+            Some((&Slot::Offer { side, index, .. }, ..)) => {
+                Pointed::Offer(side, index)
+            },
             _ if self
                 .panels
                 .iter()
@@ -279,17 +290,26 @@ impl ScreenInput<'_, '_> {
                 _ => None,
             };
             *self.held = Some((key, shape));
-            // A press on this part of the frame belongs to Bevy until release.
-            // Starting even an empty spread here would place items on the way out.
-            if self.position.is_some_and(|pos| self.over_scrollbar(pos)) {
+            if let Pointed::Offer(side, index) = pointed {
+                let all = quick;
+                let bargain = Bargain { side, index, all };
+                let bags = &actions.player.inventory;
+                let request = self.desk.request(bargain, &self.goods, bags);
+                self.trades.write_batch(request);
+            } else if self.position.is_some_and(|pos| self.over_scrollbar(pos))
+            {
+                // A press on this part of the frame belongs to Bevy until release.
+                // Starting even an empty spread here would place items on the way out.
                 self.mouse.cancel();
                 return None;
-            }
-            let now = self.time.elapsed();
-            let cells = Cells::from(&*actions);
-            for action in self.mouse.press(&cells, button, pointed, quick, now)
-            {
-                actions.send(action);
+            } else {
+                let now = self.time.elapsed();
+                let cells = Cells::from(&*actions);
+                for action in
+                    self.mouse.press(&cells, button, pointed, quick, now)
+                {
+                    actions.send(action);
+                }
             }
             // A notch has no release of its own.
             if key.is_wheel() {

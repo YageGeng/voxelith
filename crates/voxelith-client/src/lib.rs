@@ -194,7 +194,7 @@ impl Plugin for GameplayPlugin {
                 hud::HudPlugin,
                 hints::HintPlugin,
                 sleep::SleepPlugin,
-                (sounds::SoundPlugin, bees::BeesPlugin),
+                (sounds::SoundPlugin, bees::BeesPlugin, avatar::KeeperPlugin),
                 rooms::RoomPlugin,
             ),
             // Install inventory input in the same schedule as the HUD.

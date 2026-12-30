@@ -9,7 +9,7 @@ use typed_builder::TypedBuilder;
 
 use super::{
     Avatar, AvatarInput, AvatarItems, AvatarSkin, Grasp, Hand, HandInput,
-    Joint, LocalAvatar, Side,
+    Joint, LocalAvatar, Side, Sleeves,
 };
 use crate::{
     ClientState, WorldCamera, items::ItemLook, view::Perspective,
@@ -86,7 +86,7 @@ impl Arm {
         mut commands: Commands<'_, '_>,
         (view, vitals): (Res<'_, Perspective>, Res<'_, LocalVitals>),
         skin: Res<'_, AvatarSkin>,
-        local: Single<'_, '_, (&Avatar, &AvatarInput), With<LocalAvatar>>,
+        local: Single<'_, '_, (&Sleeves, &AvatarInput), With<LocalAvatar>>,
         camera: Single<'_, '_, Entity, With<WorldCamera>>,
         arms: Query<'_, '_, Entity, With<Self>>,
     ) {
@@ -100,9 +100,9 @@ impl Arm {
             return;
         }
         // Re-enter the view with the current item even if F5 interrupted an equip.
-        let (avatar, input) = *local;
+        let (Sleeves(sleeves), input) = *local;
         for side in Side::ALL {
-            let sleeve = side.select(avatar.sleeves.each_ref()).clone();
+            let sleeve = side.select(sleeves.each_ref()).clone();
             commands.spawn((
                 ChildOf(*camera),
                 DespawnOnExit(ClientState::Playing),

@@ -382,6 +382,7 @@ impl StateFile {
             .partner
             .as_ref()
             .is_some_and(|half| half.at == PartnerSide::Front);
+        let upright = self.partner.is_some() && !ahead;
         file.check([
             (
                 !ahead || self.facing,
@@ -404,6 +405,12 @@ impl StateFile {
                 self.furniture != Some(Furniture::Sign) || self.facing,
                 "state.furniture",
                 "only a block with a facing has a front to write on",
+            ),
+            (
+                self.furniture != Some(Furniture::Trader)
+                    || self.facing && upright,
+                "state.furniture",
+                "a trader needs a facing and an upper half",
             ),
         ])
     }

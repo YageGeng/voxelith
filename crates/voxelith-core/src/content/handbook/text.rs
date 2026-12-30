@@ -9,7 +9,7 @@ use crate::{
     ContentError, Exposure, Farm, Flow, FoodDef, Forge, Garment, Hive,
     Individual, Ingredient, ItemDef, ItemStack, MapTile, Metal, Night,
     Nutrition, Pen, Quality, Readings, RecipeInput, Room, Samples, SignText,
-    Territory, Translations, UseAction, Vitals, Waypoints, WeaponDef,
+    Stall, Territory, Translations, UseAction, Vitals, Waypoints, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -324,6 +324,7 @@ impl GuideWriter<'_> {
             ("territory", field) => Territory::rule(field),
             ("sign", field) => SignText::rule(field),
             ("quality", field) => Quality::rule(field),
+            ("trade", field) => Stall::rule(field),
             ("mend", "lost") => Some(ItemStack::LOST.into()),
             ("map", field) => {
                 MapTile::rule(field).or_else(|| Waypoints::rule(field))

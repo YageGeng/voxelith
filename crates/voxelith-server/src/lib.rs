@@ -69,6 +69,8 @@ mod streaming;
 // Player edits, loading and seasonal updates share attachment handling.
 mod terrain;
 mod thread;
+// Goods, coins and the land around the houses of others.
+mod trading;
 // Clients only hear of what is near them.
 mod views;
 // Survival runs only on authoritative poses.
@@ -239,7 +241,7 @@ impl ServerPlugin {
                 // Clients replay changes in this order, so edits follow the season.
                 environment::Environment::hourly,
                 PlayerInventory::close_lost,
-                PlayerInventory::receive,
+                (PlayerInventory::receive, trading::Market::trade).chain(),
                 HeldUse::resolve(),
                 // The hands are settled, and so is the bait in them.
                 Fishery::fish,
@@ -307,6 +309,7 @@ impl ServerPlugin {
             )
                 .chain()
                 .in_set(Gameplay),
+            (trading::Market::warn, trading::Hints::tell),
             // Newly streamed pits need replicas even when their fuel is frozen, and whatever
             // has come with them can be seen as well.
             fire::Fires::publish,
