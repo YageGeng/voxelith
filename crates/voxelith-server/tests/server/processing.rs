@@ -388,6 +388,14 @@ fn a_pan_dries_salt_while_the_world_is_closed() {
     h.interact(0, pos, Hotbar(0));
     h.pump(2);
     assert_eq!((h.owned(0, "base:salt"), h.code(pos)), (2, "salt-pan"));
+    // Nobody pays in creative mode, and gets no empty pot either.
+    let pots = h.owned(0, "base:cooking-pot");
+    h.player(0).mode = GameMode::Creative;
+    h.in_hand(0, "base:cooking-pot-brine", 1);
+    h.drill(pos);
+    h.pump(40);
+    assert_eq!(h.code(pos), "salt-pan-brine");
+    assert_eq!(h.owned(0, "base:cooking-pot"), pots);
     assert!(h.deeds().items.contains("base:salt") && h.reached("salt"));
 }
 

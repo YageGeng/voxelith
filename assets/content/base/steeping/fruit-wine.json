@@ -1,0 +1,6 @@
+{
+  "liquid": {"item": "liquid-water", "count": 1},
+  "goods": {"tag": "berries", "count": 1},
+  "hours": 240,
+  "output": {"item": "liquid-fruit-wine", "count": 1}
+}

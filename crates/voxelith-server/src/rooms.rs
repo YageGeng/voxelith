@@ -102,7 +102,7 @@ impl Surroundings<'_> {
         &mut self,
         pose: &PlayerPose,
         player: &PlayerInventory,
-        bed: Option<BlockPos>,
+        (bed, wetness): (Option<BlockPos>, f32),
     ) -> Option<Exposure> {
         let head = BlockPos::from(pose.eye());
         let feet = BlockPos::from(pose.position);
@@ -177,7 +177,10 @@ impl Surroundings<'_> {
                 } else {
                     air
                 })
-                .clothes(player.inventory.warmth(&self.registry.0) + blanket)
+                .clothes(
+                    player.inventory.warmth(wetness, &self.registry.0)
+                        + blanket,
+                )
                 .fire(heat)
                 .soaking(soaking)
                 .build(),

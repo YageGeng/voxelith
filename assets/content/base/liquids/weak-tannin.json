@@ -1,0 +1,4 @@
+{
+  "liquid": "liquid-weak-tannin",
+  "vessels": [{"empty": "bucket", "full": "bucket-weak-tannin", "liters": 10}]
+}

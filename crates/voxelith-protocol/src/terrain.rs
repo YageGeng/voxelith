@@ -9,9 +9,9 @@ use voxelith_climate::{
     ClimateClock, ClimateGrid, WeatherInstant, WeatherSample,
 };
 use voxelith_core::{
-    Blank, BlockId, BlockPos, Bloomery, COLUMN_CELLS, Cast, CellNote,
+    Barrel, Blank, BlockId, BlockPos, Bloomery, COLUMN_CELLS, Cast, CellNote,
     CellState, ChunkCells, ChunkPos, ColumnPos, Embers, Farm, FarmStall,
-    ItemStack, LocalIndex, PitTop, SignText, Smoulder,
+    ItemId, ItemStack, LocalIndex, PitTop, SignText, Smoulder,
 };
 
 /// One X-fastest climate grid shared by all vertical layers.
@@ -191,6 +191,22 @@ pub struct CastChanged {
     pub cast: Cast,
 }
 
+/// Somebody changed what is in a barrel, or its lid, or something has run into it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BarrelChanged {
+    pub pos: BlockPos,
+    pub barrel: Barrel,
+}
+
+/// A liquid on its way down gutters and pipes into the barrel below the last of them.
+#[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Runnel {
+    /// The item that stands for a liter of it.
+    pub liquid: ItemId,
+    /// Every cell from the source to the end.
+    pub way: Vec<BlockPos>,
+}
+
 /// Somebody wrote on a sign. Empty text clears it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignChanged {
@@ -284,6 +300,7 @@ pub enum TerrainEvent {
     Blank(BlankChanged),
     Anvil(AnvilChanged),
     Cast(CastChanged),
+    Barrel(BarrelChanged),
     Sign(SignChanged),
     Tended(PlantTended),
     /// Follows the edit that makes new farmland. Any other block there ends it.
@@ -301,6 +318,7 @@ impl TerrainEvent {
                 let note = |note: &CellNote| match note {
                     CellNote::Anvil(_) => Self::METAL,
                     CellNote::Cast(_) => Self::CAST,
+                    CellNote::Barrel(_) => Self::BARREL,
                     CellNote::Blank(_)
                     | CellNote::Rope(_)
                     | CellNote::Sign(_) => 1,
@@ -322,6 +340,7 @@ impl TerrainEvent {
             | Self::Tended(_) => 0,
             Self::Anvil(change) => change.stack.map_or(0, |_| Self::METAL),
             Self::Cast(_) => Self::CAST,
+            Self::Barrel(_) => Self::BARREL,
         };
         (entries + 1) * Self::ENTRY
     }
@@ -332,6 +351,8 @@ impl TerrainEvent {
     const METAL: usize = 7;
     /// The same for a mould with metal in it.
     const CAST: usize = 2;
+    /// The same for a barrel with liquid and goods.
+    const BARREL: usize = 4;
 }
 
 /// Replicate whole fuel minutes and rounded cooking times, leaving precise timers on the

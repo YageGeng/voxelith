@@ -1,0 +1,6 @@
+{
+  "liquid": {"item": "liquid-water", "count": 2},
+  "goods": {"item": "dry-grass", "count": 8},
+  "hours": 168,
+  "output": {"item": "silage", "count": 3}
+}

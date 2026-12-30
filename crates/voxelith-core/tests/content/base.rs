@@ -399,6 +399,10 @@ fn only_rooted_blocks_need_support() {
                 "base:forge",
                 "base:bloomery",
                 "base:hide-bellows",
+                "base:small-bellows",
+                "base:scraping-beam",
+                "base:clay-pipes",
+                "base:leather-backpack",
                 "base:fire-bricks",
                 "base:helve-hammer",
                 "base:iron-anvil",
@@ -410,7 +414,6 @@ fn only_rooted_blocks_need_support() {
                 "base:banner-pole",
                 "base:crate",
                 "base:sacks",
-                "base:barrel",
                 "base:stall-counter",
                 "base:cart-wheel",
                 "base:millstone",
@@ -420,7 +423,9 @@ fn only_rooted_blocks_need_support() {
                 "base:painted-vessel",
             ]
             .iter()
-            .any(|prefix| code.starts_with(prefix));
+            .any(|prefix| code.starts_with(prefix))
+            // Its tap hangs on the side.
+            || code == "base:barrel";
         let support = Fixtures::below(block)
             .map_or(BlockSupport::Below, |lower| {
                 BlockSupport::BelowAny(Box::new([lower]))

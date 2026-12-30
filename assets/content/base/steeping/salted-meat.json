@@ -1,0 +1,6 @@
+{
+  "liquid": {"item": "liquid-brine", "count": 1},
+  "goods": {"item": "raw-meat", "count": 2},
+  "hours": 72,
+  "output": {"item": "salted-meat", "count": 2}
+}

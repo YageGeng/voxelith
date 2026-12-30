@@ -511,14 +511,14 @@ impl RecipeLoader<'_> {
     /// contents.
     ///
     /// Plain food would keep the ingredients of a meal on top of its own value, and a
-    /// meal without ingredients is worth nothing.
+    /// meal without ingredients is worth nothing. Nothing goes on as a liquid.
     fn suits(&self, carried: ItemId, made: ItemId) -> bool {
         let traits = |item| {
             let def = self.items.def(item)?;
             let meal = def.food.filter(FoodDef::is_meal);
             Some((def.durability(), meal.map(|food| food.rots_into)))
         };
-        traits(carried) == traits(made)
+        traits(carried) == traits(made) && !self.items.is_liquid(made)
     }
 
     /// Resolve something that a batch makes anew.
@@ -534,7 +534,7 @@ impl RecipeLoader<'_> {
     }
 
     /// Resolve an item with a count that fits one stack.
-    fn stack(
+    pub(super) fn stack(
         &self,
         output: &OutputFile,
         path: &str,
@@ -692,7 +692,7 @@ impl Ingredient {
     }
 
     /// List everything that it accepts.
-    fn members(
+    pub(super) fn members(
         self,
         items: &ItemRegistry,
     ) -> impl Iterator<Item = (ItemId, &ItemDef)> {

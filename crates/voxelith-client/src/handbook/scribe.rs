@@ -4,8 +4,8 @@ use std::{collections::BTreeSet, fmt::Display, ops::RangeInclusive};
 use voxelith_core::{
     AnimalId, BlockDef, BlockId, BlockRegistry, BlockSupport, Content, Embers,
     FireContent, FishSize, Flow, FoodCategory, FoodDef, Furniture, Gear,
-    GuideWriter, Hearth, Ingredient, ItemDef, ItemId, Nutrient, Step, ToolKind,
-    Way, Work,
+    GuideWriter, HOURS_PER_DAY, Hearth, Ingredient, ItemDef, ItemId, Nutrient,
+    Step, ToolKind, Way, Work,
 };
 
 use crate::i18n::Words;
@@ -258,6 +258,23 @@ impl<'a> Scribe<'a> {
             Step::Light => self.words.format("handbook.light", &[blocks()]),
             Step::BurnOut { hours } => timed("handbook.burn_out", *hours),
             Step::Change => self.words.format("handbook.change", &[blocks()]),
+            Step::Steep { hours } if *hours > 0. => {
+                let time = if *hours >= 48. {
+                    let days = f64::from(*hours) / HOURS_PER_DAY;
+                    let days = [("days", days.to_string())];
+                    self.words.format("barrel.days", &days)
+                } else {
+                    let hours = [("hours", hours.to_string())];
+                    self.words.format("barrel.hours", &hours)
+                };
+                let time = ("time", time);
+                self.words.format("handbook.steep", &[blocks(), time])
+            },
+            Step::Steep { .. } => {
+                self.words.format("handbook.mix", &[blocks()])
+            },
+            Step::Pour => self.words.format("handbook.pour", &[blocks()]),
+            Step::Draw => self.words.format("handbook.draw", &[blocks()]),
             Step::Rot => plain("handbook.rot"),
             Step::Fish(_) => plain("handbook.fish"),
             Step::Junk { .. } => plain("handbook.junk"),

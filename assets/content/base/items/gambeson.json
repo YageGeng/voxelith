@@ -1,0 +1,12 @@
+{
+  "code": "gambeson",
+  "texture": "item/gambeson",
+  "garment": {
+    "slot": "armor",
+    "blows": 100,
+    "warmth": 3,
+    "soaks": true,
+    "armor": {"flat": 1.0, "share": 0.15, "level": 2, "slows": 0.03},
+    "texture": "entity/gambeson"
+  }
+}

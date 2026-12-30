@@ -6,8 +6,8 @@ use tempfile::TempDir;
 use voxelith_core::{
     BlockDef, BlockId, BlockRegistry, Charring, Content, ContentError, Deeds,
     Feat, FireContent, Gear, GuideText, GuideWriter, Hearth, Ingredient,
-    ItemId, Page, Process, Smithing, Smoulder, Step, ToolKind, Translations,
-    Way, Ways, Yield,
+    ItemId, Page, Process, RecipeInput, Smithing, Smoulder, Step, ToolKind,
+    Translations, Way, Ways, Yield,
 };
 
 use crate::Fixtures;
@@ -274,7 +274,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 71);
+        assert_eq!(texts.len(), 74);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -284,6 +284,20 @@ fn shipped_guides_are_filled_in() {
     }
     assert!(find(&zh, "野外的食物").contains("5 月到 6 月成熟"));
     assert!(find(&en, "Food in the Wild").contains("from May to June"));
+    let tanning = find(&zh, "制革");
+    for fact in [
+        "每 5 升水放一份石灰粉",
+        "一张要 2 升。封桶，等 20 小时",
+        "先泡弱单宁，3 天",
+        "再泡强单宁，4.5 天",
+        "封 12 天，一步就成皮革",
+    ] {
+        assert!(tanning.contains(fact), "{fact}: {tanning}");
+    }
+    assert!(
+        find(&en, "Brewing, Cheese and Curing")
+            .contains("2 salt into every 5 liters")
+    );
     assert!(find(&zh, "坑窑").contains("先盖 8 份干草，再盖 8 根树枝"));
     assert!(find(&en, "Pit Kiln").contains("after 8 hours"));
     assert!(find(&en, "Pit Kiln").contains("press [<use>]"));
@@ -924,7 +938,7 @@ fn sources_keep_their_word() {
                 };
                 items.def(item).expect(code)
             };
-            let only = |input: &voxelith_core::RecipeInput| match input.item {
+            let only = |input: &RecipeInput| match input.item {
                 Ingredient::Item(item) => item,
                 _ => panic!("{code}: expected items in {way:?}"),
             };
@@ -1192,6 +1206,43 @@ fn sources_keep_their_word() {
                         && made.eq([(*output, *count.start())]
                             .into_iter()
                             .chain(way.also.iter().copied()))
+                },
+                Step::Steep { hours } => {
+                    content.steeping.all().iter().any(|steep| {
+                        let (liquid, liters) = steep.liquid;
+                        let liquid = RecipeInput {
+                            item: Ingredient::Item(liquid),
+                            count: liters,
+                        };
+                        steep.output == (*output, *count.start())
+                            && steep.hours.to_bits() == hours.to_bits()
+                            && [Some(liquid), steep.goods]
+                                .into_iter()
+                                .flatten()
+                                .eq(inputs.iter().copied().copied())
+                    })
+                },
+                Step::Pour | Step::Draw => {
+                    let vessel = only(inputs[0]);
+                    let mut vessels = content.liquids.all().iter();
+                    vessels.any(|it| match way.step {
+                        Step::Pour => {
+                            it.full == vessel
+                                && (it.liquid, it.liters)
+                                    == (*output, *count.start())
+                                && (id == it.liquid || id == it.empty)
+                        },
+                        _ => {
+                            it.empty == vessel
+                                && it.full == id
+                                && inputs[1].count == it.liters
+                                && inputs[1].item == Ingredient::Item(it.liquid)
+                        },
+                    })
+                },
+                Step::Fill if content.liquids.full(id).is_some() => {
+                    let vessel = content.liquids.full(id).expect(code);
+                    vessel.source.is_some() && vessel.empty == only(inputs[0])
                 },
                 Step::Fill | Step::Reduce { .. } => {
                     let fire = FireContent::try_from(&content).expect(code);

@@ -10,8 +10,8 @@ use super::{
     LocalIndex, SavedItem,
 };
 use crate::{
-    Blank, BlockDef, BlockId, BlockRegistry, Cast, ChestSlots, Content, Farm,
-    FireState, Furniture, Hearth, Hot, PitTop, Pot, SavedStack, SignText,
+    Barrel, Blank, BlockDef, BlockId, BlockRegistry, Cast, ChestSlots, Content,
+    Farm, FireState, Furniture, Hearth, Hot, PitTop, Pot, SavedStack, SignText,
     VoxelLayer, WORLD_HEIGHT,
 };
 
@@ -78,6 +78,7 @@ struct SavedChunk<'a> {
     cellars: SavedCells<f32>,
     // With the codes of the ingots in place of the metals.
     casts: SavedCells<Cast<String>>,
+    barrels: SavedCells<Barrel<SavedStack>>,
     inner: SavedInner<'a>,
     // The finished piece names the pattern of a blank. Layer and voxels tell the progress.
     blanks: SavedCells<(&'a str, u8, VoxelLayer)>,
@@ -252,9 +253,9 @@ impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
     ///
-    /// Version 37 has furnaces with ore and blooms, and forges that remember how hot their
-    /// coals get and how long bellows still blow.
-    pub const SAVE_FORMAT: u32 = 37;
+    /// Version 38 has barrels with liquids, goods and the moment of their lid, and baskets
+    /// with more slots.
+    pub const SAVE_FORMAT: u32 = 38;
 
     /// Every hour that a world can reach. Beyond that they get too coarse to count them one
     /// by one, and nobody could replay the time since a much earlier one.
@@ -279,7 +280,8 @@ impl Chunk {
         // Saves keep a table for each kind of note, each with its own checks.
         let (mut blanks, mut anvils, mut casts) =
             (Vec::new(), Vec::new(), Vec::new());
-        let (mut ropes, mut signs) = (Vec::new(), Vec::new());
+        let (mut ropes, mut signs, mut barrels) =
+            (Vec::new(), Vec::new(), Vec::new());
         for (&index, note) in &self.notes {
             match note {
                 CellNote::Blank(blank) => {
@@ -295,6 +297,10 @@ impl Chunk {
                 CellNote::Rope(left) => ropes.push((index, *left)),
                 CellNote::Sign(text) => {
                     signs.push((index, Cow::Borrowed(text)))
+                },
+                CellNote::Barrel(barrel) => {
+                    let saved = barrel.map_stack(|it| Some(stack(it)));
+                    barrels.push((index, saved));
                 },
             }
         }
@@ -326,6 +332,7 @@ impl Chunk {
             .signs(signs)
             .farms(self.farms.iter().map(|(&i, &farm)| (i, farm)).collect())
             .casts(casts)
+            .barrels(barrels)
             .build();
         Checksummed(saved).to_bytes()
     }
@@ -381,6 +388,7 @@ impl Chunk {
         chunk.restore_anvils(saved.anvils, content)?;
         chunk.restore_casts(saved.casts, content)?;
         chunk.restore_ropes(saved.ropes, content)?;
+        chunk.restore_barrels(saved.barrels, content)?;
         for (index, text) in SavedChunk::unique("sign", saved.signs)? {
             // The text belongs to the sign itself, also in water that has frozen since.
             let block = chunk.cell(index).occupant();
@@ -525,6 +533,32 @@ impl Chunk {
                 tracing::warn!(
                     "restored an untouched blank at {index:?}: the work on layer {layer} of {code} no longer fits its pattern"
                 );
+            }
+        }
+        Ok(())
+    }
+
+    /// Fill the barrels again. What a changed pack no longer calls a liquid is gone, while
+    /// goods stay until somebody takes them or breaks the block.
+    fn restore_barrels(
+        &mut self,
+        saved: SavedCells<Barrel<SavedStack>>,
+        content: &Content,
+    ) -> Result<(), CodecError> {
+        for (index, barrel) in SavedChunk::unique("barrel", saved)? {
+            let liters = barrel.liquid.as_ref().map_or(1, |it| it.count);
+            if !barrel.is_valid()
+                || !barrel.stacks().all(SavedStack::is_valid)
+                || liters > Barrel::MOST
+            {
+                return Err(CodecError::Corrupt("invalid barrel".into()));
+            }
+            let mut barrel = barrel.map_stack(|it| it.resolve(content));
+            let liquid = barrel.liquid;
+            barrel.liquid =
+                liquid.filter(|it| content.items.is_liquid(it.item));
+            if !barrel.is_empty() {
+                self.notes.insert(index, CellNote::Barrel(barrel));
             }
         }
         Ok(())

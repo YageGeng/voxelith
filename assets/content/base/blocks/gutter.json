@@ -1,0 +1,34 @@
+{
+  "code": "gutter",
+  "state": {
+    "connects": "gutter",
+    "ends": {
+      "boxes": [
+        [5, 5, 0, 11, 10, 5]
+      ]
+    }
+  },
+  "hardness": 0.6,
+  "tool": "axe",
+  "solid": true,
+  "porous": true,
+  "shape": {
+    "boxes": [
+      [4, 2, 4, 12, 3, 12],
+      [2, 3, 0, 14, 4, 16],
+      [0, 3, 2, 2, 4, 14],
+      [14, 3, 2, 16, 4, 14],
+      {"box": [0, 4, 0, 16, 5, 16], "texture": "block/gutter_inside"},
+      [0, 5, 0, 5, 10, 5],
+      [11, 5, 0, 16, 10, 5],
+      [0, 5, 11, 5, 10, 16],
+      [11, 5, 11, 16, 10, 16]
+    ]
+  },
+  "textures": {
+    "all": "block/gutter_side",
+    "up": "block/gutter_top",
+    "down": "block/gutter_inside"
+  },
+  "craft": {"duct": "gutter"}
+}

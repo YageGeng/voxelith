@@ -21,6 +21,7 @@ use voxelith_worldgen::PastWeather;
 
 use crate::{
     ColumnLoader, Interest, WorldClock, WorldRules,
+    ducts::Ducts,
     environment::{Environment, Simulation},
     fire::Fires,
     items::{ItemSnapshots, LiveItem},
@@ -182,6 +183,7 @@ pub(crate) struct Eviction<'w, 's> {
     fires: ResMut<'w, Fires>,
     // Shafts stand still as soon as a part of them is gone.
     machinery: ResMut<'w, Machinery>,
+    ducts: ResMut<'w, Ducts>,
     herds: HerdSnapshots<'w, 's>,
 }
 
@@ -463,6 +465,7 @@ impl ChunkMap {
             mut rooms,
             mut fires,
             mut machinery,
+            mut ducts,
             mut herds,
         } = eviction;
         // All layers of a column have the same answer. Moving within the retention ring
@@ -483,6 +486,7 @@ impl ChunkMap {
         machinery.unload(&leaving);
         for &column in &leaving {
             rooms.unload(column);
+            ducts.unload(column);
             if let Some(fauna) = herds.unload(column, &mut commands) {
                 queue.enqueue_fauna(column, fauna);
             }

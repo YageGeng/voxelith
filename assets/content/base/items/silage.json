@@ -1,0 +1,13 @@
+{
+  "code": "silage",
+  "texture": "item/silage",
+  "tags": ["mash", "compostable"],
+  "model": {
+    "boxes": [
+      [4, 0, 4, 12, 3, 12],
+      [5, 3, 5, 11, 5, 11],
+      [6, 5, 6, 10, 6, 10]
+    ]
+  },
+  "textures": {"all": "item3d/silage"}
+}

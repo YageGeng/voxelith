@@ -1,7 +1,9 @@
 //! What players make at querns, presses, bins and pans.
 use bevy::prelude::*;
-use voxelith_core::{BlockPos, BlockRole, HeldSlot, Process};
-use voxelith_protocol::PlayerPose;
+use voxelith_core::{
+    BlockPos, BlockRole, GameMode, HeldSlot, Ingredient, Process, ToolKind,
+};
+use voxelith_protocol::{Noise, PlayerPose};
 
 use crate::reports::Why;
 use crate::{Edits, PlayerInventory};
@@ -57,7 +59,7 @@ impl Edits<'_, '_> {
     }
 
     /// Turn one batch out of the hand into its products, which never get lost: what finds
-    /// no room falls to the feet. Tell whether ore has gone to pieces.
+    /// no room falls to the feet. Name the sound that the work of a tool makes.
     pub(crate) fn process(
         &mut self,
         player: Entity,
@@ -65,21 +67,31 @@ impl Edits<'_, '_> {
         pos: BlockPos,
         slot: HeldSlot,
         inventory: &mut PlayerInventory,
-    ) -> bool {
+    ) -> Option<Noise> {
         let process = match self.batch(player, pos, slot, inventory) {
             Ok(process) => process,
             Err(reason) => {
                 self.reports.refuse(player, "process", Some(pos), reason);
-                return false;
+                return None;
             },
         };
         let content = self.content();
         let (block, station) = (self.terrain.block(pos), process.station);
         let becomes =
             block.and_then(|block| process.next(block, &content.blocks));
-        let (wears, crushes) = (process.tool.is_some(), process.crushes);
-        let products =
+        let wears = process.tool.is_some();
+        let noise = match process.tool {
+            _ if process.crushes => Some(Noise::Crushing),
+            Some(Ingredient::Tool(ToolKind::Knife, _)) => Some(Noise::Scrape),
+            _ => None,
+        };
+        let mut products =
             process.products(inventory.inventory.held(slot), content);
+        // A creative player still holds the full vessel, so no empty one is left either.
+        let held = inventory.inventory.held(slot);
+        let full = held.filter(|_| inventory.mode == GameMode::Creative);
+        let left = full.and_then(|full| content.emptied(full.item));
+        products.retain(|made| Some(made.item) != left);
         tracing::debug!("{player} made {products:?} at {pos:?}");
         if let Some(input) = process.input {
             inventory.spend(slot, input.count);
@@ -104,6 +116,6 @@ impl Edits<'_, '_> {
         }
         self.stir(player, pos, station);
         self.no_room(player, pose, rest);
-        crushes
+        noise
     }
 }

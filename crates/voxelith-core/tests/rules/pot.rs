@@ -172,7 +172,7 @@ fn portions_scale() {
 }
 
 /// Three slots give 360 to 450 and four 480 to 600, about half more than raw food. Only a
-/// whole pumpkin and meat are worth more, because a field or a hunt yields few of them.
+/// whole pumpkin, meat and cheese are worth more, because players get few of them.
 #[test]
 fn stew_values_stay_in_their_range() {
     let kitchen = Kitchen::load();
@@ -182,7 +182,9 @@ fn stew_values_stay_in_their_range() {
     });
     let mut count = 0;
     for (code, food, stew) in foods {
-        let large = ["pumpkin", "meat"].iter().any(|end| code.ends_with(end));
+        let large = ["pumpkin", "meat", "cheese"]
+            .iter()
+            .any(|end| code.ends_with(end));
         let most = if large { 220. } else { 160. };
         assert!((120. ..=most).contains(&stew), "{code}");
         assert!(Some(stew) > food.satiety, "{code}");

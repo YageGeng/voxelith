@@ -478,7 +478,7 @@ fn shipped_kiln_is_complete() {
             Some((raw, blocks.def(raw.craft.as_ref()?.fires_into?)?))
         })
         .collect();
-    assert_eq!(fired.len(), 19);
+    assert_eq!(fired.len(), 20);
     for (raw, fired) in fired {
         // Fire changes the material and leaves the shape alone.
         assert_eq!(raw.shape.faces(), fired.shape.faces());
@@ -489,6 +489,12 @@ fn shipped_kiln_is_complete() {
             DropEntry {
                 count: 4..=4,
                 ..DropEntry::one(items.id("base:bowl").unwrap())
+            }
+        } else if fired.code == "base:clay-pipes" {
+            // The bundle comes apart into single pipes.
+            DropEntry {
+                count: 4..=4,
+                ..DropEntry::one(items.id("base:clay-pipe").unwrap())
             }
         } else {
             // Somebody carries a crock in the hand, so its item has a shape of its own.

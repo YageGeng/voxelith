@@ -1,12 +1,12 @@
 //! Ray selection, wireframe geometry and the current interaction target.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, BlockRole, BloomeryAction, BloomeryStop,
-    BloomeryView, Cast, Casting, CellState, Content, CookingPot, Face,
-    ForgeAction, ForgeStop, ForgeView, Hearth, HearthView, HeldSlot,
-    Individual, Inventory, ItemId, ItemStack, KilnAction, KilnStep, Lighter,
-    PileAction, PitAction, PourStop, Process, ProcessId, Ray, RayHit, ShapeBox,
-    UseAction, WeaponDef,
+    Aabb, BarrelAction, BarrelClick, BarrelStop, BlockId, BlockPos, BlockRole,
+    BloomeryAction, BloomeryStop, BloomeryView, Cast, Casting, CellState,
+    Content, Face, ForgeAction, ForgeStop, ForgeView, Hearth, HearthView,
+    HeldSlot, Individual, Inventory, ItemId, ItemStack, KilnAction, KilnStep,
+    Lighter, PileAction, PitAction, PourStop, Process, ProcessId, Ray, RayHit,
+    ShapeBox, UseAction, WeaponDef,
 };
 use voxelith_protocol::{AnimalAct, FirePit, PlayerPose};
 
@@ -14,6 +14,7 @@ use super::Pointer;
 use crate::{
     ClientClock, ClientContent,
     animals::{Quarry, Sighted},
+    barrels::Barrels,
     blanks::{Blanks, LiveBlank},
     casts::Casts,
     chunks::TerrainQuery,
@@ -120,6 +121,11 @@ pub(crate) enum Aim {
         pos: BlockPos,
         block: BlockId,
         flaw: Option<&'static str>,
+    },
+    /// A barrel with or without anything in it.
+    Barrel {
+        pos: BlockPos,
+        block: BlockId,
     },
     /// Something with slots.
     Container {
@@ -240,6 +246,7 @@ pub(super) struct Targeting<'w, 's> {
     /// Tells how much heat is left in hot metal.
     pub(super) clock: Res<'w, ClientClock>,
     casts: Res<'w, Casts>,
+    barrels: Res<'w, Barrels>,
     pub(super) quarry: Quarry<'w, 's>,
 }
 
@@ -344,6 +351,7 @@ impl Targeting<'_, '_> {
                     Some(Aim::Pile { pos, block, buried })
                 },
                 BlockRole::Mould => Some(Aim::Mould { pos, block }),
+                BlockRole::Barrel => Some(Aim::Barrel { pos, block }),
                 BlockRole::Bellows => {
                     let ahead = self.content.0.blocks.def(block)?.facing()?;
                     let ahead = Face::from(ahead).normal();
@@ -487,6 +495,26 @@ impl Targeting<'_, '_> {
         Some((pos, casting, self.casts.at(pos, casting)))
     }
 
+    /// Decide what a hand does at the aimed barrel, or why it does nothing, as the server will.
+    pub(super) fn barrel_action(
+        &self,
+        held: Option<&ItemStack>,
+        careful: bool,
+    ) -> Option<(BlockPos, Result<BarrelAction, BarrelStop>)> {
+        let Aim::Barrel { pos, block } = *self.aim else {
+            return None;
+        };
+        let content = &self.content.0;
+        let holds = content.blocks.def(block)?.barrel()?;
+        let click = BarrelClick {
+            held,
+            careful,
+            hours: self.clock.now().total_hours,
+        };
+        let action = self.barrels.at(pos).work(holds, click, content)?;
+        Some((pos, action))
+    }
+
     /// Tell whether a finished piece can come out of the aimed mould.
     pub(super) fn finished(&self) -> Option<BlockPos> {
         let (pos, casting, cast) = self.mould()?;
@@ -576,11 +604,6 @@ impl Targeting<'_, '_> {
             above: CellState::above(soil, |at| terrain.cell(at))?,
             watered: blocks.watered(pos, |at| terrain.cell(at)).is_some(),
         })
-    }
-
-    /// Look up the pot, which a set of packs can do without.
-    pub(super) fn pot(&self) -> Option<CookingPot> {
-        self.fire.content.pot
     }
 
     /// Translate the latest replica into the same inputs used by the server.

@@ -154,7 +154,9 @@ impl GarmentPanel {
                     }
                 },
                 GarmentPart::Warmth => {
-                    let warmth = player.inventory.warmth(&content.0);
+                    let wet = local.meters.as_ref();
+                    let wet = wet.map_or(0., |vitals| vitals.wetness);
+                    let warmth = player.inventory.warmth(wet, &content.0);
                     let tone = if warmth > 0. {
                         palette::GOLD
                     } else {

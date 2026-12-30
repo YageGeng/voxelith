@@ -4,13 +4,14 @@ use std::{collections::BTreeMap, ops::Range};
 use bevy::{math::DVec3, platform::collections::HashSet, prelude::*};
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockPos, Chunk, ChunkPos, Content, FireState, FoodDef, ItemStack,
+    BlockPos, CellNote, Chunk, ChunkPos, Content, FireState, FoodDef, ItemStack,
 };
 use voxelith_protocol::{DroppedItem, ItemPosition, PlayerPose};
 use voxelith_worldgen::PastWeather;
 
 use crate::{
     ChunkMap, PlayerInventory, WorldClock,
+    ducts::Ducts,
     environment::{Environment, Simulation},
     fire::Fires,
     rooms::ServerRooms,
@@ -186,6 +187,19 @@ impl<'a, 'w> Spoilage<'a, 'w> {
                 spoiled(at);
             }
         }
+        // Whatever is in an open barrel gets as old as in a chest.
+        for (&index, note) in &mut chunk.notes {
+            let CellNote::Barrel(barrel) = note else {
+                continue;
+            };
+            let at = pos.block(index);
+            let place = at.0.as_dvec3();
+            let aged = self.age(place, Storage::OPEN, barrel.exposed());
+            chunk.dirty |= self.is_durable(pos, aged);
+            if aged == Aged::Turned {
+                spoiled(at);
+            }
+        }
     }
 
     /// Age suspended food before restoring or appending live entities. The food over
@@ -204,14 +218,15 @@ impl<'a, 'w> Spoilage<'a, 'w> {
         environment: Res<'_, Environment>,
         (clock, mut settled): (Res<'_, WorldClock>, ResMut<'_, SettledHour>),
         // Pair the resident index with the chunks it addresses.
-        (mut chunks, mut rooms, fires): (
+        (mut chunks, mut rooms, fires, registry): (
             ResMut<'_, ChunkMap>,
             ResMut<'_, ServerRooms>,
             Res<'_, Fires>,
+            Res<'_, Registry>,
         ),
-        registry: Res<'_, Registry>,
         mut players: Query<'_, '_, (&PlayerPose, &mut PlayerInventory)>,
         mut drops: Query<'_, '_, (&ItemPosition, &mut DroppedItem)>,
+        mut ducts: ResMut<'_, Ducts>,
     ) {
         let time = clock.time();
         let hour = std::mem::replace(&mut settled.0, time.whole_hours());
@@ -237,6 +252,12 @@ impl<'a, 'w> Spoilage<'a, 'w> {
             decay.containers(layer, chunk, |pos| {
                 spoiled.insert(pos);
             });
+        }
+        // Everybody around sees that milk has gone off, not only whoever has a screen open.
+        for &pos in &spoiled {
+            if !chunks.barrel(pos).is_empty() {
+                ducts.stir(pos);
+            }
         }
         for (pose, mut player) in &mut players {
             let stacks = player.inventory.slots_mut().flatten();

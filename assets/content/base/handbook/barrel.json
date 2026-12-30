@@ -1,0 +1,37 @@
+{
+  "code": "barrel",
+  "order": 97,
+  "icon": "barrel",
+  "about": [
+    "barrel",
+    "bucket",
+    {
+      "tag": "buckets"
+    },
+    {
+      "tag": "liquid"
+    },
+    "barrel-tap",
+    "gutter",
+    "clay-pipe",
+    "clay-pipes-raw",
+    "clay-pipes"
+  ],
+  "goals": [
+    {
+      "code": "barrel",
+      "obtain": [
+        "barrel",
+        "bucket"
+      ]
+    },
+    {
+      "code": "seal",
+      "feat": "seal"
+    },
+    {
+      "code": "flow",
+      "feat": "flow"
+    }
+  ]
+}

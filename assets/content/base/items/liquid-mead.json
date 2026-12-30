@@ -1,0 +1,6 @@
+{
+  "code": "liquid-mead",
+  "tags": ["liquid"],
+  "texture": "block/liquid_mead",
+  "max_stack": 50
+}

@@ -1,0 +1,6 @@
+{
+  "code": "liquid-brine",
+  "tags": ["liquid"],
+  "texture": "block/liquid_brine",
+  "max_stack": 50
+}

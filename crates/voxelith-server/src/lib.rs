@@ -1,5 +1,7 @@
 //! Authoritative headless world driven by the caller's app loop.
 // Blanks share the terrain writes and the hand checks of other edits.
+// Liquids and what soaks in them.
+mod barrels;
 mod blanks;
 // One client must not hold up the tick of all others.
 mod budget;
@@ -15,6 +17,8 @@ mod combat;
 mod config;
 // First times count for the goals of a player and for the playlog.
 mod deeds;
+// Liquid finds its own way down.
+mod ducts;
 mod edits;
 // Seasonal simulation shares the authoritative fixed tick.
 mod environment;
@@ -166,6 +170,7 @@ impl Plugin for ServerPlugin {
             .init_resource::<terrain::OpenedTraps>()
             .init_resource::<Channels>()
             .init_resource::<power::Machinery>()
+            .init_resource::<ducts::Ducts>()
             // Worker state is independent of immutable world identity.
             .init_resource::<ColumnLoader>()
             .init_resource::<save::SaveQueue>()
@@ -319,6 +324,7 @@ impl ServerPlugin {
             // has come with them can be seen as well.
             fire::Fires::publish,
             power::Machinery::publish,
+            ducts::Ducts::publish,
             views::Locale::follow,
             Interest::send,
             (Cartographer::deliver, Marks::publish, Prospector::publish)

@@ -56,7 +56,8 @@
 | [specs/2026-12-29-era-three-fixes-design.md](specs/2026-12-29-era-three-fixes-design.md) | 部分现行 | 时代 III 三路审查的汇总修复，见[实施计划](plans/2026-12-29-era-three-fixes.md)。地图和主存档分开写，交易按商品记账，绳子记住耐久，工位和铁砧的规则两端共用，洞穴、遗迹和锻打的热路径。协议升到 40，存档格式升到 35，旧存档作废。第 8 节是逐项结果。版本号以[去重与类型化设计](specs/2026-12-30-dedup-and-typing-design.md)为准。 |
 | [specs/2026-12-30-dedup-and-typing-design.md](specs/2026-12-30-dedup-and-typing-design.md) | 部分现行 | 协议版本和存档格式以[块炼炉炼铁设计](specs/2026-12-30-bloomery-iron-design.md)第 10 节为准。整体审查的重复逻辑和类型化修复：共用底层放进 core，格子附属数据合成 `CellNote`，拒绝原因、半球和打包光照改用类型，火塘共用 `Coals`，内容表合成 `Book<T>`。协议升到 41，存档格式升到 36，旧存档作废。第 5 节是逐项结果，第 6 节是第二轮的 `ColumnPos`/`SheetPos` 坐标类型（不改存档和协议）。 |
 | [specs/2026-12-30-wind-power-design.md](specs/2026-12-30-wind-power-design.md) | 部分现行 | 时代 IV 切片 1（M9a），见[实施计划](plans/2026-12-30-wind-power.md)。轴功率模型、风车和选址、木轴和齿轮、离合器和刹车、动力石磨和锯木机、断轴和暴风，手册的风车和传动、铁与机械两篇。协议升到 42，存档格式仍是 36。第 7 节是审查和验收。版本号以[块炼炉炼铁设计](specs/2026-12-30-bloomery-iron-design.md)第 10 节为准，机器除了在格子之间加工，还能砸前面的砧；轴受过的过载要慢慢恢复（第 6 节）。 |
-| [specs/2026-12-30-bloomery-iron-design.md](specs/2026-12-30-bloomery-iron-design.md) | 现行 | 时代 IV 切片 2（M10a），见[实施计划](plans/2026-12-30-bloomery-iron.md)。三种煤和耐火黏土、耐火砖、块炼炉、兽皮风箱和锻炉的两档温度、铁块除渣、动力锤、铁工具和铁砧，手册的煤和耐火砖、块炼炉、打铁、动力锤四篇。协议升到 43，存档格式升到 37，旧存档作废。第 11 节是审查和验收。 |
+| [specs/2026-12-30-bloomery-iron-design.md](specs/2026-12-30-bloomery-iron-design.md) | 部分现行 | 时代 IV 切片 2（M10a），见[实施计划](plans/2026-12-30-bloomery-iron.md)。三种煤和耐火黏土、耐火砖、块炼炉、兽皮风箱和锻炉的两档温度、铁块除渣、动力锤、铁工具和铁砧，手册的煤和耐火砖、块炼炉、打铁、动力锤四篇。协议升到 43，存档格式升到 37，旧存档作废。第 11 节是审查和验收。版本号以[制革和木桶设计](specs/2026-12-30-tanning-and-barrels-design.md)第 9 节为准，风箱的长短写在方块里，另有小风箱（第 5、7 节）。 |
+| [specs/2026-12-30-tanning-and-barrels-design.md](specs/2026-12-30-tanning-and-barrels-design.md) | 现行 | 时代 IV 切片 3（M9b），见[实施计划](plans/2026-12-30-tanning-and-barrels.md)。液体按升计量、木桶封桶计时、水桶、木槽陶管和龙头，石灰单宁和硼砂两条制革线，皮甲、棉甲、皮革背包、小风箱、皮带，酒、奶酪、黄油、盐水腌制和青贮，手册的木桶、制革、酿酒三篇。协议升到 44，存档格式升到 38，旧存档作废。第 10 节是审查和验收。 |
 
 ## Plans
 
@@ -106,3 +107,4 @@
 | [plans/2026-12-29-era-three-fixes.md](plans/2026-12-29-era-three-fixes.md) | 历史 | 时代 III 审查修复的分工、合并和验收步骤，已完成。逐项结果见[设计第 8 节](specs/2026-12-29-era-three-fixes-design.md#8-逐项结果)。 |
 | [plans/2026-12-30-wind-power.md](plans/2026-12-30-wind-power.md) | 历史 | 时代 IV 切片 1 的 8 步已完成，整个切片只提交一次。执行记录见计划末尾，实测结果见[设计第 7 节](specs/2026-12-30-wind-power-design.md#7-审查和验收)。 |
 | [plans/2026-12-30-bloomery-iron.md](plans/2026-12-30-bloomery-iron.md) | 历史 | 时代 IV 切片 2 的 8 步已完成，整个切片只提交一次。执行记录见计划末尾，实测结果见[设计第 11 节](specs/2026-12-30-bloomery-iron-design.md#11-审查和验收)。 |
+| [plans/2026-12-30-tanning-and-barrels.md](plans/2026-12-30-tanning-and-barrels.md) | 历史 | 时代 IV 切片 3 的 8 步已完成，整个切片只提交一次。执行记录见计划末尾，实测结果见[设计第 10 节](specs/2026-12-30-tanning-and-barrels-design.md#10-审查和验收)。 |

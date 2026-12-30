@@ -359,6 +359,14 @@ pub enum Noise {
     Helve,
     /// A piece of slag comes off a bloom.
     Slag,
+    /// A vessel empties into a barrel.
+    Pour,
+    /// A hand or a vessel comes out of the liquid in a barrel.
+    Draw,
+    /// The lid of a barrel comes on or off.
+    Lid,
+    /// A knife scrapes a wet hide.
+    Scrape,
 }
 
 impl Noise {

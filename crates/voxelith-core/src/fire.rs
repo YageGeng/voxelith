@@ -69,9 +69,6 @@ pub struct ForgeDef {
     pub batch: u16,
     /// The most coal that it takes, in hours of its own.
     pub fuel_hours: f32,
-    /// What blows into the coals from beside it. Packs can do without.
-    #[builder(default)]
-    pub bellows: Option<BlockId>,
 }
 
 /// What burnt fuel leaves behind.
@@ -170,8 +167,6 @@ pub struct HearthView<'a> {
 pub struct CookingPot {
     pub filled: ItemId,
     pub empty: ItemId,
-    /// The only water that people cook with.
-    pub water: BlockId,
     /// The time for a single portion, and for each one more.
     pub hours: f32,
     pub portion_hours: f32,

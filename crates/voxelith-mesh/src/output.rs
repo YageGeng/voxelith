@@ -35,6 +35,19 @@ impl Default for ChunkMeshData {
 }
 
 impl ChunkMeshData {
+    /// Put another mesh behind this one.
+    pub fn append(&mut self, mut more: Self) {
+        let first = self.positions.len() as u32;
+        self.positions.append(&mut more.positions);
+        self.uvs.append(&mut more.uvs);
+        self.colors.append(&mut more.colors);
+        self.light.append(&mut more.light);
+        self.indices
+            .extend(more.indices.iter().map(|it| it + first));
+        self.tinted |= more.tinted;
+        self.varies |= more.varies;
+    }
+
     /// Add all cards of a model under open sky, where only their own shade darkens them.
     #[expect(
         clippy::cast_sign_loss,

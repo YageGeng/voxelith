@@ -1,0 +1,20 @@
+{
+  "code": "cheese",
+  "texture": "item/cheese",
+  "model": {
+    "boxes": [
+      [4, 0, 4, 12, 4, 10],
+      [5, 0, 10, 11, 3, 12],
+      {"box": [4, 0, 3, 12, 4, 4], "texture": "item3d/cheese_rind"},
+      {"box": [4, 4, 3, 12, 5, 10], "texture": "item3d/cheese_rind"}
+    ]
+  },
+  "textures": {"all": "item3d/cheese"},
+  "food": {
+    "satiety": 200,
+    "stew": 220,
+    "category": "dairy",
+    "fresh_hours": 1296,
+    "rot_hours": 240
+  }
+}

@@ -251,6 +251,12 @@ impl Interaction<'_, '_> {
             Aim::Anvil { pos, block, stack } if plain => {
                 self.use_anvil(pos, block, stack)
             },
+            // Sneaking is for the lid, which only an empty hand touches.
+            Aim::Barrel { .. } => {
+                Verdict::of_hands(inventory.hands(), |slot| {
+                    self.use_barrel(slot, !plain)
+                })
+            },
             Aim::Bellows { pos, flaw, .. } if plain => match flaw {
                 None => interact(pos),
                 Some(reason) => Verdict::Stop(Some(reason)),
@@ -348,6 +354,19 @@ impl Interaction<'_, '_> {
         action.map(|(pos, _)| self.interact(pos, slot)).into()
     }
 
+    /// Pour, draw, soak or handle the lid at the aimed barrel, if this hand is good for that.
+    fn use_barrel(&self, slot: HeldSlot, careful: bool) -> Verdict {
+        let held = self.player.inventory.held(slot);
+        if slot == HeldSlot::Offhand && held.is_none() {
+            return Verdict::Pass;
+        }
+        match self.target.barrel_action(held, careful) {
+            None => Verdict::Pass,
+            Some((pos, Ok(_))) => Verdict::Act(self.interact(pos, slot)),
+            Some((_, Err(stop))) => Verdict::Stop(Some(stop.key())),
+        }
+    }
+
     /// Do to the aimed block what this hand is good for there, or leave the hand to its
     /// other uses.
     fn use_block(&self, slot: HeldSlot) -> Verdict {
@@ -431,12 +450,13 @@ impl Interaction<'_, '_> {
                 above,
                 watered,
             } => {
-                let pot = self.target.pot();
+                let liquids = &self.target.content.0.liquids;
                 let spreads = stack.is_some_and(|stack| {
+                    let full = liquids.full(stack.item);
                     items
                         .def(stack.item)
                         .is_some_and(|def| def.fertilizer.is_some())
-                        || pot.is_some_and(|pot| pot.filled == stack.item)
+                        || full.is_some_and(|full| full.waters)
                 });
                 if spreads && watered {
                     return Verdict::Act(self.interact(pos, slot));
@@ -477,6 +497,7 @@ impl Interaction<'_, '_> {
             | Aim::Blank { .. }
             | Aim::Anvil { .. }
             | Aim::Bellows { .. }
+            | Aim::Barrel { .. }
             | Aim::Cutting { .. }
             | Aim::Hive { .. }
             | Aim::Column(_)
@@ -486,7 +507,7 @@ impl Interaction<'_, '_> {
         }
     }
 
-    /// Fill an empty pot with the water under the crosshair. The server tells fresh water
+    /// Fill an empty pot or bucket with the water under the crosshair. The server tells fresh water
     /// from the sea.
     fn scoop(
         &self,
@@ -494,10 +515,8 @@ impl Interaction<'_, '_> {
         glance: Option<&Glance<'_, '_>>,
     ) -> Verdict {
         let held = self.player.inventory.held(slot);
-        let pot = self.target.pot();
-        let fills = held
-            .zip(pot)
-            .is_some_and(|(stack, pot)| pot.empty == stack.item);
+        let liquids = &self.target.content.0.liquids;
+        let fills = held.is_some_and(|stack| liquids.is_dipped(stack.item));
         let water = glance.filter(|_| fills).and_then(Glance::water);
         water.map(|pos| self.interact(pos, slot)).into()
     }

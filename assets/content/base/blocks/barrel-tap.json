@@ -1,0 +1,20 @@
+{
+  "code": "barrel-tap",
+  "state": {"facing": true},
+  "hardness": 0.4,
+  "tool": "axe",
+  "solid": false,
+  "porous": true,
+  "shape": {
+    "boxes": [
+      [5, 5, 0, 11, 9, 1],
+      {"box": [6, 5, 1, 10, 9, 2], "texture": "block/tap_copper"},
+      [6, 6, 2, 10, 8, 9],
+      [7, 3, 7, 9, 6, 9],
+      {"box": [7, 8, 7, 9, 9, 9], "texture": "block/tap_copper"},
+      {"box": [4, 9, 7, 12, 10, 9], "texture": "block/tap_copper"}
+    ]
+  },
+  "textures": {"all": "block/tap_wood"},
+  "craft": {"duct": "tap"}
+}

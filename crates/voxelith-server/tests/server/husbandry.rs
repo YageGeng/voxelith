@@ -665,6 +665,13 @@ fn hands_fill_the_troughs() {
     fill(&mut h, 30);
     assert_eq!(h.code(at), "water-trough-1");
     assert_eq!(h.owned(0, "base:cooking-pot"), 1);
+    // Creative players pay for nothing, and get no empty bucket either.
+    h.player(0).mode = GameMode::Creative;
+    let bucket = h.in_hand(0, "base:bucket-water", 1);
+    fill(&mut h, 14);
+    assert_ne!(h.code(at), "water-trough-1");
+    assert_eq!(h.player(0).inventory.hotbar[0], Some(bucket));
+    assert_eq!(h.owned(0, "base:bucket"), 0);
 }
 
 /// Hands stroke only animals whose mother has lived with people. A basket holds the young of

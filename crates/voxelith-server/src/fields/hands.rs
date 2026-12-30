@@ -235,7 +235,8 @@ impl Edits<'_, '_> {
         }
     }
 
-    /// Use the pot in the hand on water or on a field, and tell whether it was for either.
+    /// Use the pot or the bucket in the hand on water or on a field, and tell whether it was
+    /// for either.
     pub(crate) fn pour(
         &mut self,
         player: Entity,
@@ -245,32 +246,37 @@ impl Edits<'_, '_> {
         inventory: &mut PlayerInventory,
     ) -> bool {
         let held = inventory.inventory.held(slot).map(|stack| stack.item);
-        let Some((pot, held)) = self.terrain.fires.blocks.pot.zip(held) else {
+        let Some((held, block)) = held.zip(self.terrain.block(pos)) else {
             return false;
         };
         let content = self.content();
-        let block = self.terrain.block(pos);
+        let liquids = &content.liquids;
+        let pot = self.terrain.fires.blocks.pot;
+        let brine = pot.filter(|pot| pot.empty == held);
+        let brine = brine.and_then(|pot| pot.brine);
         let mut field = None;
-        let after = if held == pot.empty {
-            if !block.is_some_and(|id| content.blocks.is_fluid(id)) {
+        let after = if let Some(vessel) = liquids.dipped(held, block) {
+            vessel.full
+        } else if liquids.is_dipped(held) {
+            if !content.blocks.is_fluid(block) {
                 return false;
             }
-            if block == Some(pot.water) {
-                pot.filled
-            } else if let Some(brine) = pot.brine {
-                brine.pot
-            } else {
-                let reason = "only fresh water goes into a pot";
+            let Some(brine) = brine else {
+                let reason = "only fresh water goes into this vessel";
                 self.reports.refuse(player, "fill", Some(pos), reason);
                 return true;
-            }
-        } else if held == pot.filled {
+            };
+            brine.pot
+        } else if let Some(vessel) = liquids.full(held)
+            // Nothing but plain water does a field any good.
+            && vessel.waters
+        {
             let cell = |at| self.terrain.cell(at);
             field = content.blocks.watered(pos, cell);
             if field.is_none() {
                 return false;
             }
-            pot.empty
+            vessel.empty
         } else {
             return false;
         };
@@ -293,7 +299,7 @@ impl Edits<'_, '_> {
             self.water(soil);
             tracing::debug!("{player} watered the field around {soil:?}");
         } else {
-            tracing::debug!("{player} filled a pot at {pos:?}");
+            tracing::debug!("{player} filled a vessel at {pos:?}");
         }
         self.no_room(player, pose, rest);
         true

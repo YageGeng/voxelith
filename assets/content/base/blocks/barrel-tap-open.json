@@ -1,0 +1,24 @@
+{
+  "code": "barrel-tap-open",
+  "state": {"facing": true, "toggles": "barrel-tap"},
+  "hardness": 0.4,
+  "tool": "axe",
+  "no_item": true,
+  "drops": [
+    {"item": "barrel-tap", "count": [1, 1], "chance": 1.0}
+  ],
+  "solid": false,
+  "porous": true,
+  "shape": {
+    "boxes": [
+      [5, 5, 0, 11, 9, 1],
+      {"box": [6, 5, 1, 10, 9, 2], "texture": "block/tap_copper"},
+      [6, 6, 2, 10, 8, 9],
+      [7, 3, 7, 9, 6, 9],
+      {"box": [7, 8, 7, 9, 9, 9], "texture": "block/tap_copper"},
+      {"box": [7, 9, 4, 9, 10, 12], "texture": "block/tap_copper"}
+    ]
+  },
+  "textures": {"all": "block/tap_wood"},
+  "craft": {"duct": "open-tap"}
+}

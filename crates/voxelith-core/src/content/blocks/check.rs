@@ -4,8 +4,8 @@ use super::{
     SupportFile, SupportSide,
 };
 use crate::{
-    Bar, BlockShape, Container, ContentError, Facing, Furniture, RenderLayer,
-    ShapeBox, ToolKind, VoxelLayer, WaterUse, Work,
+    Bar, Barrel, BlockShape, Container, ContentError, Duct, Facing, Furniture,
+    RenderLayer, ShapeBox, ToolKind, VoxelLayer, WaterUse, Work,
     content::{pack::PackFile, variants::Template},
     shape::ShapeFile,
 };
@@ -220,6 +220,40 @@ impl Block {
                         && state.and_then(|it| it.furniture).is_none(),
                 "craft.fertility",
                 "only solid ground can be farmland",
+            ),
+            (
+                craft.and_then(|craft| craft.barrel).is_none_or(|liters| {
+                    (1..=Barrel::MOST).contains(&liters)
+                        && self.solid
+                        && !self.fluid
+                        && self.water == WaterUse::Displaces
+                        && craft.is_some_and(|craft| craft.duct.is_none())
+                        && self.container.is_none()
+                        // Another look is another block, and nothing stays in there.
+                        && state.is_none_or(|it| {
+                            it.toggles.is_none() && it.connects.is_none()
+                        })
+                }),
+                "craft.barrel",
+                "expected 1 to 50 liters in a solid block that is nothing else, always looks the same, and keeps water out",
+            ),
+            (
+                craft.and_then(|craft| craft.bellows).is_none_or(|bellows| {
+                    bellows.is_valid() && state.is_some_and(|it| it.facing)
+                }),
+                "craft.bellows",
+                "expected minutes that add up, and a side that points at the forge",
+            ),
+            // A tap runs out of the barrel that it faces.
+            (
+                craft.and_then(|craft| craft.duct).is_none_or(|duct| {
+                    let tap = matches!(duct, Duct::Tap | Duct::OpenTap);
+                    tap == state.is_some_and(|it| it.facing)
+                        && !self.fluid
+                        && self.water == WaterUse::Displaces
+                }),
+                "craft.duct",
+                "expected a facing for a tap, and for nothing else, and no water around it",
             ),
         ])
     }

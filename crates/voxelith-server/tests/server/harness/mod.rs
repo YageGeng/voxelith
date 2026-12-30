@@ -79,6 +79,7 @@ struct TerrainInboxes<'w> {
     blanks: ResMut<'w, Inbox<BlankChanged>>,
     anvils: ResMut<'w, Inbox<AnvilChanged>>,
     casts: ResMut<'w, Inbox<CastChanged>>,
+    barrels: ResMut<'w, Inbox<BarrelChanged>>,
     signs: ResMut<'w, Inbox<SignChanged>>,
     tended: ResMut<'w, Inbox<PlantTended>>,
     farms: ResMut<'w, Inbox<FarmBatch>>,
@@ -98,6 +99,7 @@ impl TerrainInboxes<'_> {
             .insert_resource(Inbox::<BlankChanged>(Vec::new()))
             .insert_resource(Inbox::<AnvilChanged>(Vec::new()))
             .insert_resource(Inbox::<CastChanged>(Vec::new()))
+            .insert_resource(Inbox::<BarrelChanged>(Vec::new()))
             .insert_resource(Inbox::<SignChanged>(Vec::new()))
             .insert_resource(Inbox::<PlantTended>(Vec::new()))
             .insert_resource(Inbox::<FarmBatch>(Vec::new()))
@@ -121,6 +123,7 @@ impl TerrainInboxes<'_> {
                 TerrainEvent::Blank(m) => inboxes.blanks.0.push(m),
                 TerrainEvent::Anvil(m) => inboxes.anvils.0.push(m),
                 TerrainEvent::Cast(m) => inboxes.casts.0.push(m),
+                TerrainEvent::Barrel(m) => inboxes.barrels.0.push(m),
                 TerrainEvent::Sign(m) => inboxes.signs.0.push(m),
                 TerrainEvent::Tended(m) => inboxes.tended.0.push(m),
                 TerrainEvent::Farms(m) => inboxes.farms.0.push(m),

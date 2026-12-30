@@ -11,9 +11,9 @@ use serde_json::Value;
 
 use super::{
     AnimalBook, BlockRegistry, CastBook, ContentError, Crop, FoodDef, Handbook,
-    ItemId, ItemRegistry, MealBook, MetalBook, MotionBook, PatternLinks,
-    PowerBook, ProcessBook, RecipeBook, SmithingBook, StableBook, TagId,
-    TraderBook, Translations, TrapBook, blocks::BlockLinks,
+    ItemId, ItemRegistry, LiquidBook, MealBook, MetalBook, MotionBook,
+    PatternLinks, PowerBook, ProcessBook, RecipeBook, SmithingBook, StableBook,
+    SteepBook, TagId, TraderBook, Translations, TrapBook, blocks::BlockLinks,
     colormap::Colormaps, def::Remap,
 };
 use crate::{Apiary, BlockId, FireContent, Kiln};
@@ -79,7 +79,7 @@ impl PackLoader {
     const TEXTURES: &str = "textures";
     const WORLDGEN: &str = "worldgen";
     /// The directories that give a pack a purpose.
-    const CONTENT: [&str; 25] = [
+    const CONTENT: [&str; 27] = [
         AnimalBook::DIRECTORY,
         <Option<Apiary>>::DIRECTORY,
         BlockRegistry::DIRECTORY,
@@ -93,6 +93,7 @@ impl PackLoader {
         <Option<Kiln>>::DIRECTORY,
         PatternLinks::STONE,
         Translations::DIRECTORY,
+        LiquidBook::DIRECTORY,
         MealBook::DIRECTORY,
         MetalBook::DIRECTORY,
         Self::MODELS,
@@ -102,6 +103,7 @@ impl PackLoader {
         RecipeBook::DIRECTORY,
         SmithingBook::DIRECTORY,
         StableBook::DIRECTORY,
+        SteepBook::DIRECTORY,
         TraderBook::DIRECTORY,
         TrapBook::DIRECTORY,
         // The generator reads these itself, from the only pack that has them.
@@ -474,7 +476,7 @@ impl PackFile<'_> {
         Err(self.invalid(key, "names the same item twice"))
     }
 
-    /// Find an item that comes about without a pot.
+    /// Find an item that comes about without a pot or a barrel.
     pub(super) fn product(
         &self,
         key: &str,
@@ -486,7 +488,8 @@ impl PackFile<'_> {
         Ok(item)
     }
 
-    /// Refuse a meal, which would come about without anything in it.
+    /// Refuse a meal, which would come about without anything in it, and a liquid, which would
+    /// come about without a vessel.
     pub(super) fn check_product(
         &self,
         key: &str,
@@ -494,11 +497,18 @@ impl PackFile<'_> {
         items: &ItemRegistry,
     ) -> Result<(), ContentError> {
         let food = items.def(item).and_then(|def| def.food);
-        self.check([(
-            !food.as_ref().is_some_and(FoodDef::is_meal),
-            key,
-            "a meal only comes out of a pot",
-        )])
+        self.check([
+            (
+                !food.as_ref().is_some_and(FoodDef::is_meal),
+                key,
+                "a meal only comes out of a pot",
+            ),
+            (
+                !items.is_liquid(item),
+                key,
+                "a liquid only comes out of a barrel",
+            ),
+        ])
     }
 
     /// Find the group of items that a key refers to. All packs share the same groups.

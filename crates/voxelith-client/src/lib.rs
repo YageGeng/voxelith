@@ -5,6 +5,7 @@ mod animals;
 mod atlas;
 // Keep the body separate from local motion and input.
 mod avatar;
+mod barrels;
 mod bees;
 // Blanks change between two chunk meshes, one voxel at a time.
 mod blanks;
@@ -178,6 +179,7 @@ impl Plugin for GameplayPlugin {
             (
                 blanks::BlankPlugin,
                 casts::CastPlugin,
+                barrels::BarrelPlugin,
                 signs::SignPlugin,
                 smithing::SmithingPlugin,
                 prospecting::ProspectingPlugin,

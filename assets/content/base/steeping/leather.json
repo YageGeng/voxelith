@@ -1,0 +1,6 @@
+{
+  "liquid": {"item": "liquid-strong-tannin", "count": 2},
+  "goods": {"item": "half-tanned-hide", "count": 1},
+  "hours": 108,
+  "output": {"item": "leather", "count": 1}
+}

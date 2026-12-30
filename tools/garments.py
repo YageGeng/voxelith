@@ -640,6 +640,171 @@ class ChainArmor:
         return sheet.rows
 
 
+class LeatherArmor:
+    """Hardened tanned-leather cuirass with shoulder pauldrons, riveted straps, belt, and bracers."""
+
+    TANNED = Material.of((66, 28, 16), (144, 68, 36), (186, 102, 58), leather)
+    TRIM = Material.of((40, 18, 12), (96, 46, 26), (128, 66, 38), leather)
+    STITCH: RGB = (224, 204, 164)
+    # Waist tassets stop cleanly above mid-thigh while staying symmetric with the chest overlap.
+    SKIRT_END = 22
+
+    def body(self, spot: Spot) -> RGB | None:
+        """Paint molded leather cuirass, pale seam stitches, brass rivets, buckled belt, and tassets."""
+        if spot.y > self.SKIRT_END:
+            return None
+        neck = ARMOR_NECK.get(spot.side, ())
+        if spot.y < len(neck) and spot.half >= 8 - neck[spot.y]:
+            return None
+        light = drape(spot) if spot.y < BELT.start else skirt_light(spot)
+        border = spot.y < len(neck) and spot.half >= 7 - neck[spot.y]
+        if spot.y in BELT:
+            # Heavy waist belt with bright brass buckle centered on the front.
+            if spot.side == "north" and spot.x in (7, 8):
+                return BRASS.tone(1.2 if spot.y == BELT.start else 0.0)
+            if spot.side == "north" and spot.x in (6, 9) and spot.y == BELT.start + 1:
+                return BRASS.tone(-0.6)
+            return self.TRIM.at(spot, light + (0.6 if spot.y == BELT.start else -0.4))
+        if border or spot.y == self.SKIRT_END:
+            return self.TRIM.at(spot, light + 0.4)
+        # Side laced seams join front and back breastplates.
+        if spot.across and spot.x in (3, 4):
+            if spot.y % 4 == 2:
+                return self.STITCH
+            return self.TRIM.at(spot, light - 0.6)
+        # Vertical molded chest panel seams with rivets and pale saddle stitching.
+        if spot.side in ("north", "south") and spot.half == 3 and 2 <= spot.y <= 15:
+            if spot.y in (3, 8, 13):
+                return BRASS.tone(0.6)
+            return self.STITCH if spot.y % 2 == 0 else self.TRIM.at(spot, light - 0.8)
+        # Brass rivets across upper chest and lower tasset corners.
+        if spot.side in ("north", "south") and (
+            (spot.y == 4 and spot.half in (1, 5))
+            or (spot.y == 21 and spot.half in (2, 5))
+        ):
+            return BRASS.tone(0.8)
+        # Center front and back split on the tasset flaps below the belt.
+        if spot.y > BELT.stop and spot.side in ("north", "south") and spot.half == 7:
+            return self.TRIM.at(spot, light - 1.2)
+        return self.TANNED.at(spot, light + (0.4 if spot.side == "north" else 0.0))
+
+    def arm(self, spot: Spot) -> RGB | None:
+        """Paint riveted leather shoulder pauldron and laced forearm bracer, leaving elbow joint open."""
+        # Rounded pauldron cap on upper arm.
+        pauldron_end = (
+            6 if spot.side == "east" else (5 if spot.side in ("north", "south") else 3)
+        )
+        if spot.y <= pauldron_end:
+            light = limb_light(spot)
+            if spot.y == pauldron_end:
+                if spot.around % 4 == 2:
+                    return BRASS.tone(0.6)
+                return self.TRIM.at(spot, light - 0.5)
+            if spot.y == 0:
+                return self.TRIM.at(spot, light + 0.3)
+            return self.TANNED.at(spot, light + 0.4)
+        # Laced forearm bracer covering rows 20..26 (never touches elbow overlap rows 14..15).
+        if spot.y in BRACER:
+            light = limb_light(spot)
+            if spot.y in (BRACER.start, BRACER[-1]):
+                return self.TRIM.at(spot, light - 0.2)
+            if spot.y in (BRACER.start + 2, BRACER[-1] - 2) and spot.around % 3 == 0:
+                return BRASS.tone(0.5)
+            if spot.side == "west" and spot.x in (3, 4):
+                return (
+                    self.STITCH if spot.y % 2 == 0 else self.TRIM.at(spot, light - 0.8)
+                )
+            return self.TANNED.at(spot, light)
+        return None
+
+    def shoulder_top(self, x: int, y: int) -> RGB | None:
+        """Cover shoulder straps across the top of the chest with trim and rivets."""
+        if not 0 <= min(x, 15 - x) <= 4:
+            return None
+        spot = Spot("up", x, y, x, 16)
+        if min(x, 15 - x) == 4:
+            return self.TRIM.at(spot, 0.4)
+        if min(x, 15 - x) == 2 and y in (2, 5):
+            return BRASS.tone(0.6)
+        return self.TANNED.at(spot, 0.4)
+
+    def arm_top(self, x: int, y: int) -> RGB | None:
+        """Close the top face of the leather pauldron."""
+        spot = Spot("up", x, y, x, 8)
+        if x in (0, 7) or y in (0, 7):
+            return self.TRIM.at(spot, 0.2)
+        return self.TANNED.at(spot, 0.4)
+
+    def stitch(self) -> Grid:
+        """Assemble the hardened leather armor sheet."""
+        sheet = Sheet()
+        sheet.wrap(TRUNK, self.body, outer=True)
+        sheet.face("chest", "up", self.shoulder_top, outer=True)
+        sheet.wrap(ARM, self.arm, outer=True)
+        sheet.face("upper_arm_r", "up", self.arm_top, outer=True)
+        sheet.mirror()
+        return sheet.rows
+
+
+class Gambeson(Coat):
+    """Multi-layer vertically quilted natural flax linen armor coat with standing collar and front lacing."""
+
+    PADDING = Material.of((136, 128, 110), (214, 206, 184), (242, 236, 218), linen)
+    TRIM = Material.of((68, 52, 36), (118, 90, 62), (148, 116, 82), leather)
+    lining = PADDING
+    hem = LONG_HEM
+
+    def _quilted_light(self, spot: Spot, light: float) -> float:
+        """Carve soft continuous vertical padded ribs separated by recessed stitch seams."""
+        rib = spot.around % 3
+        if rib == 0:
+            # Subtle recessed quilting groove so ribs read plush rather than striped.
+            return light - (1.3 if spot.y % 2 == 0 else 0.9)
+        return light + (0.7 if rib == 1 else 0.1)
+
+    def body(self, spot: Spot, light: float) -> RGB:
+        """Paint bound standing collar, vertical quilted channels, front crossed lacing, and hem trim."""
+        # Standing collar with subtle leather top binding around neck, sides, and back.
+        if spot.y == 0 or (spot.side == "north" and self.beside_neckline(spot)):
+            return self.TRIM.at(spot, light + 0.2)
+        if spot.y == 1:
+            return self.PADDING.at(spot, light + 0.6)
+        # Reinforced leather trim along the lower thigh hem.
+        if spot.y >= 33:
+            return self.TRIM.at(spot, light)
+        # Front vertical crossed lacing down center chest above the waist belt.
+        if spot.side == "north" and spot.x in (6, 7, 8, 9) and 2 <= spot.y < BELT.start:
+            if spot.x in (6, 9):
+                return self.PADDING.at(spot, light + 0.3)
+            if spot.y % 3 == 0:
+                return LACE
+            return self.TRIM.at(spot, light - 1.5)
+        return self.PADDING.at(spot, self._quilted_light(spot, light))
+
+    def sleeve(self, spot: Spot, light: float) -> RGB:
+        """Paint vertically quilted sleeves finished with folded bound cuffs."""
+        if spot.y >= WRIST - 1:
+            return self.TRIM.at(spot, light + (0.4 if spot.y == WRIST - 1 else -0.6))
+        if spot.y == 12:
+            # Elbow flexion seam breaks up the long sleeve.
+            return self.PADDING.at(spot, light - 1.4)
+        return self.PADDING.at(spot, self._quilted_light(spot, light))
+
+    def belt(self, spot: Spot, light: float) -> RGB:
+        """Cinch the quilted coat with a simple leather waist belt and brass buckle."""
+        if spot.side == "north" and spot.half == 7:
+            return BRASS.tone(light)
+        return self.TRIM.at(spot, light)
+
+    def edge(self, spot: Spot, light: float) -> RGB:
+        """Bind the bottom edge of the thigh-length skirt."""
+        return self.TRIM.at(spot, light - 0.3)
+
+    def quilt(self) -> Grid:
+        """Assemble the quilted gambeson sheet."""
+        return self.sew()
+
+
 def build(out: Output) -> None:
     """Collect the clothes and the armor."""
     for name, rows in {
@@ -652,6 +817,8 @@ def build(out: Output) -> None:
         "wool_trousers": WoolTrousers().sew(),
         "wooden_armor": WoodenArmor().carve(),
         "copper_scale_armor": CopperScaleArmor().forge(),
+        "leather_armor": LeatherArmor().stitch(),
+        "gambeson": Gambeson().quilt(),
         **{
             f"{metal}_chain_armor": ChainArmor(ramp.tones).knit()
             for metal, ramp in BRONZE_RAMPS.items()

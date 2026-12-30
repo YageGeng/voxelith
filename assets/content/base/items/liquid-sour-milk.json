@@ -1,0 +1,6 @@
+{
+  "code": "liquid-sour-milk",
+  "tags": ["liquid"],
+  "texture": "block/liquid_sour_milk",
+  "max_stack": 50
+}

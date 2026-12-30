@@ -45,7 +45,7 @@ fn baskets_go_down_and_up_unchanged() {
         h.place(0, pos, HeldSlot::Basket);
         h.pump(2);
         assert_eq!(h.block(pos), h.id("base:basket"));
-        assert_eq!(h.contents(pos).0[..12], before.bag);
+        assert_eq!(h.contents(pos).0[..18], before.bag);
         assert_eq!(h.player(0).inventory, Inventory::default());
         // It opens like any other container.
         h.send(
@@ -199,7 +199,7 @@ fn baskets_survive_a_restart() {
     h.pump(2);
     let mut h = h.restart();
     assert_eq!(h.block(pos), h.id("base:basket"));
-    assert_eq!(h.contents(pos).0[..12], before.bag);
+    assert_eq!(h.contents(pos).0[..18], before.bag);
     assert_eq!(h.player(0).inventory, Inventory::default());
 }
 

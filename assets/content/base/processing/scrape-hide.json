@@ -1,0 +1,7 @@
+{
+  "station": "scraping-beam",
+  "input": {"item": "soaked-hide", "count": 1},
+  "outputs": [{"item": "scraped-hide", "count": 1}],
+  "tool": {"tool": "knife"},
+  "seconds": 3
+}

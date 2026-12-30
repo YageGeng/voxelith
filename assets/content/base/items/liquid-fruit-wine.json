@@ -1,0 +1,6 @@
+{
+  "code": "liquid-fruit-wine",
+  "tags": ["liquid"],
+  "texture": "block/liquid_fruit_wine",
+  "max_stack": 50
+}

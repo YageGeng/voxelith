@@ -1,0 +1,9 @@
+{
+  "liquid": "liquid-water",
+  "source": "water-fresh",
+  "waters": true,
+  "vessels": [
+    {"empty": "bucket", "full": "bucket-water", "liters": 10},
+    {"empty": "cooking-pot", "full": "cooking-pot-water", "liters": 6}
+  ]
+}

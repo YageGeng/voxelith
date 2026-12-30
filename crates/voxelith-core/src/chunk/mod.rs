@@ -10,8 +10,8 @@ use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Blank, BlockId, BlockPos, CELL_COUNT, Cast, ChestSlots, Farm, FireState,
-    ItemStack, LocalIndex, SignText, WORLD_HEIGHT,
+    Barrel, Blank, BlockId, BlockPos, CELL_COUNT, Cast, ChestSlots, Farm,
+    FireState, ItemStack, LocalIndex, SignText, WORLD_HEIGHT,
 };
 use glam::{DVec3, IVec3, Vec3};
 use typed_builder::TypedBuilder;
@@ -407,6 +407,8 @@ pub enum CellNote {
     Rope(u16),
     /// The text on a sign.
     Sign(SignText),
+    /// Whatever is in a barrel.
+    Barrel(Barrel),
 }
 
 /// A chunk tracks player edits separately from its generated cells.
@@ -438,8 +440,8 @@ pub struct Chunk {
     /// last looked, see [`crate::Room::cellar`]. It counts while the walls are not loaded.
     #[builder(default)]
     pub cellars: BTreeMap<LocalIndex, f32>,
-    /// What blanks, anvils, moulds, ropes and signs hold beyond their cells. A block of one
-    /// of these kinds without an entry is new or empty.
+    /// What blanks, anvils, moulds, ropes, signs and barrels hold beyond their cells. A block
+    /// of one of these kinds without an entry is new or empty.
     #[builder(default)]
     pub notes: BTreeMap<LocalIndex, CellNote>,
     /// The water and the growth of all farmland.
@@ -500,6 +502,14 @@ impl Chunk {
     pub fn sign(&self, index: LocalIndex) -> Option<&SignText> {
         match self.notes.get(&index)? {
             CellNote::Sign(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Look into the barrel at this index, if there is anything in it.
+    pub fn barrel(&self, index: LocalIndex) -> Option<&Barrel> {
+        match self.notes.get(&index)? {
+            CellNote::Barrel(barrel) => Some(barrel),
             _ => None,
         }
     }

@@ -1136,6 +1136,252 @@ def slag_crack() -> np.ndarray:
     return one_pole_hp(y, 200.0)
 
 
+def liquid_pour() -> np.ndarray:
+    """Synthesize pouring a bucket of water into a half-full wooden barrel."""
+    rng = np.random.default_rng(720)
+    dur = 1.14
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+
+    # Brisk "whoosh" splash entry followed by a sustained, surging water stream.
+    stream_env = (
+        np.clip(t / 0.05, 0.0, 1.0)
+        * np.clip((dur - t) / 0.24, 0.0, 1.0)
+        * (0.80 + 0.20 * np.sin(2.0 * np.pi * 5.2 * t + 0.4))
+    )
+    splash_hit = np.clip(t / 0.025, 0.0, 1.0) * np.exp(-(((t - 0.11) / 0.12) ** 2))
+    noise_a = rng.standard_normal(n).astype(np.float32)
+    noise_b = rng.standard_normal(n).astype(np.float32)
+    churn = biquad_bandpass(noise_a, 340.0, q=0.95) * 0.90
+    body = biquad_bandpass(noise_a, 820.0, q=1.05) * 0.56
+    spray = biquad_bandpass(noise_b, 1980.0, q=0.85) * 0.28
+    entry_burst = biquad_bandpass(noise_b, 1320.0, q=0.95) * 0.62 * splash_hit
+    y += (churn + body + spray) * stream_env + entry_burst
+
+    # Prominent hollow wooden barrel cavity resonance excited by the falling water.
+    cav_env = np.clip(t / 0.035, 0.0, 1.0) * np.clip((dur - t) / 0.16, 0.0, 1.0)
+    cavity_low = biquad_bandpass(noise_a, 162.0, q=4.0) * 1.95
+    cavity_mid = biquad_bandpass(noise_a, 295.0, q=3.2) * 0.78
+    y += (cavity_low + cavity_mid) * cav_env
+
+    # Heavy mass of water slapping into the half-full barrel yields a low woody boom.
+    thump_f = 136.0 * np.exp(-t * 12.0) + 86.0
+    thump = np.sin(2.0 * np.pi * np.cumsum(thump_f) / SR) * np.exp(-t * 9.5)
+    y += 0.52 * thump
+
+    # Irregular organic glugs rising gently as the barrel fills with water.
+    glugs = (
+        (0.16, 0.62, 240.0, 0.088, 34.0),
+        (0.29, 0.56, 295.0, 0.082, 38.0),
+        (0.41, 0.72, 268.0, 0.090, 34.0),
+        (0.57, 0.66, 335.0, 0.085, 36.0),
+        (0.71, 0.74, 388.0, 0.084, 38.0),
+        (0.84, 0.54, 465.0, 0.072, 44.0),
+        (0.95, 0.44, 560.0, 0.064, 50.0),
+    )
+    for t0, amp, f0, g_dur, decay in glugs:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(g_dur * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        freq = f0 * (1.0 + 3.4 * s)
+        ph = 2.0 * np.pi * np.cumsum(freq) / SR
+        env = np.clip(s / 0.008, 0.0, 1.0) * np.exp(-s * decay)
+        y[i0 : i0 + m] += amp * np.sin(ph) * env
+
+    return one_pole_hp(one_pole_lp(one_pole_lp(y, 4000.0), 5000.0), 75.0)
+
+
+def liquid_draw() -> np.ndarray:
+    """Synthesize dipping a bucket into a barrel to draw water, ending in drips."""
+    rng = np.random.default_rng(721)
+    dur = 0.86
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+
+    # Initial dunk ("gloop"): rounded displacement thump plus two overlapping hollow gulps.
+    dunk_f = 158.0 * np.exp(-t * 16.0) + 92.0
+    dunk_body = np.sin(2.0 * np.pi * np.cumsum(dunk_f) / SR) * np.exp(-t * 15.0)
+    gulp_env = np.clip(t / 0.016, 0.0, 1.0) * np.exp(-(((t - 0.07) / 0.044) ** 2))
+    gulp_f = 185.0 * (1.0 + 2.2 * np.clip(t / 0.14, 0.0, 1.0))
+    gulp = np.sin(2.0 * np.pi * np.cumsum(gulp_f) / SR) * gulp_env
+    y += 0.68 * dunk_body + 0.62 * gulp
+
+    i_b = int(0.115 * SR)
+    m_b = min(n - i_b, int(0.105 * SR))
+    s_b = np.arange(m_b, dtype=np.float32) / SR
+    f_b = 275.0 * (1.0 + 2.9 * s_b)
+    y[i_b : i_b + m_b] += (
+        0.48
+        * np.sin(2.0 * np.pi * np.cumsum(f_b) / SR)
+        * np.clip(s_b / 0.008, 0.0, 1.0)
+        * np.exp(-s_b * 36.0)
+    )
+
+    # Engulfing dunk splash followed by a softer draining wash as the bucket lifts out.
+    noise = rng.standard_normal(n).astype(np.float32)
+    dunk_splash_env = np.clip(t / 0.02, 0.0, 1.0) * np.exp(
+        -(((t - 0.085) / 0.085) ** 2)
+    )
+    lift_env = np.clip((t - 0.20) / 0.045, 0.0, 1.0) * np.exp(
+        -(((t - 0.29) / 0.085) ** 2)
+    )
+    splash_low = biquad_bandpass(noise, 430.0, q=0.95) * 0.88
+    splash_mid = biquad_bandpass(noise, 1080.0, q=0.95) * 0.72
+    splash_hi = (
+        biquad_bandpass(rng.standard_normal(n).astype(np.float32), 2150.0, q=0.9) * 0.28
+    )
+    y += (splash_low + splash_mid + splash_hi) * (
+        1.05 * dunk_splash_env + 0.62 * lift_env
+    )
+
+    # Subtle barrel cavity resonance only during the dunk and lift-off.
+    y += (
+        biquad_bandpass(noise, 174.0, q=4.2)
+        * 0.90
+        * np.exp(-(((t - 0.10) / 0.13) ** 2))
+    )
+
+    # Crisp natural droplets falling back into the barrel at slowing, irregular gaps.
+    drops = (
+        (0.42, 0.46, 680.0, 72.0),
+        (0.51, 0.40, 940.0, 82.0),
+        (0.62, 0.44, 770.0, 76.0),
+        (0.74, 0.40, 850.0, 74.0),
+    )
+    for t0, amp, f0, decay in drops:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.068 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        # Exponentially slowing bubble rise reads as a natural water drop, not a chirp.
+        freq = f0 * (1.0 + 0.75 * (1.0 - np.exp(-s * 42.0)))
+        ph = 2.0 * np.pi * np.cumsum(freq) / SR
+        drop_tone = np.sin(ph) * np.clip(s / 0.003, 0.0, 1.0) * np.exp(-s * decay)
+        tick = biquad_bandpass(
+            rng.standard_normal(m).astype(np.float32), f0 * 1.6, q=2.2
+        ) * np.exp(-s * 155.0)
+        y[i0 : i0 + m] += amp * (drop_tone + 0.22 * tick)
+
+    return one_pole_hp(one_pole_lp(one_pole_lp(y, 4200.0), 5200.0), 75.0)
+
+
+def barrel_lid() -> np.ndarray:
+    """Synthesize sliding a wooden lid into a barrel rim followed by two dull tight knocks."""
+    rng = np.random.default_rng(722)
+    dur = 0.78
+    n = int(dur * SR)
+    y = np.zeros(n, dtype=np.float32)
+
+    # Clear wood-on-wood friction scrape as the lid presses down into the stave groove.
+    s_dur = 0.29
+    m_s = int(s_dur * SR)
+    s = np.arange(m_s, dtype=np.float32) / SR
+    u = s / s_dur
+    friction_env = (np.sin(np.pi * u) ** 1.15) * (
+        0.74 + 0.26 * np.sin(2.0 * np.pi * 24.0 * s)
+    )
+    raw_s = rng.standard_normal(m_s).astype(np.float32)
+    rub_low = biquad_bandpass(raw_s, 360.0, q=1.7) * 1.45
+    rub_mid = biquad_bandpass(raw_s, 780.0, q=1.9) * 1.32
+    rub_hi = biquad_bandpass(raw_s, 1380.0, q=2.1) * 0.58
+    y[:m_s] += (rub_low + rub_mid + rub_hi) * friction_env
+
+    # Soft woody seat bump as the lid bevel meets the inner shoulder.
+    i_seat = int(0.24 * SR)
+    m_seat = min(n - i_seat, int(0.08 * SR))
+    s_seat = np.arange(m_seat, dtype=np.float32) / SR
+    seat_body = np.sin(2.0 * np.pi * 155.0 * s_seat) * np.exp(-s_seat * 44.0)
+    seat_tap = biquad_bandpass(
+        rng.standard_normal(m_seat).astype(np.float32), 520.0, q=1.8
+    ) * np.exp(-s_seat * 72.0)
+    y[i_seat : i_seat + m_seat] += 0.22 * seat_body + 0.34 * seat_tap
+
+    # Two dull, solid wooden knocks (fast-decaying body + rich mid wood contact).
+    knocks = (
+        (0.36, 0.88, 152.0, 295.0, 680.0),
+        (0.58, 1.00, 168.0, 328.0, 790.0),
+    )
+    for t0, amp, f_body, f_mode, f_tap in knocks:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.19 * SR))
+        sk = np.arange(m, dtype=np.float32) / SR
+        pitch = f_body * (1.0 + 0.16 * np.exp(-sk * 52.0))
+        ph = 2.0 * np.pi * np.cumsum(pitch) / SR
+        body = np.sin(ph) * np.exp(-sk * 34.0) * 0.72
+        mode = np.sin(2.0 * np.pi * f_mode * sk) * np.exp(-sk * 44.0) * 0.56
+        upper = np.sin(2.0 * np.pi * (f_mode * 1.62) * sk) * np.exp(-sk * 62.0) * 0.26
+        kn_noise = rng.standard_normal(m).astype(np.float32)
+        wood_body = biquad_bandpass(kn_noise, 410.0, q=1.5) * np.exp(-sk * 58.0) * 1.15
+        tap = biquad_bandpass(kn_noise, f_tap, q=1.5) * np.exp(-sk * 82.0) * 1.25
+        clack = (
+            biquad_bandpass(kn_noise, f_tap * 1.85, q=1.8) * np.exp(-sk * 110.0) * 0.55
+        )
+        y[i0 : i0 + m] += amp * (body + mode + upper + wood_body + tap + clack)
+
+    return one_pole_hp(one_pole_lp(one_pole_lp(y, 2300.0), 3100.0), 75.0)
+
+
+def hide_scrape() -> np.ndarray:
+    """Synthesize a soft wet knife scrape along damp hide with a slight watery tail."""
+    rng = np.random.default_rng(723)
+    dur = 0.60
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+
+    # Irregular tacky stick-slip ripple keeps the long stroke textured yet gentle on loops.
+    pressure = np.clip(t / 0.055, 0.0, 1.0) * np.exp(
+        -(((np.maximum(t - 0.19, 0.0)) / 0.21) ** 1.65)
+    )
+    slip_mod = (
+        0.82
+        + 0.11 * np.sin(2.0 * np.pi * 17.5 * t + 0.4)
+        + 0.07 * np.sin(2.0 * np.pi * 31.0 * t + 1.3)
+    )
+    stroke_env = pressure * slip_mod
+    noise_a = rng.standard_normal(n).astype(np.float32)
+    noise_b = rng.standard_normal(n).astype(np.float32)
+
+    # Warm damp drag + soft tacky grain; steep roll-off above 3 kHz prevents fatigue.
+    leather_low = biquad_bandpass(noise_a, 420.0, q=1.15) * 0.88
+    drag_mid = biquad_bandpass(noise_a, 960.0, q=1.25) * 0.72
+    tacky_grain = biquad_bandpass(noise_b, 1620.0, q=1.55) * 0.46
+    soft_air = biquad_bandpass(noise_b, 2280.0, q=1.65) * 0.17
+    beam_back = biquad_bandpass(noise_a, 200.0, q=2.6) * 0.36
+    y += (leather_low + drag_mid + tacky_grain + soft_air + beam_back) * stroke_env
+
+    # Clearer gentle wet slick release as the blade clears the damp hide edge.
+    tail_env = np.clip((t - 0.36) / 0.038, 0.0, 1.0) * np.exp(
+        -(((t - 0.445) / 0.068) ** 2)
+    )
+    wet_noise = rng.standard_normal(n).astype(np.float32)
+    wet_tail = (
+        biquad_bandpass(wet_noise, 720.0, q=1.2) * 0.78
+        + biquad_bandpass(wet_noise, 1480.0, q=1.35) * 0.56
+    )
+    y += wet_tail * tail_env
+
+    # Soft wet bead flicks/pops in the trailing water film.
+    for t0, amp, f0, decay in (
+        (0.455, 0.30, 560.0, 74.0),
+        (0.515, 0.24, 780.0, 84.0),
+        (0.558, 0.16, 650.0, 90.0),
+    ):
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.052 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        freq = f0 * (1.0 + 0.8 * (1.0 - np.exp(-s * 45.0)))
+        pop = (
+            np.sin(2.0 * np.pi * np.cumsum(freq) / SR)
+            * np.clip(s / 0.004, 0.0, 1.0)
+            * np.exp(-s * decay)
+        )
+        y[i0 : i0 + m] += amp * pop
+
+    return one_pole_hp(one_pole_lp(one_pole_lp(y, 2850.0), 3400.0), 115.0)
+
+
 # Every sound, with the length of its fade-out in milliseconds
 SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "rabbit-alarm": (rabbit_alarm, 40.0),
@@ -1169,6 +1415,10 @@ SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "helve-thud": (helve_thud, 140.0),
     "bloomery-roar": (bloomery_roar, 12.0),
     "slag-crack": (slag_crack, 45.0),
+    "liquid-pour": (liquid_pour, 110.0),
+    "liquid-draw": (liquid_draw, 75.0),
+    "barrel-lid": (barrel_lid, 65.0),
+    "hide-scrape": (hide_scrape, 75.0),
 }
 
 

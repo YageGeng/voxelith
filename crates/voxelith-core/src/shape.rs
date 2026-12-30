@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::{Aabb, BlockPos, Face, Facing, content::TextureName};
 
 /// Integer sixteenths keep shared faces exact even near the world border.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ShapeBox {
     pub min: [u8; 3],
     pub max: [u8; 3],
@@ -97,7 +97,7 @@ impl TryFrom<[u8; 6]> for ShapeBox {
 }
 
 /// A rectangle on the outside of a box or of a shape made of voxels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VoxelFace {
     pub face: Face,
     /// The voxels behind the rectangle.

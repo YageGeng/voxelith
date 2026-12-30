@@ -331,6 +331,7 @@ impl BlockRegistry {
         neighbor: impl Fn(Face) -> Option<BlockId>,
     ) -> BlockId {
         let state = |def: &'a BlockDef| def.state.as_ref();
+        let gutter = self.def(block).is_some_and(|def| def.duct().is_some());
         let own = self.def(block).and_then(state);
         let Some(own) = own.filter(|own| own.facing.is_none()) else {
             return block;
@@ -343,9 +344,12 @@ impl BlockRegistry {
             let side = Face::from(facing);
             let joins = match neighbor(side).and_then(|id| self.def(id)) {
                 Some(next) => {
-                    // A fence leans on a wall, and a channel opens into the water.
+                    // A fence leans on a wall, and a channel opens into the water. A gutter
+                    // takes it from there and out of a channel.
                     state(next).is_some_and(|it| it.connects == own.connects)
-                        || if own.flow.is_some() {
+                        || if gutter {
+                            next.fluid || next.flow().is_some()
+                        } else if own.flow.is_some() {
                             next.fluid
                         } else {
                             next.solid_face(side.opposite())

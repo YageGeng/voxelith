@@ -9,9 +9,13 @@ use voxelith_core::{
 };
 use voxelith_protocol::{FarmView, FirePit};
 
-use super::metal::{KilnNews, MouldNews};
+use super::{
+    barrel::BarrelNews,
+    metal::{KilnNews, MouldNews},
+};
 use crate::{
     ClientContent,
+    barrels::Barrels,
     casts::Casts,
     chunks::{Farms, Tended, TerrainQuery},
     climate::{ClientClimate, ClientClock},
@@ -44,6 +48,8 @@ pub(in crate::hud) enum Insight {
     Blooms(u16),
     /// How a pile of firewood gets on, and where its kiln leaks.
     Kiln(KilnNews),
+    /// How a barrel gets on.
+    Barrel(BarrelNews),
     /// How the metal in a mould gets on.
     Mould(MouldNews),
     /// The record of the soil.
@@ -75,6 +81,7 @@ pub(in crate::hud) struct Surroundings<'w, 's> {
     tended: Res<'w, Tended>,
     farms: Res<'w, Farms>,
     casts: Res<'w, Casts>,
+    barrels: Res<'w, Barrels>,
     larder: Larder<'w>,
     terrain: TerrainQuery<'w>,
     pits: Pits<'w, 's>,
@@ -213,6 +220,22 @@ impl Surroundings<'_, '_> {
         )
     }
 
+    /// Look into a barrel, and foretell when it is done.
+    #[expect(clippy::cast_sign_loss, reason = "no time left is negative")]
+    fn barrel(&self, pos: BlockPos, block: BlockId) -> Insight {
+        let barrel = self.barrels.at(pos);
+        let hours = self.clock.now().total_hours;
+        let tenths = barrel.sealed.map(|_| {
+            let left = barrel.hours_left(hours, &self.content.0);
+            (left.unwrap_or_default() * 10.).ceil() as u32
+        });
+        Insight::Barrel(BarrelNews {
+            block,
+            barrel,
+            tenths,
+        })
+    }
+
     /// Find whatever there is to know about the target.
     fn about(&mut self, aim: &Aim) -> Option<Insight> {
         if let Aim::Station { pos, .. }
@@ -247,6 +270,7 @@ impl Surroundings<'_, '_> {
                 let degrees = inside.degrees(&def, hours);
                 Some(Insight::Blooms(Hot::shown(degrees.into())))
             },
+            Aim::Barrel { pos, block } => Some(self.barrel(pos, block)),
             Aim::Mould { pos, block } => {
                 self.mould(pos, block).map(Insight::Mould)
             },

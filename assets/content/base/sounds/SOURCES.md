@@ -77,3 +77,7 @@ Only **Public Domain**, **CC0**, and **procedurally synthesized** sounds are inc
 | `helve-thud.ogg` | Procedurally synthesized heavy helve hammer drop on hot iron with wooden frame shudder and dull muffled metal clunk | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `bloomery-roar.ogg` | Procedurally synthesized calm low bloomery draft-and-fire roar with occasional ember pops (loop-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `slag-crack.ogg` | Procedurally synthesized dry brittle slag cleavage with tiny glassy shard ticks | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `liquid-pour.ogg` | Procedurally synthesized bucket of water pouring into a half-full wooden barrel with cavity resonance and glugs | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `liquid-draw.ogg` | Procedurally synthesized bucket dunking into a wooden barrel with hollow gulp, lift-off wash and trailing drips | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `barrel-lid.ogg` | Procedurally synthesized wooden barrel lid sliding into the rim followed by two dull tight knocks | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `hide-scrape.ogg` | Procedurally synthesized soft wet knife scrape on damp hide with gentle watery tail (repeat-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |

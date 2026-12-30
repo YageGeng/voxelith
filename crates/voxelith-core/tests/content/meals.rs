@@ -158,8 +158,10 @@ fn shipped_foods_have_their_groups() {
             ("blueberry", Some(Fruit), true, false),
             ("bolete", Some(Vegetable), true, false),
             ("bread", Some(Grain), false, false),
+            ("bucket-milk", Some(Dairy), false, true),
             ("carrot", Some(Vegetable), true, false),
             ("cattail-root", Some(Vegetable), true, false),
+            ("cheese", Some(Dairy), true, false),
             ("corn", Some(Grain), true, true),
             ("crock-jam", None, false, false),
             ("crock-meal", None, false, false),
@@ -172,6 +174,8 @@ fn shipped_foods_have_their_groups() {
             ("grain-ears", Some(Grain), false, true),
             ("honeycomb", Some(Fruit), false, false),
             ("lingonberry", Some(Fruit), true, false),
+            ("liquid-milk", Some(Dairy), false, true),
+            ("mead-bowl", Some(Fruit), false, false),
             ("meal-compote", None, false, false),
             ("meal-jam", None, false, false),
             ("meal-porridge", None, false, false),
@@ -195,6 +199,7 @@ fn shipped_foods_have_their_groups() {
             ("salted-meat", Some(Protein), true, false),
             ("soybean", Some(Protein), true, true),
             ("strawberry", Some(Fruit), true, false),
+            ("wine-bowl", Some(Fruit), false, false),
         ]
     );
 }

@@ -1,0 +1,13 @@
+{
+  "code": "liquid-milk",
+  "tags": ["liquid"],
+  "texture": "block/liquid_milk",
+  "max_stack": 50,
+  "food": {
+    "cook_only": true,
+    "category": "dairy",
+    "fresh_hours": 36,
+    "rot_hours": 24,
+    "rots_into": "liquid-sour-milk"
+  }
+}

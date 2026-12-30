@@ -54,7 +54,6 @@ struct ForgeFile {
     /// How many ingots lie in there at once.
     batch: u16,
     fuel_hours: Hours,
-    bellows: Option<String>,
 }
 
 /// A furnace with its chimney.
@@ -106,7 +105,6 @@ struct LampFile {
 struct PotFile {
     filled: String,
     empty: String,
-    water: String,
     hours: Hours,
     portion_hours: Hours,
     brine: Option<BrineFile>,
@@ -275,16 +273,11 @@ impl FireLoader<'_> {
             "forge.batch",
             "expected room for some ingots",
         )])?;
-        let bellows = raw.bellows.as_ref();
-        let bellows = bellows
-            .map(|it| self.beside("forge.bellows", it, true))
-            .transpose()?;
         Ok(ForgeDef::builder()
             .cold(self.block("forge.cold", &raw.cold)?)
             .lit(self.flame("forge.lit", &raw.lit)?)
             .batch(raw.batch)
             .fuel_hours(raw.fuel_hours.0)
-            .bellows(bellows)
             .build())
     }
 
@@ -313,7 +306,7 @@ impl FireLoader<'_> {
         ])?;
         let cold = self.block("bloomery.cold", &raw.cold)?;
         let lit = self.flame("bloomery.lit", &raw.lit)?;
-        let chimney = self.beside("bloomery.chimney", &raw.chimney, false)?;
+        let chimney = self.beside("bloomery.chimney", &raw.chimney)?;
         let blocks = self.known.blocks;
         let stands =
             |below: BlockId| blocks.is_attached(chimney, below.into(), None);
@@ -333,24 +326,18 @@ impl FireLoader<'_> {
             .build())
     }
 
-    /// Reserve a block that helps a fire without burning itself, and require that players can
-    /// turn it, or that they cannot.
+    /// Reserve a block that helps a fire without burning itself, and require that nobody can
+    /// turn it.
     fn beside(
         &mut self,
         key: &str,
         name: &str,
-        turns: bool,
     ) -> Result<BlockId, ContentError> {
         let id = self.block(key, name)?;
         let def = self.known.blocks.def(id);
         let facing = def.and_then(BlockDef::facing);
-        let reason = if turns {
-            "expected a block with a facing"
-        } else {
-            "expected a block without a facing"
-        };
-        self.file
-            .check([(facing.is_some() == turns, key, reason)])?;
+        let reason = "expected a block without a facing";
+        self.file.check([(facing.is_none(), key, reason)])?;
         Ok(id)
     }
 
@@ -402,7 +389,6 @@ impl FireLoader<'_> {
 
     /// Resolve the pot with everything that can be in it.
     fn pot(&self, raw: &PotFile) -> Result<CookingPot, ContentError> {
-        let blocks = self.known.blocks;
         let brine = raw.brine.as_ref().map(|brine| {
             let salt = self.item("pot.brine.salt", &brine.salt)?;
             let def = self.known.items.def(salt).expect("resolved item");
@@ -420,16 +406,9 @@ impl FireLoader<'_> {
                     .build(),
             )
         });
-        let water = self.file.block("pot.water", &raw.water, blocks)?;
-        self.file.check([(
-            blocks.def(water).is_some_and(|block| block.fluid),
-            "pot.water",
-            "only a fluid fills a pot",
-        )])?;
         Ok(CookingPot::builder()
             .filled(self.item("pot.filled", &raw.filled)?)
             .empty(self.item("pot.empty", &raw.empty)?)
-            .water(water)
             .hours(raw.hours.0)
             .portion_hours(raw.portion_hours.0)
             .brine(brine.transpose()?)
@@ -568,12 +547,10 @@ impl ForgeDef {
             lit,
             batch: _,
             fuel_hours: _,
-            bellows,
         } = &mut self;
         for block in [cold, lit] {
             *block = (ids.block)(*block)?;
         }
-        *bellows = bellows.and_then(ids.block);
         Some(self)
     }
 }
@@ -622,12 +599,10 @@ impl CookingPot {
         let Self {
             filled,
             empty,
-            water,
             hours: _,
             portion_hours: _,
             brine,
         } = &mut self;
-        *water = (ids.block)(*water)?;
         for item in [filled, empty] {
             *item = (ids.item)(*item)?;
         }

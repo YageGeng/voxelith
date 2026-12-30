@@ -1,5 +1,6 @@
 {
   "code": "lingonberry",
+  "tags": ["berries"],
   "texture": "item/lingonberry",
   "display_size": 0.26,
   "model": {"boxes": [

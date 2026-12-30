@@ -6,7 +6,7 @@ use typed_builder::TypedBuilder;
 use super::{Guide, Larder, Quotable};
 use crate::{
     Angling, Armor, BlockDef, BlockId, BowDef, Call, CellarFlaw, Charring,
-    Content, ContentError, Exposure, Farm, Flow, FoodDef, Forge, Garment,
+    Content, ContentError, Duct, Exposure, Farm, Flow, FoodDef, Forge, Garment,
     HOURS_PER_DAY, Hive, Individual, Ingredient, ItemDef, ItemId, ItemStack,
     MapTile, Night, Nutrition, Pen, PowerPart, Quality, Readings, RecipeInput,
     Room, Samples, SignText, Stall, Territory, Translations, UseAction, Vitals,
@@ -68,6 +68,11 @@ impl GuideText {
 /// - `{armor.least}`, `{mend.lost}`, `{mend.salvage}`: how armor stops blows, and what repairs
 ///   and a chisel leave of the metal
 /// - `{shaft.ratio}`, `{axle.limit}`, `{millstone.least}`: how gears, shafts and machines turn
+/// - `{leather.days.half-tanned-hide}`, `{soaked-hide.hours.raw-hide}`: how long something stays
+///   in a barrel before it is something else
+/// - `{soaked-hide.liters.raw-hide}`, `{cheese.pieces.salt}`, `{cheese.gives.salt}`: the liquid
+///   and the goods of one batch in a barrel, and what comes of it
+/// - `{duct.length}`, `{duct.flow}`, `{hide-bellows.puff}`: how gutters and bellows work
 /// - `{hour.seconds}`, `{night.hunger}`: what depends on the length of a day in this world
 /// - `{winter.days}`, `{winter.sheep}`: how long the winter is in this world, and the portions
 ///   that an animal eats in it
@@ -167,7 +172,12 @@ impl GuideWriter<'_> {
         let items = &self.content.items;
         let mut foods: Vec<_> = items
             .iter()
-            .filter(|(_, def)| !items.is_creative(def))
+            // Nobody ever sees the liters in a barrel, and a bucket is not for eating.
+            .filter(|&(id, def)| {
+                let whole = self.content.liquids.full(id).is_none()
+                    || def.edible().is_some();
+                whole && !items.is_liquid(id) && !items.is_creative(def)
+            })
             .filter_map(|(_, def)| Some((def, def.food?)))
             .collect();
         // What a meal gives depends on its ingredients, so all meals come last.
@@ -323,7 +333,7 @@ impl GuideWriter<'_> {
             ("charcoal", field) if Charring::rule(field).is_some() => {
                 Charring::rule(field)
             },
-            ("tongs" | "bellows", field) => Forge::<ItemStack>::rule(field),
+            ("tongs", field) => Forge::<ItemStack>::rule(field),
             ("bow", field) => BowDef::rule(field),
             ("howl", field) => Call::rule(field),
             ("room", field) => Room::rule(field),
@@ -337,6 +347,7 @@ impl GuideWriter<'_> {
             ("fish", field) => Angling::rule(field),
             ("bell", field) => Individual::rule(field),
             ("channel", field) => Flow::rule(field),
+            ("duct", field) => Duct::rule(field),
             ("shaft", field) => PowerPart::rule(field),
             ("territory", field) => Territory::rule(field),
             ("sign", field) => SignText::rule(field),
@@ -426,6 +437,7 @@ impl GuideWriter<'_> {
             .or_else(|| self.content.castings.get(block?)?.quote(field))
             .or_else(|| self.content.power.part(block?)?.quote(field))
             .or_else(|| metals.get(item?)?.quote(field))
+            .or_else(|| self.content.liquids.full(item?)?.quote(field))
             .or_else(|| traps.of(block?)?.quote(field))
             .or_else(|| animals.def(animals.id(code)?)?.quote(field));
         if quoted.is_some() {
@@ -546,8 +558,29 @@ impl GuideWriter<'_> {
                 let (_, count) = outputs.find(|it| it.0 == taken)?;
                 Some(count.to_string())
             },
-            _ => None,
+            _ => self.steeped(item?, relation, self.ingredient(pack, name)),
         }
+    }
+
+    /// Tell how an item comes out of a barrel into which something else goes, or which some
+    /// liquid turns into by itself.
+    fn steeped(
+        &self,
+        made: ItemId,
+        relation: &str,
+        goods: [Option<Ingredient>; 2],
+    ) -> Option<String> {
+        let steep = self.content.steeping.all().iter().find(|it| {
+            let liquid = Ingredient::Item(it.liquid.0);
+            let goes_in = it.goods.map_or(liquid, |goods| goods.item);
+            it.output.0 == made && goods.contains(&Some(goes_in))
+        })?;
+        Some(match relation {
+            "liters" => steep.liquid.1.to_string(),
+            "pieces" => steep.goods?.count.to_string(),
+            "gives" => steep.output.1.to_string(),
+            _ => return steep.quote(relation),
+        })
     }
 
     /// Tell how much of something an item takes, or how much of it a block drops or an

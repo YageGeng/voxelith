@@ -634,6 +634,7 @@ impl GarmentFile {
             .life(life)
             .texture(file.texture("garment.texture", &self.texture)?)
             .armor(self.armor)
+            .soaks(self.soaks)
             .build())
     }
 }
@@ -648,13 +649,23 @@ impl ItemDef {
         items: &ItemRegistry,
     ) -> Result<(), ContentError> {
         if let Some(food) = &self.food {
-            self.check_rot(food, file, blocks, items)?;
+            self.check_rot(id, food, file, blocks, items)?;
         }
-        file.check([(
-            self.coal.is_none() || self.is_uniform(),
-            "coal",
-            "expected no food and nothing that wears out or holds metal",
-        )])?;
+        file.check([
+            (
+                self.coal.is_none() || self.is_uniform(),
+                "coal",
+                "expected no food and nothing that wears out or holds metal",
+            ),
+            (
+                !items.is_liquid(id)
+                    || self.block.is_none()
+                        && self.pan.is_none()
+                        && self.panful.is_none(),
+                "tags",
+                "a liquid is neither a block nor a pan",
+            ),
+        ])?;
         if let Some(MealVessel { meal, portions }) = self.holds {
             // The empty vessel has to come back in the end.
             let meal = items.def(meal).and_then(|it| it.food);
@@ -783,6 +794,7 @@ impl ItemDef {
     /// Check what is left of food. Conversion replaces a whole stack without wear.
     fn check_rot(
         &self,
+        id: ItemId,
         food: &FoodDef,
         file: &PackFile<'_>,
         blocks: &BlockRegistry,
@@ -798,6 +810,11 @@ impl ItemDef {
                 "rot product cannot be a tool or a garment",
             ),
             (product.food.is_none(), key, "rot product cannot be food"),
+            (
+                items.is_liquid(id) == items.is_liquid(food.rots_into),
+                key,
+                "a liquid stays one, and nothing else becomes one",
+            ),
             (
                 // Food rots wherever it is, also in a basket.
                 !block

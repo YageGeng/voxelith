@@ -18,6 +18,7 @@ use voxelith_protocol::{
 use crate::{
     ChunkMap, DropSpawn, Interest, WorldClock,
     channels::Channels,
+    ducts::Ducts,
     environment::Environment,
     fire::Fires,
     luck::Luck,
@@ -46,6 +47,7 @@ pub(crate) struct TerrainWriter<'w, 's> {
     pub(crate) channels: ResMut<'w, Channels>,
     /// Shafts and gears hang together anew in the next step.
     pub(crate) machinery: ResMut<'w, Machinery>,
+    pub(crate) ducts: ResMut<'w, Ducts>,
     hives: MessageWriter<'w, HiveChanged>,
     // Metal in a mould is hard only after a while.
     clock: Res<'w, WorldClock>,
@@ -282,10 +284,24 @@ impl TerrainWriter<'_, '_> {
                 self.lost.0.push(pos);
             }
             // The other notes go with the block, see [`Self::spill`].
-            if let Some(CellNote::Anvil(metal)) =
-                chunk.notes.remove(&pos.local())
-            {
-                self.drops.writer.write(DropSpawn::at_block(pos, metal));
+            match chunk.notes.remove(&pos.local()) {
+                Some(CellNote::Anvil(metal)) => {
+                    self.drops.writer.write(DropSpawn::at_block(pos, metal));
+                },
+                // The liquid runs into the ground.
+                Some(CellNote::Barrel(mut barrel)) => {
+                    let content = &self.registry.0;
+                    barrel.open(self.clock.time().total_hours, content);
+                    let goods = barrel.goods.into_iter();
+                    let goods = goods
+                        .flat_map(|it| it.in_stacks(it.count.into(), content));
+                    for stack in goods {
+                        self.drops
+                            .writer
+                            .write(DropSpawn::at_block(pos, stack));
+                    }
+                },
+                _ => {},
             }
             // A changed pack can also leave contents in what is no container any more.
             if let Some(slots) = chunk.chests.remove(&pos.local()) {
@@ -426,6 +442,8 @@ impl TerrainWriter<'_, '_> {
         self.channels.note(pos, old.block, cell.block);
         let power = &self.registry.0.power;
         self.machinery.note(pos, [old.block, cell.block], power);
+        let looks = [old.block, cell.block];
+        self.ducts.note(pos, looks, &self.registry.0);
         if let Some(bees) = &self.registry.0.bees
             && [old.block, cell.block]
                 .iter()
@@ -583,7 +601,7 @@ impl TerrainWriter<'_, '_> {
                 let blocks = &self.registry.0.blocks;
                 let joins = |id: &BlockId| {
                     let def = blocks.def(*id);
-                    def.is_some_and(|it| it.is_fence() || it.flow().is_some())
+                    def.is_some_and(BlockDef::joins)
                 };
                 // Hardly any layer has one, and the palette tells.
                 if chunk.cells.storage.palette().iter().any(joins) {

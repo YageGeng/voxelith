@@ -271,8 +271,7 @@ fn shipped_fires_keep_their_numbers() {
         .cold(block("base:forge"))
         .lit(block("base:forge-lit"))
         .batch(4);
-    let forge = forge.fuel_hours(8.);
-    let forge = forge.bellows(Some(block("base:hide-bellows"))).build();
+    let forge = forge.fuel_hours(8.).build();
     assert_eq!(fires.forge, Some(forge));
     let furnace = BloomeryDef::builder()
         .cold(block("base:bloomery"))
@@ -354,9 +353,7 @@ fn fire_files_are_checked() {
         ("pit.degrees", json!(0)),
         ("oven.degrees", json!(3001)),
         ("forge.batch", json!(0)),
-        // Bellows have to point at the forge, and a chimney points nowhere.
-        ("forge.bellows", json!("planks")),
-        ("forge.bellows", json!("forge")),
+        // A chimney points nowhere.
         ("bloomery.chimney", json!("sawmill")),
         ("bloomery.lit", json!("bloomery")),
         ("bloomery.lit", json!("planks")),
@@ -516,7 +513,6 @@ fn fires_survive_reordering() {
         (fires.torch.spent, moved.torch.spent),
         (lamps.0.lit, lamps.1.lit),
         (lamps.0.spent, lamps.1.spent),
-        (pot.water, moved_pot.water),
         (kilns.0.lit, kilns.1.lit),
     ] {
         assert_eq!(block(old), moved_block(new));

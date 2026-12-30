@@ -1,0 +1,6 @@
+{
+  "code": "liquid-weak-tannin",
+  "tags": ["liquid"],
+  "texture": "block/liquid_weak_tannin",
+  "max_stack": 50
+}

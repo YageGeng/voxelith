@@ -17,7 +17,7 @@ use super::{
     RenderLayer, ToolKind, WaterUse, WindMode,
     berries::BerryFile,
     colormap::Colormaps,
-    def::{ContainerFile, Ground},
+    def::{Bellows, ContainerFile, Duct, Ground},
     items::{DropFile, LootFile},
     model::Textures,
     pack::{PackFile, PackLoader},
@@ -184,6 +184,10 @@ struct CraftFile {
     soil: Option<u8>,
     // How hard the metal can be that is forged on the block.
     anvil: Option<NonZeroU8>,
+    // How many liters the block holds, which makes it a barrel.
+    barrel: Option<u16>,
+    duct: Option<Duct>,
+    bellows: Option<Bellows>,
 }
 
 /// The pack may specify a direction or a set of fully qualified block codes.
@@ -404,6 +408,9 @@ impl From<&CraftFile> for BlockCraft {
             .soil(file.soil)
             .fertility(file.fertility)
             .anvil(file.anvil)
+            .barrel(file.barrel)
+            .duct(file.duct)
+            .bellows(file.bellows)
             .build()
     }
 }
@@ -423,6 +430,23 @@ impl From<SupportSide> for BlockSupport {
 
 impl BlockRegistry {
     pub(super) const DIRECTORY: &str = "blocks";
+
+    /// Refuse something about a block that shows only once everything else is there, and find
+    /// its file again to name it.
+    pub(super) fn blame(
+        packs: &[PackLoader],
+        code: &str,
+        (key, reason): (&str, &str),
+    ) -> Result<(), ContentError> {
+        for file in PackLoader::files(packs, Self::DIRECTORY)? {
+            for (block, file) in Block::read(file)? {
+                if file.code(&block.code) == code {
+                    return Err(file.invalid(key, reason));
+                }
+            }
+        }
+        Err(ContentError::InvalidRegistry(format!("{code}: {reason}")))
+    }
 
     /// Load the blocks of all packs with IDs in the order of their codes.
     ///

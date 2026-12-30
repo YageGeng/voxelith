@@ -1,0 +1,5 @@
+{
+  "shape": ["PRP", " P "],
+  "keys": {"P": {"tag": "planks"}, "R": "rope"},
+  "output": {"item": "bucket", "count": 1}
+}

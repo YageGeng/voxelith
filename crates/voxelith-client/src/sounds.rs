@@ -162,6 +162,10 @@ impl Sounds {
             Noise::Bellows => "bellows-puff",
             Noise::Helve => "helve-thud",
             Noise::Slag => "slag-crack",
+            Noise::Pour => "liquid-pour",
+            Noise::Draw => "liquid-draw",
+            Noise::Lid => "barrel-lid",
+            Noise::Scrape => "hide-scrape",
         }
     }
 
@@ -428,6 +432,10 @@ mod tests {
             Noise::Bellows,
             Noise::Helve,
             Noise::Slag,
+            Noise::Pour,
+            Noise::Draw,
+            Noise::Lid,
+            Noise::Scrape,
         ];
         let names = noises
             .map(Sounds::file)

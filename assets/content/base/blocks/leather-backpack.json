@@ -1,0 +1,31 @@
+{
+  "code": "leather-backpack",
+  "container": {"slots": 18, "carried": true},
+  "hardness": 0.4,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [3, 0, 4, 13, 12, 12],
+      [4, 1, 3, 12, 7, 4],
+      [4, 12, 11, 12, 13, 12],
+      {"box": [3, 12, 4, 13, 14, 11], "texture": "block/backpack_flap"},
+      {"box": [3, 7, 3, 13, 14, 4], "texture": "block/backpack_flap"},
+      {"box": [7, 8, 2, 9, 10, 3], "texture": "block/backpack_strap"},
+      {"box": [6, 6, 2, 10, 8, 3], "texture": "block/copper"},
+      {"box": [7, 3, 2, 9, 6, 3], "texture": "block/backpack_strap"},
+      [1, 1, 6, 3, 6, 11],
+      {"box": [1, 6, 6, 3, 8, 11], "texture": "block/backpack_flap"},
+      [13, 1, 6, 15, 6, 11],
+      {"box": [13, 6, 6, 15, 8, 11], "texture": "block/backpack_flap"},
+      {"box": [4, 1, 12, 6, 11, 13], "texture": "block/backpack_strap"},
+      {"box": [10, 1, 12, 12, 11, 13], "texture": "block/backpack_strap"},
+      {"box": [6, 14, 7, 10, 15, 9], "texture": "block/backpack_strap"}
+    ]
+  },
+  "textures": {
+    "all": "block/backpack_leather",
+    "up": "block/backpack_leather",
+    "down": "block/backpack_leather"
+  }
+}

@@ -153,6 +153,15 @@ impl<'a> Words<'a> {
             line += self.text("handbook.comma");
             line += &self.format(key, &[("percent", percent)]);
         }
+        if garment.slot == GarmentSlot::Armor && garment.warmth > 0. {
+            line += self.text("handbook.comma");
+            let key = if garment.soaks {
+                "armor.warms_dry"
+            } else {
+                "armor.warms"
+            };
+            line += &self.format(key, &args);
+        }
         line
     }
 }

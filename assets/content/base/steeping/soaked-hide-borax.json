@@ -1,0 +1,6 @@
+{
+  "liquid": {"item": "liquid-borax-solution", "count": 2},
+  "goods": {"item": "raw-hide", "count": 1},
+  "hours": 20,
+  "output": {"item": "soaked-hide", "count": 1}
+}

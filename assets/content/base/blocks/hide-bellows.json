@@ -24,5 +24,6 @@
       [6, 0, 15, 10, 2, 16]
     ]
   },
-  "textures": {"all": "block/bellows_wood"}
+  "textures": {"all": "block/bellows_wood"},
+  "craft": {"bellows": {"puff": 1.5, "lungs": 9}}
 }

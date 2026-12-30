@@ -1,0 +1,5 @@
+{
+  "shape": ["LP", "SS"],
+  "keys": {"L": {"tag": "logs"}, "P": {"tag": "planks"}, "S": "stick"},
+  "output": {"item": "scraping-beam", "count": 1}
+}

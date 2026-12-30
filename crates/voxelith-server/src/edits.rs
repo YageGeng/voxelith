@@ -2,7 +2,7 @@ use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, CellState, ChestSlots, Container, Content,
-    Face, Facing, Feat, GameMode, HeldSlot, ItemStack, Ray, ToolKind,
+    Duct, Face, Facing, Feat, GameMode, HeldSlot, ItemStack, Ray, ToolKind,
     WorldBorder,
 };
 use voxelith_protocol::{Carrying, PlaceBlock, PlayerPose};
@@ -579,7 +579,7 @@ impl Edits<'_, '_> {
     /// Choose how a block faces when a player puts it down here.
     ///
     /// It looks the way that the player does. A shaft goes on from the side that was clicked,
-    /// if there is a look for that. A ladder leans on the wall that was clicked if
+    /// if there is a look for that, and a tap belongs to the barrel there. A ladder leans on the wall that was clicked if
     /// that can hold it, and a rope goes on as it hangs above.
     fn turned(
         &self,
@@ -592,12 +592,15 @@ impl Edits<'_, '_> {
         let (pose, ..) = self.players.get(player).ok()?;
         let ahead = blocks.faced(block, Facing::from_yaw(pose.yaw))?;
         let def = blocks.def(block)?;
+        let along = Facing::ALL
+            .into_iter()
+            .find(|&side| Face::from(side) == clicked.opposite());
+        let along = along.and_then(|side| blocks.faced(block, side));
         if let Some(upright) = def.upright() {
-            let along = Facing::ALL
-                .into_iter()
-                .find(|&side| Face::from(side) == clicked.opposite());
-            return along
-                .map_or(Some(upright), |side| blocks.faced(block, side));
+            return Some(along.unwrap_or(upright));
+        }
+        if matches!(def.duct(), Some(Duct::Tap | Duct::OpenTap)) {
+            return Some(along.unwrap_or(ahead));
         }
         if def.back().is_none() {
             return Some(ahead);
@@ -606,11 +609,7 @@ impl Edits<'_, '_> {
         let above = above.map(CellState::occupant).filter(|&above| {
             def.is_rope() && blocks.kind(above) == blocks.kind(block)
         });
-        let wall = Facing::ALL
-            .into_iter()
-            .find(|&side| Face::from(side) == clicked.opposite())
-            .and_then(|side| blocks.faced(block, side));
-        let mut looks = above.into_iter().chain(wall);
+        let mut looks = above.into_iter().chain(along);
         let held = looks
             .find(|&look| self.terrain.is_attached(pos, look) == Some(true));
         Some(held.unwrap_or(ahead))

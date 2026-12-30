@@ -1,0 +1,25 @@
+{
+  "code": "clay-pipe",
+  "hardness": 0.5,
+  "solid": true,
+  "porous": true,
+  "shape": {
+    "boxes": [
+      [5, 0, 5, 11, 13, 6],
+      [5, 0, 10, 11, 13, 11],
+      [5, 0, 6, 6, 13, 10],
+      [10, 0, 6, 11, 13, 10],
+      [4, 13, 4, 12, 16, 6],
+      [4, 13, 10, 12, 16, 12],
+      [4, 13, 6, 6, 16, 10],
+      [10, 13, 6, 12, 16, 10],
+      {"box": [6, 11, 6, 10, 12, 10], "texture": "block/clay_pipe_inside"}
+    ]
+  },
+  "textures": {
+    "all": "block/clay_pipe_side",
+    "up": "block/clay_pipe_top",
+    "down": "block/clay_pipe_top"
+  },
+  "craft": {"duct": "pipe"}
+}

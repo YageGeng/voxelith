@@ -1,0 +1,5 @@
+{
+  "shape": ["LBL", "LTL", "L L"],
+  "keys": {"L": "leather", "B": "leather-belt", "T": "linen-thread"},
+  "output": {"item": "leather-armor", "count": 1}
+}

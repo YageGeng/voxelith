@@ -189,6 +189,13 @@ impl Interactions<'_, '_> {
                 let at = forge.0.as_dvec3() + DVec3::new(0.5, 1., 0.5);
                 self.voices.noise(Noise::Bellows, at);
             },
+            BlockRole::Barrel => {
+                let hand = (slot, careful);
+                let done = self.edits.barrel(id, pos, player, pose, hand);
+                let noise = done.map_err(|reason| ("barrel", reason))?;
+                let at = pos.0.as_dvec3() + DVec3::new(0.5, 1., 0.5);
+                self.voices.noise(noise, at);
+            },
             BlockRole::Pile => self.edits.tend_pile(id, pos, slot, player),
             BlockRole::Mould => {
                 // Pouring takes a timed HoldUse. A click only takes the piece out.

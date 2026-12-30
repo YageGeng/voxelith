@@ -1,0 +1,65 @@
+{
+  "code": "bucket-{variant}",
+  "tags": ["buckets"],
+  "variants": {
+    "water": {},
+    "lime-water": {
+      "texture": "item/bucket_lime_water",
+      "model.boxes[8].texture": "item3d/bucket_lime_water"
+    },
+    "borax-solution": {
+      "texture": "item/bucket_borax_solution",
+      "model.boxes[8].texture": "item3d/bucket_borax_solution"
+    },
+    "weak-tannin": {
+      "texture": "item/bucket_weak_tannin",
+      "model.boxes[8].texture": "item3d/bucket_weak_tannin"
+    },
+    "strong-tannin": {
+      "texture": "item/bucket_strong_tannin",
+      "model.boxes[8].texture": "item3d/bucket_strong_tannin"
+    },
+    "brine": {"texture": "item/bucket_brine", "model.boxes[8].texture": "item3d/bucket_brine"},
+    "milk": {
+      "texture": "item/bucket_milk",
+      "model.boxes[8].texture": "item3d/bucket_milk",
+      "food": {
+        "cook_only": true,
+        "category": "dairy",
+        "fresh_hours": 36,
+        "rot_hours": 24,
+        "rots_into": "bucket-sour-milk"
+      }
+    },
+    "sour-milk": {
+      "texture": "item/bucket_sour_milk",
+      "model.boxes[8].texture": "item3d/bucket_sour_milk"
+    },
+    "fruit-wine": {
+      "texture": "item/bucket_fruit_wine",
+      "model.boxes[8].texture": "item3d/bucket_fruit_wine"
+    },
+    "mead": {"texture": "item/bucket_mead", "model.boxes[8].texture": "item3d/bucket_mead"}
+  },
+  "texture": "item/bucket_water",
+  "max_stack": 1,
+  "display_size": 0.42,
+  "model": {
+    "boxes": [
+      {"box": [4, 0, 4, 12, 1, 12], "texture": "item3d/bucket_bottom"},
+      [3, 1, 3, 13, 9, 4],
+      [3, 1, 12, 13, 9, 13],
+      [3, 1, 4, 4, 9, 12],
+      [12, 1, 4, 13, 9, 12],
+      {"box": [3, 9, 7, 4, 12, 9], "texture": "item3d/rope"},
+      {"box": [12, 9, 7, 13, 12, 9], "texture": "item3d/rope"},
+      {"box": [4, 12, 7, 12, 13, 9], "texture": "item3d/rope"},
+      {"box": [4, 7, 4, 12, 8, 12], "texture": "item3d/bucket_water"}
+    ]
+  },
+  "textures": {
+    "all": "item3d/bucket_side",
+    "up": "item3d/bucket_rim",
+    "down": "item3d/bucket_bottom"
+  }
+}

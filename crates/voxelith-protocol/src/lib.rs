@@ -29,8 +29,8 @@ pub use session::*;
 pub use terrain::*;
 pub use trade::*;
 
-/// Version 43 shows furnaces, the heat of every kind of coal, and bellows.
-pub const PROTOCOL_VERSION: u32 = 43;
+/// Version 44 shows barrels, whatever runs into them, and more slots on the back.
+pub const PROTOCOL_VERSION: u32 = 44;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -116,6 +116,7 @@ impl Plugin for ProtocolPlugin {
             // Pits have their own lifetime, independent of moving drops.
             .replicate::<FirePit>()
             .replicate::<ShaftParts>()
+            .replicate::<Runnel>()
             .replicate::<ShaftPace>();
     }
 }

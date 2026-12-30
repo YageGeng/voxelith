@@ -1,5 +1,6 @@
 //! Tell what the thing under the crosshair needs next.
 mod animal;
+mod barrel;
 mod fire;
 mod insight;
 mod metal;
@@ -54,6 +55,7 @@ impl Label<'_> {
             Aim::Kiln { block, step, .. } => self.kiln(block, step),
             Aim::Pile { .. } => self.pile(),
             Aim::Mould { .. } => self.mould(),
+            Aim::Barrel { .. } => self.barrel(),
             Aim::Blank { live, .. } => self.blank(live),
             Aim::Anvil { block, stack, .. } => self.anvil(block, stack),
             Aim::Cutting { block, .. } => self.cutting(block),

@@ -1,0 +1,5 @@
+{
+  "shape": ["CTC", "CCC", "CTC"],
+  "keys": {"C": "linen-cloth", "T": "linen-thread"},
+  "output": {"item": "gambeson", "count": 1}
+}

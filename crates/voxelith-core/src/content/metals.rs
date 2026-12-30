@@ -295,7 +295,7 @@ impl PackBook for MetalBook {
     ) -> Result<(), ContentError> {
         let raw: MetalFile = file.read()?;
         let item = |key: &str, name: &str| {
-            let item = file.item(key, name, known.items)?;
+            let item = file.product(key, name, known.items)?;
             let free = self.of(item).is_none();
             file.check([(free, key, "another metal has this item")])?;
             Ok::<_, ContentError>(item)

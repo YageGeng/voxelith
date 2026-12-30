@@ -1,8 +1,8 @@
 //! What a click does to a forge and to the metal in its coals.
 use bevy::prelude::*;
 use voxelith_core::{
-    BlockPos, Face, Feat, FireState, ForgeAction, Hearth, HeldSlot, ItemStack,
-    Lighter, Melt,
+    BlockDef, BlockPos, Face, Feat, FireState, ForgeAction, Hearth, HeldSlot,
+    ItemStack, Lighter, Melt,
 };
 use voxelith_protocol::PlayerPose;
 
@@ -118,6 +118,9 @@ impl Edits<'_, '_> {
     ) -> Result<BlockPos, Why> {
         let hours = self.clock.time().total_hours;
         let terrain = &mut self.terrain;
+        let blocks = &terrain.registry.0.blocks;
+        let bellows = terrain.block(pos).and_then(|id| blocks.def(id));
+        let bellows = bellows.and_then(BlockDef::bellows).ok_or(Why::Idle)?;
         let forge = terrain.bellowed(pos).ok_or("bellows.stray")?;
         let lit = terrain.block(forge);
         let lit = lit.and_then(|block| terrain.fires.blocks.hearth(block));
@@ -127,7 +130,7 @@ impl Edits<'_, '_> {
         if let Some((FireState::Forge(coals), dirty)) =
             terrain.chunks.fire_mut(forge)
         {
-            coals.blow(hours);
+            coals.blow(bellows, hours);
             *dirty = true;
         }
         self.reports.did(id, Feat::Blow);

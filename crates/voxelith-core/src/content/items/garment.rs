@@ -100,6 +100,9 @@ pub struct Garment {
     pub texture: PathBuf,
     #[builder(default)]
     pub armor: Option<Armor>,
+    /// Water runs right through it, so that it warms a wet body less.
+    #[builder(default)]
+    pub soaks: bool,
 }
 
 impl Quotable for Garment {
@@ -115,7 +118,7 @@ impl Quotable for Garment {
     /// Tell what the garment does for the body, and for how long.
     fn quote(&self, field: &str) -> Option<String> {
         Some(match field {
-            "warmth" => self.warmth.to_string(),
+            "warmth" if self.warmth > 0. => self.warmth.to_string(),
             "worn" => self.life.to_string(),
             "flat" => self.armor?.flat.to_string(),
             "share" => Self::percent(self.armor?.share).to_string(),
@@ -132,10 +135,16 @@ impl Garment {
     /// What one portion of material mends, as a part of its whole life.
     const MENDS: u16 = 4;
 
-    /// Tell how many degrees a worn garment still adds.
+    /// Tell how many degrees a worn garment still adds to a dry body.
     pub fn warmth(&self, left: u16) -> f32 {
         let share = f32::from(left) / f32::from(self.life);
         self.warmth * (share / Self::THIN).min(1.)
+    }
+
+    /// Tell how many it adds to a body that is this wet, from zero to one.
+    pub(crate) fn warms(&self, left: u16, wetness: f32) -> f32 {
+        let dry = if self.soaks { 1. - wetness } else { 1. };
+        self.warmth(left) * dry.max(0.)
     }
 
     /// Patch a garment with one portion of material, unless it is as good as new.
@@ -156,18 +165,23 @@ pub(super) struct GarmentFile {
     /// How many blows armour takes, together with what it does to them.
     pub(super) blows: Option<u16>,
     pub(super) armor: Option<Armor>,
+    #[serde(default)]
+    pub(super) soaks: bool,
     pub(super) texture: String,
 }
 
 impl GarmentFile {
     /// Find how long it lasts, unless it mixes up what belongs to clothes and to armour.
     pub(super) fn life(&self) -> Option<u16> {
+        let warms = self.warmth.is_finite() && self.warmth >= 0.;
+        // Nothing soaks that does not warm either.
+        let warms = warms && (!self.soaks || self.warmth > 0.);
         let life = match (self.slot, self.hours, self.blows, self.armor) {
             (GarmentSlot::Armor, None, life, Some(armor)) => {
-                life.filter(|_| armor.is_valid() && self.warmth == 0.)
+                life.filter(|_| armor.is_valid() && warms)
             },
             (GarmentSlot::Upper | GarmentSlot::Lower, life, None, None) => {
-                life.filter(|_| self.warmth.is_finite() && self.warmth > 0.)
+                life.filter(|_| warms && self.warmth > 0.)
             },
             _ => None,
         };

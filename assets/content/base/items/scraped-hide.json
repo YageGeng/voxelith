@@ -1,0 +1,15 @@
+{
+  "code": "scraped-hide",
+  "texture": "item/scraped_hide",
+  "model": {
+    "boxes": [
+      [3, 0, 2, 13, 1, 14],
+      [2, 0, 3, 3, 1, 6],
+      [13, 0, 3, 14, 1, 6],
+      [2, 0, 10, 3, 1, 13],
+      [13, 0, 10, 14, 1, 13],
+      [4, 1, 4, 12, 2, 12]
+    ]
+  },
+  "textures": {"all": "item3d/scraped_hide"}
+}

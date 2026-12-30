@@ -22,12 +22,11 @@
   "pot": {
     "filled": "cooking-pot-water",
     "empty": "cooking-pot",
-    "water": "water-fresh",
     "hours": 1,
     "portion_hours": 0.1,
     "brine": {"pot": "cooking-pot-brine", "salt": "salt", "count": 2, "hours": 1}
   },
-  "forge": {"cold": "forge", "lit": "forge-lit", "batch": 4, "fuel_hours": 8, "bellows": "hide-bellows"},
+  "forge": {"cold": "forge", "lit": "forge-lit", "batch": 4, "fuel_hours": 8},
   "bloomery": {
     "cold": "bloomery",
     "lit": "bloomery-lit",

@@ -1,0 +1,4 @@
+{
+  "ingredients": [{"tag": "planks"}, "stick"],
+  "output": {"item": "barrel-tap", "count": 1}
+}

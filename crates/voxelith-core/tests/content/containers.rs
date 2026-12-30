@@ -310,7 +310,7 @@ fn planted_pots_round_trip() {
     }
 }
 
-/// Only an item with at most twelve slots goes on the back, one at a time.
+/// Only an item with at most eighteen slots goes on the back, one at a time.
 #[test]
 fn carried_blocks_are_checked() {
     let dir = Fixtures::crafting();
@@ -318,7 +318,7 @@ fn carried_blocks_are_checked() {
                          "container": {"slots": 12, "carried": true}});
     let load = || Content::load(dir.path());
     for (field, value, place) in [
-        ("container.slots", json!(15), "container.carried"),
+        ("container.slots", json!(21), "container.carried"),
         ("no_item", json!(true), "no_item"),
         ("container.carried", json!("yes"), "container.carried"),
     ] {
@@ -335,14 +335,15 @@ fn carried_blocks_are_checked() {
     assert_eq!(content.carrier(id("test:andesite")), None);
     let item = Fixtures::item(&content.items, "test:pannier");
     assert_eq!(item.max_stack, 1);
-    // The shipped pack has exactly one of them, and chests stay on the ground.
+    // The shipped pack has exactly two of them, and chests stay on the ground.
     let content = Fixtures::bundled();
     let carried = content.items.iter().filter_map(|(id, item)| {
         content
             .carrier(id)
             .map(|bag| (item.code.as_str(), bag.slots))
     });
-    assert!(carried.eq([("base:basket", 12)]));
+    let expected = [("base:basket", 12), ("base:leather-backpack", 18)];
+    assert!(carried.eq(expected));
 }
 
 /// A drop table can hand out two baskets at once, and one of them stays behind.

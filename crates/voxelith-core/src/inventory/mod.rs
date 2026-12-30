@@ -596,11 +596,11 @@ impl Inventory {
         menu.store(Area::CraftOutput, stack, journal)
     }
 
-    /// Add up the degrees by which the clothes warm the player.
-    pub fn warmth(&self, content: &Content) -> f32 {
+    /// Add up the degrees by which the clothes warm the player, whose body is this wet.
+    pub fn warmth(&self, wetness: f32, content: &Content) -> f32 {
         let worn = self.garments.iter().flatten().filter_map(|stack| {
             let garment = content.items.def(stack.item)?.garment.as_ref()?;
-            Some(garment.warmth(stack.durability?))
+            Some(garment.warms(stack.durability?, wetness))
         });
         // An empty sum would be a negative zero.
         worn.fold(0., |sum, warmth| sum + warmth)

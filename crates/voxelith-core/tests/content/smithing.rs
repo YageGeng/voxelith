@@ -848,14 +848,4 @@ fn iron_files_are_checked() {
     let ways = Ways::from(&content);
     let melts = |way: &Way| matches!(way.step, Step::Melt { .. });
     assert!(!ways.uses(iron).any(melts));
-    for bellows in ["sawmill", "sawmill-south", "helve-hammer"] {
-        let change = [("hearths/fire", "forge.bellows", json!(bellows))];
-        let error = Fixtures::shipped_with(&change).expect_err(bellows);
-        let message = error.to_string();
-        let place = "hearths/fire.json at forge.bellows: ";
-        assert!(
-            message.contains(place) && message.contains("another use"),
-            "{message}"
-        );
-    }
 }

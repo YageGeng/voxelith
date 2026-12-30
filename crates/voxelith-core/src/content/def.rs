@@ -163,7 +163,7 @@ impl Quotable for Container {
 
 impl Container {
     /// The most slots that a block may have to be carried on the back.
-    pub const CARRIED_SLOTS: usize = 12;
+    pub const CARRIED_SLOTS: usize = 18;
     /// The longest row that fits on the screen.
     const COLUMNS: u8 = 9;
 
@@ -206,7 +206,7 @@ impl Container {
             (
                 !self.carried || usize::from(self.slots) <= Self::CARRIED_SLOTS,
                 "container.carried",
-                "expected a container of at most 12 slots",
+                "expected a container of at most 18 slots",
             ),
         ])
     }
@@ -505,6 +505,66 @@ pub struct BlockState {
     pub(crate) flow: Option<Flow>,
 }
 
+/// A part of a way that liquid takes by its own weight. It only ever goes down or sideways.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Duct {
+    /// Joins all gutters beside it, and lets everything fall into what is below.
+    Gutter,
+    /// Leads straight down.
+    Pipe,
+    /// Shut, on the side of the barrel in front of it.
+    Tap,
+    /// Lets the barrel in front of it run out below.
+    OpenTap,
+}
+
+impl Quotable for Duct {
+    /// Tell how far liquid gets, and how many liters run out in a second.
+    fn rule(field: &str) -> Option<f64> {
+        Some(match field {
+            "length" => Self::LENGTH as f64,
+            "flow" => f64::from(Self::FLOW),
+            _ => return None,
+        })
+    }
+}
+
+impl Duct {
+    /// The most cells between a source and where it runs out.
+    pub const LENGTH: usize = 64;
+    /// The liters that run out of one end in a second.
+    pub const FLOW: u16 = 2;
+}
+
+/// How long the coals of a forge glow after a push at some bellows.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Bellows {
+    /// The minutes of world time that one push is good for.
+    pub puff: f32,
+    /// The most minutes that many of them add up to.
+    pub lungs: f32,
+}
+
+impl Bellows {
+    /// Check that a push does something, and not for ever.
+    pub(super) fn is_valid(self) -> bool {
+        self.puff > 0. && (self.puff..=600.).contains(&self.lungs)
+    }
+}
+
+impl Quotable for Bellows {
+    /// Tell for how many minutes of world time they blow, in one push and at the most.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match field {
+            "puff" => self.puff.to_string(),
+            "lungs" => self.lungs.to_string(),
+            _ => return None,
+        })
+    }
+}
+
 /// What players make out of a block, or inside it.
 #[derive(Clone, Debug, TypedBuilder)]
 #[builder(builder_method(vis = "pub(super)"), builder_type(vis = "pub(super)"))]
@@ -530,6 +590,15 @@ pub struct BlockCraft {
     /// How well crops grow on this farmland.
     #[builder(default)]
     pub(crate) fertility: Option<Fertility>,
+    /// How many liters this barrel holds.
+    #[builder(default)]
+    pub(crate) barrel: Option<u16>,
+    /// How liquid runs through it.
+    #[builder(default)]
+    pub(crate) duct: Option<Duct>,
+    /// How it blows into the forge in front of it.
+    #[builder(default)]
+    pub(crate) bellows: Option<Bellows>,
 }
 
 /// One kind of block. Only the loader builds them, and a registry only lends them.
@@ -795,6 +864,9 @@ impl BlockCraft {
             soil: _,
             fertility: _,
             anvil: _,
+            barrel: _,
+            duct: _,
+            bellows: _,
         } = self;
         *fires_into = fires_into.and_then(ids.block);
         let known = worked
@@ -822,6 +894,12 @@ impl Quotable for BlockDef {
             .or_else(|| self.berry()?.quote(field))
             .or_else(|| self.crop()?.quote(field))
             .or_else(|| self.fertility().quote(field))
+            .or_else(|| self.bellows().quote(field))
+            .or_else(|| {
+                self.barrel()
+                    .filter(|_| field == "liters")
+                    .map(|liters| liters.to_string())
+            })
             .or_else(days)
     }
 }
@@ -944,6 +1022,21 @@ impl BlockDef {
     /// Tell the tier of this block as an anvil, if it is one.
     pub fn anvil(&self) -> Option<u8> {
         self.craft.as_ref()?.anvil.map(NonZeroU8::get)
+    }
+
+    /// Tell how many liters this barrel holds.
+    pub fn barrel(&self) -> Option<u16> {
+        self.craft.as_ref()?.barrel
+    }
+
+    /// Tell how liquid runs through it.
+    pub fn duct(&self) -> Option<Duct> {
+        self.craft.as_ref()?.duct
+    }
+
+    /// Tell how it blows into a forge.
+    pub fn bellows(&self) -> Option<Bellows> {
+        self.craft.as_ref()?.bellows
     }
 
     /// Tell how high the working face of an anvil is, in pixels.
@@ -1071,11 +1164,15 @@ impl BlockDef {
     }
 
     /// Recognize a block that joins its neighbors into a barrier. Channels join as well, but
-    /// everybody walks over them.
+    /// everybody walks over them, and gutters are not high enough.
     pub fn is_fence(&self) -> bool {
-        self.state
-            .as_ref()
-            .is_some_and(|it| it.connects.is_some() && it.flow.is_none())
+        self.joins() && self.flow().is_none() && self.duct().is_none()
+    }
+
+    /// Tell whether it reaches out to neighbors of its group, whatever it is for.
+    pub fn joins(&self) -> bool {
+        let state = self.state.as_ref();
+        state.is_some_and(|state| state.connects.is_some())
     }
 
     /// Ordinary ground attachments also exclude fluids.

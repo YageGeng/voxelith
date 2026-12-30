@@ -1,0 +1,29 @@
+{
+  "code": "brewing",
+  "order": 99,
+  "icon": "cheese",
+  "about": [
+    "wine-bowl",
+    "mead-bowl",
+    "cheese",
+    "butter",
+    "salted-meat",
+    "salted-fish",
+    "pickles",
+    "silage"
+  ],
+  "goals": [
+    {
+      "code": "brew",
+      "obtain": [
+        "wine-bowl"
+      ]
+    },
+    {
+      "code": "cheese",
+      "obtain": [
+        "cheese"
+      ]
+    }
+  ]
+}

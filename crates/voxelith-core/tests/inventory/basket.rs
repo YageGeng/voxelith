@@ -312,7 +312,9 @@ fn transfers_know_the_basket() {
     inv.cursor = stone(12);
     let cells = (0..12).map(BasketCell).collect();
     inv.apply(&Spread(cells), &pack.0).unwrap();
-    assert_eq!((inv.cursor, inv.bag), (None, [stone(1); 12]));
+    let full =
+        |count: Option<_>| std::array::from_fn(|at| count.filter(|_| at < 12));
+    assert_eq!((inv.cursor, inv.bag), (None, full(stone(1))));
     let item = pack.stack("stone", 1).item;
     (inv.backpack[0], inv.hotbar[5]) = (None, stone(64));
     let all = QuickMoveAll {
@@ -320,7 +322,7 @@ fn transfers_know_the_basket() {
         item,
     };
     inv.apply(&all, &pack.0).unwrap();
-    assert_eq!((inv.backpack[0], inv.bag), (stone(12), [None; 12]));
+    assert_eq!((inv.backpack[0], inv.bag), (stone(12), full(None)));
     // Without a basket there are no cells to reach.
     let mut bare = Inventory::builder().cursor(stone(3)).build();
     let before = bare.clone();

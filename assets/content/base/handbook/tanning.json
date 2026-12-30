@@ -1,0 +1,38 @@
+{
+  "code": "tanning",
+  "order": 98,
+  "icon": "leather",
+  "about": [
+    "raw-hide",
+    "lime",
+    "borax",
+    "soaked-hide",
+    "scraping-beam",
+    "scraped-hide",
+    "half-tanned-hide",
+    "leather",
+    "leather-belt",
+    "leather-backpack",
+    "small-bellows"
+  ],
+  "goals": [
+    {
+      "code": "scrape",
+      "obtain": [
+        "scraped-hide"
+      ]
+    },
+    {
+      "code": "leather",
+      "obtain": [
+        "leather"
+      ]
+    },
+    {
+      "code": "backpack",
+      "obtain": [
+        "leather-backpack"
+      ]
+    }
+  ]
+}

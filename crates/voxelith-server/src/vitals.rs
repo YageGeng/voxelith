@@ -268,7 +268,11 @@ impl PlayerVitals {
                         && at.saturating_sub(sample.at) < Self::SAMPLE
                 });
                 let sample = recent.unwrap_or_else(|| Sample {
-                    exposure: around.exposure(pose, inventory, bed),
+                    exposure: around.exposure(
+                        pose,
+                        inventory,
+                        (bed, state.vitals.wetness),
+                    ),
                     bed,
                     at,
                 });

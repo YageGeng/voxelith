@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    Blend, Content, FireContent, FireEvents, Hot, Inventory, ItemDef,
+    Bellows, Blend, Content, FireContent, FireEvents, Hot, Inventory, ItemDef,
     ItemRegistry, ItemStack, Lighter, Load, Melt, Metal, content::Quotable,
 };
 
@@ -187,8 +187,6 @@ impl Quotable for Forge {
         Some(match field {
             "warm" => Hot::TOUCH,
             "cools" => Hot::COOLING,
-            "puff" => Self::PUFF * 60.,
-            "lungs" => Self::LUNGS * 60.,
             _ => return None,
         })
     }
@@ -209,10 +207,6 @@ impl Forge {
     const SOAKING: f64 = 0.4;
     /// So far below its melting point the coals stop, or an ingot would run away.
     const MARGIN: u16 = 50;
-    /// The hours for which the coals glow after one push at the bellows, and the most that
-    /// many of them add up to.
-    const PUFF: f64 = 0.025;
-    const LUNGS: f64 = 0.15;
     /// So many times as fast a crucible gets hot in the wind.
     const DRAFT: f64 = 2.;
 
@@ -283,10 +277,13 @@ impl Forge {
         self.fuel_hours += coal.hours;
     }
 
-    /// Push the bellows down once at this hour.
-    pub fn blow(&mut self, hours: f64) {
-        self.blown =
-            (self.blown.max(hours) + Self::PUFF).min(hours + Self::LUNGS);
+    /// Push some bellows down once at this hour. Small ones never shorten what larger ones
+    /// have given.
+    pub fn blow(&mut self, bellows: Bellows, hours: f64) {
+        let [puff, lungs] =
+            [bellows.puff, bellows.lungs].map(|it| f64::from(it) / 60.);
+        let blown = self.blown.max(hours);
+        self.blown = (blown + puff).min(hours + lungs).max(blown);
     }
 
     /// Tell whether bellows still blow at this hour.

@@ -1,9 +1,9 @@
 //! Bellows, coal of every kind, the furnace and the anvil for iron, without a server.
 use voxelith_core::{
-    AnvilAction, AnvilStop, Bar, Billet, BlockId, Bloomery, BloomeryAction,
-    BloomeryDef, BloomeryStop, BloomeryView, Chunk, Coal, Content, FireContent,
-    FireState, Forge, ForgeAction, ForgeStop, HeldSlot, Hot, Inventory,
-    ItemStack, Lighter, Load, LocalIndex, SavedInventory,
+    AnvilAction, AnvilStop, Bar, Bellows, Billet, BlockDef, BlockId, Bloomery,
+    BloomeryAction, BloomeryDef, BloomeryStop, BloomeryView, Chunk, Coal,
+    Content, FireContent, FireState, Forge, ForgeAction, ForgeStop, HeldSlot,
+    Hot, Inventory, ItemStack, Lighter, Load, LocalIndex, SavedInventory,
 };
 
 use super::Shipped;
@@ -36,6 +36,13 @@ impl Works {
         let item = self.stack(code, 1).item;
         let def = self.0.items.def(item);
         def.and_then(|def| def.coal).expect(code)
+    }
+
+    /// Look up some bellows.
+    fn bellows(&self, kind: &str) -> Bellows {
+        let block = self.0.blocks.id(&format!("base:{kind}-bellows"));
+        let def = block.and_then(|block| self.0.blocks.def(block));
+        def.and_then(BlockDef::bellows).expect(kind)
     }
 
     /// Resolve the fires and the furnace among them.
@@ -98,7 +105,7 @@ fn bellows_make_iron_glow() {
         }
         forge.put(iron, true, 5.).unwrap();
         for _ in 0..puffs {
-            forge.blow(5.);
+            forge.blow(works.bellows("hide"), 5.);
         }
         let mut state = FireState::Forge(forge);
         for _ in 0..steps {
@@ -124,6 +131,24 @@ fn bellows_make_iron_glow() {
         assert!((blown - 750.).abs() < 1., "{blown}");
         assert!(heat("charcoal", 1, 0.025, steps) > 90.);
     }
+    // Small bellows of leather give twice as much, and older wind never gets lost.
+    let mut forge = Forge::builder().at(0.).build();
+    let [hide, small] = ["hide", "small"].map(|kind| works.bellows(kind));
+    for (bellows, pushes, minutes) in [
+        (hide, 1, 1.5),
+        (small, 1, 4.5),
+        (small, 9, 18.),
+        (hide, 1, 18.),
+    ] {
+        for _ in 0..pushes {
+            forge.blow(bellows, 0.);
+        }
+        assert!(
+            (forge.blown * 60. - minutes).abs() < 1e-4,
+            "{}",
+            forge.blown
+        );
+    }
     let mut forge = Forge::builder().at(0.).build();
     forge.stoke(works.coal("charcoal"));
     forge.put(iron, true, 0.).unwrap();
@@ -134,7 +159,7 @@ fn bellows_make_iron_glow() {
             unreachable!()
         };
         let now = forge.at;
-        forge.blow(now);
+        forge.blow(works.bellows("hide"), now);
         state.burn(0.025, &works.0);
         pushes += 1;
     }

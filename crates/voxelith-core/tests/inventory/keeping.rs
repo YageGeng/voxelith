@@ -103,6 +103,7 @@ fn seals_keep_the_meal_until_the_first_bite() {
     let sealed = pack.craft(&[open, clay]).expect("a sealed crock");
     assert_eq!(sealed.item, pack.stack("crock-sealed", 1).item);
     assert_eq!((sealed.spoil, sealed.meal), (Some(4321), open.meal));
+    assert_eq!(pack.craft(&[open, pack.stack("butter", 1)]), Some(sealed));
     // Not a single age gets any younger under the clay, however it divides.
     for age in 0..1000 {
         let sealed = pack.craft(&[pack.crock(3, age), clay]).unwrap();
@@ -254,7 +255,7 @@ fn clothes_have_slots_of_their_own() {
         inv.apply(&Pack::send(Hotbar(3)), &pack.0).unwrap();
         inv.apply(&Pack::send(Backpack(9)), &pack.0).unwrap();
         assert_eq!(inv.garments, [Some(upper), Some(lower), None]);
-        assert!((inv.warmth(&pack.0) - warmth).abs() < 1e-6);
+        assert!((inv.warmth(0., &pack.0) - warmth).abs() < 1e-6);
         // They come off again the same way.
         inv.apply(&Pack::send(SlotRef::Garment(0)), &pack.0)
             .unwrap();
@@ -348,7 +349,7 @@ fn armor_and_shields_weaken_blows() {
     inv.hotbar[3] = Some(armor);
     inv.apply(&Pack::send(Hotbar(3)), &pack.0).unwrap();
     assert_eq!(inv.garments, [None, None, Some(armor)]);
-    assert_eq!(inv.warmth(&pack.0), 0.);
+    assert_eq!(inv.warmth(0., &pack.0), 0.);
 }
 
 /// Whoever drinks the milk keeps the bowl, and so does whoever lets it go bad.

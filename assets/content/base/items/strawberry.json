@@ -1,5 +1,6 @@
 {
   "code": "strawberry",
+  "tags": ["berries"],
   "texture": "item/strawberry",
   "display_size": 0.26,
   "model": {"boxes": [

@@ -9,7 +9,7 @@ use typed_builder::TypedBuilder;
 use crate::{
     AnimalId, Bar, BlockDef, BlockId, Charring, Content, FireContent, FishSize,
     FoodCategory, GameMode, Gear, Hearth, Ingredient, ItemId, RecipeInput,
-    RecipeShape, Smoulder, ToolKind, Translations, Ware, Work,
+    RecipeShape, Smoulder, ToolKind, Translations, Vessel, Ware, Work,
 };
 
 /// What a player does, or what happens by itself.
@@ -148,6 +148,14 @@ pub enum Step {
     },
     /// Click on blocks with a tool, which turns them into these other ones.
     Change,
+    /// Leave it in the liquid of a closed barrel for so long, or only stir it in.
+    Steep {
+        hours: f32,
+    },
+    /// Empty a vessel into a barrel.
+    Pour,
+    /// Fill a vessel out of a barrel.
+    Draw,
     Rot,
 }
 
@@ -199,6 +207,7 @@ impl From<&Content> for Ways {
         ways.craft(content);
         ways.forge(content);
         ways.process(content);
+        ways.steep(content);
         ways.burn(content);
         ways.cast(content);
         ways.grow(content);
@@ -427,6 +436,68 @@ impl Ways {
         }
     }
 
+    /// Follow every liquid out of the water or a vessel into a barrel, through whatever comes
+    /// of it there, and back into a vessel.
+    fn steep(&mut self, content: &Content) {
+        let barrels = content.blocks.iter();
+        let barrels = barrels.filter(|(_, def)| def.barrel().is_some());
+        let barrels: Vec<_> = barrels.map(|(id, _)| id).collect();
+        let some = |item, count| {
+            let item = Ingredient::Item(item);
+            Some(RecipeInput { item, count })
+        };
+        for vessel in content.liquids.all() {
+            let &Vessel {
+                liquid,
+                empty,
+                full,
+                liters,
+                source,
+                waters: _,
+            } = vessel;
+            let way = |step| Way::builder().step(step);
+            if source.is_some() {
+                self.all.push(
+                    way(Step::Fill)
+                        .inputs(vec![some(empty, 1)])
+                        .output((full, 1..=1))
+                        .build(),
+                );
+            }
+            if barrels.is_empty() {
+                continue;
+            }
+            self.all.push(
+                way(Step::Pour)
+                    .blocks(barrels.clone())
+                    .inputs(vec![some(full, 1)])
+                    .output((liquid, liters..=liters))
+                    .also(vec![(empty, 1)])
+                    .build(),
+            );
+            self.all.push(
+                way(Step::Draw)
+                    .blocks(barrels.clone())
+                    .inputs(vec![some(empty, 1), some(liquid, liters)])
+                    .output((full, 1..=1))
+                    .build(),
+            );
+        }
+        let steeping = content.steeping.all().iter();
+        let steeping = steeping.filter(|_| !barrels.is_empty());
+        self.all.extend(steeping.map(|steep| {
+            let (liquid, liters) = steep.liquid;
+            let (made, count) = steep.output;
+            let inputs = [some(liquid, liters), steep.goods].into_iter();
+            Way::builder()
+                .step(Step::Steep { hours: steep.hours })
+                .blocks(barrels.clone())
+                .inputs(inputs.flatten().map(Some).collect())
+                .output((made, count..=count))
+                .build()
+        }));
+    }
+
     /// Follow everything that goes into a fire.
     fn burn(&mut self, content: &Content) {
         let one = |item| Some(Ingredient::Item(item).into());
@@ -648,19 +719,14 @@ impl Ways {
         };
         let one = |item| Some(Ingredient::Item(item).into());
         let brine = pot.brine;
-        for filled in [Some(pot.filled), brine.map(|brine| brine.pot)] {
-            let Some(filled) = filled else {
-                continue;
-            };
+        if let Some(brine) = brine {
             self.all.push(
                 Way::builder()
                     .step(Step::Fill)
                     .inputs(vec![one(pot.empty)])
-                    .output((filled, 1..=1))
+                    .output((brine.pot, 1..=1))
                     .build(),
             );
-        }
-        if let Some(brine) = brine {
             self.all.push(
                 Way::builder()
                     .step(Step::Reduce { hours: brine.hours })
@@ -1090,6 +1156,9 @@ impl Ways {
                             | Step::Reduce { .. }
                             | Step::Stew { .. }
                             | Step::Light
+                            | Step::Steep { .. }
+                            | Step::Pour
+                            | Step::Draw
                     ) && def.block.is_some_and(|own| way.blocks.contains(&own))
                 };
                 // Extras are too many to list a meal with each of them.

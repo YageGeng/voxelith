@@ -1,6 +1,7 @@
 //! End-to-end checks over the same local transport as single-player.
 // Exercise upward and downward attachment chains and seasonal changes.
 mod attachment;
+mod barrel;
 // Hang bells on animals and get them back.
 mod bells;
 // Carry a basket around, put it down and take it back with everything in it.

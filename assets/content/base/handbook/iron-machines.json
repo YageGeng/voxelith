@@ -60,6 +60,18 @@
       "obtain": [
         "iron-anvil"
       ]
+    },
+    {
+      "code": "leather",
+      "obtain": [
+        "leather"
+      ]
+    },
+    {
+      "code": "leather-armor",
+      "obtain": [
+        "leather-armor"
+      ]
     }
   ]
 }

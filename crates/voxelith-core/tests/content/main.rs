@@ -39,6 +39,7 @@ mod scaffold;
 mod shapes;
 mod signs;
 mod smithing;
+mod steeping;
 // What traders have, and what it costs.
 mod traders;
 mod variants;

@@ -30,6 +30,7 @@ mod registry;
 mod role;
 mod smithing;
 mod stables;
+mod steeping;
 mod traders;
 mod traps;
 mod variants;
@@ -48,9 +49,9 @@ pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
 pub use crops::{Crop, WildCrop};
 use def::Remap;
 pub use def::{
-    BlockArt, BlockCraft, BlockDef, BlockMining, BlockOverlay, BlockPlant,
-    BlockState, BlockSupport, Climb, Container, Flow, Furniture, Partner,
-    Regrowth, RenderLayer, WaterUse, WindMode,
+    Bellows, BlockArt, BlockCraft, BlockDef, BlockMining, BlockOverlay,
+    BlockPlant, BlockState, BlockSupport, Climb, Container, Duct, Flow,
+    Furniture, Partner, Regrowth, RenderLayer, WaterUse, WindMode,
 };
 pub use display::{DisplayScale, DisplaySize, ItemDisplay};
 use glam::{DVec3, IVec3};
@@ -84,6 +85,7 @@ pub use registry::{BlockAttachments, BlockRegistry};
 pub use role::BlockRole;
 pub use smithing::SmithingBook;
 pub use stables::{StableBook, StoreKind};
+pub use steeping::{LiquidBook, Steep, SteepBook, Vessel};
 use thiserror::Error;
 pub use traders::{Trader, TraderBook, Ware, Wares};
 pub use traps::{Trap, TrapBook};
@@ -153,6 +155,10 @@ pub struct Content {
     pub castings: CastBook,
     /// What players do at querns, presses and bins. Packs can do without any.
     pub processing: ProcessBook,
+    /// What carries liquids, and where they come from. Packs can do without any.
+    pub liquids: LiquidBook,
+    /// What comes of things in a barrel. Packs can do without any.
+    pub steeping: SteepBook,
     /// Shafts, gears, windmills and machines. Packs can do without any.
     pub power: PowerBook,
     pub patterns: PatternBook,
@@ -222,6 +228,8 @@ impl Content {
         let smithing = SmithingBook::load(&packs, &items, &metals)?;
         let castings = CastBook::load(&packs, known, &patterns, &metals)?;
         let processing = ProcessBook::load(&packs, known)?;
+        let liquids = LiquidBook::load(&packs, known)?;
+        let steeping = SteepBook::load(&packs, known)?;
         let power = PowerBook::load(&packs, known, &processing)?;
         let animals = AnimalBook::load(&packs, known)?;
         let traps = TrapBook::load(&packs, known)?;
@@ -240,6 +248,8 @@ impl Content {
             .smithing(smithing)
             .castings(castings)
             .processing(processing)
+            .liquids(liquids)
+            .steeping(steeping)
             .power(power)
             .patterns(patterns)
             .fire(fire.map(|fire| fire.with_kiln(kiln.as_ref())))
@@ -253,7 +263,8 @@ impl Content {
             .motions(motions)
             .fingerprint(PackLoader::fingerprint(&packs))
             .build();
-        content.check_bellows(&packs)?;
+        content.check_roles(&packs)?;
+        content.check_liquids()?;
         Ok(content)
     }
 
@@ -362,6 +373,8 @@ impl Content {
             .smithing(self.smithing.remapped(&ids))
             .castings(self.castings.remapped(&ids))
             .processing(self.processing.remapped(&ids))
+            .liquids(self.liquids.remapped(&ids))
+            .steeping(self.steeping.remapped(&ids))
             .power(self.power.remapped(&ids))
             .patterns(self.patterns.remapped(&ids))
             .fire(fire.map(|fire| fire.with_kiln(kiln.as_ref())))

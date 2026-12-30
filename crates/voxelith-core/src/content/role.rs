@@ -1,9 +1,9 @@
 //! Tell what a block is there for, so that both ends of a session agree on every click.
 use super::{
-    Content, ContentError, Furniture, StoreKind, Trap,
-    pack::{PackBook, PackLoader},
+    BlockRegistry, Content, ContentError, Furniture, StoreKind, Trap,
+    pack::PackLoader,
 };
-use crate::{BlockId, FireContent, Hearth, Task};
+use crate::{BlockId, Hearth, Task};
 
 /// What a right click on a block is about, before anybody looks at the hands.
 ///
@@ -40,6 +40,8 @@ pub enum BlockRole {
     Anvil,
     /// Blows into the forge in front of it.
     Bellows,
+    /// Holds liquid and whatever soaks in it.
+    Barrel,
     /// Firewood in a pile, cold or burning.
     Pile,
     /// A mould on the ground, with or without metal in it.
@@ -81,6 +83,7 @@ impl BlockRole {
             | Self::Blank
             | Self::Anvil
             | Self::Bellows
+            | Self::Barrel
             | Self::Kiln
             | Self::Pile
             | Self::Mould => true,
@@ -118,6 +121,7 @@ impl BlockRole {
             | Self::Pot
             | Self::Blank
             | Self::Bellows
+            | Self::Barrel
             | Self::Kiln
             | Self::Field
             | Self::Ground
@@ -131,14 +135,6 @@ impl BlockRole {
 }
 
 impl Content {
-    /// Recognize the bellows of a forge, whichever way they look.
-    fn is_bellows(&self, block: BlockId) -> bool {
-        let kind = |it| self.blocks.kind(it);
-        let forge = self.fire.as_ref().and_then(|fires| fires.forge);
-        let bellows = forge.and_then(|forge| forge.bellows);
-        bellows.is_some_and(|it| kind(it) == kind(block))
-    }
-
     /// Find out what a block is there for. The first role counts if several would fit.
     pub fn role(&self, block: BlockId) -> BlockRole {
         let Some(def) = self.blocks.def(block) else {
@@ -238,28 +234,39 @@ impl Content {
         if def.is_kiln() || raw.is_some() {
             return BlockRole::Kiln;
         }
-        if self.is_bellows(block) {
+        if def.bellows().is_some() {
             return BlockRole::Bellows;
+        }
+        if def.barrel().is_some() {
+            return BlockRole::Barrel;
         }
         BlockRole::Plain
     }
 
-    /// Refuse bellows that hands need for something else. Only all books together tell.
-    pub(super) fn check_bellows(
+    /// Refuse bellows and barrels that hands need for something else. Only all books together
+    /// tell.
+    pub(super) fn check_roles(
         &self,
         packs: &[PackLoader],
     ) -> Result<(), ContentError> {
-        let mut bellows =
-            self.blocks.iter().filter(|(id, _)| self.is_bellows(*id));
-        let taken =
-            bellows.find(|(id, _)| self.role(*id) != BlockRole::Bellows);
-        let Some((_, def)) = taken else {
-            return Ok(());
-        };
-        // There is only one file about fires, or none would have been read.
-        let files = PackLoader::files(packs, <Option<FireContent>>::DIRECTORY)?;
-        let file = files.into_iter().next().expect("the file of the bellows");
-        let reason = format!("{} has another use", def.code);
-        Err(file.invalid("forge.bellows", reason))
+        for (id, def) in self.blocks.iter() {
+            let uses = [
+                (def.bellows().is_some(), "craft.bellows", BlockRole::Bellows),
+                (def.barrel().is_some(), "craft.barrel", BlockRole::Barrel),
+            ];
+            let machine = self.power.machine(id).is_some();
+            let taken = uses.into_iter().find(|(wanted, _, role)| {
+                *wanted && (machine || self.role(id) != *role)
+            });
+            if let Some((_, key, _)) = taken {
+                let reason = "the block has another use";
+                return BlockRegistry::blame(
+                    packs,
+                    def.family(),
+                    (key, reason),
+                );
+            }
+        }
+        Ok(())
     }
 }

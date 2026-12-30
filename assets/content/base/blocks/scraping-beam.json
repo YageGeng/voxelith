@@ -1,0 +1,30 @@
+{
+  "code": "scraping-beam",
+  "hardness": 1.5,
+  "tool": "axe",
+  "support": "below",
+  "solid": true,
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      [3, 0, 2, 5, 12, 4],
+      [11, 0, 2, 13, 12, 4],
+      [5, 3, 2, 11, 5, 4],
+      [5, 10, 2, 11, 11, 4],
+      [5, 11, 0, 11, 15, 3],
+      [5, 8, 3, 11, 12, 6],
+      [5, 5, 6, 11, 9, 9],
+      [5, 2, 9, 11, 6, 12],
+      [5, 0, 12, 11, 3, 16],
+      {"box": [6, 15, 0, 10, 16, 3], "texture": "block/scraping_smooth"},
+      {"box": [6, 12, 3, 10, 13, 6], "texture": "block/scraping_smooth"},
+      {"box": [6, 9, 6, 10, 10, 9], "texture": "block/scraping_smooth"},
+      {"box": [6, 6, 9, 10, 7, 12], "texture": "block/scraping_smooth"},
+      {"box": [6, 3, 12, 10, 4, 15], "texture": "block/scraping_smooth"}
+    ]
+  },
+  "textures": {
+    "all": "block/scraping_wood",
+    "up": "block/scraping_smooth"
+  }
+}

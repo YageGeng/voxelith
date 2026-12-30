@@ -1,5 +1,6 @@
 //! The rules of the game on the shipped content, without a server around them.
 mod alloys;
+mod barrel;
 mod bees;
 mod fire;
 mod herd;

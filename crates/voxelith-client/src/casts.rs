@@ -136,13 +136,7 @@ impl CastMesher<'_> {
                 let [_, y, _] = place;
                 *y += Self::GAP;
             }
-            let first = data.positions.len() as u32;
-            data.positions.append(&mut cracks.positions);
-            data.uvs.append(&mut cracks.uvs);
-            data.colors.append(&mut cracks.colors);
-            data.light.append(&mut cracks.light);
-            data.indices
-                .extend(cracks.indices.iter().map(|it| it + first));
+            data.append(cracks);
         }
         Some(data).filter(|data| !data.positions.is_empty())
     }

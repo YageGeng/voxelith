@@ -1,0 +1,6 @@
+{
+  "liquid": {"item": "liquid-brine", "count": 1},
+  "goods": {"tag": "pickling", "count": 2},
+  "hours": 120,
+  "output": {"item": "pickles", "count": 2}
+}

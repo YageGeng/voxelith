@@ -1,0 +1,4 @@
+{
+  "liquid": "liquid-borax-solution",
+  "vessels": [{"empty": "bucket", "full": "bucket-borax-solution", "liters": 10}]
+}

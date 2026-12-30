@@ -5,8 +5,8 @@ use bevy::{ecs::schedule::ScheduleLabel, prelude::*, time::TimeSystems};
 
 use crate::{
     ItemBody, PlayerInventory, PlayerVitals, WorldClock, charcoal::Kilns,
-    fire::Fires, items::ItemSimulation, power::Machinery, session::Session,
-    sleep::Asleep, spoilage::Spoilage,
+    ducts::Ducts, fire::Fires, items::ItemSimulation, power::Machinery,
+    session::Session, sleep::Asleep, spoilage::Spoilage,
 };
 
 /// Everything that goes on by itself while the players only wait, in the order of one tick.
@@ -95,6 +95,7 @@ impl Plugin for StepPlugin {
                 Fires::rain,
                 Kilns::smoulder,
                 Machinery::run,
+                Ducts::run,
                 PlayerInventory::cool,
                 // The food settles the hour for both.
                 PlayerInventory::wear_hourly,
@@ -407,6 +408,7 @@ mod tests {
                 Self::new(Hints::tell, NEWS),
                 Self::new(Fires::publish, NEWS),
                 Self::new(Machinery::publish, NEWS),
+                Self::new(Ducts::publish, NEWS),
                 Self::new(Locale::follow, NEWS),
                 Self::new(
                     Interest::send,

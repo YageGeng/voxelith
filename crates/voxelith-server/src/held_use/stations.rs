@@ -82,9 +82,10 @@ impl HeldUse {
             match action.progress(&player.inventory, allowed, &time) {
                 Progress::Waiting => continue,
                 Progress::Done => {
-                    if edits.process(id, pose, pos, slot, &mut player) {
+                    let noise = edits.process(id, pose, pos, slot, &mut player);
+                    if let Some(noise) = noise {
                         let middle = pos.0.as_dvec3() + DVec3::splat(0.5);
-                        voices.noise(Noise::Crushing, middle);
+                        voices.noise(noise, middle);
                     }
                     // The hand goes on by itself for as long as the material lasts.
                     if action.still_held(&player.inventory)

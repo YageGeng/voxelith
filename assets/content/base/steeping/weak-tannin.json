@@ -1,0 +1,6 @@
+{
+  "liquid": {"item": "liquid-water", "count": 10},
+  "goods": {"tag": "tannin", "count": 1},
+  "hours": 24,
+  "output": {"item": "liquid-weak-tannin", "count": 10}
+}

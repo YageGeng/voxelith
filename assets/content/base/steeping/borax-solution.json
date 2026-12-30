@@ -1,0 +1,5 @@
+{
+  "liquid": {"item": "liquid-water", "count": 10},
+  "goods": {"item": "borax", "count": 1},
+  "output": {"item": "liquid-borax-solution", "count": 10}
+}

@@ -1,0 +1,5 @@
+{
+  "shape": ["PCP", "LLL", "PC "],
+  "keys": {"P": {"tag": "planks"}, "L": "leather", "C": "copper-bits"},
+  "output": {"item": "small-bellows", "count": 1}
+}

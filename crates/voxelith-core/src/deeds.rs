@@ -93,6 +93,10 @@ pub enum Feat {
     Helve,
     /// Pushed the bellows of a burning forge down.
     Blow,
+    /// Opened a barrel when whatever was in it was done.
+    Seal,
+    /// Was near when liquid ran into a barrel by itself.
+    Flow,
 }
 
 /// Everything that a player has done for the first time in survival mode.

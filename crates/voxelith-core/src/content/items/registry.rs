@@ -175,6 +175,7 @@ impl ItemRegistry {
             .filter(|(_, def)| def.block.is_some() || self.is_creative(def))
             // Nobody could tell what is in a meal that never was in a pot.
             .filter(|(_, def)| !def.food.is_some_and(|food| food.is_meal()))
+            .filter(|&(id, _)| !self.is_liquid(id))
             .map(|(id, _)| id)
     }
 
@@ -287,19 +288,22 @@ impl ItemRegistry {
             // Only a real inventory form can declare a recipe tag.
             let tags = self.intern_tags(&links.file, &links.block.tags)?;
             self.reserve(&links.file, def.code.clone())?;
-            self.defs.push(
-                ItemDef::builder()
-                    .code(def.code.clone())
-                    .texture(texture.to_owned())
-                    .grip(def.grip)
-                    .display(display)
-                    .tags(tags)
-                    .fuel_hours(links.block.fuel_hours.map(|hours| hours.0))
-                    // There is only one place for it on the back.
-                    .max_stack(if carried { 1 } else { 64 })
-                    .block(id)
-                    .build(),
-            );
+            let item = ItemDef::builder()
+                .code(def.code.clone())
+                .texture(texture.to_owned())
+                .grip(def.grip)
+                .display(display)
+                .tags(tags)
+                .fuel_hours(links.block.fuel_hours.map(|hours| hours.0))
+                // There is only one place for it on the back.
+                .max_stack(if carried { 1 } else { 64 })
+                .block(id)
+                .build();
+            if self.is_tagged(&item, Self::LIQUID) {
+                let reason = "a liquid is no block";
+                return Err(links.file.invalid("tags", reason));
+            }
+            self.defs.push(item);
         }
         Ok(())
     }

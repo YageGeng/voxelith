@@ -1,0 +1,6 @@
+{
+  "code": "liquid-borax-solution",
+  "tags": ["liquid"],
+  "texture": "block/liquid_borax_solution",
+  "max_stack": 50
+}

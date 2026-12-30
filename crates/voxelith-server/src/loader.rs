@@ -145,6 +145,8 @@ struct LoadedColumn {
     changed: Vec<BlockPos>,
     /// All shafts, gears and machines, which take a look at every cell to find.
     powered: Vec<BlockPos>,
+    /// Gutters, pipes and taps.
+    ducts: Vec<BlockPos>,
     resident: Resident,
     // Nothing if their file is damaged, and an error if nobody could read it.
     fauna: Result<Option<Fauna>, ServerError>,
@@ -231,15 +233,18 @@ impl ColumnJob {
                 catch_up.apply(pos, chunk);
             }
         }
-        let power = &registry.power;
-        let layers_in = ChunkPos::column_layers(column).zip(&layers);
-        let powered = layers_in
-            .filter_map(|(pos, layer)| Some((pos, layer.as_ref().ok()?)))
-            .flat_map(|(pos, chunk)| {
-                let parts = chunk.cells.find(|id| power.part(id).is_some());
-                parts.map(move |(index, _)| pos.block(index))
-            })
-            .collect();
+        let find = |wanted: &dyn Fn(BlockId) -> bool| {
+            let layers = ChunkPos::column_layers(column).zip(&layers);
+            layers
+                .filter_map(|(pos, layer)| Some((pos, layer.as_ref().ok()?)))
+                .flat_map(|(pos, chunk)| {
+                    let found = chunk.cells.find(wanted);
+                    found.map(move |(index, _)| pos.block(index))
+                })
+                .collect::<Vec<_>>()
+        };
+        let powered = find(&|id| registry.power.part(id).is_some());
+        let ducts = find(&|id| registry.is_duct(id));
         let fauna = match fauna {
             Some(fauna) => Ok(Some(Arc::unwrap_or_clone(fauna))),
             None => save.fauna(column, &registry, time),
@@ -248,6 +253,7 @@ impl ColumnJob {
             .layers(layers)
             .changed(changed)
             .powered(powered)
+            .ducts(ducts)
             .resident(Resident::new(generator, column))
             .fauna(fauna)
             .potentials(potentials)
@@ -352,6 +358,7 @@ impl ColumnLoader {
                 layers,
                 changed,
                 powered,
+                ducts,
                 resident,
                 fauna,
                 potentials,
@@ -406,6 +413,7 @@ impl ColumnLoader {
                 terrain.channels.load(pos, &terrain.chunks);
             }
             terrain.machinery.load(column, powered);
+            terrain.ducts.load(column, ducts);
             // Use the final block, since an earlier settlement may have removed it.
             for pos in changed {
                 if let Some(cell) = terrain.cell(pos) {

@@ -23,6 +23,7 @@ use voxelith_protocol::{
 
 use crate::{
     ClientClock, ClientContent, ClientSet, ClientState, Settings,
+    barrels::Barrels,
     blanks::{Blanks, LiveBlank},
     casts::Casts,
     climate::ClientClimate,
@@ -48,6 +49,7 @@ impl Plugin for ChunkPlugin {
             .session_resource::<Incoming>()
             .session_resource::<Blanks>()
             .session_resource::<Casts>()
+            .session_resource::<Barrels>()
             .session_resource::<Signs>()
             .session_resource::<Anvils>()
             .session_resource::<Tended>()
@@ -411,6 +413,7 @@ impl TerrainQuery<'_> {
 struct CellNotes<'w> {
     blanks: ResMut<'w, Blanks>,
     casts: ResMut<'w, Casts>,
+    barrels: ResMut<'w, Barrels>,
     signs: ResMut<'w, Signs>,
     anvils: ResMut<'w, Anvils>,
     tended: ResMut<'w, Tended>,
@@ -441,16 +444,17 @@ impl<T: PartialEq + Send + Sync + 'static> Forget for ResMut<'_, Notes<T>> {
 impl CellNotes<'_> {
     /// List every kind of notes. This is the only list of them, and the compiler finds
     /// whatever is missing here.
-    fn all(&mut self) -> [&mut dyn Forget; 6] {
+    fn all(&mut self) -> [&mut dyn Forget; 7] {
         let Self {
             blanks,
             casts,
+            barrels,
             signs,
             anvils,
             tended,
             farms,
         } = self;
-        [blanks, casts, signs, anvils, tended, farms]
+        [blanks, casts, barrels, signs, anvils, tended, farms]
     }
 }
 
@@ -609,6 +613,13 @@ impl ChunkMessages<'_, '_> {
                 let content = &self.content.0;
                 Casts::update(&mut self.notes.casts, change, block, content);
             },
+            TerrainEvent::Barrel(change) => {
+                let pos = change.pos;
+                let layer = self.chunks.snapshot(pos.chunk());
+                let block = layer.map(|it| it.cell(pos.local()).occupant());
+                let barrels = &mut self.notes.barrels;
+                Barrels::update(barrels, change, block, &self.content.0);
+            },
             TerrainEvent::Sign(SignChanged { pos, text }) => {
                 let blocks = &self.content.0.blocks;
                 let layer = self.chunks.snapshot(pos.chunk());
@@ -676,6 +687,7 @@ impl ChunkMessages<'_, '_> {
         // Each kind of note has a store of its own on this side.
         let (mut blanks, mut anvils) = (BTreeMap::new(), BTreeMap::new());
         let (mut casts, mut signs) = (BTreeMap::new(), BTreeMap::new());
+        let mut barrels = BTreeMap::new();
         for (index, note) in notes {
             match note {
                 CellNote::Blank(blank) => {
@@ -689,6 +701,9 @@ impl ChunkMessages<'_, '_> {
                 },
                 CellNote::Sign(text) => {
                     signs.insert(index, text);
+                },
+                CellNote::Barrel(barrel) => {
+                    barrels.insert(index, barrel);
                 },
                 CellNote::Rope(_) => {},
             }
@@ -723,6 +738,7 @@ impl ChunkMessages<'_, '_> {
         let signs = LiveSign::layer(&cells, signs, blocks);
         Blanks::load(&mut self.notes.blanks, pos, blanks);
         Casts::load(&mut self.notes.casts, pos, casts);
+        Barrels::load(&mut self.notes.barrels, pos, barrels);
         Signs::load(&mut self.notes.signs, pos, signs);
         Anvils::load(&mut self.notes.anvils, pos, anvils);
         Tended::load(&mut self.notes.tended, pos, tended);
@@ -1520,6 +1536,7 @@ mod tests {
             .init_resource::<Incoming>()
             .init_resource::<Blanks>()
             .init_resource::<Casts>()
+            .init_resource::<Barrels>()
             .init_resource::<Signs>()
             .init_resource::<Anvils>()
             .init_resource::<Tended>()

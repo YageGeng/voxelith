@@ -1,4 +1,6 @@
 mod aabb;
+// Let barrels work by the clock alone, whether or not anybody is near.
+mod barrel;
 // Let the generator, the server and the menus agree on how much a world has to give.
 mod abundance;
 // Let a hive fill by the same steps, whether or not anybody is near.
@@ -61,6 +63,7 @@ mod voxels;
 
 pub use aabb::{Aabb, Hull};
 pub use abundance::Abundance;
+pub use barrel::{Barrel, BarrelAction, BarrelClick, BarrelStop, Brew};
 pub use bees::{Apiary, Hive, HiveStage, Meadow};
 pub use blank::{Blank, Pattern, Work};
 pub use block::{BlockId, Face, Facing};
@@ -78,24 +81,25 @@ pub use chunk::{
 };
 // Share model geometry and grip metadata without exposing the pack parser.
 pub use content::{
-    Angling, AnimalBook, AnimalDef, AnimalId, Armor, Bait, Berry, BlockArt,
-    BlockAttachments, BlockCraft, BlockDef, BlockMining, BlockModel,
+    Angling, AnimalBook, AnimalDef, AnimalId, Armor, Bait, Bellows, Berry,
+    BlockArt, BlockAttachments, BlockCraft, BlockDef, BlockMining, BlockModel,
     BlockPlant, BlockRegistry, BlockRole, BlockState, BlockSupport, BlockTint,
     BowDef, Call, CastBook, Climate, Climb, Colormap, ColormapId, Container,
     Content, ContentError, Crop, Crucible, DisplayScale, DisplaySize,
-    DropEntry, FishSize, Flow, FoodCategory, FoodDef, FoodKind, Force,
+    DropEntry, Duct, FishSize, Flow, FoodCategory, FoodDef, FoodKind, Force,
     Furniture, Gait, Garment, GarmentSlot, Gear, Goal, Guide, GuideText,
     GuideWriter, Habit, Habitat, Handbook, Heat, Husbandry, Ingredient,
     ItemDef, ItemDisplay, ItemGrip, ItemId, ItemModel, ItemRegistry, Junk,
-    Laying, Loot, LootEntry, MealBook, MealRecipe, MealVessel, Metal,
-    MetalBook, Milk, MixError, ModelCard, Molten, MotionBook, Page, Pan,
+    Laying, LiquidBook, Loot, LootEntry, MealBook, MealRecipe, MealVessel,
+    Metal, MetalBook, Milk, MixError, ModelCard, Molten, MotionBook, Page, Pan,
     Panful, Paragraph, ParticleColor, Particles, Partner, PatternBook,
     PlainFood, PowerBook, Predator, Process, ProcessBook, ProcessId, Prowl,
     Recipe, RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer,
-    SeasonTint, Shield, Shot, Sickness, SmithingBook, StableBook, Step,
-    StoreKind, SwordDef, TagId, Territory, TextureRef, Thrust, TintSample,
-    ToolDef, ToolKind, Trader, TraderBook, Translations, Trap, TrapBook, Ware,
-    Wares, WaterUse, Way, Ways, WeaponDef, WildCrop, WindMode, Wool, Yield,
+    SeasonTint, Shield, Shot, Sickness, SmithingBook, StableBook, Steep,
+    SteepBook, Step, StoreKind, SwordDef, TagId, Territory, TextureRef, Thrust,
+    TintSample, ToolDef, ToolKind, Trader, TraderBook, Translations, Trap,
+    TrapBook, Vessel, Ware, Wares, WaterUse, Way, Ways, WeaponDef, WildCrop,
+    WindMode, Wool, Yield,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,

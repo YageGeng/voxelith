@@ -67,7 +67,7 @@ fn invalid_edits_rejected() {
         (clear + 10 * IVec3::X, h.id("base:andesite")),
         (feet + 2 * IVec3::Y, h.id("base:andesite")),
         (feet + IVec3::Y, h.id("base:andesite")),
-        (clear, BlockId(999)),
+        (clear, BlockId(u16::MAX)),
         (
             feet + 2 * voxelith_core::CHUNK_SIZE * IVec3::X,
             h.id("base:andesite"),

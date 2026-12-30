@@ -1,0 +1,6 @@
+{
+  "code": "liquid-water",
+  "tags": ["liquid"],
+  "texture": "block/liquid_water",
+  "max_stack": 50
+}

@@ -1,5 +1,5 @@
 {
-  "ingredients": ["crock-meal", "fat"],
+  "ingredients": ["crock-meal", {"tag": "fat"}],
   "output": {"item": "crock-sealed", "count": 1},
   "carries": "crock-meal"
 }

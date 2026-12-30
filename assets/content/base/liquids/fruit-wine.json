@@ -1,0 +1,7 @@
+{
+  "liquid": "liquid-fruit-wine",
+  "vessels": [
+    {"empty": "bucket", "full": "bucket-fruit-wine", "liters": 10},
+    {"empty": "bowl", "full": "wine-bowl", "liters": 1}
+  ]
+}

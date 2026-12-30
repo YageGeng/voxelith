@@ -409,7 +409,9 @@ fn bundled_item_models_and_grips() {
         ]
         .iter()
         .any(|end| item.code.ends_with(end));
-        if loose || item.garment.is_some() {
+        // Nobody ever holds a liquid in the hand.
+        let liquid = item.code.starts_with("base:liquid-");
+        if loose || liquid || item.garment.is_some() {
             assert!(item.model.is_none(), "{}", item.code);
         } else if item.block.is_none() {
             let model = item.model.as_ref().expect(&item.code);

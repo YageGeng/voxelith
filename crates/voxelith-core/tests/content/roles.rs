@@ -52,7 +52,8 @@ fn every_block_has_its_role() {
             "door door-open door-open-upper door-upper fence-gate fence-gate-open \
              copper-fence-gate copper-fence-gate-open sluice-gate sluice-gate-open \
              sluice-gate-open-wet clutch clutch-open \
-             clutch-upright-open brake brake-set brake-upright-set",
+             clutch-upright-open brake brake-set brake-upright-set \
+             barrel-tap barrel-tap-open",
         ),
         (
             "Hearth",
@@ -73,7 +74,7 @@ fn every_block_has_its_role() {
             "basket-trap cage-trap compost-bin compost-bin-full \
              compost-bin-ready crushing-stone nest-box nest-box-1 nest-box-2 nest-box-3 \
              loom nest-box-4 nest-box-5 oil-lamp-out oil-press quern salt-pan salt-pan-brine \
-             salt-pan-salt skep-full spinning-wheel trough trough-hay-1 trough-hay-2 \
+             salt-pan-salt scraping-beam skep-full spinning-wheel trough trough-hay-1 trough-hay-2 \
              trough-hay-3 trough-hay-4 trough-hay-5 trough-hay-6 trough-hay-7 \
              trough-hay-8 trough-mash-1 trough-mash-2 trough-mash-3 \
              trough-mash-4 trough-mash-5 trough-mash-6 trough-mash-7 \
@@ -91,7 +92,7 @@ fn every_block_has_its_role() {
         ),
         (
             "Container",
-            "basket chest granary millstone mineral-bin painted-vessel reed-chest \
+            "basket chest granary leather-backpack millstone mineral-bin painted-vessel reed-chest \
              sawmill storage-vessel",
         ),
         ("Pot", "flowerpot"),
@@ -101,10 +102,11 @@ fn every_block_has_its_role() {
             "copper-anvil tin-bronze-anvil bismuth-bronze-anvil \
              black-bronze-anvil poor-bronze-anvil iron-anvil",
         ),
-        ("Bellows", "hide-bellows"),
+        ("Bellows", "hide-bellows small-bellows"),
+        ("Barrel", "barrel"),
         (
             "Kiln",
-            "bowl-raw cooking-pot-raw crock-raw crucible-raw flowerpot-raw \
+            "bowl-raw cooking-pot-raw crock-raw crucible-raw flowerpot-raw clay-pipes-raw \
              mould-anvil-raw mould-axe-raw mould-bell-raw mould-hammer-raw mould-helve-head-raw fire-bricks-raw mould-hoe-raw mould-ingot-raw mould-knife-raw mould-pickaxe-raw mould-prospecting-pick-raw mould-shovel-raw mould-sword-raw kiln-grass \
              kiln-lit kiln-logs kiln-sticks storage-vessel-raw",
         ),
@@ -142,8 +144,6 @@ fn every_block_has_its_role() {
 fn no_block_has_two_roles() {
     let content = Fixtures::bundled();
     let fires = FireContent::try_from(&content).unwrap();
-    let bellows = fires.forge.and_then(|forge| forge.bellows);
-    let bellows = bellows.map(|it| content.blocks.kind(it));
     for (id, def) in content.blocks.iter() {
         let store = content.stables.at(id).next();
         let claims = [
@@ -162,7 +162,8 @@ fn no_block_has_two_roles() {
             def.fertility().is_some() || !def.worked().is_empty(),
             def.work().is_some(),
             def.is_kiln(),
-            bellows == Some(content.blocks.kind(id)),
+            def.bellows().is_some(),
+            def.barrel().is_some(),
         ];
         let claims = claims.into_iter().filter(|&claim| claim).count();
         let plain = content.role(id) == BlockRole::Plain;

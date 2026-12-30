@@ -112,6 +112,9 @@ impl<'c> ContainerMenu<'c> {
                 {
                     return Err("a meal needs a pot");
                 }
+                if self.content.items.is_liquid(item) {
+                    return Err("only vessels hold a liquid");
+                }
                 self.inventory.cursor =
                     ItemStack::fresh(item, self.limit(item)?, self.content);
             },

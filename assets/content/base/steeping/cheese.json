@@ -1,0 +1,6 @@
+{
+  "liquid": {"item": "liquid-milk", "count": 5},
+  "goods": {"item": "salt", "count": 1},
+  "hours": 72,
+  "output": {"item": "cheese", "count": 2}
+}
