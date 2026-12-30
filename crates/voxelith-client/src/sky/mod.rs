@@ -473,11 +473,13 @@ mod tests {
         assert!(world.resource::<MeshQueue>().tinted(pos));
         let noon = Terrain::table(world);
         // Keep both samples in the same seasonal tint bucket.
-        let time = GameTime { total_hours: 24. };
-        let rain = ClimateClock::new(0, default())
-            .instant(&time)
-            .precipitation(0, 0, 1.);
-        assert!(rain > 0.);
+        let clock = ClimateClock::new(0, default());
+        let nights = (1..4).map(|day| f64::from(day) * 24.);
+        let mut nights = nights.map(|total_hours| {
+            let time = GameTime { total_hours };
+            (time, clock.instant(&time).precipitation(0, 0, 1.))
+        });
+        let (time, rain) = nights.find(|it| it.1 > 0.).expect("a wet night");
         world.write_message(TimeSync { time, paused: true });
         mirror.0.update();
         let world = mirror.0.world();

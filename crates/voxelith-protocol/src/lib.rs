@@ -27,8 +27,8 @@ pub use session::*;
 pub use terrain::*;
 pub use trade::*;
 
-/// Version 38 lets players trade.
-pub const PROTOCOL_VERSION: u32 = 38;
+/// Version 39 ends every spell of rain, which both ends work out by themselves.
+pub const PROTOCOL_VERSION: u32 = 39;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

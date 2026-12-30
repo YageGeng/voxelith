@@ -38,7 +38,8 @@ impl Harness {
         })
     }
 
-    /// Find an evening that stays dry until rain falls on an open cell in the night.
+    /// Find an evening that stays dry until rain falls on an open cell in the night. It is
+    /// mild, or the cold would wake whoever lies in the rain.
     fn rainy_night(&self, pos: BlockPos) -> f64 {
         let generator = self.generator();
         let calendar = self.server.world().resource::<WorldClock>().calendar();
@@ -46,17 +47,24 @@ impl Harness {
         let column = pos.column();
         let grid =
             ColumnClimate::from((column, &generator.column_climate(column)));
+        let weather = |start: f64, minute: i32| {
+            let total_hours = start + f64::from(minute) / 60.;
+            grid.weather_at(pos, &clock.instant(&GameTime { total_hours }))
+        };
         let rains = |start: f64, minutes: std::ops::Range<i32>| {
-            minutes.into_iter().any(|minute| {
-                let total_hours = start + f64::from(minute) / 60.;
-                let instant = clock.instant(&GameTime { total_hours });
-                grid.weather_at(pos, &instant).is_rain()
-            })
+            minutes
+                .into_iter()
+                .any(|minute| weather(start, minute).is_rain())
+        };
+        let mild = |start: f64| {
+            (0..600).all(|minute| weather(start, minute).temperature > 12.)
         };
         (67..2000)
             .map(|day| f64::from(day * 24 + 20))
-            .find(|&start| !rains(start, 0..90) && rains(start, 90..480))
-            .expect("a night with rain")
+            .find(|&start| {
+                !rains(start, 0..90) && rains(start, 90..480) && mild(start)
+            })
+            .expect("a mild night with rain")
     }
 
     /// Prepare everything that a night can change, right after the evening has come.

@@ -18,8 +18,8 @@ impl TestWorld {
     pub const LOWER: LocalIndex = LocalIndex::new(3, 1, 0);
     pub const UPPER: LocalIndex = LocalIndex::new(3, 2, 0);
     // Seed 42 gives both plots a snowfall, deeper snow and then a thaw.
-    pub const LIGHT_SNOW: f64 = 4590.;
-    pub const DEEP_SNOW: f64 = 4615.;
+    pub const LIGHT_SNOW: f64 = 4593.;
+    pub const DEEP_SNOW: f64 = 4619.;
     pub const THAW: f64 = 6588.;
 
     /// Put the viewer near a known cold site, optionally with an edited shoreline.

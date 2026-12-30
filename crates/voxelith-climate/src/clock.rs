@@ -19,6 +19,8 @@ pub struct ClimateClock {
     clouds: Fbm<OpenSimplex>,
     suppression: Fbm<OpenSimplex>,
     wind: WindField,
+    /// Decides how late each break of the weather is.
+    breaks: u64,
 }
 
 impl ClimateClock {
@@ -46,10 +48,24 @@ impl ClimateClock {
     const CLOUD_GAIN: f64 = 1.6;
     const CLEARING_GAIN: f64 = 5.;
     const CLEARING_THRESHOLD: f64 = 1.;
-    const RAIN_THRESHOLD: f64 = 0.5;
+    const RAIN_THRESHOLD: f64 = 0.45;
     const CLOUD_BIAS: f64 = 0.52;
     const SUPPRESSION_GAIN: f64 = 4.0;
     const SUPPRESSION_BIAS: f64 = 0.38;
+
+    /// So many hours pass from one break of the weather to the next on average.
+    const BREAK_EVERY: f64 = 60.;
+    /// How long no rain falls at all in every break, which is enough to fire a pit in the
+    /// open.
+    const BREAK: f64 = 12.;
+    /// Rain fades out and comes back within so many hours.
+    const FADE: f64 = 2.;
+    /// A break can come so much later than planned, so nobody can set a clock by it. No spell
+    /// of rain or snow lasts longer than 60 + 24 - 12 = 72 hours in between.
+    const LATENESS: f64 = 24.;
+    /// The breaks cross the land the same way as the fields above, by so many blocks a day.
+    /// That is fast enough that nobody sees the edge of one.
+    const BREAK_SPEED: f64 = 8000.;
 
     /// Precipitation falls as snow strictly below this temperature in Celsius.
     pub const SNOW_BELOW: f32 = 0.;
@@ -75,9 +91,28 @@ impl ClimateClock {
             .daily(daily)
             .clouds(clouds)
             .suppression(suppression)
-            // Draw it last, because the weather of a seed must never change.
+            // New fields come last, so that they leave the others of a seed alone.
             .wind(WindField::from(&mut draws))
+            .breaks(draws.draw())
             .build()
+    }
+
+    /// Tell how hard it may rain at a place on its own clock in days, from not at all in the
+    /// middle of a break up to as hard as it likes.
+    ///
+    /// Nobody has to remember for how long it has been raining, so both ends and every replay
+    /// of the past agree.
+    fn shower(&self, days: f64) -> f64 {
+        let hours = days * CalendarConfig::HOURS_PER_DAY;
+        let round = hours.div_euclid(Self::BREAK_EVERY);
+        let mut draws =
+            SplitMix64(self.breaks ^ (round as i64).cast_unsigned());
+        let late = draws.draw() as f64 / u64::MAX as f64;
+        // Every break lies within its own round together with both edges.
+        let start = Self::FADE + late * Self::LATENESS;
+        let into = hours.rem_euclid(Self::BREAK_EVERY) - start;
+        let away = (-into).max(into - Self::BREAK);
+        smoothstep((away / Self::FADE).clamp(0., 1.))
     }
 
     /// Share the calendar that drives these fields with presentation and timekeeping.
@@ -246,7 +281,13 @@ impl WeatherInstant<'_> {
                 .clamp(0.0, 1.0)
             + offset)
             .max(0.0);
-        (cloudness - ClimateClock::RAIN_THRESHOLD).clamp(0.0, 1.0) as f32
+        let rain = (cloudness - ClimateClock::RAIN_THRESHOLD).clamp(0.0, 1.0);
+        if rain <= 0. {
+            return 0.;
+        }
+        let lag = pos.x / ClimateClock::BREAK_SPEED;
+        // The lower one counts, because both together would fall off too steeply.
+        rain.min(self.clock.shower(d + lag)) as f32
     }
 }
 
@@ -407,7 +448,8 @@ mod tests {
                         .count();
                     hours as f64 / 2592.0
                 });
-                // Allow 15 points of variation but require dry hours at wet sites.
+                // Allow 15 points of variation but require dry hours at wet sites. The
+                // breaks take about a fifth of the rain from each of them.
                 assert!(
                     dry < 0.25
                         && (0.05..=0.55).contains(&temperate)
@@ -425,6 +467,41 @@ mod tests {
                 && (0.50..=0.85).contains(&wet),
             "mean: {dry:.5} {temperate:.5} {wet:.5}"
         );
+    }
+
+    /// Even at the wettest places no spell lasts longer than three days, and at least every
+    /// three and a half days there is half a day without any rain. The numbers are what the
+    /// game promises, so they do not come from the constants.
+    #[test]
+    fn every_spell_of_rain_ends() {
+        const STEPS: u32 = 4;
+        let mut longest = 0;
+        for seed in 1..=4 {
+            let clock = ClimateClock::new(seed, CalendarConfig::default());
+            for (x, z) in ClimateClock::SITES {
+                for rain in [0.7, 1.] {
+                    let [mut wet, mut dry, mut rest] = [0; 3];
+                    for step in 0..2592 * STEPS {
+                        let time = GameTime {
+                            total_hours: f64::from(step) / f64::from(STEPS),
+                        };
+                        let instant = clock.instant(&time);
+                        if instant.precipitation(x, z, rain) > 0. {
+                            (wet, dry) = (wet + 1, 0);
+                            longest = longest.max(wet);
+                        } else {
+                            (wet, dry) = (0, dry + 1);
+                            if dry >= 12 * STEPS {
+                                rest = step;
+                            }
+                        }
+                        let place = format!("seed {seed} ({x},{z}) at {step}");
+                        assert!(step - rest <= 84 * STEPS, "{place}");
+                    }
+                }
+            }
+        }
+        assert!((48 * STEPS..=72 * STEPS).contains(&longest), "{longest}");
     }
 
     /// Moving one chunk along either axis must not cross a sharp rain seam.
@@ -452,6 +529,23 @@ mod tests {
             }
             assert!(peak < 0.15, "seed {seed}: maximum change {peak}");
         }
+    }
+
+    /// The edge of a break does not make the edge of a cloud any steeper. Here both fall off
+    /// towards the same side.
+    #[test]
+    fn breaks_have_no_sharp_edge() {
+        let clock = ClimateClock::new(
+            13_240_222_984_075_671_213,
+            CalendarConfig::default(),
+        );
+        let time = GameTime {
+            total_hours: 1997. + 8. / 60.,
+        };
+        let instant = clock.instant(&time);
+        let [a, b] = [22_848, 22_880]
+            .map(|x| instant.precipitation(x, 20_001, 198. / 255.));
+        assert!(a > 0. && (a - b).abs() < 0.15, "{a} and {b}");
     }
 
     /// Exercise signed coordinates beyond the block precision of f32.
