@@ -188,6 +188,7 @@ mod tests {
     use super::*;
     use crate::{TerrainMaterial, tests::Harness};
     use bevy::mesh::MeshTag;
+    use voxelith_core::ColumnPos;
     use voxelith_core::{BlockId, ChunkPos};
 
     /// Only the outer frame should be masked; the inner pane filters the scene.
@@ -227,7 +228,7 @@ mod tests {
         let mut session = Harness::bundled(None);
         // Edit an already lit column so neither refresh can use the open-sky fallback.
         session.block(ChunkPos(IVec3::ZERO), BlockId::AIR);
-        session.light(IVec2::ZERO);
+        session.light(ColumnPos::default());
         let (drop, layers) = session.spawn_drop::<2>("base:glass");
         let world = session.0.world();
         let uploads = world.resource::<Assets<Mesh>>().len();

@@ -310,6 +310,7 @@ impl ColumnPass<'_> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use voxelith_core::ColumnPos;
 
     use super::*;
     use crate::tests::Grove;
@@ -354,7 +355,7 @@ mod tests {
             grove.surface.temperature = temperature;
             grove.surface.y = y;
             grove.surface.seaside = water == Some(salt);
-            let column = IVec2::NEG_ONE;
+            let column = ColumnPos(IVec2::NEG_ONE);
             let generated = grove.world(3).generate_column(column);
             assert!(generated == grove.world(3).generate_column(column));
             let scatter = grove.pack.config.layers.scatter.take();
@@ -396,8 +397,7 @@ mod tests {
                     );
                     assert!(ground.contains(&support.get(local)));
                     let (x, _, z) = local.xyz();
-                    let p =
-                        column * CHUNK_SIZE + IVec2::new(x.into(), z.into());
+                    let p = column.origin() + IVec2::new(x.into(), z.into());
                     assert!(sites.insert(p.div_euclid(IVec2::splat(6))));
                 }
             }
@@ -432,9 +432,12 @@ mod tests {
             let shells = scatter.shells.take().unwrap();
             let bare = grove.world(5);
             let mut count = 0;
-            for column in
-                [IVec2::NEG_ONE, IVec2::NEG_X, IVec2::NEG_Y, IVec2::ZERO]
-            {
+            for column in [
+                ColumnPos(IVec2::NEG_ONE),
+                ColumnPos(IVec2::NEG_X),
+                ColumnPos(IVec2::NEG_Y),
+                ColumnPos(IVec2::ZERO),
+            ] {
                 let layer = ((y + 1) / CHUNK_SIZE).cast_unsigned() as usize;
                 let [after, before] = [&world, &bare]
                     .map(|world| world.generate_column(column)[layer].clone());
@@ -522,9 +525,12 @@ mod tests {
                 .map(|berry| berry.green)
                 .collect();
             let mut boletes = false;
-            for column in
-                [IVec2::NEG_ONE, IVec2::NEG_X, IVec2::NEG_Y, IVec2::ZERO]
-            {
+            for column in [
+                ColumnPos(IVec2::NEG_ONE),
+                ColumnPos(IVec2::NEG_X),
+                ColumnPos(IVec2::NEG_Y),
+                ColumnPos(IVec2::ZERO),
+            ] {
                 let generated = world.generate_column(column);
                 assert!(generated == repeat.generate_column(column));
                 let before = reference.generate_column(column);
@@ -576,7 +582,7 @@ mod tests {
         let (&soil, &grass) = layers.grass.iter().next().unwrap();
         let leaf = grove.pack.config.trees.species[0].leaves;
         let world = grove.world(2);
-        let pass = ColumnPass::new(&world, IVec2::ZERO);
+        let pass = ColumnPass::new(&world, ColumnPos::default());
         grove.surface.y = 0;
         grove.surface.forest = 0.5;
         let podzol = grove.pack.id("podzol");

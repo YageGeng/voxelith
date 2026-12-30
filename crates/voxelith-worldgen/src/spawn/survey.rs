@@ -11,7 +11,7 @@ use glam::{IVec2, IVec3, Vec3Swizzles};
 use voxelith_climate::{Hemisphere, Latitude};
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
-    ChunkCells, LocalIndex, SEA_LEVEL, WORLD_HEIGHT,
+    ChunkCells, ColumnPos, LocalIndex, SEA_LEVEL, WORLD_HEIGHT,
 };
 
 use typed_builder::TypedBuilder;
@@ -170,9 +170,9 @@ pub(super) struct Survey<'a> {
     #[builder(default, setter(skip))]
     looks: usize,
     #[builder(default, setter(skip))]
-    pub(super) promises: HashMap<IVec2, Promise>,
+    pub(super) promises: HashMap<ColumnPos, Promise>,
     #[builder(default, setter(skip))]
-    pub(super) supplies: HashMap<IVec2, Supplies>,
+    pub(super) supplies: HashMap<ColumnPos, Supplies>,
     /// The places around a spawn that could be a camp, as offsets.
     #[builder(default = Camp::places(), setter(skip))]
     pub(super) places: Arc<[IVec2]>,
@@ -217,16 +217,16 @@ impl<'a> Survey<'a> {
     pub(super) fn around(
         center: IVec2,
         radius: i32,
-    ) -> impl Iterator<Item = IVec2> {
+    ) -> impl Iterator<Item = ColumnPos> {
         IRect::at(center).grown(radius).columns()
     }
 
     /// Study every column that is still missing, on several threads.
     pub(super) fn study<T: Send>(
         world: &Generator,
-        known: &mut HashMap<IVec2, T>,
-        columns: impl Iterator<Item = IVec2>,
-        of: fn(&Generator, IVec2) -> T,
+        known: &mut HashMap<ColumnPos, T>,
+        columns: impl Iterator<Item = ColumnPos>,
+        of: fn(&Generator, ColumnPos) -> T,
     ) {
         let mut missing: Vec<_> =
             columns.filter(|p| !known.contains_key(p)).collect();
@@ -347,14 +347,14 @@ impl<'a> Survey<'a> {
             for (z, row) in (0..).zip(promise.temperate) {
                 let cells = (0..CHUNK_SIZE).filter(|x| row >> x & 1 == 1);
                 places.extend(
-                    cells
-                        .map(|x| column * CHUNK_SIZE + IVec2::new(x, z))
-                        .filter(|p| {
+                    cells.map(|x| column.origin() + IVec2::new(x, z)).filter(
+                        |p| {
                             (-reach..reach).contains(&p.x)
                                 && (-reach..reach).contains(&p.y)
                                 && p.length_squared()
                                     <= Generator::SPAWN_RADIUS.pow(2)
-                        }),
+                        },
+                    ),
                 );
             }
         }
@@ -382,7 +382,7 @@ impl<'a> Survey<'a> {
             z.cast_unsigned() as u8,
         );
         self.supplies
-            .get(&p.div_euclid(size))
+            .get(&BlockPos::level(p).column())
             .and_then(|column| column.floors.get(index).copied())
             .unwrap_or(Floor::Blocked)
     }
@@ -468,10 +468,10 @@ impl<'a> Survey<'a> {
 
 impl Promise {
     /// Read the beds and the climate without generating any blocks.
-    pub(super) fn of(world: &Generator, column: IVec2) -> Self {
+    pub(super) fn of(world: &Generator, column: ColumnPos) -> Self {
         let rules = world.rules();
         let sites = world.terrain(column);
-        let origin = column * CHUNK_SIZE;
+        let origin = column.origin();
         let berries: Vec<_> = rules.first_berries(origin.y).collect();
         let northern = Latitude::at(origin.y).hemisphere == Hemisphere::North;
         let mut sticks = false;
@@ -531,11 +531,11 @@ impl Supplies {
     }
 
     /// Generate the column as the game does, and note what lies on it.
-    pub(super) fn of(world: &Generator, column: IVec2) -> Self {
+    pub(super) fn of(world: &Generator, column: ColumnPos) -> Self {
         let chunks = world.generate_column(column);
         let sites = world.terrain(column);
         let ColumnRules { layers, spawn, .. } = world.rules();
-        let origin = column * CHUNK_SIZE;
+        let origin = column.origin();
         let mut floors = Vec::with_capacity(COLUMN_CELLS);
         let [mut stones, mut sticks, mut food] = [const { Vec::new() }; 3];
         let [mut water, mut clay, mut reeds] = [const { Vec::new() }; 3];
@@ -651,7 +651,7 @@ mod tests {
         fn strip(&mut self, floors: &[Floor]) {
             self.supplies.clear();
             for (x, &floor) in (0..).zip(floors) {
-                let column = IVec2::X * (x / CHUNK_SIZE);
+                let column = ColumnPos(IVec2::X * (x / CHUNK_SIZE));
                 let supplies =
                     self.supplies.entry(column).or_insert_with(|| {
                         Supplies::builder()
@@ -673,14 +673,17 @@ mod tests {
         let world = Grove::load().world(1);
         let mut known = HashMap::new();
         let here = thread::current().id();
-        let column = [IVec2::ONE; 2].into_iter();
+        let column = [ColumnPos(IVec2::ONE); 2].into_iter();
         Survey::study(&world, &mut known, column, |_, _| {
             thread::current().id()
         });
-        assert_eq!(known, HashMap::from([(IVec2::ONE, here)]));
-        Survey::study(&world, &mut known, [IVec2::ONE].into_iter(), |_, _| {
-            unreachable!("known already")
-        });
+        assert_eq!(known, HashMap::from([(ColumnPos(IVec2::ONE), here)]));
+        Survey::study(
+            &world,
+            &mut known,
+            [ColumnPos(IVec2::ONE)].into_iter(),
+            |_, _| unreachable!("known already"),
+        );
     }
 
     /// The taiga is too cold for the first day, and the south has the wrong season.
@@ -742,7 +745,7 @@ mod tests {
             }
             // Only the east has something to eat.
             let meal = (IVec2::X * 40, Survey::FOOD);
-            let east = survey.supplies.get_mut(&IVec2::X).unwrap();
+            let east = survey.supplies.get_mut(&ColumnPos(IVec2::X)).unwrap();
             east.meals.push(meal);
             let spawn = world.choose_spawn(&mut survey).unwrap();
             assert_eq!(spawn.ground.x, found);
@@ -792,7 +795,7 @@ mod tests {
                 let mut surfaces = vec![surface; COLUMN_CELLS];
                 let mut floors =
                     vec![Floor::Dry(grove.surface.y + 1); COLUMN_CELLS];
-                if column == IVec2::X {
+                if column == ColumnPos(IVec2::X) {
                     for p in [near, far] {
                         surfaces[index(p)] = grove.surface;
                     }
@@ -825,7 +828,7 @@ mod tests {
         let world = grove.world(1);
         let mut survey = Survey::new(&world);
         // The circle cuts through this column on the diagonal.
-        let column = IVec2::splat(1448 / CHUNK_SIZE);
+        let column = ColumnPos(IVec2::splat(1448 / CHUNK_SIZE));
         let surfaces = vec![grove.surface; COLUMN_CELLS];
         world.reliefs.get_or_build(column, || {
             crate::ColumnTerrain::new(surfaces, Vec::new())
@@ -855,7 +858,7 @@ mod tests {
                 let supplies = Supplies::builder().floors(floors);
                 survey.supplies.insert(column, supplies.build());
             }
-            let own = survey.supplies.get_mut(&IVec2::ZERO).unwrap();
+            let own = survey.supplies.get_mut(&ColumnPos::default()).unwrap();
             own.meals = meals;
             let found = survey.provisions(IVec3::Y * 9).unwrap();
             assert_eq!(found.food, enough);
@@ -884,7 +887,7 @@ mod tests {
         ] {
             let world = pack.world(0).starting_in(start);
             let meals: Vec<_> = (-6..6)
-                .flat_map(|z| (-6..6).map(move |x| IVec2::new(x, z)))
+                .flat_map(|z| (-6..6).map(move |x| ColumnPos::new(x, z)))
                 .flat_map(|column| Supplies::of(&world, column).meals)
                 .map(|(_, satiety)| satiety)
                 .collect();

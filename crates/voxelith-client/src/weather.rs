@@ -14,7 +14,7 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    ChunkPos, ChunkStorage, LocalIndex,
+    ChunkPos, ChunkStorage, ColumnPos, LocalIndex,
 };
 
 use crate::{
@@ -46,7 +46,7 @@ impl Plugin for WeatherPlugin {
 /// A missing grid means at least one layer could still hide a roof.
 #[derive(Resource, Default)]
 pub struct RainHeightmap {
-    columns: HashMap<IVec2, Box<[i32; COLUMN_CELLS]>>,
+    columns: HashMap<ColumnPos, Box<[i32; COLUMN_CELLS]>>,
 }
 
 impl RainHeightmap {
@@ -70,7 +70,7 @@ impl RainHeightmap {
     /// Borrow each layer once per snapshot and reuse the existing grid on replacement.
     pub fn refresh(
         &mut self,
-        column: IVec2,
+        column: ColumnPos,
         chunks: &ClientChunks,
         blocks: &BlockRegistry,
     ) {
@@ -113,7 +113,7 @@ impl RainHeightmap {
         blocks: &BlockRegistry,
     ) {
         // Reuse the batch's local coordinates instead of unpacking a world position.
-        let Some(grid) = self.columns.get_mut(&chunk.0.xz()) else {
+        let Some(grid) = self.columns.get_mut(&chunk.column()) else {
             return;
         };
         for (index, block) in changes {
@@ -143,7 +143,7 @@ impl RainHeightmap {
     }
 
     /// Drop the grid of a column that leaves the mirror.
-    pub fn unload(&mut self, column: IVec2) {
+    pub fn unload(&mut self, column: ColumnPos) {
         self.columns.remove(&column);
     }
 
@@ -514,8 +514,10 @@ mod tests {
             let mut map = Self::default();
             for x in -1..=0 {
                 for z in -1..=0 {
-                    map.columns
-                        .insert(IVec2::new(x, z), Box::new([10; COLUMN_CELLS]));
+                    map.columns.insert(
+                        ColumnPos::new(x, z),
+                        Box::new([10; COLUMN_CELLS]),
+                    );
                 }
             }
             map
@@ -596,7 +598,7 @@ mod tests {
         assert!(
             (flake.y - (start.y - Form::Snow.speed())).abs() < f64::EPSILON
         );
-        map.unload(IVec2::ZERO);
+        map.unload(ColumnPos::default());
         field.particles[0] = start;
         field.advance(
             &map,
@@ -849,7 +851,7 @@ mod tests {
         let mut field = Precipitation::builder().build();
         let eye = DVec3::Y * 12.;
         field.advance(&map, eye, 1., 0.);
-        map.unload(IVec2::ZERO);
+        map.unload(ColumnPos::default());
         field.advance(&map, eye, 1., 0.);
         assert!(!field.particles.is_empty());
         assert!(field.particles.iter().all(|p| p.x < 0. || p.z < 0.));
@@ -879,7 +881,7 @@ mod tests {
             map.edit_layer(pos(y).chunk(), change, &chunks, &blocks);
             assert_eq!(map.height(0, 0), Some(expected));
         }
-        for pos in ChunkPos::column_layers(IVec2::ZERO) {
+        for pos in ChunkPos::column_layers(ColumnPos::default()) {
             chunks
                 .0
                 .insert(pos, ChunkStorage::Uniform(BlockId::AIR).into());
@@ -905,7 +907,7 @@ mod tests {
     fn glass_roof_stops_rain() {
         let registry = RainHeightmap::blocks();
         let mut chunks = ClientChunks::default();
-        for pos in ChunkPos::column_layers(IVec2::ZERO) {
+        for pos in ChunkPos::column_layers(ColumnPos::default()) {
             chunks
                 .0
                 .insert(pos, ChunkStorage::Uniform(BlockId::AIR).into());
@@ -915,7 +917,7 @@ mod tests {
         let cells = chunks.0.get_mut(&roof.chunk()).unwrap();
         cells.set(roof.local(), glass.into());
         let mut map = RainHeightmap::default();
-        map.refresh(IVec2::ZERO, &chunks, &registry);
+        map.refresh(ColumnPos::default(), &chunks, &registry);
         assert_eq!(map.height(0, 0), Some(40));
         assert_eq!(map.height(1, 0), Some(-1));
 
@@ -942,7 +944,7 @@ mod tests {
             let change = [(above.local(), block)];
             map.edit_layer(above.chunk(), change, &chunks, &registry);
             assert_eq!(map.height(1, 0), Some(height), "{code}");
-            map.refresh(IVec2::ZERO, &chunks, &registry);
+            map.refresh(ColumnPos::default(), &chunks, &registry);
             assert_eq!(map.height(1, 0), Some(height), "{code}");
         }
     }
@@ -951,7 +953,7 @@ mod tests {
     #[test]
     fn heightmap_invalidated_only_for_edited_column() {
         let Harness(mut app, _peer) = Harness::new();
-        for column in [IVec2::NEG_X, IVec2::ZERO] {
+        for column in [ColumnPos(IVec2::NEG_X), ColumnPos(IVec2::ZERO)] {
             for pos in ChunkPos::column_layers(column) {
                 let block = match pos.0.y {
                     0 => BlockId(1),

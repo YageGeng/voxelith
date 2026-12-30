@@ -9,8 +9,8 @@ use glam::{IVec2, IVec3};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{ClimateClock, StartSeason};
 use voxelith_core::{
-    BlockId, CHUNK_SIZE, COLUMN_CELLS, ItemDef, LocalIndex, WORLD_HEIGHT,
-    WorldBorder,
+    BlockId, CHUNK_SIZE, COLUMN_CELLS, ColumnPos, ItemDef, LocalIndex,
+    WORLD_HEIGHT, WorldBorder,
 };
 use voxelith_worldgen::Generator;
 
@@ -34,7 +34,7 @@ impl Neighbourhood {
             .map(|corner| corner.div_euclid(size));
         let columns = (min.y..=max.y)
             .flat_map(|z| (min.x..=max.x).map(move |x| IVec2::new(x, z)))
-            .map(|p| (p, Column(world.generate_column(p))))
+            .map(|p| (p, Column(world.generate_column(ColumnPos(p)))))
             .collect();
         Self { columns, feet }
     }
@@ -171,7 +171,7 @@ impl<'a> Goods<'a> {
             "mushroom-bolete",
         ]
         .map(|code| id(&format!("base:{code}")));
-        let column = Column(self.world.generate_column(pos));
+        let column = Column(self.world.generate_column(ColumnPos(pos)));
         let mut goods = [const { Vec::new() }; 6];
         for i in 0..COLUMN_CELLS {
             let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
@@ -193,7 +193,7 @@ impl<'a> Goods<'a> {
                 list.extend(found.then_some(p));
             }
         }
-        let trees = self.world.tree_roots(pos);
+        let trees = self.world.tree_roots(ColumnPos(pos));
         goods[4].extend(trees.map(|(at, _)| IVec2::new(at.0.x, at.0.z)));
         goods
     }
@@ -261,7 +261,7 @@ impl<'a> Goods<'a> {
             let y = self.world.surface_height(place.x, place.y);
             let [x, z] = place.rem_euclid(IVec2::splat(CHUNK_SIZE)).to_array();
             let pos = place.div_euclid(IVec2::splat(CHUNK_SIZE));
-            let column = Column(self.world.generate_column(pos));
+            let column = Column(self.world.generate_column(ColumnPos(pos)));
             let at = |y| {
                 column.at(x.cast_unsigned() as u8, y, z.cast_unsigned() as u8)
             };
@@ -484,7 +484,7 @@ impl Larder {
         for z in min.y..=max.y {
             for x in min.x..=max.x {
                 let pos = IVec2::new(x, z);
-                let column = Column(world.generate_column(pos));
+                let column = Column(world.generate_column(ColumnPos(pos)));
                 for i in 0..COLUMN_CELLS {
                     let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
                     let p = pos * CHUNK_SIZE + IVec2::new(x.into(), z.into());
@@ -504,7 +504,7 @@ impl Larder {
                 }
             }
         }
-        let grid = world.column_climate(center.div_euclid(size));
+        let grid = world.column_climate(ColumnPos(center.div_euclid(size)));
         let local = center.rem_euclid(size);
         let index = LocalIndex::column_index(
             local.x.cast_unsigned() as u8,

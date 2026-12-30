@@ -7,9 +7,9 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, ContentError, Feat,
-    FireContent, FireState, ForgeAction, ItemStack, KilnAction, Lighter,
-    PileAction, PitAction, Span,
+    BlockId, BlockPos, CellState, Chunk, ChunkPos, ColumnPos, Content,
+    ContentError, Feat, FireContent, FireState, ForgeAction, ItemStack,
+    KilnAction, Lighter, PileAction, PitAction, Span,
 };
 use voxelith_protocol::{FirePit, ForgeWork};
 
@@ -31,7 +31,7 @@ pub(crate) struct Fires {
     pits: HashMap<BlockPos, Entity>,
     /// Burning piles of firewood by their columns, which have a clock of their own.
     #[builder(default, setter(skip))]
-    pub(crate) piles: HashMap<IVec2, HashSet<BlockPos>>,
+    pub(crate) piles: HashMap<ColumnPos, HashSet<BlockPos>>,
     /// Those of them that are new, or that are due for another look.
     #[builder(default, setter(skip))]
     pub(crate) disturbed: HashSet<BlockPos>,

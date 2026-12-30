@@ -16,7 +16,7 @@ use std::{
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    ChunkCells, LocalIndex, WORLD_HEIGHT,
+    ChunkCells, ColumnPos, LocalIndex, WORLD_HEIGHT,
 };
 
 use crate::{
@@ -273,7 +273,7 @@ impl ColumnTerrain {
     }
 
     /// Cut the share of a cave out of the land of a column.
-    pub(super) fn hollowed(&self, cave: &Cave, column: IVec2) -> Self {
+    pub(super) fn hollowed(&self, cave: &Cave, column: ColumnPos) -> Self {
         let hollows = cave.hollows(column);
         if hollows.is_empty() {
             return self.solid();
@@ -362,9 +362,14 @@ impl ColumnSites {
 }
 
 impl<'a> ColumnPass<'a> {
+    /// The column that this pass builds.
+    pub(crate) fn column(&self) -> ColumnPos {
+        BlockPos::level(self.origin).column()
+    }
+
     /// Pin one region even when the column touches its positive edge.
-    pub(crate) fn new(world: &'a Generator, column: IVec2) -> Self {
-        let origin = column * CHUNK_SIZE;
+    pub(crate) fn new(world: &'a Generator, column: ColumnPos) -> Self {
+        let origin = column.origin();
         let region = world.region((origin.x, origin.y).into());
         Self {
             world,
@@ -540,7 +545,7 @@ impl<'a> ColumnPass<'a> {
         from: i32,
         wanted: impl Fn(&BlockId) -> bool,
     ) -> Option<BlockId> {
-        let terrain = self.world.column(self.origin / CHUNK_SIZE);
+        let terrain = self.world.column(BlockPos::level(self.origin).column());
         let line = self.line(&terrain, index, self.position(index));
         let below = line.into_iter().take((from + 1).cast_unsigned() as usize);
         below.rev().find(wanted)
@@ -590,7 +595,7 @@ impl<'a> ColumnPass<'a> {
 
     /// Decorate the dense terrain before packing it into chunks.
     pub(super) fn chunks(&self) -> [ChunkCells; CHUNK_LAYERS as usize] {
-        let column = self.origin / CHUNK_SIZE;
+        let column = self.column();
         let terrain = self.world.column(column);
         let mut cells = ColumnCells::from(self.terrain_cells(&terrain));
         // A cache hit and a fresh height query both write the same pool beds.
@@ -641,7 +646,7 @@ mod tests {
     #[test]
     fn rocks_end_at_the_top_of_the_world() {
         let world = Grove::load().world(1);
-        let pass = ColumnPass::new(&world, IVec2::ZERO);
+        let pass = ColumnPass::new(&world, ColumnPos::default());
         let profiles = pass.profiles(pass.area());
         for (floor, top) in [(100, 355), (150, WORLD_HEIGHT - 1)] {
             let rocks = SeaRock {
@@ -694,7 +699,7 @@ mod tests {
         let world = pack.world(1);
         let mut holes = 0;
         for i in 0..400 {
-            let column = IVec2::new(i * 37 % 211 - 105, i * 53 % 197 - 98);
+            let column = ColumnPos::new(i * 37 % 211 - 105, i * 53 % 197 - 98);
             let pass = ColumnPass::new(&world, column);
             let whole = pass.build();
             // Few columns have any holes, and those are the best to look at.
@@ -739,7 +744,7 @@ mod tests {
     fn terrain_rows_clip_peaks_and_preserve_gaps() {
         let grove = Grove::load();
         let world = grove.world(1);
-        let pass = ColumnPass::new(&world, IVec2::ZERO);
+        let pass = ColumnPass::new(&world, ColumnPos::default());
         let width = CHUNK_SIZE as usize;
         let sea = voxelith_core::SEA_LEVEL as usize;
         let mut surfaces = vec![grove.surface; COLUMN_CELLS];

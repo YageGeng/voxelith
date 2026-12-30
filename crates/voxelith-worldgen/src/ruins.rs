@@ -268,6 +268,7 @@ mod tests {
         collections::{BTreeMap, HashMap, HashSet},
         thread,
     };
+    use voxelith_core::ColumnPos;
 
     use super::*;
     use crate::tests::Bundled;
@@ -300,7 +301,7 @@ mod tests {
     }
 
     /// The finished blocks around a ruin, column by column.
-    struct Land(HashMap<IVec2, Vec<ChunkCells>>);
+    struct Land(HashMap<ColumnPos, Vec<ChunkCells>>);
 
     impl Land {
         /// Generate the columns of an area, all of them in one world.

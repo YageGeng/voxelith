@@ -9,8 +9,9 @@ use bevy::{
 };
 use voxelith_climate::{GameTime, Latitude, Season};
 use voxelith_core::{
-    AnimalDef, BlockDef, BlockId, BlockPos, Feat, HOURS_PER_DAY, Individual,
-    ItemStack, Neighbour, Outcome, Pen, Plight, Sex, Sire, Span, Spell,
+    AnimalDef, BlockDef, BlockId, BlockPos, ColumnPos, Feat, HOURS_PER_DAY,
+    Individual, ItemStack, Neighbour, Outcome, Pen, Plight, Sex, Sire, Span,
+    Spell,
 };
 use voxelith_protocol::AnimalCare;
 
@@ -31,9 +32,9 @@ struct Resident {
 /// All free animals in the care of people, by the column where each of them stands.
 #[derive(Default)]
 pub(super) struct Census {
-    columns: HashMap<IVec2, Vec<Resident>>,
+    columns: HashMap<ColumnPos, Vec<Resident>>,
     /// In which columns the animals of a herd stand.
-    herds: HashMap<PackId, HashSet<IVec2>>,
+    herds: HashMap<PackId, HashSet<ColumnPos>>,
 }
 
 impl Census {
@@ -322,7 +323,7 @@ impl Herds<'_, '_> {
     /// or not.
     pub(super) fn census<'a>(
         &self,
-        columns: impl Iterator<Item = (IVec2, &'a Packs)>,
+        columns: impl Iterator<Item = (ColumnPos, &'a Packs)>,
     ) -> Census {
         let mut census = Census::default();
         for (column, packs) in columns {
@@ -377,7 +378,7 @@ impl Herds<'_, '_> {
     /// of its animals lives. Those of one yard share everything there.
     ///
     /// All herds do this when the hour strikes, so that those of one yard do it together.
-    pub(super) fn keep(&mut self, column: IVec2, pack: &mut Pack) {
+    pub(super) fn keep(&mut self, column: ColumnPos, pack: &mut Pack) {
         let now = self.clock.time().total_hours.floor();
         let content = Arc::clone(self.world.shared());
         let def = pack.herd.def(&content);

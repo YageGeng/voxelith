@@ -4,8 +4,9 @@ use std::num::NonZeroU16;
 use bevy::{math::DVec3, prelude::*};
 use serde_json::json;
 use voxelith_core::{
-    Bargain, BlockId, BlockPos, Dealings, Feat, GameMode, HeldSlot::Hotbar,
-    ItemId, SavedDealings, Stall, TradeSide, Visit, WorldBorder,
+    Bargain, BlockId, BlockPos, ColumnPos, Dealings, Feat, GameMode,
+    HeldSlot::Hotbar, ItemId, SavedDealings, Stall, TradeSide, Visit,
+    WorldBorder,
 };
 use voxelith_protocol::{
     BedNotice, FellingTime, LandTaken, MiningTarget, StallView, TradeRequest,
@@ -70,7 +71,7 @@ impl Harness {
             |h| {
                 (-1..=1).all(|x| {
                     (-1..=1).all(|z| {
-                        let near = (column + IVec2::new(x, z)) * 32 + 5;
+                        let near = (column + IVec2::new(x, z)).origin() + 5;
                         h.is_loaded(BlockPos(near.extend(at.y).xzy()))
                     })
                 })
@@ -523,7 +524,7 @@ fn trees_at_the_edge_stay() {
             .collect();
         columns.sort_unstable_by_key(|it| (it.length_squared(), it.to_array()));
         let homes = columns.into_iter().filter(|&column| {
-            let estate = world.estate(column);
+            let estate = world.estate(ColumnPos(column));
             // Every house with its land is much wider than this.
             let mut cells = (0..64).map(|i| IVec2::new(i % 8, i / 8) * 4);
             cells.any(|at| {
@@ -534,7 +535,8 @@ fn trees_at_the_edge_stay() {
         let around = homes.flat_map(|column| {
             (0..9).map(move |i| column + IVec2::new(i % 3 - 1, i / 3 - 1))
         });
-        let mut roots = around.flat_map(|column| world.tree_roots(column));
+        let mut roots =
+            around.flat_map(|column| world.tree_roots(ColumnPos(column)));
         roots
             .find_map(|(root, _)| {
                 let claimed =

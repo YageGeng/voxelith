@@ -3,9 +3,9 @@ use std::{fs, time::Duration};
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, Chunk, ChunkPos, Content,
-    DamageCause, Fauna, Feat, GameMode, HeldSlot::Hotbar, Herd, Individual,
-    LocalIndex, Plight, Sex,
+    BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, Chunk, ChunkPos, ColumnPos,
+    Content, DamageCause, Fauna, Feat, GameMode, HeldSlot::Hotbar, Herd,
+    Individual, LocalIndex, Plight, Sex,
 };
 use voxelith_protocol::{
     AnimalAct, AnimalCare, AnimalLook, AnimalPose, Hold, HoldUse, Hurt, Pause,
@@ -28,18 +28,18 @@ pub struct Seen {
 
 impl TestWorld {
     /// Locate the file with the herds of a column.
-    pub fn herd_path(&self, column: IVec2) -> std::path::PathBuf {
-        let IVec2 { x, y } = column;
+    pub fn herd_path(&self, column: ColumnPos) -> std::path::PathBuf {
+        let IVec2 { x, y } = column.0;
         self.0.world_dir.join(format!("wildlife/{x}_{y}.bin"))
     }
 
     /// Read the herds that the server has left in a file.
-    pub fn herds(&self, column: IVec2, content: &Content) -> Vec<Herd> {
+    pub fn herds(&self, column: ColumnPos, content: &Content) -> Vec<Herd> {
         self.fauna(column, content).herds
     }
 
     /// Read everything alive that the server has left in a file.
-    pub fn fauna(&self, column: IVec2, content: &Content) -> Fauna {
+    pub fn fauna(&self, column: ColumnPos, content: &Content) -> Fauna {
         let bytes = fs::read(self.herd_path(column)).expect("saved animals");
         Fauna::from_saved_bytes(&bytes, column, content).expect("valid")
     }
@@ -47,7 +47,7 @@ impl TestWorld {
     /// Write a file with these herds and nothing else.
     pub fn write_herds(
         &self,
-        column: IVec2,
+        column: ColumnPos,
         herds: Vec<Herd>,
         content: &Content,
     ) {
@@ -120,21 +120,23 @@ impl Harness {
         let now = start + hour;
         save.set_hour(now);
         let home = BlockPos::from(spawn);
-        let center = home.chunk().0;
+        let center = home.column();
+        // The layer of the ground, which has soil below it and air above.
+        let ground = home.chunk().0.y;
         let soil = content.blocks.id("base:soil-medium").expect("soil");
         let reach = 7;
         for x in -reach..=reach {
             for z in -reach..=reach {
-                let column = center.xz() + IVec2::new(x, z);
+                let column = center + IVec2::new(x, z);
                 save.write_herds(column, Vec::new(), &content);
                 if x.abs().max(z.abs()) > 2 {
                     continue;
                 }
                 for y in 0..CHUNK_LAYERS {
                     let layer = ChunkPos(IVec3::new(column.x, y, column.y));
-                    let block = if y < center.y { soil } else { BlockId::AIR };
+                    let block = if y < ground { soil } else { BlockId::AIR };
                     let mut chunk = Chunk::uniform(block);
-                    if y == center.y {
+                    if y == ground {
                         for index in 0..CELL_COUNT {
                             let index = LocalIndex(index as u16);
                             if layer.block(index).0.y < home.0.y {
@@ -218,7 +220,7 @@ impl Harness {
         herds.extend(strays);
         for x in -2..=2 {
             for z in -2..=2 {
-                let column = center.xz() + IVec2::new(x, z);
+                let column = center + IVec2::new(x, z);
                 let here = |herd: &&Herd| herd.home.column() == column;
                 let here = herds.iter().filter(here).cloned().collect();
                 save.write_herds(column, here, &content);
@@ -270,7 +272,7 @@ impl Harness {
     }
 
     /// Name the column where everything begins.
-    pub fn center(&self) -> IVec2 {
+    pub fn center(&self) -> ColumnPos {
         BlockPos::from(self.spawn).column()
     }
 

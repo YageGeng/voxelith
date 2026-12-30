@@ -229,6 +229,7 @@ impl ColumnPass<'_> {
 #[cfg(test)]
 mod tests {
     use std::{collections::BTreeSet, ops::RangeInclusive};
+    use voxelith_core::ColumnPos;
 
     use super::*;
     use crate::{Generator, WorldGenConfig, tests::Bundled};
@@ -380,7 +381,7 @@ mod tests {
                 WorldBorder::DEFAULT_RADIUS,
                 self.config.clone(),
             );
-            ColumnPass::new(&world, IVec2::new(-3, 1))
+            ColumnPass::new(&world, ColumnPos::new(-3, 1))
                 .plant_water(&[self.surface; COLUMN_CELLS], &mut lake.cells);
             lake
         }
@@ -626,7 +627,7 @@ mod tests {
         });
         let (mut dry, mut changed) = (0, 0);
         // A temperate lake with its surroundings and a willow marsh.
-        for corner in [IVec2::new(-4, 155), IVec2::new(547, 95)] {
+        for corner in [ColumnPos::new(-4, 155), ColumnPos::new(547, 95)] {
             for i in 0..36 {
                 let column = corner + IVec2::new(i % 6, i / 6);
                 let terrain = planted.terrain(column);

@@ -1,10 +1,10 @@
 use std::{collections::HashMap, hint::black_box, path::Path, time::Duration};
 
 use criterion::Criterion;
-use glam::{IVec2, IVec3, ivec3};
+use glam::{IVec3, ivec3};
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, ChunkCells, ChunkPos,
-    ChunkStorage, Content, LocalIndex, Room, Rooms, Space, Survey,
+    ChunkStorage, ColumnPos, Content, LocalIndex, Room, Rooms, Space, Survey,
 };
 
 /// Buildings of shipped blocks on flat ground, across the seams of the columns.
@@ -24,7 +24,8 @@ impl<'a> Site<'a> {
     /// Load a flat landscape of nine columns.
     fn new(blocks: &'a BlockRegistry) -> Self {
         let granite = blocks.id("base:granite").expect("granite");
-        let layers = ChunkPos::column_neighborhood(IVec2::ZERO)
+        let layers = ColumnPos::default()
+            .neighborhood()
             .flat_map(ChunkPos::column_layers)
             .map(|pos| {
                 let below = pos.origin().0.y < Self::GROUND;

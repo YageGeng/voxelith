@@ -129,7 +129,7 @@ impl TerrainWriter<'_, '_> {
                 ChunkMap::columns_around(pos, Farm::WATER_REACH)
             })
             .collect();
-        banks.sort_unstable_by_key(|it: &IVec2| it.to_array());
+        banks.sort_unstable_by_key(|it| it.to_array());
         banks.dedup();
         // The hours so far belong to the fields as they were.
         for &column in &banks {
@@ -137,7 +137,7 @@ impl TerrainWriter<'_, '_> {
         }
         let mut columns: Vec<_> =
             cells.iter().map(|(pos, _)| pos.column()).collect();
-        columns.sort_unstable_by_key(|it: &IVec2| it.to_array());
+        columns.sort_unstable_by_key(|it| it.to_array());
         columns.dedup();
         for column in columns {
             environment.catch_up(column, self);

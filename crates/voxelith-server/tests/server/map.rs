@@ -4,8 +4,9 @@ use std::fs;
 use bevy::{math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockPos, CHUNK_SIZE, COLUMN_CELLS, DamageCause, Feat, GameMode, MapRule,
-    MapSheet, MapTile, Waypoint, WaypointIcon, WaypointName, Waypoints,
+    BlockPos, CHUNK_SIZE, COLUMN_CELLS, ColumnPos, DamageCause, Feat, GameMode,
+    MapRule, MapSheet, MapTile, SheetPos, Waypoint, WaypointIcon, WaypointName,
+    Waypoints,
 };
 use voxelith_protocol::{
     Pause, Progress, Respawn, SheetData, SheetRequest, Survey, SurveyReceipt,
@@ -22,25 +23,25 @@ impl Harness {
     }
 
     /// Read the color of a column that has only one.
-    fn color(sheet: &MapSheet, column: IVec2) -> Option<u16> {
+    fn color(sheet: &MapSheet, column: ColumnPos) -> Option<u16> {
         let pixels = sheet.get(column)?.pixels();
         assert!(pixels.iter().all(|pixel| *pixel == pixels[0]));
         Some(pixels[0])
     }
 
     /// Name the column around the spawn.
-    fn home(&self) -> IVec2 {
+    fn home(&self) -> ColumnPos {
         BlockPos::from(self.spawn).column()
     }
 
     /// Send the picture of one column.
-    fn survey(&mut self, client: usize, column: IVec2, color: u16) {
+    fn survey(&mut self, client: usize, column: ColumnPos, color: u16) {
         let tile = Self::tile(color);
         self.send(client, Survey { column, tile });
     }
 
     /// Read the whole sheet of a column.
-    fn sheet(&mut self, client: usize, column: IVec2) -> MapSheet {
+    fn sheet(&mut self, client: usize, column: ColumnPos) -> MapSheet {
         let answer = self.ask(client, column);
         assert!(answer.whole, "nobody can read {column}");
         answer.sheet
@@ -48,7 +49,7 @@ impl Harness {
 
     /// Ask for the sheet of a column and wait for the answer. Older questions may get theirs
     /// in the meantime.
-    fn ask(&mut self, client: usize, column: IVec2) -> SheetData {
+    fn ask(&mut self, client: usize, column: ColumnPos) -> SheetData {
         let pos = MapSheet::of(column);
         let before = self.received::<SheetData>(client).len();
         let answer = |h: &Self| {
@@ -135,7 +136,7 @@ fn a_map_outlives_walks_deaths_and_sessions() {
     assert_eq!(h.survival().vitals.dead, None);
     assert_eq!(Harness::color(&h.sheet(0, home), home), Some(5));
     // A second look at a place adds to its file.
-    let beside = home ^ IVec2::X;
+    let beside = ColumnPos(home.0 ^ IVec2::X);
     h.survey(0, beside, 7);
     h.pump(2);
     let mut h = h.restart();
@@ -186,10 +187,10 @@ fn only_the_land_around_a_player_counts() {
     let edge = home + IVec2::X * 4;
     for column in [
         home + IVec2::X * 6,
-        home - IVec2::Y * 6,
-        IVec2::MAX,
-        IVec2::MIN,
-        IVec2::new(i32::MAX, 0),
+        home + IVec2::Y * -6,
+        ColumnPos(IVec2::MAX),
+        ColumnPos(IVec2::MIN),
+        ColumnPos::new(i32::MAX, 0),
     ] {
         h.survey(0, column, 5);
         h.pump(2);
@@ -206,11 +207,14 @@ fn only_the_land_around_a_player_counts() {
     // Behind the wall there is nothing, however near it is.
     let mut h = Harness::bounded(40);
     let beyond = IVec2::new(2, 0);
-    h.survey(0, beyond, 5);
-    h.survey(0, IVec2::X, 5);
+    h.survey(0, ColumnPos(beyond), 5);
+    h.survey(0, ColumnPos(IVec2::X), 5);
     h.pump(2);
-    let known = h.sheet(0, beyond);
-    assert!(known.get(beyond).is_none() && known.get(IVec2::X).is_some());
+    let known = h.sheet(0, ColumnPos(beyond));
+    assert!(
+        known.get(ColumnPos(beyond)).is_none()
+            && known.get(ColumnPos(IVec2::X)).is_some()
+    );
 }
 
 /// A picture of another size never becomes a message.
@@ -251,8 +255,8 @@ fn nobody_can_flood_the_map() {
         let point = h.point(&number.to_string());
         h.send(0, WaypointRequest::Add(point));
         h.survey(0, home, number + 1);
-        h.send(0, SheetRequest(IVec2::splat(number.into())));
-        h.send(0, SheetRequest(IVec2::ZERO));
+        h.send(0, SheetRequest(SheetPos(IVec2::splat(number.into()))));
+        h.send(0, SheetRequest(SheetPos(IVec2::ZERO)));
     }
     // Everything gets an answer, but only a few of them cost a look at the disk. The same
     // question does not count twice as long as the answer is on its way.
@@ -261,7 +265,7 @@ fn nobody_can_flood_the_map() {
     let answers = h.received::<SheetData>(0);
     assert_eq!(answers.len(), 200);
     assert_eq!(answers.iter().filter(|it| it.whole).count(), 16);
-    let first = |it: &&SheetData| it.pos == IVec2::ZERO;
+    let first = |it: &&SheetData| it.pos == SheetPos(IVec2::ZERO);
     assert_eq!(answers.iter().filter(first).count(), 1);
     assert_eq!(h.received::<SurveyReceipt>(0).len(), 200);
     assert_eq!(h.points(0).iter().count(), 64);
@@ -427,7 +431,7 @@ fn an_unreadable_sheet_waits() {
     let mut h = Harness::yard(1);
     let home = h.home();
     // Both of these are on the same sheet.
-    let other = home ^ IVec2::X;
+    let other = ColumnPos(home.0 ^ IVec2::X);
     h.survey(0, home, 5);
     h.survey(0, other, 6);
     h.pump(2);

@@ -3,9 +3,9 @@ use std::{fs, time::Duration};
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    AnimalDef, BlockId, BlockPos, CHUNK_SIZE, ChunkPos, Coals, DamageCause,
-    Feat, FireState, GameMode, HeldSlot::Hotbar, Herd, InventoryAction, Kin,
-    Plight, Pregnancy, Sex, Sire, Traits,
+    AnimalDef, BlockId, BlockPos, CHUNK_SIZE, ChunkPos, Coals, ColumnPos,
+    DamageCause, Feat, FireState, GameMode, HeldSlot::Hotbar, Herd,
+    InventoryAction, Kin, Plight, Pregnancy, Sex, Sire, Traits,
 };
 use voxelith_protocol::{
     AnimalAct, AnimalLook, Carrying, Hello, Hold, HoldUse, Hurt,
@@ -105,7 +105,7 @@ impl Harness {
         returning: bool,
         away: IVec3,
         plight: impl Fn(f64) -> Plight,
-    ) -> (Self, BlockPos, IVec2) {
+    ) -> (Self, BlockPos, ColumnPos) {
         let (save, _) = Self::left_carrying();
         let content = save.content();
         let bytes = fs::read(save.player_path("Player0")).expect("player");
@@ -145,7 +145,7 @@ impl Harness {
         returning: bool,
         away: IVec3,
         plight: impl Fn(f64) -> Plight,
-    ) -> (Self, BlockPos, IVec2) {
+    ) -> (Self, BlockPos, ColumnPos) {
         let (mut h, trap, column) =
             Self::stray_on_disk(returning, away, plight);
         h.pump_until(|h| !h.animals().is_empty(), 900);
@@ -1534,7 +1534,7 @@ impl Harness {
     }
 
     /// Read from the disk what has become of the animal of this generation.
-    fn plight_on_disk(&self, column: IVec2, generation: u16) -> Plight {
+    fn plight_on_disk(&self, column: ColumnPos, generation: u16) -> Plight {
         let herds = self.save.herds(column, &self.content);
         let mut all = herds.iter().flat_map(|it| &it.animals);
         let own = all.find(|own| own.generation == generation);
@@ -1650,7 +1650,7 @@ fn nobody_reaches_through_unknown_land() {
     h.interact(0, cages[0], Hotbar(0));
     h.pump(4);
     assert!(h.load().is_some());
-    let origin = h.center() * CHUNK_SIZE;
+    let origin = h.center().origin();
     let corner = DVec3::new(
         f64::from(origin.x + CHUNK_SIZE),
         h.spawn.y,

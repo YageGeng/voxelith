@@ -268,13 +268,13 @@ fn late_worker_results_dropped_after_exit() {
         .collect();
     for &pos in &positions {
         game.client.block(pos, BlockId(1));
-        game.client.send_climate(pos.0.xz());
+        game.client.send_climate(pos.column());
     }
     let lit = |w: &World| {
         positions
             .iter()
             .filter(|pos| {
-                w.resource::<ClientLight>().levels().is_lit(pos.0.xz())
+                w.resource::<ClientLight>().levels().is_lit(pos.column())
             })
             .count()
     };

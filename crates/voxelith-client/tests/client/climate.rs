@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use std::time::Duration;
 use voxelith_client::{ClientClock, LocalWeather, Motion, SkyState};
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime, Latitude};
-use voxelith_core::{BlockPos, CHUNK_SIZE};
+use voxelith_core::{BlockPos, CHUNK_SIZE, ColumnPos};
 use voxelith_protocol::{ColumnUnload, TerrainEvent, TimeSync};
 
 impl Harness {
@@ -184,7 +184,7 @@ fn climate_query_none_without_column() {
 fn climate_leaves_with_its_column() {
     let Harness(mut app, _peer) = Harness::climate();
     let pos = BlockPos::from(Harness::pose().position);
-    let column = IVec2::new(-1, 1);
+    let column = ColumnPos::new(-1, 1);
     let mut data = Harness::climate_of(column, 0, 0, 0);
     data.temperature[3 * CHUNK_SIZE as usize - 1] = 40;
     data.rainfall[3 * CHUNK_SIZE as usize - 1] = 204;

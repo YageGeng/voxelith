@@ -1,7 +1,9 @@
 //! Paint the known land with the readings and the waypoints that lie on it.
 use bevy::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{CHUNK_SIZE, MapTile, OreSign, Reading, WaypointIcon};
+use voxelith_core::{
+    CHUNK_SIZE, ColumnPos, MapTile, OreSign, Reading, WaypointIcon,
+};
 
 use super::{
     art::{MapArt, Rgba},
@@ -137,9 +139,9 @@ impl Easel<'_> {
         clippy::indexing_slicing,
         reason = "both ranges are clipped to the canvas and to the tile"
     )]
-    fn tile(&self, canvas: &mut [Rgba], column: IVec2, tile: &MapTile) {
+    fn tile(&self, canvas: &mut [Rgba], column: ColumnPos, tile: &MapTile) {
         let Frame { origin, size, zoom } = self.frame;
-        let corner = column * CHUNK_SIZE;
+        let corner = column.origin();
         let corner =
             IVec2::new(zoom.pixels(corner.x), zoom.pixels(corner.y)) - origin;
         let end = (corner + zoom.pixels(CHUNK_SIZE)).min(size.as_ivec2());
@@ -265,7 +267,7 @@ mod tests {
             for z in -3..3 {
                 let color = if (x + z) % 2 == 0 { red } else { blue };
                 let tile = Desk::tile(color);
-                chart.draw(IVec2::new(x, z), &tile, Duration::ZERO);
+                chart.draw(ColumnPos::new(x, z), &tile, Duration::ZERO);
             }
         }
         let chart = world.resource::<Chart>();

@@ -1,9 +1,8 @@
 //! Keep what nature itself has put into a column, for those who must not wait for it.
 use std::sync::Arc;
 
-use glam::IVec2;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, COLUMN_CELLS};
+use voxelith_core::{BlockId, BlockPos, COLUMN_CELLS, ColumnPos};
 
 use crate::{Cave, Generator, area::IRect, column::Gap, trees::TreeRoot};
 
@@ -54,7 +53,7 @@ impl Generator {
     /// Collect what a column in use has to know. This can take as long as a whole cave.
     ///
     /// Beyond the border there is only air, where the numbers may not have room for a square.
-    pub fn native(&self, column: IVec2) -> Arc<Native> {
+    pub fn native(&self, column: ColumnPos) -> Arc<Native> {
         if !self.rules().border.contains_column(column) {
             let native = Native::builder().roots(Box::default());
             let tops = vec![(-1, -1); COLUMN_CELLS].into();
@@ -81,6 +80,7 @@ impl Generator {
 mod tests {
     use super::*;
     use crate::tests::Bundled;
+    use glam::IVec2;
 
     /// Whoever keeps a column keeps its cave for everybody, however many others come between.
     #[test]
@@ -88,7 +88,7 @@ mod tests {
         let mut world = Bundled::load().world(3);
         world.caves = crate::LruCache::new(4);
         let squares: Vec<_> = IRect::at(IVec2::ZERO).grown(3).cells().collect();
-        let columns = squares.iter().map(|it| it * 8);
+        let columns = squares.iter().map(|it| ColumnPos(it * 8));
         let kept: Vec<_> =
             columns.clone().map(|column| world.native(column)).collect();
         let mut caves = 0;
@@ -108,7 +108,11 @@ mod tests {
     #[test]
     fn nothing_is_known_beyond_the_border() {
         let world = Bundled::load().world(1);
-        for column in [IVec2::MAX, IVec2::MIN, IVec2::new(1_000_000, 0)] {
+        for column in [
+            ColumnPos(IVec2::MAX),
+            ColumnPos(IVec2::MIN),
+            ColumnPos::new(1_000_000, 0),
+        ] {
             world.plan_cave(column);
             let native = world.native(column);
             let pos = BlockPos(glam::IVec3::new(5, 0, 5));

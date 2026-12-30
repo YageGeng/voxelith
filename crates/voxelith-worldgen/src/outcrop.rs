@@ -122,6 +122,7 @@ impl ColumnPass<'_> {
 mod tests {
     use super::*;
     use crate::tests::Grove;
+    use voxelith_core::ColumnPos;
     use voxelith_core::{CELL_COUNT, CHUNK_LAYERS, SEA_LEVEL};
 
     /// Outcrops take whole places on dry ground and leave everything else as it was.
@@ -169,7 +170,9 @@ mod tests {
                     grove.pack.config.layers.outcrops = Box::default();
                     let bare = grove.world(3);
                     let mut found = 0;
-                    for column in [IVec2::NEG_ONE, IVec2::ZERO] {
+                    for column in
+                        [ColumnPos(IVec2::NEG_ONE), ColumnPos(IVec2::ZERO)]
+                    {
                         let after = world.generate_column(column);
                         assert!(after == repeat.generate_column(column));
                         let before = bare.generate_column(column);

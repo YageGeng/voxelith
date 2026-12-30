@@ -2,7 +2,9 @@
 use std::fs;
 
 use bevy::prelude::*;
-use voxelith_core::{BlockId, Chunk, ChunkPos, GameMode, LocalIndex};
+use voxelith_core::{
+    BlockId, Chunk, ChunkPos, ColumnPos, GameMode, LocalIndex,
+};
 use voxelith_protocol::{BlockBatch, BlockChanged, MiningTarget, PlayerPose};
 use voxelith_server::{ChunkMap, PlayerSave, WorldRules};
 
@@ -108,7 +110,9 @@ impl TestWorld {
             }
             layer.saved_time = hour;
             self.write_chunk(Self::SHORE, &layer, &content);
-            for pos in ChunkPos::column_layers(Self::SHORE.0.xz()).skip(6) {
+            for pos in
+                ChunkPos::column_layers(ColumnPos(Self::SHORE.0.xz())).skip(6)
+            {
                 self.write_chunk(pos, &Chunk::uniform(BlockId::AIR), &content);
             }
         }

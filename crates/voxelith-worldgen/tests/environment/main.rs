@@ -8,7 +8,8 @@ use glam::IVec2;
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
     BlockId, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    ChunkStorage, Content, EnvOffset, LocalIndex, WORLD_HEIGHT, WorldBorder,
+    ChunkStorage, ColumnPos, Content, EnvOffset, LocalIndex, WORLD_HEIGHT,
+    WorldBorder,
 };
 use voxelith_worldgen::{
     ColumnEnvironment, ColumnSurface, EnvironmentModel, Generator,
@@ -59,7 +60,7 @@ impl World {
     }
 
     /// Fix elevation to isolate weather from terrain and tree placement.
-    fn flat(&self, column: IVec2, hour: i32) -> ColumnEnvironment {
+    fn flat(&self, column: ColumnPos, hour: i32) -> ColumnEnvironment {
         let surface = ColumnSurface {
             support: Box::new([Some(voxelith_core::SEA_LEVEL); COLUMN_CELLS]),
             lake: Box::new([Some(voxelith_core::SEA_LEVEL - 1); COLUMN_CELLS]),
@@ -74,13 +75,14 @@ impl World {
     }
 
     /// Sample a 14 by 14 lattice spanning the region containing the site.
-    fn mean_layers(&self, column: IVec2) -> f32 {
+    fn mean_layers(&self, column: ColumnPos) -> f32 {
         let origin = column.div_euclid(IVec2::splat(16)) * 16;
         let mut sum = 0;
         for z in 0..14 {
             for x in 0..14 {
                 let p = (IVec2::new(x, z) * 2 + IVec2::ONE) * 512 / 28;
-                let env = self.flat(origin + p / CHUNK_SIZE, Self::WINTER);
+                let env =
+                    self.flat(ColumnPos(origin + p / CHUNK_SIZE), Self::WINTER);
                 let cell = p.x % CHUNK_SIZE + CHUNK_SIZE * (p.y % CHUNK_SIZE);
                 let layers = env.snow_layers(cell.cast_unsigned() as usize, 0.);
                 assert!(layers <= 8);
@@ -126,7 +128,7 @@ fn incomplete_environment_palette_is_rejected() {
 /// The January noon sample should have patchy shallow cover.
 #[test]
 fn temperate_winter_one_to_three_layers() {
-    let mean = World::new().mean_layers(World::TEMPERATE);
+    let mean = World::new().mean_layers(ColumnPos(World::TEMPERATE));
     println!("temperate mean {mean}");
     assert!((1.0..=3.0).contains(&mean));
 }
@@ -134,7 +136,7 @@ fn temperate_winter_one_to_three_layers() {
 /// A northern site close to the pole accumulates nearly a full block.
 #[test]
 fn polar_winter_deep_snow() {
-    let mean = World::new().mean_layers(World::POLAR);
+    let mean = World::new().mean_layers(ColumnPos(World::POLAR));
     println!("polar mean {mean}");
     assert!((6.0..=8.0).contains(&mean));
 }
@@ -144,8 +146,8 @@ fn polar_winter_deep_snow() {
 fn summer_and_equator_bare() {
     let world = World::new();
     for env in (0..12)
-        .map(|m| world.flat(IVec2::new(0, 625), World::WINTER + m * 216))
-        .chain([world.flat(World::TEMPERATE, World::SUMMER)])
+        .map(|m| world.flat(ColumnPos::new(0, 625), World::WINTER + m * 216))
+        .chain([world.flat(ColumnPos(World::TEMPERATE), World::SUMMER)])
     {
         assert!((0..COLUMN_CELLS).all(|i| env.snow_layers(i, 0.) == 0));
     }
@@ -159,7 +161,8 @@ fn spring_melts_gradually() {
     let mut melt_days = Vec::new();
     let year = CalendarConfig::default().hours_per_year() as i32;
     for hour in year + 432..year + 1080 {
-        let current = world.flat(World::COLD, hour).snow_layers(0, 0.);
+        let current =
+            world.flat(ColumnPos(World::COLD), hour).snow_layers(0, 0.);
         assert!(previous < 2 || current > 0, "hour {hour}");
         if current < previous {
             melt_days.push(hour / 24);
@@ -174,7 +177,8 @@ fn spring_melts_gradually() {
 /// Independent caches on different threads must agree down to the last bit.
 #[test]
 fn deterministic_across_instances() {
-    let query = || World::new().flat(World::TEMPERATE, World::WINTER);
+    let query =
+        || World::new().flat(ColumnPos(World::TEMPERATE), World::WINTER);
     let other = thread::spawn(query);
     let a = query();
     let b = other.join().expect("worker");
@@ -202,7 +206,10 @@ fn time_jump_matches_fresh_model() {
         let time = GameTime {
             total_hours: f64::from(hour) + 0.75,
         };
-        let actual = world.model.column(World::TEMPERATE, &surface, time);
+        let actual =
+            world
+                .model
+                .column(ColumnPos(World::TEMPERATE), &surface, time);
         if hour % 12 == 0 {
             let fresh = EnvironmentModel::new(
                 Arc::clone(&world.generator),
@@ -210,7 +217,8 @@ fn time_jump_matches_fresh_model() {
                 CalendarConfig::default(),
             )
             .expect("environment blocks");
-            let expected = fresh.column(World::TEMPERATE, &surface, time);
+            let expected =
+                fresh.column(ColumnPos(World::TEMPERATE), &surface, time);
             assert_eq!(actual.snow, expected.snow);
             assert_eq!(actual.ice, expected.ice);
         }
@@ -235,7 +243,7 @@ fn corner_matches_previous_year_replay() {
     let year = calendar.hours_per_year() as i32;
     let end = 3 * year + 12;
     // The first column cell is exactly the shared region corner.
-    let climate = world.generator.column_climate(IVec2::ZERO);
+    let climate = world.generator.column_climate(ColumnPos::default());
     let mut snow = 0.0_f32;
     let mut ice = 0.0_f32;
     for hour in 2 * year..end {
@@ -268,7 +276,7 @@ fn corner_matches_previous_year_replay() {
         lake: Box::new([Some(voxelith_core::SEA_LEVEL - 1); COLUMN_CELLS]),
     };
     let env = model.column(
-        IVec2::ZERO,
+        ColumnPos::default(),
         &surface,
         GameTime {
             total_hours: f64::from(end) + 0.99,
@@ -282,8 +290,8 @@ fn corner_matches_previous_year_replay() {
 #[test]
 fn continuous_across_region_border() {
     let world = World::new();
-    let a = world.flat(IVec2::new(-1, -8), World::WINTER);
-    let b = world.flat(IVec2::new(0, -8), World::WINTER);
+    let a = world.flat(ColumnPos::new(-1, -8), World::WINTER);
+    let b = world.flat(ColumnPos::new(0, -8), World::WINTER);
     for (left, right, cap) in [(&a.snow, &b.snow, 9.6), (&a.ice, &b.ice, 48.)] {
         for (l, r) in left
             .as_chunks::<32>()
@@ -299,7 +307,7 @@ fn continuous_across_region_border() {
 /// Halfway between the threshold endpoints, patches should be spatially mixed.
 #[test]
 fn thresholds_vary_per_cell_and_channel() {
-    let mut env = World::new().flat(World::TEMPERATE, 0);
+    let mut env = World::new().flat(ColumnPos(World::TEMPERATE), 0);
     env.snow.fill(1.35);
     env.ice.fill(30.);
     let mut outcomes = [0; 4];
@@ -315,7 +323,7 @@ fn thresholds_vary_per_cell_and_channel() {
 /// Shovelling suppresses the old snow only, and an empty surface clears the offset.
 #[test]
 fn offset_decays_with_potential() {
-    let env = World::new().flat(World::POLAR, World::WINTER);
+    let env = World::new().flat(ColumnPos(World::POLAR), World::WINTER);
     // Only a reduction should schedule another save, and it must never renew the year.
     let mut offset = EnvOffset {
         snow: env.snow[0],
@@ -398,7 +406,7 @@ fn cold_fresh_lake_freezes_salt_never() {
     assert_eq!(surface.lake[0], Some(159));
     assert_eq!(surface.support[0], None);
     let env = world.model.column(
-        World::COLD,
+        ColumnPos(World::COLD),
         &surface,
         GameTime {
             total_hours: World::WINTER.into(),
@@ -423,7 +431,7 @@ fn summer_lake_open() {
     let surface = world
         .surface(&[(0, 159, "base:water-fresh"), (1, 159, "base:lake-ice")]);
     let env = world.model.column(
-        World::COLD,
+        ColumnPos(World::COLD),
         &surface,
         GameTime {
             total_hours: World::SUMMER.into(),

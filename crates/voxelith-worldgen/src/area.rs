@@ -1,6 +1,6 @@
 //! Level rectangles, and how plans turn on them.
 use glam::{IVec2, IVec3, Vec2Swizzles};
-use voxelith_core::{BlockPos, CHUNK_SIZE, Facing};
+use voxelith_core::{BlockPos, CHUNK_SIZE, ColumnPos, Facing};
 
 /// Inclusive horizontal bounds in world blocks, independent of Bevy.
 #[derive(Debug, Clone, Copy)]
@@ -16,8 +16,8 @@ impl IRect {
     }
 
     /// Cover a whole column.
-    pub(crate) fn column(column: IVec2) -> Self {
-        let min = column * CHUNK_SIZE;
+    pub(crate) fn column(column: ColumnPos) -> Self {
+        let min = column.origin();
         let max = min + CHUNK_SIZE - 1;
         Self { min, max }
     }
@@ -58,8 +58,8 @@ impl IRect {
     }
 
     /// List the columns with a share of the area.
-    pub(crate) fn columns(self) -> impl Iterator<Item = IVec2> {
-        self.squares(CHUNK_SIZE)
+    pub(crate) fn columns(self) -> impl Iterator<Item = ColumnPos> {
+        self.squares(CHUNK_SIZE).map(ColumnPos)
     }
 
     /// List the places in the column that begins here, with their vertical lines.

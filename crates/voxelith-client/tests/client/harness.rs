@@ -22,7 +22,7 @@ use voxelith_client::{
 use voxelith_climate::{CalendarConfig, GameTime};
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, COLUMN_CELLS, CellState, ChunkCells,
-    ChunkPos, ChunkStorage, Content, LocalIndex,
+    ChunkPos, ChunkStorage, ColumnPos, Content, LocalIndex,
 };
 use voxelith_protocol::{
     BlockChanged, ChunkData, ColumnClimate, Hello, LocalEndpoint,
@@ -292,7 +292,7 @@ impl Harness {
 
     /// Supply the missing layers needed for lighting without replacing loaded data.
     pub(crate) fn fill_air_except(&mut self, target: ChunkPos) {
-        for pos in ChunkPos::column_layers(target.0.xz()) {
+        for pos in ChunkPos::column_layers(target.column()) {
             if pos != target
                 && self
                     .0
@@ -308,7 +308,7 @@ impl Harness {
 
     /// Give all cells of a column the same climate, in the units of the wire.
     pub(crate) fn climate_of(
-        column: IVec2,
+        column: ColumnPos,
         temperature: i8,
         rainfall: u8,
         sea: u8,
@@ -322,7 +322,7 @@ impl Harness {
     }
 
     /// A warm, dry cell gives the fixture map a pure green climate color.
-    pub(crate) fn send_climate(&mut self, column: IVec2) {
+    pub(crate) fn send_climate(&mut self, column: ColumnPos) {
         let climate = Self::climate_of(column, 70, 0, 0);
         self.0
             .world_mut()
@@ -338,7 +338,7 @@ impl Harness {
     }
 
     /// Update until a worker has lit a column, then stop in that same frame.
-    pub(crate) fn light(&mut self, column: IVec2) {
+    pub(crate) fn light(&mut self, column: ColumnPos) {
         let start = Instant::now();
         loop {
             self.0.update();

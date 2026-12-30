@@ -11,8 +11,8 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE,
-    COLUMN_CELLS, Chunk, ChunkPos, Content, Face, Fauna, FireContent,
-    LocalIndex,
+    COLUMN_CELLS, Chunk, ChunkPos, ColumnPos, Content, Face, Fauna,
+    FireContent, LocalIndex,
 };
 use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::{ColumnEnvironment, Estate, Generator, Native};
@@ -128,7 +128,7 @@ struct Resident {
 
 impl Resident {
     /// Collect everything about a column. Only jobs have the time for it.
-    fn new(generator: &Generator, column: IVec2) -> Self {
+    fn new(generator: &Generator, column: ColumnPos) -> Self {
         Self {
             climate: (column, &generator.column_climate(column)).into(),
             estate: generator.estate(column),
@@ -154,7 +154,7 @@ struct LoadedColumn {
 /// Own only the inputs needed after the fixed tick releases its resource borrows.
 #[derive(TypedBuilder)]
 struct ColumnJob {
-    column: IVec2,
+    column: ColumnPos,
     // Snapshots that are newer than the file of their layer.
     pinned: [Option<Arc<Chunk>>; CHUNK_LAYERS as usize],
     // The same for the animals of the column.
@@ -245,11 +245,11 @@ impl ColumnJob {
 /// Share bounded jobs and their publication state across all clients.
 #[derive(Resource, Default)]
 pub(crate) struct ColumnLoader {
-    tasks: HashMap<IVec2, Task<LoadedColumn>>,
-    residents: HashMap<IVec2, Resident>,
+    tasks: HashMap<ColumnPos, Task<LoadedColumn>>,
+    residents: HashMap<ColumnPos, Resident>,
     failed: HashSet<ChunkPos>,
     // The squares whose cave somebody plans right now, by their first columns.
-    plans: HashMap<IVec2, Task<()>>,
+    plans: HashMap<ColumnPos, Task<()>>,
 }
 
 impl ColumnLoader {
@@ -281,18 +281,18 @@ impl ColumnLoader {
         let watched = |column| clients.iter().any(|i| i.covers(column));
         self.residents.retain(|&column, _| watched(column));
         // Hardly any world has a gap.
-        self.failed.retain(|pos| watched(pos.0.xz()));
+        self.failed.retain(|pos| watched(pos.column()));
         // The generator keeps the finished ones.
         self.plans.retain(|_, plan| !plan.is_finished());
     }
 
     /// Find the grid of a resident column, which every published column has.
-    pub(crate) fn climate(&self, column: IVec2) -> Option<&ColumnClimate> {
+    pub(crate) fn climate(&self, column: ColumnPos) -> Option<&ColumnClimate> {
         self.residents.get(&column).map(|it| &it.climate)
     }
 
     /// Find what nature has put into a resident column.
-    pub(crate) fn native(&self, column: IVec2) -> Option<&Arc<Native>> {
+    pub(crate) fn native(&self, column: ColumnPos) -> Option<&Arc<Native>> {
         self.residents.get(&column).map(|it| &it.native)
     }
 
@@ -303,7 +303,7 @@ impl ColumnLoader {
     }
 
     /// Tell whether this column or one next to it is still on its way.
-    pub(crate) fn is_loading_around(&self, column: IVec2) -> bool {
+    pub(crate) fn is_loading_around(&self, column: ColumnPos) -> bool {
         self.tasks
             .keys()
             .any(|it| it.chebyshev_distance(column) <= 1)
@@ -430,7 +430,7 @@ impl ColumnRequests<'_> {
 
     /// Plan the caves around a finished view, so that no column that comes into sight next has to
     /// wait for one.
-    pub(crate) fn look_ahead(&mut self, center: IVec2, radius: u32) {
+    pub(crate) fn look_ahead(&mut self, center: ColumnPos, radius: u32) {
         let reach = radius.saturating_add(ColumnLoader::AHEAD);
         for square in self.save.generator.cave_squares(center, reach) {
             self.loader.plans.entry(square).or_insert_with(|| {
@@ -442,7 +442,7 @@ impl ColumnRequests<'_> {
     }
 
     /// Start loading a column, unless it is resident or on its way already.
-    pub(crate) fn request(&mut self, column: IVec2) -> bool {
+    pub(crate) fn request(&mut self, column: ColumnPos) -> bool {
         let loader = &mut *self.loader;
         if loader.residents.contains_key(&column) {
             return false;
@@ -481,7 +481,7 @@ mod tests {
 
     impl Harness {
         /// Load a column and join its job instead of publishing it.
-        fn load(&mut self, column: IVec2) -> LoadedColumn {
+        fn load(&mut self, column: ColumnPos) -> LoadedColumn {
             let world = self.app.world_mut();
             world
                 .run_system_once(move |mut requests: ColumnRequests<'_>| {
@@ -650,7 +650,7 @@ mod tests {
             &mut old,
             time,
         );
-        let layers = h.load(IVec2::ZERO).layers.map(Result::unwrap);
+        let layers = h.load(ColumnPos::default()).layers.map(Result::unwrap);
         let repaired = &layers[9];
         assert_eq!(repaired.cell(bottom), BlockId::AIR.into());
         assert_eq!(repaired.cell(top), BlockId::AIR.into());
@@ -671,14 +671,12 @@ mod tests {
 
         let mut h = Harness::new("fair");
         let world = h.app.world_mut();
-        let centers = [IVec2::ZERO, IVec2::new(16, 0)];
+        let centers = [ColumnPos::default(), ColumnPos::new(16, 0)];
         for column in centers {
             let player = world
                 .spawn(
                     PlayerPose::builder()
-                        .position(
-                            (column * CHUNK_SIZE).as_dvec2().extend(0.).xzy(),
-                        )
+                        .position((column.origin()).as_dvec2().extend(0.).xzy())
                         .yaw(0.)
                         .pitch(0.)
                         .build(),
@@ -697,20 +695,20 @@ mod tests {
         let pool = AsyncComputeTaskPool::get();
         for i in 1..pool.thread_num() * ColumnLoader::JOBS_PER_THREAD {
             world.resource_mut::<ColumnLoader>().tasks.insert(
-                IVec2::new(-100, i as i32),
+                ColumnPos::new(-100, i as i32),
                 pool.spawn(std::future::pending()),
             );
         }
         let plan = world.register_system(Interest::plan);
         world.run_system(plan).unwrap();
         let mut loader = world.resource_mut::<ColumnLoader>();
-        drop(loader.tasks.remove(&IVec2::new(-100, 1)).unwrap());
+        drop(loader.tasks.remove(&ColumnPos::new(-100, 1)).unwrap());
         world.run_system(plan).unwrap();
         let tasks = &world.resource::<ColumnLoader>().tasks;
         assert!(centers.iter().all(|column| tasks.contains_key(column)));
         // Whoever stands next to them has to wait as well.
         let loader = world.resource::<ColumnLoader>();
-        let near = [IVec2::new(17, -1), IVec2::new(-90, 0)];
+        let near = [ColumnPos::new(17, -1), ColumnPos::new(-90, 0)];
         assert_eq!(near.map(|at| loader.is_loading_around(at)), [true, false]);
     }
 
@@ -721,7 +719,7 @@ mod tests {
         let world = h.app.world_mut();
         let mut look = || {
             let look = |mut requests: ColumnRequests<'_>| {
-                requests.look_ahead(IVec2::ZERO, 3);
+                requests.look_ahead(ColumnPos::default(), 3);
             };
             world.run_system_once(look).unwrap();
             let loader = world.resource::<ColumnLoader>();
@@ -730,7 +728,7 @@ mod tests {
         let planned = look();
         assert_eq!(look(), planned);
         let generator = &world.resource::<WorldSave>().generator;
-        let around = generator.cave_squares(IVec2::ZERO, 3 + 2);
+        let around = generator.cave_squares(ColumnPos::default(), 3 + 2);
         assert_eq!(planned, around.collect());
         let started = std::time::Instant::now();
         while !world.resource::<ColumnLoader>().plans.is_empty() {
@@ -774,7 +772,7 @@ mod tests {
     fn publication_starts_nearest_and_stops_at_its_limit() {
         let mut h = Harness::new("publication");
         let world = h.app.world_mut();
-        let center = IVec2::new(3, 0);
+        let center = ColumnPos::new(3, 0);
         world
             .spawn(Interest::builder().radius(60).center(Some(center)).build());
         let count = ColumnLoader::PUBLISHED as i32 + 8;
@@ -809,7 +807,7 @@ mod tests {
     fn previous_hour_load_is_published_without_retry() {
         let mut h = Harness::new("late-column");
         let world = h.app.world_mut();
-        let column = IVec2::ZERO;
+        let column = ColumnPos(IVec2::ZERO);
         // Queue at the current hour and cross the boundary before polling.
         world
             .run_system_once(move |mut requests: ColumnRequests<'_>| {
@@ -857,7 +855,7 @@ mod tests {
         world
             .resource_mut::<SaveQueue>()
             .enqueue(pinned, &mut edit, time);
-        let column = h.load(IVec2::ZERO);
+        let column = h.load(ColumnPos::default());
         let [damaged, pinned, disk, ..] = &column.layers;
         assert!(damaged.is_err());
         assert_eq!(pinned.as_ref().unwrap().cells, edit.cells);

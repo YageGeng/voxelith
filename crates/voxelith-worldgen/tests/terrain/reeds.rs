@@ -3,8 +3,8 @@ use std::collections::HashSet;
 
 use glam::IVec2;
 use voxelith_core::{
-    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, LocalIndex, SEA_LEVEL,
-    WorldBorder,
+    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ColumnPos, LocalIndex,
+    SEA_LEVEL, WorldBorder,
 };
 use voxelith_worldgen::Generator;
 
@@ -45,7 +45,7 @@ impl Shores {
         fresh: BlockId,
         pos: IVec2,
     ) -> (Vec<IVec2>, Vec<IVec2>) {
-        let column = Column(world.generate_column(pos));
+        let column = Column(world.generate_column(ColumnPos(pos)));
         let (mut water, mut plants) = (Vec::new(), Vec::new());
         for i in 0..COLUMN_CELLS {
             let (x, _, z) = LocalIndex::from_column(i, 0).xyz();

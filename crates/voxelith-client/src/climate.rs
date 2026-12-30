@@ -10,7 +10,7 @@ pub use voxelith_climate::WeatherSample;
 use voxelith_climate::{ClimateClock, GameTime, Hemisphere, Latitude};
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkPos,
-    Colormap, ColormapId, SeasonTint, TintSample,
+    Colormap, ColormapId, ColumnPos, SeasonTint, TintSample,
 };
 use voxelith_mesh::{ColumnTints, PackedTint};
 use voxelith_protocol::{ColumnClimate, TimeSync, Welcome};
@@ -146,7 +146,7 @@ impl ClimateColumn {
 #[builder(builder_method(vis = ""), builder_type(vis = ""))]
 pub(crate) struct ClientClimate {
     #[builder(default)]
-    columns: HashMap<IVec2, ClimateColumn>,
+    columns: HashMap<ColumnPos, ClimateColumn>,
     // Cloud workers must retain the same seeded fields beyond this frame.
     pub fields: Arc<ClimateClock>,
     // Only layers with potentially tinted blocks need a map list.
@@ -183,7 +183,7 @@ impl ClientClimate {
     }
 
     /// Evict the grid of a column that leaves the view.
-    pub fn remove(&mut self, column: IVec2) {
+    pub fn remove(&mut self, column: ColumnPos) {
         self.columns.remove(&column);
     }
 
@@ -218,7 +218,7 @@ impl ClientClimate {
             self.layers.insert(pos, used);
         }
         // The colors of the column lack the new maps.
-        if let Some(entry) = self.columns.get_mut(&pos.0.xz()) {
+        if let Some(entry) = self.columns.get_mut(&pos.column()) {
             entry.tints = None;
         }
     }
@@ -226,7 +226,7 @@ impl ClientClimate {
     /// Share one immutable packed grid per used map across all layers of a column.
     pub fn column_tints(
         &mut self,
-        column: IVec2,
+        column: ColumnPos,
         bucket_time: GameTime,
         registry: &BlockRegistry,
     ) -> Arc<ColumnTints> {
@@ -300,7 +300,7 @@ impl ClientClimate {
     }
 
     /// Tell whether the climate of a column has arrived.
-    pub fn knows(&self, column: IVec2) -> bool {
+    pub fn knows(&self, column: ColumnPos) -> bool {
         self.columns.contains_key(&column)
     }
 
@@ -408,7 +408,7 @@ mod tests {
             .fields(Arc::new(ClimateClock::new(17, cfg)))
             .build();
         // The hemispheres, and with them the seasons, meet in the middle of this column.
-        let column = IVec2::new(0, -938);
+        let column = ColumnPos::new(0, -938);
         let pos = ChunkPos(IVec3::new(0, 0, -938));
         let grid = ColumnClimate::builder()
             .column(column)
@@ -494,7 +494,7 @@ mod tests {
         let world = app.world_mut();
         let registry = &world.resource::<ClientContent>().0.blocks;
         let oak = registry.id("base:leaves-oak").unwrap();
-        let climate = Harness::climate_of(IVec2::ZERO, 10, 0, 0);
+        let climate = Harness::climate_of(ColumnPos::default(), 10, 0, 0);
         world.write_message(TerrainEvent::Climate(climate));
         for pos in [pos, upper] {
             world.write_message(Harness::layer(
@@ -510,7 +510,7 @@ mod tests {
                     let midpoint =
                         clock.now().bucket_midpoint(climate.fields.calendar());
                     let tints = climate.column_tints(
-                        IVec2::ZERO,
+                        ColumnPos::default(),
                         midpoint,
                         &world.resource::<ClientContent>().0.blocks,
                     );
@@ -525,7 +525,7 @@ mod tests {
             assert_eq!(count(&mut app), 1);
         }
         app.world_mut().write_message(TerrainEvent::Unload(
-            voxelith_protocol::ColumnUnload(IVec2::ZERO),
+            voxelith_protocol::ColumnUnload(ColumnPos::default()),
         ));
         assert_eq!(count(&mut app), 0);
         assert!(app.world().resource::<ClientClimate>().layers.is_empty());

@@ -1,10 +1,11 @@
 //! Follow hives and fish through the seasons, without any terrain around them.
 use std::collections::HashMap;
 
-use glam::{IVec2, IVec3};
+use glam::IVec3;
 use voxelith_core::{
     Angling, Apiary, BlockId, BlockPos, CellState, ChunkCells, ChunkPos,
-    ChunkStorage, Content, Fauna, Hive, HiveStage, Meadow, Plenty, Ray, School,
+    ChunkStorage, ColumnPos, Content, Fauna, Hive, HiveStage, Meadow, Plenty,
+    Ray, School,
 };
 
 use super::Shipped;
@@ -283,7 +284,7 @@ fn saved_bees_and_fish_are_exact_and_checked() {
     };
     let read = |fauna: &Fauna| {
         let bytes = fauna.to_saved_bytes(&garden.content);
-        Fauna::from_saved_bytes(&bytes, IVec2::ZERO, &garden.content)
+        Fauna::from_saved_bytes(&bytes, ColumnPos::default(), &garden.content)
     };
     assert_eq!(read(&fauna).expect("valid"), fauna);
     let bad: [fn(&mut Fauna); 9] = [

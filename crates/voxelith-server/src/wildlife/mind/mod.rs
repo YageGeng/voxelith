@@ -15,8 +15,8 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    AnimalDef, BlockPos, Call, Content, DamageCause, Force, Habit, Night,
-    Plight, Predator,
+    AnimalDef, BlockPos, Call, ColumnPos, Content, DamageCause, Force, Habit,
+    Night, Plight, Predator,
 };
 use voxelith_protocol::{AnimalAct, AnimalPose, Noise, PlayerPose};
 
@@ -88,7 +88,7 @@ struct Thought<'a, 'w, 's> {
     truce: bool,
     chores: &'a mut Chores,
     /// Where no trap can keep anybody, see [`Wildlife`].
-    sealed: &'a HashSet<IVec2>,
+    sealed: &'a HashSet<ColumnPos>,
     rng: &'a mut fastrand::Rng,
     voices: &'a mut Voices<'w, 's>,
     bites: &'a mut Vec<(Entity, Assault)>,

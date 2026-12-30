@@ -13,8 +13,8 @@ use bevy::{
 use bevy_replicon::prelude::ClientState as ConnectionState;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CellNote, CellState,
-    ChunkCells, ChunkPos, ChunkStorage, Climb, Colormap, LocalIndex, ShapeBox,
-    VoxelFace,
+    ChunkCells, ChunkPos, ChunkStorage, Climb, Colormap, ColumnPos, LocalIndex,
+    ShapeBox, VoxelFace,
 };
 use voxelith_protocol::{
     AnvilChanged, ChunkData, FarmView, LocalClient, PlantTended, PlayerPose,
@@ -106,7 +106,7 @@ impl RequestedView {
 pub(crate) struct ChunkChanges {
     pub dirty: HashSet<ChunkPos>,
     pub retired: HashSet<ChunkPos>,
-    pub retint: HashSet<IVec2>,
+    pub retint: HashSet<ColumnPos>,
 }
 
 /// What the server has told and the mirror has not taken over yet, in its order.
@@ -492,7 +492,7 @@ impl ClientChunks {
     /// Nobody knows what a damaged layer holds.
     pub(crate) fn column(
         &self,
-        column: IVec2,
+        column: ColumnPos,
     ) -> Option<[&ChunkCells; CHUNK_LAYERS as usize]> {
         let mut layers = ChunkPos::column_layers(column);
         let stack = std::array::from_fn(|_| self.snapshot(layers.next()?));
@@ -522,7 +522,7 @@ impl ClientChunks {
 
     /// A missing layer anywhere in the column may conceal a roof. A damaged one counts,
     /// because nothing will ever come for it.
-    pub(crate) fn complete(&self, column: IVec2) -> bool {
+    pub(crate) fn complete(&self, column: ColumnPos) -> bool {
         ChunkPos::column_layers(column).all(|pos| self.0.contains_key(&pos))
     }
 }
@@ -718,7 +718,7 @@ impl ChunkMessages<'_, '_> {
         }
         // Column lighting owns all 3x3 seam invalidations, including
         // replacement snapshots. Partial arrivals need no eager remesh.
-        let column = pos.0.xz();
+        let column = pos.column();
         let blanks = LiveBlank::layer(&cells, &blanks, &self.content.0);
         let signs = LiveSign::layer(&cells, signs, blocks);
         Blanks::load(&mut self.notes.blanks, pos, blanks);
@@ -824,7 +824,7 @@ impl ChunkMessages<'_, '_> {
     }
 
     /// Forget a column with everything derived from it.
-    fn unload(&mut self, column: IVec2) {
+    fn unload(&mut self, column: ColumnPos) {
         if self.chunks.complete(column) {
             self.light.unload_column(column);
         }
@@ -896,7 +896,7 @@ mod tests {
         let index = LocalIndex::new(3, 4, 5);
         let (snow, grass) = (BlockId(1), BlockId(2));
         mirror.block(chunk, snow);
-        mirror.send_climate(chunk.0.xz());
+        mirror.send_climate(chunk.column());
         mirror.settle();
         let world = mirror.0.world();
         let before = world.resource::<ClientChunks>().0[&chunk].clone();
@@ -947,7 +947,7 @@ mod tests {
         let (snow, grass) = (BlockId(1), BlockId(2));
         // Compare two real lighting jobs that differ only in their buried plant table.
         mirror.block(chunk, snow);
-        mirror.send_climate(chunk.0.xz());
+        mirror.send_climate(chunk.column());
         mirror.settle();
         let world = mirror.0.world();
         let bare = Arc::clone(
@@ -1033,7 +1033,9 @@ mod tests {
         );
 
         app.world_mut()
-            .write_message(TerrainEvent::Unload(ColumnUnload(IVec2::ZERO)));
+            .write_message(TerrainEvent::Unload(ColumnUnload(
+                ColumnPos::default(),
+            )));
         // A late write cannot recreate a layer that has already left the mirror.
         app.world_mut().write_message(bury());
         app.update();
@@ -1098,7 +1100,7 @@ mod tests {
             chunk,
             changes: vec![(first, air), (second, air), (third, air)],
         });
-        let unload = TerrainEvent::Unload(ColumnUnload(IVec2::ZERO));
+        let unload = TerrainEvent::Unload(ColumnUnload(ColumnPos::default()));
         for end in [gone, unload] {
             mirror.0.world_mut().write_message(data());
             mirror.0.update();
@@ -1308,7 +1310,7 @@ mod tests {
     fn late_events_apply_in_server_order() {
         let Harness(mut app, _peer) = Harness::new();
         app.update();
-        let column = IVec2::new(1, 0);
+        let column = ColumnPos::new(1, 0);
         let cell = ChunkPos(IVec3::new(1, 0, 0)).origin();
         let grid =
             || TerrainEvent::Climate(Harness::climate_of(column, 0, 0, 0));
@@ -1376,7 +1378,7 @@ mod tests {
     #[test]
     fn damaged_layer_is_an_empty_wall() {
         let mut mirror = Harness::new();
-        let column = IVec2::ZERO;
+        let column = ColumnPos(IVec2::ZERO);
         let gap = ChunkPos(IVec3::Y * 2);
         let inside = gap.block(LocalIndex::new(3, 4, 5));
         let rock = BlockId(1);
@@ -1486,12 +1488,12 @@ mod tests {
         let air = ChunkCells::from(ChunkStorage::Uniform(BlockId::AIR));
         let mut chunks = app.world_mut().resource_mut::<ClientChunks>();
         for &column in &columns {
-            let layers = ChunkPos::column_layers(column);
+            let layers = ChunkPos::column_layers(ColumnPos(column));
             chunks.0.extend(layers.map(|pos| (pos, air.clone())));
         }
         let events: Vec<_> = columns
             .into_iter()
-            .map(|column| TerrainEvent::Unload(ColumnUnload(column)))
+            .map(|column| TerrainEvent::Unload(ColumnUnload(ColumnPos(column))))
             .collect();
         let size: usize = events.iter().map(TerrainEvent::size).sum();
         assert!(size < Incoming::LEAST.0);
@@ -1536,18 +1538,18 @@ mod tests {
             .add_plugins((ChunkPlugin, crate::climate::ClimatePlugin));
         let pos = ChunkPos(IVec3::ZERO);
         mirror.block(pos, BlockId(1));
-        mirror.send_climate(IVec2::ZERO);
+        mirror.send_climate(ColumnPos::default());
         mirror.0.update();
         let world = mirror.0.world();
         assert!(!world.contains_resource::<MeshQueue>());
         let changes = world.resource::<ChunkChanges>();
-        assert!(changes.retint.contains(&IVec2::ZERO));
-        mirror.light(IVec2::ZERO);
+        assert!(changes.retint.contains(&ColumnPos::default()));
+        mirror.light(ColumnPos::default());
         let changes = mirror.0.world().resource::<ChunkChanges>();
         assert!(changes.dirty.contains(&pos));
 
         mirror.0.world_mut().write_message(TerrainEvent::Unload(
-            voxelith_protocol::ColumnUnload(IVec2::ZERO),
+            voxelith_protocol::ColumnUnload(ColumnPos::default()),
         ));
         mirror.0.update();
         let world = mirror.0.world();
@@ -1806,7 +1808,7 @@ mod tests {
         let high = LocalIndex::new(3, 8, 5);
         let next = LocalIndex::new(4, 9, 5);
         mirror.block(chunk, stone);
-        mirror.send_climate(chunk.0.xz());
+        mirror.send_climate(chunk.column());
         mirror.settle();
         let world = mirror.0.world();
         let before = world.resource::<ClientChunks>().0[&chunk].clone();
@@ -1913,7 +1915,7 @@ mod tests {
         let edit = Harness::edit(pos, BlockId(1));
         assert_eq!(send(&mut mirror, edit), (None, 0));
         send(&mut mirror, report(3));
-        let unload = TerrainEvent::Unload(ColumnUnload(chunk.0.xz()));
+        let unload = TerrainEvent::Unload(ColumnUnload(chunk.column()));
         assert_eq!(send(&mut mirror, unload), (None, 0));
     }
 }

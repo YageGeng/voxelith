@@ -4,8 +4,8 @@ use std::{cmp::Reverse, time::Duration};
 use bevy::{platform::collections::HashMap, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Findings, MapRule, MapSheet, MapTile, Reading, Readings, Waypoints,
-    WorldBorder,
+    ColumnPos, Findings, MapRule, MapSheet, MapTile, Reading, Readings,
+    SheetPos, Waypoints, WorldBorder,
 };
 use voxelith_protocol::{
     ProspectNews, ReadingList, SheetData, SheetRequest, SurveyReceipt,
@@ -109,7 +109,7 @@ impl Known {
 pub(crate) struct Chart {
     rule: MapRule,
     #[builder(default, setter(skip))]
-    sheets: HashMap<IVec2, Known>,
+    sheets: HashMap<SheetPos, Known>,
     /// There may be more sheets than the memory should hold.
     #[builder(default, setter(skip))]
     grown: bool,
@@ -290,7 +290,7 @@ impl Chart {
     }
 
     /// The server has dealt with a new picture, so nobody else has to keep it.
-    fn confirm(&mut self, column: IVec2) {
+    fn confirm(&mut self, column: ColumnPos) {
         if let Some(own) = self.sheets.get_mut(&MapSheet::of(column)) {
             own.unsure = own.unsure.saturating_sub(1);
         }
@@ -308,10 +308,10 @@ impl Chart {
     }
 
     /// List all sheets from the first to the last one.
-    fn range([first, last]: [IVec2; 2]) -> impl Iterator<Item = IVec2> {
+    fn range([first, last]: [IVec2; 2]) -> impl Iterator<Item = SheetPos> {
         let rows = first.y..=last.y;
         rows.flat_map(move |y| {
-            (first.x..=last.x).map(move |x| IVec2::new(x, y))
+            (first.x..=last.x).map(move |x| SheetPos(IVec2::new(x, y)))
         })
     }
 
@@ -319,7 +319,7 @@ impl Chart {
     pub(super) fn tiles(
         &self,
         range: [IVec2; 2],
-    ) -> impl Iterator<Item = (IVec2, &MapTile)> {
+    ) -> impl Iterator<Item = (ColumnPos, &MapTile)> {
         Self::range(range)
             .filter_map(|pos| Some((pos, &self.sheets.get(&pos)?.sheet)))
             .flat_map(|(pos, sheet)| {
@@ -329,12 +329,12 @@ impl Chart {
     }
 
     /// Look up the picture of a column.
-    pub(super) fn tile(&self, column: IVec2) -> Option<&MapTile> {
+    pub(super) fn tile(&self, column: ColumnPos) -> Option<&MapTile> {
         self.sheets.get(&MapSheet::of(column))?.sheet.get(column)
     }
 
     /// Tell whether this session has drawn a column.
-    pub(super) fn is_drawn(&self, column: IVec2) -> bool {
+    pub(super) fn is_drawn(&self, column: ColumnPos) -> bool {
         let own = self.sheets.get(&MapSheet::of(column));
         own.is_some_and(|it| it.drawn & (1 << MapSheet::slot(column)) != 0)
     }
@@ -343,7 +343,7 @@ impl Chart {
     /// does, the server has to get it.
     pub(super) fn draw(
         &mut self,
-        column: IVec2,
+        column: ColumnPos,
         tile: &MapTile,
         now: Duration,
     ) -> bool {
@@ -388,7 +388,7 @@ impl Chart {
         }
         let [first, last] = range;
         // Twice the distance from the middle, which can lie between two sheets.
-        let away = |&pos: &IVec2| (pos * 2 - first - last).length_squared();
+        let away = |pos: &SheetPos| (pos.0 * 2 - first - last).length_squared();
         if missing.len() > free {
             missing.select_nth_unstable_by_key(free - 1, away);
             missing.truncate(free);
@@ -471,19 +471,26 @@ mod tests {
             let now = Duration::from_secs_f64(seconds);
             self.want(view, WorldBorder(1_000_000), now, &mut requests);
             let mut sent = world.resource_mut::<Messages<SheetRequest>>();
-            sent.drain().map(|SheetRequest(pos)| pos).collect()
+            sent.drain().map(|SheetRequest(pos)| pos.0).collect()
         }
 
         /// Answer one request after so many seconds.
         fn hear(&mut self, pos: IVec2, color: Option<u16>, seconds: f64) {
             let mut sheet = MapSheet::default();
             for slot in 0..color.map_or(0, |_| MapSheet::TILES) {
-                let column = MapSheet::column(pos, slot);
+                let column = MapSheet::column(SheetPos(pos), slot);
                 sheet.insert(column, Desk::tile(color.unwrap()));
             }
             let whole = true;
             let now = Duration::from_secs_f64(seconds);
-            self.receive(&SheetData { pos, sheet, whole }, now);
+            self.receive(
+                &SheetData {
+                    pos: SheetPos(pos),
+                    sheet,
+                    whole,
+                },
+                now,
+            );
         }
     }
 
@@ -495,7 +502,7 @@ mod tests {
         let sheets = |session: &mut Harness| -> Vec<IVec2> {
             let world = session.0.world_mut();
             let mut sent = world.resource_mut::<Messages<SheetRequest>>();
-            sent.drain().map(|SheetRequest(pos)| pos).collect()
+            sent.drain().map(|SheetRequest(pos)| pos.0).collect()
         };
         session.0.update();
         // The corner shows 80 cells to each side of the player.
@@ -506,12 +513,12 @@ mod tests {
         let [own, other] = [IVec2::new(-1, 1), IVec2::new(-2, 1)];
         let mut chart = session.0.world_mut().resource_mut::<Chart>();
         assert_eq!(chart.waiting, 4);
-        assert!(chart.draw(own, &Desk::tile(5), Duration::ZERO));
-        assert!(!chart.draw(own, &Desk::tile(5), Duration::ZERO));
+        assert!(chart.draw(ColumnPos(own), &Desk::tile(5), Duration::ZERO));
+        assert!(!chart.draw(ColumnPos(own), &Desk::tile(5), Duration::ZERO));
         let mut sheet = MapSheet::default();
-        sheet.insert(own, Desk::tile(1));
-        sheet.insert(other, Desk::tile(2));
-        let pos = MapSheet::of(own);
+        sheet.insert(ColumnPos(own), Desk::tile(1));
+        sheet.insert(ColumnPos(other), Desk::tile(2));
+        let pos = MapSheet::of(ColumnPos(own));
         session.0.world_mut().write_message(SheetData {
             pos,
             sheet,
@@ -523,9 +530,9 @@ mod tests {
         assert_eq!(sheets(&mut session), []);
         let chart = session.0.world().resource::<Chart>();
         assert_eq!(chart.waiting, 3);
-        assert_eq!(chart.tile(own), Some(&Desk::tile(5)));
-        assert_eq!(chart.tile(other), Some(&Desk::tile(2)));
-        assert_eq!(chart.tile(IVec2::ZERO), None);
+        assert_eq!(chart.tile(ColumnPos(own)), Some(&Desk::tile(5)));
+        assert_eq!(chart.tile(ColumnPos(other)), Some(&Desk::tile(2)));
+        assert_eq!(chart.tile(ColumnPos::default()), None);
     }
 
     /// What a layer would show is nobody's business while it is off.
@@ -549,7 +556,7 @@ mod tests {
         ];
         let sums = |chart: &Chart| layers.map(|it| chart.version(range, it));
         let before = sums(&chart);
-        chart.draw(IVec2::ZERO, &Desk::tile(5), Duration::ZERO);
+        chart.draw(ColumnPos::default(), &Desk::tile(5), Duration::ZERO);
         let drawn = sums(&chart);
         let differs = |a: [u64; 3], b: [u64; 3]| {
             std::array::from_fn::<_, 3, _>(|i| a[i] != b[i])
@@ -569,7 +576,14 @@ mod tests {
             let sheet = MapSheet::default();
             let whole = false;
             let now = Duration::from_secs_f64(seconds);
-            chart.receive(&SheetData { pos, sheet, whole }, now);
+            chart.receive(
+                &SheetData {
+                    pos: SheetPos(pos),
+                    sheet,
+                    whole,
+                },
+                now,
+            );
         };
         assert_eq!(chart.look([pos; 2], 0.), [pos]);
         let mut tries = Vec::new();
@@ -590,7 +604,10 @@ mod tests {
         // Nobody asks twice at the same time, and nobody asks after the answer.
         assert!(chart.look([pos; 2], 500.).is_empty());
         chart.hear(pos, Some(9), 500.);
-        assert_eq!(chart.tile(MapSheet::column(pos, 0)), Some(&Desk::tile(9)));
+        assert_eq!(
+            chart.tile(MapSheet::column(SheetPos(pos), 0)),
+            Some(&Desk::tile(9))
+        );
         assert!(chart.look([pos; 2], 900.).is_empty());
         assert_eq!(chart.waiting, 1);
     }
@@ -608,16 +625,20 @@ mod tests {
             }
             let sheet = MapSheet::default();
             let data = SheetData {
-                pos,
+                pos: SheetPos(pos),
                 sheet,
                 whole: false,
             };
             chart.receive(&data, Duration::from_secs_f64(now));
         }
-        assert_eq!(chart.sheets[&pos].inquiry, Inquiry::GivenUp);
+        assert_eq!(chart.sheets[&SheetPos(pos)].inquiry, Inquiry::GivenUp);
         for _ in 0..20 {
             now += 0.5;
-            chart.draw(pos, &Desk::tile(1), Duration::from_secs_f64(now));
+            chart.draw(
+                ColumnPos(pos),
+                &Desk::tile(1),
+                Duration::from_secs_f64(now),
+            );
         }
         assert_eq!(chart.look([pos; 2], now), [pos]);
     }
@@ -656,7 +677,7 @@ mod tests {
         let most = Chart::BYTES / size;
         // The server has not heard of this one, and has not answered for the other one.
         let (fresh, open) = (at(-10), at(-20));
-        let drawn = MapSheet::column(fresh, 3);
+        let drawn = MapSheet::column(SheetPos(fresh), 3);
         assert!(chart.draw(drawn, &Desk::tile(1), Duration::ZERO));
         assert_eq!(chart.look([open; 2], 0.), [open]);
         let mut now = 0.;
@@ -682,12 +703,15 @@ mod tests {
         // The receipt lets go of the drawn one, which is by far the oldest.
         chart.confirm(drawn);
         chart.trim(Duration::from_secs_f64(now));
-        assert!(chart.sheets.contains_key(&fresh), "there is room for it");
+        assert!(
+            chart.sheets.contains_key(&SheetPos(fresh)),
+            "there is room for it"
+        );
         now += 2.;
         chart.look([at(last); 2], now);
         chart.hear(at(last), Some(7), now);
         chart.trim(Duration::from_secs_f64(now));
-        assert!(!chart.sheets.contains_key(&fresh));
+        assert!(!chart.sheets.contains_key(&SheetPos(fresh)));
         // What has gone comes back with a number of its own.
         let version = chart.count;
         assert_eq!(chart.look([at(1); 2], now), [at(1)]);

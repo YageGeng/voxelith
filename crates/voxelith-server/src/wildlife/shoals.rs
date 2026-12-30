@@ -8,8 +8,8 @@ use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Aabb, Angling, Bait, BlockPos, CHUNK_SIZE, ChunkPos, FishSize, Gear,
-    ItemId, Ray, School, ShapeBox,
+    Aabb, Angling, Bait, BlockPos, CHUNK_SIZE, ChunkPos, ColumnPos, FishSize,
+    Gear, ItemId, Ray, School, ShapeBox,
 };
 use voxelith_protocol::{FishCourse, FishLook};
 
@@ -30,7 +30,7 @@ impl Waters<'_> {
     ///
     /// All water of a column has one school, so this must not depend on where a float is.
     /// The answer stays the same for as long as the layers of the column do.
-    fn surface(&mut self, column: IVec2) -> usize {
+    fn surface(&mut self, column: ColumnPos) -> usize {
         let map = self.world.chunks();
         let known = self.wildlife.columns.get(&column);
         let known = known.and_then(|packs| packs.surface.as_ref());
@@ -63,7 +63,7 @@ impl Waters<'_> {
 
     /// Work out how many fish are in a column at this moment, and how many it has room for,
     /// without writing it down. Nobody can tell unless all of its layers are in memory.
-    fn peek(&mut self, column: IVec2) -> Option<(School, f64)> {
+    fn peek(&mut self, column: ColumnPos) -> Option<(School, f64)> {
         let now = self.clock.time().total_hours;
         // Water in a damaged layer would look like water that is gone.
         self.world.chunks().column(column)?;
@@ -79,7 +79,10 @@ impl Waters<'_> {
     /// Somebody can have changed the water since the last look, and can change it again until
     /// the next one. Every such look is written down, so that no room counts for hours in
     /// which it was not there.
-    pub(super) fn school(&mut self, column: IVec2) -> Option<(School, f64)> {
+    pub(super) fn school(
+        &mut self,
+        column: ColumnPos,
+    ) -> Option<(School, f64)> {
         let (school, room) = self.peek(column)?;
         let packs = self.wildlife.columns.get_mut(&column)?;
         packs.set_school(school);
@@ -87,7 +90,7 @@ impl Waters<'_> {
     }
 
     /// Take one fish out of a column for good, unless somebody else has caught the last one.
-    pub(super) fn take(&mut self, column: IVec2) -> bool {
+    pub(super) fn take(&mut self, column: ColumnPos) -> bool {
         let Some((mut school, _)) = self.school(column) else {
             return false;
         };
@@ -153,7 +156,7 @@ impl Waters<'_> {
 pub(super) struct Fish {
     pub(super) size: FishSize,
     /// The column that has one less once somebody catches it.
-    pub(super) home: IVec2,
+    pub(super) home: ColumnPos,
     /// When it set out on its course.
     since: Duration,
     /// It rests at the end of the course until this moment.
@@ -314,7 +317,7 @@ impl Shoals<'_, '_> {
     }
 
     /// List the columns around the players that have their turn in this tick.
-    fn due(players: &[DVec3], tick: u32) -> Vec<IVec2> {
+    fn due(players: &[DVec3], tick: u32) -> Vec<ColumnPos> {
         let mut due = Vec::new();
         let column = |at: DVec3| BlockPos::from(at).column();
         for &at in players {
@@ -326,7 +329,7 @@ impl Shoals<'_, '_> {
                     let turn = tick
                         .wrapping_add(x.cast_unsigned().wrapping_mul(7))
                         .wrapping_add(z.cast_unsigned().wrapping_mul(3));
-                    let place = IVec2::new(x, z);
+                    let place = ColumnPos::new(x, z);
                     if turn.is_multiple_of(Fish::LOOK_TICKS)
                         && !due.contains(&place)
                     {
@@ -424,7 +427,7 @@ impl Shoals<'_, '_> {
     }
 
     /// Compare the fish that show themselves with those that a column has.
-    fn look(&mut self, column: IVec2, players: &[DVec3]) {
+    fn look(&mut self, column: ColumnPos, players: &[DVec3]) {
         let now = self.waters.clock.elapsed;
         let Some((school, _)) = self.waters.peek(column) else {
             return;
@@ -444,12 +447,12 @@ impl Shoals<'_, '_> {
     }
 
     /// Let one more fish show itself, if this column has water that is deep enough.
-    fn appear(&mut self, column: IVec2, players: &[DVec3]) {
+    fn appear(&mut self, column: ColumnPos, players: &[DVec3]) {
         let content = self.waters.world.content();
         let rod = self.waters.wildlife.rod;
         let rod = rod.and_then(|it| content.items.def(it)?.gear());
         let Some(Gear::Rod(rod)) = rod else { return };
-        let corner = column * CHUNK_SIZE;
+        let corner = column.origin();
         let mut rng = self.waters.wildlife.rng.fork();
         let place = (0..8).find_map(|_| {
             let at = IVec2::new(rng.i32(0..CHUNK_SIZE), rng.i32(0..CHUNK_SIZE));

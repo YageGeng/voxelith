@@ -560,7 +560,7 @@ mod tests {
         street.put(near, "sign");
         assert!(street.texts().is_empty());
         street.write(near, "five");
-        street.send(TerrainEvent::Unload(ColumnUnload(Street::CHUNK.0.xz())));
+        street.send(TerrainEvent::Unload(ColumnUnload(Street::CHUNK.column())));
         assert!(street.texts().is_empty());
         assert!(street.faces().is_empty());
     }
@@ -638,7 +638,7 @@ mod tests {
         street.send(Harness::layer(far, air));
         street.put(Street::ROW[5], "granite");
         street.put(Street::ROW[5], "air");
-        street.send(TerrainEvent::Unload(ColumnUnload(far.0.xz())));
+        street.send(TerrainEvent::Unload(ColumnUnload(far.column())));
         // Neither does the same text once more.
         street.write(Street::NEAR, "one");
         assert_eq!(changed(&street), before);

@@ -3,14 +3,14 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Amount, Findings, MapSheet, MapTile, Readings, SampleFit, Waypoint,
-    Waypoints,
+    Amount, ColumnPos, Findings, MapSheet, MapTile, Readings, SampleFit,
+    SheetPos, Waypoint, Waypoints,
 };
 
 /// The player has seen this column, and it looks different from before.
 #[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Survey {
-    pub column: IVec2,
+    pub column: ColumnPos,
     /// Decoding refuses a picture of any other size.
     pub tile: MapTile,
 }
@@ -20,19 +20,19 @@ pub struct Survey {
 #[derive(
     Message, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
-pub struct SurveyReceipt(pub IVec2);
+pub struct SurveyReceipt(pub ColumnPos);
 
 /// The player wants to see this sheet of the own map. Whoever asks for the same one several
 /// times before the answer gets only one.
 #[derive(
     Message, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
-pub struct SheetRequest(pub IVec2);
+pub struct SheetRequest(pub SheetPos);
 
 /// The answer to every [`SheetRequest`] in a world with maps.
 #[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SheetData {
-    pub pos: IVec2,
+    pub pos: SheetPos,
     /// What the server knows. It is empty if the player has never been there.
     pub sheet: MapSheet,
     /// Nothing is missing. Otherwise the file cannot be read right now, or the client asks for

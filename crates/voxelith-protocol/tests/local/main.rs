@@ -4,7 +4,9 @@ use bevy::{
     math::DVec3, prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy,
 };
 use bevy_replicon::prelude::*;
-use voxelith_core::{BlockId, BlockPos, COLUMN_CELLS, CellNote, FarmStall};
+use voxelith_core::{
+    BlockId, BlockPos, COLUMN_CELLS, CellNote, ColumnPos, FarmStall,
+};
 use voxelith_protocol::*;
 
 struct Harness<const N: usize> {
@@ -404,7 +406,7 @@ fn climate_rounds_and_clamps_every_field() {
     grid.temperature[..4].copy_from_slice(&[-100., -0.25, 0.25, 100.]);
     grid.rainfall[..4].copy_from_slice(&[-1., 0., 0.5, 2.]);
     grid.sea[..4].copy_from_slice(&[2., 0.25, 0., -1.]);
-    let wire = ColumnClimate::from((IVec2::ZERO, &grid));
+    let wire = ColumnClimate::from((ColumnPos::default(), &grid));
     assert_eq!(wire.temperature[..4], [i8::MIN, -1, 1, i8::MAX]);
     assert_eq!(wire.rainfall[..4], [0, 0, 128, 255]);
     assert_eq!(wire.sea[..4], [255, 64, 0, 0]);

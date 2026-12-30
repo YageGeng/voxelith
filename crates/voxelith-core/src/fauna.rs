@@ -1,13 +1,12 @@
 //! Everything alive in one column besides its plants, as the disk keeps it.
 use std::borrow::Cow;
 
-use glam::IVec2;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockPos, CodecError, Content, Herd, Hive, Individual, Plight, School,
-    chunk::Checksummed,
+    BlockPos, CodecError, ColumnPos, Content, Herd, Hive, Individual, Plight,
+    School, chunk::Checksummed,
 };
 
 /// The herds, the fish and the bees of one column.
@@ -33,7 +32,7 @@ struct SavedHerd<'a> {
 
 impl SavedHerd<'_> {
     /// Refuse numbers that no herd of this column could ever have.
-    fn is_valid(&self, column: IVec2) -> bool {
+    fn is_valid(&self, column: ColumnPos) -> bool {
         self.home.in_world()
             && self.home.column() == column
             && (0. ..=f64::from(self.room)).contains(&self.stock)
@@ -86,7 +85,7 @@ impl Fauna {
     /// Restore the animals of a column. Species that the packs no longer have are gone.
     pub fn from_saved_bytes(
         bytes: &[u8],
-        column: IVec2,
+        column: ColumnPos,
         content: &Content,
     ) -> Result<Self, CodecError> {
         let Checksummed(saved) =

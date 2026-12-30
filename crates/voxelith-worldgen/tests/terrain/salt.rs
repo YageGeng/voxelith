@@ -4,7 +4,8 @@ use std::collections::HashSet;
 use glam::{IVec2, IVec3};
 use voxelith_climate::ClimateClock;
 use voxelith_core::{
-    BlockId, CHUNK_SIZE, LocalIndex, SEA_LEVEL, WORLD_HEIGHT, WorldBorder,
+    BlockId, CHUNK_SIZE, ColumnPos, LocalIndex, SEA_LEVEL, WORLD_HEIGHT,
+    WorldBorder,
 };
 use voxelith_worldgen::Generator;
 
@@ -23,7 +24,7 @@ fn rock_salt_is_rare_and_dry() {
     let world = Generator::new(2, WorldBorder::DEFAULT_RADIUS, config);
     let counts = Terrain::survey_grid(SIDE, |grid| {
         let pos = grid * STRIDE + IVec2::new(-212, 547);
-        let climate = world.column_climate(pos);
+        let climate = world.column_climate(ColumnPos(pos));
         let line = |i: usize| {
             let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
             pos * CHUNK_SIZE + IVec2::new(x.into(), z.into())
@@ -36,7 +37,7 @@ fn rock_salt_is_rare_and_dry() {
         let dry = rain
             .filter(|&(i, &rain)| rain <= 0.25 && height(i) >= SEA_LEVEL)
             .count();
-        let column = Column(world.generate_column(pos));
+        let column = Column(world.generate_column(ColumnPos(pos)));
         let mut cells = HashSet::new();
         for y in 0..WORLD_HEIGHT {
             for i in 0..(CHUNK_SIZE * CHUNK_SIZE) as usize {

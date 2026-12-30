@@ -54,7 +54,7 @@
 | [specs/2026-12-29-bronze-and-mending-design.md](specs/2026-12-29-bronze-and-mending-design.md) | 部分现行 | 时代 III 切片 5（M8c），见[实施计划](plans/2026-12-29-bronze-and-mending.md)。坩埚里配料、三种青铜和劣质青铜、青铜工具组和砧、维修和回收、铜鳞甲和青铜锁子甲、攻防等级，手册的青铜和维修两篇。协议升到 37，存档格式升到 33，旧存档作废。版本号以[商人与聚落设计](specs/2026-12-29-trade-and-settlements-design.md)第 7 节为准。 |
 | [specs/2026-12-29-trade-and-settlements-design.md](specs/2026-12-29-trade-and-settlements-design.md) | 部分现行 | 时代 III 切片 6（M8d），见[实施计划](plans/2026-12-29-trade-and-settlements.md)。铜币、四种商人和每周的货单、旅行商人的营地、聚落和领地、遗迹的地下室、时代 III 的验收，手册的商人和聚落、铜与青铜时代两篇。协议升到 38，存档格式升到 34，旧存档作废。第 8 节“雨连着下 21 天”的限制已解决，见 [M2a 设计](specs/2026-12-19-m2a-time-weather-design.md)第 2.4 节；成交份数的记法、交易请求和版本号以[时代 III 审查修复设计](specs/2026-12-29-era-three-fixes-design.md)第 2、3 节为准。 |
 | [specs/2026-12-29-era-three-fixes-design.md](specs/2026-12-29-era-three-fixes-design.md) | 部分现行 | 时代 III 三路审查的汇总修复，见[实施计划](plans/2026-12-29-era-three-fixes.md)。地图和主存档分开写，交易按商品记账，绳子记住耐久，工位和铁砧的规则两端共用，洞穴、遗迹和锻打的热路径。协议升到 40，存档格式升到 35，旧存档作废。第 8 节是逐项结果。版本号以[去重与类型化设计](specs/2026-12-30-dedup-and-typing-design.md)为准。 |
-| [specs/2026-12-30-dedup-and-typing-design.md](specs/2026-12-30-dedup-and-typing-design.md) | 现行 | 整体审查的重复逻辑和类型化修复：共用底层放进 core，格子附属数据合成 `CellNote`，拒绝原因、半球和打包光照改用类型，火塘共用 `Coals`，内容表合成 `Book<T>`。协议升到 41，存档格式升到 36，旧存档作废。第 5 节是逐项结果，坐标 newtype 等大项等 Geng 决定。 |
+| [specs/2026-12-30-dedup-and-typing-design.md](specs/2026-12-30-dedup-and-typing-design.md) | 现行 | 整体审查的重复逻辑和类型化修复：共用底层放进 core，格子附属数据合成 `CellNote`，拒绝原因、半球和打包光照改用类型，火塘共用 `Coals`，内容表合成 `Book<T>`。协议升到 41，存档格式升到 36，旧存档作废。第 5 节是逐项结果，第 6 节是第二轮的 `ColumnPos`/`SheetPos` 坐标类型（不改存档和协议）。 |
 
 ## Plans
 

@@ -40,7 +40,7 @@ core 不依赖任何内部 crate，其余 crate 都依赖它，所以不另开 c
 
 | 发现 | 结果 | 说明 |
 |---|---|---|
-| 坐标 newtype（`ColumnPos`/`Place`/`SheetPos`） | 只做了一部分 | 全仓库约 1250 处 `IVec2`，其中 worldgen 占 586 处。最容易出错的两处，即为了取列临时构造 `BlockPos`、手写列内下标，已由 `BlockPos::level` 和 `ColumnCells::index` 解决。整套类型要等 Geng 决定后单独做 |
+| 坐标 newtype（`ColumnPos`/`Place`/`SheetPos`） | 已修，`Place` 不做 | 见第 6 节 |
 | 存档时间戳统一类型 | 未做 | 要改存档语义和取整方式，风险大于收益。常量和换算已经统一（第 2 节） |
 | 体素坐标 `U8Vec2` | 未做 | 共 28 处，只提升可读性 |
 | `PerLayer<T>` | 未做 | 那 3 个 `expect` 用枚举的判别值索引定长数组，不可能触发。加一层类型只增加改动，抓不到问题 |
@@ -54,3 +54,15 @@ core 不依赖任何内部 crate，其余 crate 都依赖它，所以不另开 c
 | 其余发现 | 已修 | 见第 2 到 4 节 |
 
 全量测试 2748 项通过（基线 2747 项，新增 1 项语言 key 测试）。全量并行跑时，`ecology::herds_of_a_cave_keep_to_its_floor` 有一次因为列还没加载完而失败；单独跑 3 次、只跑 server 部分 1 次都通过。这是负载下的时序问题，本轮的改动没有碰到它。
+
+## 6. 坐标类型（第二轮）
+
+Geng 同意后单独做了一轮。core 新增两个类型：`ColumnPos` 表示区块列，`SheetPos` 表示地图图幅。两者都是 `serde(transparent)`，所以存档和协议的字节不变，存档格式和协议版本都不升。
+
+- `ColumnPos` 提供 `origin()`（列里第一格的方块坐标）、`neighborhood()`、`chebyshev_distance()` 和 `Display`。它能像 `IVec2` 一样读 `.x/.y`，但不能和方块坐标互相赋值，也不能直接乘上 `CHUNK_SIZE`。`BlockPos::column()` 和新增的 `ChunkPos::column()` 都返回它。
+- 所有按列做键的缓存、队列和集合都改用 `ColumnPos`，覆盖 worldgen、light、server（加载、订阅、环境、野生动物、存档）和 client（光照、气候、天气、网格、地图）。协议里的 `ColumnClimate.column`、`ColumnUnload`、`Survey`、`SurveyReceipt` 用 `ColumnPos`，`SheetRequest`、`SheetData.pos` 用 `SheetPos`。
+- 类型化过程中，编译器挑出了三处原以为按列、实际按方块水平坐标做键的数据：房间的天光线、出生点候选、洞穴网格方格。这三处保留 `IVec2`。
+- 测试辅助代码里有一处把 `IVec3` 的 `.y`（层号）换成 `ColumnPos` 后读成了 Z，导致 82 个动物测试失败，已改为单独取层号。
+- `Place`（方块的水平坐标）不做：`ColumnPos` 落地以后，剩下的 `IVec2` 已经不会是列，再给方块坐标加一层类型，收益小于改动量。体素坐标 `U8Vec2` 同样不做。
+
+生成结果哈希不变；全量测试 2748 项通过，只有一项靠帧数计时的测试在满负载并行时失败过一次，单独跑和只跑 client 部分都通过。

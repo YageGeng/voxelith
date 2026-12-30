@@ -12,7 +12,7 @@ use std::{collections::HashMap, f64::consts::TAU};
 
 use glam::{DVec2, DVec3, IVec2, IVec3, Vec3Swizzles};
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockPos, CHUNK_SIZE, SplitMix64};
+use voxelith_core::{BlockPos, CHUNK_SIZE, ColumnPos, SplitMix64};
 
 use super::{Cave, Share};
 use crate::{Generator, WorldSeed, area::IRect, config::Caves, seed::Field3};
@@ -188,7 +188,7 @@ impl<'a> Planner<'a> {
     }
 
     /// Hand the finished hollows out to their columns, along with the ways through them.
-    fn shares(&self, ways: &[Box<[BlockPos]>]) -> HashMap<IVec2, Share> {
+    fn shares(&self, ways: &[Box<[BlockPos]>]) -> HashMap<ColumnPos, Share> {
         let mut shares: HashMap<_, Share> = HashMap::new();
         for (p, line) in self.dug.iter() {
             let pos = BlockPos::level(p);

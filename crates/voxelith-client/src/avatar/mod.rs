@@ -395,6 +395,7 @@ mod tests {
     use crate::{tests::Harness, view::Perspective, vitals::LocalVitals};
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;
+    use voxelith_core::ColumnPos;
     use voxelith_core::{BlockPos, DamageCause, HeldSlot, Vitals};
     use voxelith_protocol::PlaceBlock;
 
@@ -456,7 +457,7 @@ mod tests {
             .insert_resource(Harness::skin())
             .insert_resource(Perspective::Back);
         session.block(ChunkPos(IVec3::ZERO), BlockId::AIR);
-        session.light(IVec2::ZERO);
+        session.light(ColumnPos::default());
         // Feet, chest and eyes occupy distinct cells, so a wrong sample loses one level.
         session.0.world_mut().resource_mut::<Motion>().pose.position =
             DVec3::new(3.5, 3.6, 5.5);

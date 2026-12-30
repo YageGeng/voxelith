@@ -15,8 +15,8 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     BlockDef, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE,
-    ChunkCells, ChunkPos, ChunkStorage, Face, FoodDef, LocalIndex, Span,
-    WORLD_HEIGHT, content::Quotable,
+    ChunkCells, ChunkPos, ChunkStorage, ColumnPos, Face, FoodDef, LocalIndex,
+    Span, WORLD_HEIGHT, content::Quotable,
 };
 
 /// One side of a cell with air.
@@ -258,7 +258,7 @@ impl Reach {
     }
 
     /// List the chunk columns with cells that matter.
-    fn columns(&self) -> impl Iterator<Item = IVec2> + use<> {
+    fn columns(&self) -> impl Iterator<Item = ColumnPos> + use<> {
         let mut all = self.body;
         for sky in self.skies.values() {
             all.include(sky.min);
@@ -704,7 +704,7 @@ pub struct Rooms {
     /// Each answer is listed under all columns in its reach, which are nine at most.
     /// The oldest comes first. Closed spaces stay until something changes there, because
     /// no two of them share a cell.
-    columns: HashMap<IVec2, Vec<Arc<Survey>>>,
+    columns: HashMap<ColumnPos, Vec<Arc<Survey>>>,
     /// The last answer for a cell without a layer, above the world or not loaded yet. No
     /// unload would ever release it from a list.
     adrift: Option<Arc<Survey>>,
@@ -774,7 +774,7 @@ impl Rooms {
         chunk: ChunkPos,
         cells: impl IntoIterator<Item = LocalIndex, IntoIter: Clone>,
     ) {
-        let column = chunk.0.xz();
+        let column = chunk.column();
         if !self.columns.contains_key(&column)
             && self.adrift.is_none()
             && self.drafts.is_empty()
@@ -797,18 +797,22 @@ impl Rooms {
     /// Drop the answers that depend on a layer which arrives or is replaced as a whole.
     pub fn load(&mut self, chunk: ChunkPos) {
         let layer = Span::from(chunk);
-        self.invalidate(chunk.0.xz(), |reach| reach.overlaps(&layer));
+        self.invalidate(chunk.column(), |reach| reach.overlaps(&layer));
     }
 
     /// Drop the answers that depend on a column which leaves.
-    pub fn unload(&mut self, column: IVec2) {
-        let mut span = Span::from(ChunkPos(column.extend(0).xzy()));
+    pub fn unload(&mut self, column: ColumnPos) {
+        let mut span = Span::from(ChunkPos(column.0.extend(0).xzy()));
         span.include(span.max.with_y(CHUNK_LAYERS * CHUNK_SIZE - 1));
         self.invalidate(column, |reach| reach.overlaps(&span));
     }
 
     /// Drop everything that a change in this column touches.
-    fn invalidate(&mut self, column: IVec2, touches: impl Fn(&Reach) -> bool) {
+    fn invalidate(
+        &mut self,
+        column: ColumnPos,
+        touches: impl Fn(&Reach) -> bool,
+    ) {
         self.adrift.take_if(|survey| touches(&survey.reach));
         self.drafts.retain(|draft| !touches(&draft.reach));
         let Some(known) = self.columns.get(&column) else {

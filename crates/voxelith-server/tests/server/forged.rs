@@ -461,7 +461,7 @@ fn a_flood_of_moves_gets_one_answer() {
 fn the_cost_of_a_flood() {
     let mut h = Harness::yard(1);
     let origin = BlockPos(BlockPos::from(h.spawn).0 - IVec3::Y);
-    let corner = origin.column() * CHUNK_SIZE;
+    let corner = origin.column().origin();
     for x in 0..CHUNK_SIZE {
         for z in 0..CHUNK_SIZE {
             let at = IVec3::new(corner.x + x, origin.0.y, corner.y + z);

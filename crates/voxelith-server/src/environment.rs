@@ -10,8 +10,8 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, GameTime};
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
-    Chunk, ChunkPos, Content, ContentError, EnvOffset, Farm, LocalIndex,
-    WORLD_HEIGHT,
+    Chunk, ChunkPos, ColumnPos, Content, ContentError, EnvOffset, Farm,
+    LocalIndex, WORLD_HEIGHT,
 };
 use voxelith_protocol::{BlockBatch, FarmView, TerrainEvent};
 use voxelith_worldgen::{
@@ -138,7 +138,7 @@ impl Simulation {
     /// saved even if nothing but the age of its farmland and its food has changed. The
     /// columns take turns, so that not all of them need the disk in the same hour.
     pub(crate) fn is_checkpoint(
-        column: IVec2,
+        column: ColumnPos,
         before: i64,
         after: i64,
     ) -> bool {
@@ -152,7 +152,7 @@ impl Simulation {
     pub(crate) fn materialize(
         &self,
         layers: &mut LoadedLayers,
-        column: IVec2,
+        column: ColumnPos,
         time: GameTime,
         changed: &mut Vec<BlockPos>,
     ) -> Option<Arc<ColumnEnvironment>> {
@@ -189,7 +189,7 @@ impl Simulation {
     )]
     pub fn compute(
         &self,
-        column: IVec2,
+        column: ColumnPos,
         layers: [&Chunk; CHUNK_LAYERS as usize],
         time: GameTime,
     ) -> ColumnUpdate {
@@ -332,7 +332,7 @@ impl ColumnUpdate {
     /// Write the finished hour into the world, and tell everybody who can see the column.
     pub(crate) fn publish(
         self,
-        column: IVec2,
+        column: ColumnPos,
         terrain: &mut TerrainWriter<'_, '_>,
     ) -> Arc<ColumnEnvironment> {
         for (layer, pos) in ChunkPos::column_layers(column).enumerate() {
@@ -382,15 +382,15 @@ pub(crate) struct Environment {
     // Only the overlay scheduler owns this cursor.
     last_hour: i64,
     #[builder(default)]
-    pending: VecDeque<IVec2>,
+    pending: VecDeque<ColumnPos>,
     #[builder(default)]
-    running: HashMap<IVec2, Job>,
+    running: HashMap<ColumnPos, Job>,
     #[builder(default)]
-    cache: HashMap<IVec2, Arc<ColumnEnvironment>>,
+    cache: HashMap<ColumnPos, Arc<ColumnEnvironment>>,
     /// The columns that have caught up in this tick. No field of theirs can be behind again
     /// before the next one, however many clicks and edits still come.
     #[builder(default)]
-    fresh: HashSet<IVec2>,
+    fresh: HashSet<ColumnPos>,
     /// So much of its scarcest nutrient has to be missing from medium soil that somebody must
     /// have farmed there: two thirds of what the most modest crop takes.
     pub(crate) worked_soil: f32,
@@ -434,7 +434,7 @@ impl Environment {
     /// Keep completed terrain even when its snow needs an immediate hourly refresh.
     pub fn publish(
         &mut self,
-        column: IVec2,
+        column: ColumnPos,
         potentials: Arc<ColumnEnvironment>,
     ) {
         // If the clock just advanced, schedule will rebuild the queue from the cache.
@@ -448,7 +448,7 @@ impl Environment {
     }
 
     /// Cancel work that could otherwise target a later incarnation of a layer.
-    pub fn retain(&mut self, resident: impl Fn(IVec2) -> bool) {
+    pub fn retain(&mut self, resident: impl Fn(ColumnPos) -> bool) {
         self.running.retain(|&column, _| resident(column));
         self.pending.retain(|&column| resident(column));
         self.cache.retain(|&column, _| resident(column));
@@ -509,7 +509,7 @@ impl Environment {
     }
 
     /// Recompute a running snapshot if an edit changed support or exposure elsewhere.
-    pub fn edited(&mut self, column: IVec2) {
+    pub fn edited(&mut self, column: ColumnPos) {
         if self.running.remove(&column).is_some() {
             self.pending.push_back(column);
         }
@@ -580,7 +580,7 @@ impl Environment {
     /// the same work as that of the job, which has nothing left to do afterwards.
     pub(crate) fn catch_up(
         &mut self,
-        column: IVec2,
+        column: ColumnPos,
         terrain: &mut TerrainWriter<'_, '_>,
     ) {
         if !self.fresh.insert(column) {
@@ -696,7 +696,7 @@ mod tests {
         ] {
             h.layers[5].set_environment(bush, old);
             let update = h.env.simulation.compute(
-                IVec2::new(0, z),
+                ColumnPos::new(0, z),
                 h.layers.each_ref(),
                 GameTime {
                     total_hours: f64::from(month - 1) * 9. * 24.,
@@ -729,7 +729,7 @@ mod tests {
         h.layers[5].set_environment(LocalIndex(1), green);
         for (month, expected) in [(7, green), (8, green), (19, ripe)] {
             let update = h.env.simulation.compute(
-                IVec2::ZERO,
+                ColumnPos::default(),
                 h.layers.each_ref(),
                 GameTime {
                     total_hours: f64::from(month - 1) * 9. * 24.,
@@ -744,7 +744,7 @@ mod tests {
 
     impl Harness {
         /// Run one hourly job on a column and commit it.
-        fn pass(&mut self, column: IVec2, hour: u32) {
+        fn pass(&mut self, column: ColumnPos, hour: u32) {
             let time = GameTime {
                 total_hours: f64::from(hour),
             };
@@ -759,13 +759,13 @@ mod tests {
         }
 
         /// Find a column where a cutting fares like this, between a pole and the equator.
-        fn column_for(&self, cutting: BlockId, climate: Climate) -> IVec2 {
+        fn column_for(&self, cutting: BlockId, climate: Climate) -> ColumnPos {
             let blocks = &self.content.blocks;
             let growth = blocks.def(cutting).unwrap().regrows().unwrap();
             let model = &self.env.simulation.model;
             (-930..620)
                 .step_by(5)
-                .flat_map(|z| (0..20).map(move |x| IVec2::new(x * 40, z)))
+                .flat_map(|z| (0..20).map(move |x| ColumnPos::new(x * 40, z)))
                 .find(|&column| {
                     let grid = (column, &model.climate(column)).into();
                     let pos = ChunkPos::column_layers(column)
@@ -798,7 +798,7 @@ mod tests {
                 h.layers[5].set_environment(at(i), berry.green);
             }
             for month in 0..24 {
-                h.pass(IVec2::new(0, z), month * 9 * 24);
+                h.pass(ColumnPos::new(0, z), month * 9 * 24);
                 let local = (month + shift) % 12 + 1;
                 for (i, berry) in berries.iter().enumerate() {
                     let ripe = h.layers[5].get(at(i)) == berry.ripe;
@@ -832,7 +832,7 @@ mod tests {
             // The next local April is October.
             (22, ripe),
         ] {
-            h.pass(IVec2::new(0, 800), month(now) + 40);
+            h.pass(ColumnPos::new(0, 800), month(now) + 40);
             assert_eq!(h.layers[5].get(picked), expected, "month {now}");
             let season = !(17..22).contains(&now);
             let expected = if season { ripe } else { green };
@@ -973,7 +973,7 @@ mod tests {
     #[test]
     fn removal_year_changes_only_on_a_raise() {
         let mut h = Harness::new();
-        let column = IVec2::new(0, -320);
+        let column = ColumnPos::new(0, -320);
         let update = h.env.simulation.compute(
             column,
             h.layers.each_ref(),
@@ -1002,7 +1002,7 @@ mod tests {
         let mut h = Harness::new();
         let index = LocalIndex(0);
         let mut update = h.env.simulation.compute(
-            IVec2::new(0, -320),
+            ColumnPos::new(0, -320),
             h.layers.each_ref(),
             GameTime { total_hours: 0. },
         );
@@ -1031,7 +1031,7 @@ mod tests {
         let Harness {
             mut env, layers, ..
         } = Harness::new();
-        let column = IVec2::new(0, -320);
+        let column = ColumnPos::new(0, -320);
         let stale = env.simulation.compute(
             column,
             layers.each_ref(),
@@ -1058,7 +1058,7 @@ mod tests {
         let mut chunks = ChunkMap::default();
         // Span the snowy regions on both sides of the origin.
         for x in -16..=16 {
-            let column = IVec2::new(x, -320);
+            let column = ColumnPos::new(x, -320);
             let initial = env.simulation.compute(
                 column,
                 layers.each_ref(),
@@ -1123,7 +1123,7 @@ mod tests {
                     layer.set_environment(index, old);
                     layer.tended.insert(index, hour - since);
                     let update = h.env.simulation.compute(
-                        IVec2::new(0, -320),
+                        ColumnPos::new(0, -320),
                         h.layers.each_ref(),
                         GameTime::from(hour),
                     );
@@ -1159,7 +1159,7 @@ mod tests {
         // The first columns have more fields than the budget, and the last ones have none.
         let sizes = [1024, 600, 300, 124, 1, 1000, 0, 0];
         for (x, fields) in sizes.into_iter().enumerate() {
-            let column = IVec2::new(x as i32 * 3, 0);
+            let column = ColumnPos::new(x as i32 * 3, 0);
             for pos in ChunkPos::column_layers(column) {
                 chunks.0.insert(pos, Chunk::uniform(BlockId::AIR));
             }
@@ -1198,13 +1198,14 @@ mod tests {
         let mut chunks = state.get_mut(&mut world).unwrap();
         let layers = h.layers.each_ref();
         let hour = h.env.hour();
-        let update =
-            h.env
-                .simulation
-                .compute(IVec2::ZERO, layers, GameTime::from(hour));
+        let update = h.env.simulation.compute(
+            ColumnPos::default(),
+            layers,
+            GameTime::from(hour),
+        );
         let count = Environment::BUDGET * 3;
         for x in 0..count {
-            let column = IVec2::new(x as i32, 0);
+            let column = ColumnPos::new(x as i32, 0);
             for pos in ChunkPos::column_layers(column) {
                 chunks.0.insert(pos, Chunk::uniform(BlockId::AIR));
             }
@@ -1243,7 +1244,7 @@ mod tests {
         h.layers[5].set_environment(b, worker.model.blocks.snow[1]);
         h.layers[5].set_environment(d, worker.model.blocks.water);
         let update = worker.compute(
-            IVec2::new(0, -320),
+            ColumnPos::new(0, -320),
             h.layers.each_ref(),
             GameTime { total_hours: 2700. },
         );

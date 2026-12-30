@@ -16,7 +16,7 @@ use voxelith_climate::{
 };
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    CellState, ChunkStorage, ContentError, LocalIndex, RenderLayer,
+    CellState, ChunkStorage, ColumnPos, ContentError, LocalIndex, RenderLayer,
 };
 
 use crate::{Generator, LruCache, RegionPos, WorldSeed};
@@ -227,7 +227,7 @@ impl EnvironmentModel {
     }
 
     /// Read the annual means of a column, which decide where a cutting can live.
-    pub fn climate(&self, column: IVec2) -> ClimateGrid {
+    pub fn climate(&self, column: ColumnPos) -> ClimateGrid {
         self.generator.column_climate(column)
     }
 
@@ -258,11 +258,11 @@ impl EnvironmentModel {
     /// Interpolate the same hourly snapshot at independent snow and lake heights.
     pub fn column(
         &self,
-        column: IVec2,
+        column: ColumnPos,
         surface: &ColumnSurface,
         time: GameTime,
     ) -> ColumnEnvironment {
-        let origin = column * CHUNK_SIZE;
+        let origin = column.origin();
         let region = RegionPos::from((origin.x, origin.y));
         let local = origin - region.0 * RegionPos::SIZE;
         let hour = time.whole_hours();
@@ -302,10 +302,10 @@ impl EnvironmentModel {
     /// Look up the snow of one region over some hours, of which the last one is usually now.
     pub fn snow_history(
         &self,
-        column: IVec2,
+        column: ColumnPos,
         hours: Range<i64>,
     ) -> SnowHistory {
-        let origin = column * CHUNK_SIZE;
+        let origin = column.origin();
         let region = RegionPos::from((origin.x, origin.y));
         // The hourly pass needs only the present, which all columns share.
         let (first, corners) = if hours.end - hours.start == 1 {
@@ -507,7 +507,7 @@ impl ColumnSurface {
 #[derive(TypedBuilder)]
 #[builder(builder_method(vis = ""), builder_type(vis = ""))]
 pub struct ColumnEnvironment {
-    pub column: IVec2,
+    pub column: ColumnPos,
     // Carry the sample timestamp through asynchronous publication and offset decay.
     pub hour: i64,
     pub year: u32,
@@ -528,7 +528,7 @@ impl ColumnEnvironment {
     /// Locate one cell of this column in the world.
     fn place(&self, cell: usize) -> IVec2 {
         let (x, _, z) = LocalIndex::from_column(cell, 0).xyz();
-        self.column * CHUNK_SIZE + IVec2::new(x.into(), z.into())
+        self.column.origin() + IVec2::new(x.into(), z.into())
     }
 
     /// Tell how much more snow this place needs than others, so that it does not fall in one
@@ -654,7 +654,7 @@ mod tests {
     fn neighbours_share_the_past_snow() {
         let model = EnvironmentModel::bundled();
         let end = 2592 + 700;
-        let column = IVec2::new(3, -120);
+        let column = ColumnPos::new(3, -120);
         let first = model.snow_history(column, 2592 + 40..end);
         let mut snowy = 0;
         for (step, start) in [(0, 2592 + 40), (1, 2592 + 600), (1, 1800)] {
@@ -669,7 +669,7 @@ mod tests {
                 .corners(Arc::new(model.replay(shared.region, start..end)))
                 .seed(shared.seed)
                 .build();
-            let ground = BlockPos((column * CHUNK_SIZE).extend(70).xzy());
+            let ground = BlockPos((column.origin()).extend(70).xzy());
             let mut left = [1.5; 2];
             for hour in start..end {
                 let [ours, theirs] = &mut left;
@@ -726,7 +726,7 @@ mod tests {
         let surface =
             ColumnSurface::from_column(&layers.each_ref(), &model.blocks);
         let winter = model.column(
-            IVec2::new(-8, -920),
+            ColumnPos::new(-8, -920),
             &surface,
             GameTime { total_hours: 2700. },
         );

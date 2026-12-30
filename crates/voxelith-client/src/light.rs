@@ -6,7 +6,9 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, ChunkPos, ChunkStorage, LocalIndex};
+use voxelith_core::{
+    BlockId, BlockPos, ChunkPos, ChunkStorage, ColumnPos, LocalIndex,
+};
 use voxelith_light::{
     BlockSource, LightChanges, LightTables, PackedLight, WorldLight,
 };
@@ -28,8 +30,8 @@ impl BlockSource for ClientChunks {
 ///
 /// Public only because the derived builder of `ClientLight` names it.
 pub struct LightJob {
-    detached: Vec<(IVec2, WorldLight)>,
-    columns: Vec<IVec2>,
+    detached: Vec<(ColumnPos, WorldLight)>,
+    columns: Vec<ColumnPos>,
     task: Task<(WorldLight, LightChanges)>,
 }
 
@@ -39,8 +41,8 @@ impl LightJob {
 
     /// Snapshot both inputs now, so later frames can keep changing the mirror.
     fn spawn(
-        detached: Vec<(IVec2, WorldLight)>,
-        columns: Vec<IVec2>,
+        detached: Vec<(ColumnPos, WorldLight)>,
+        columns: Vec<ColumnPos>,
         levels: &WorldLight,
         chunks: &ClientChunks,
     ) -> Self {
@@ -49,7 +51,7 @@ impl LightJob {
             .iter()
             .map(|(column, _)| column)
             .chain(&columns)
-            .flat_map(|&column| ChunkPos::column_neighborhood(column))
+            .flat_map(|&column| column.neighborhood())
             .collect();
         let mut region = levels.region(surroundings.iter().copied());
         let blocks = ClientChunks(
@@ -93,10 +95,10 @@ pub struct ClientLight {
     // Only these blocks can change without affecting neighbour geometry or light.
     local_masks: Box<[Option<u8>]>,
     #[builder(default)]
-    ready: VecDeque<IVec2>,
+    ready: VecDeque<ColumnPos>,
     // Neighbours still hold light from these columns until a job withdraws it.
     #[builder(default)]
-    detached: Vec<(IVec2, WorldLight)>,
+    detached: Vec<(ColumnPos, WorldLight)>,
     #[builder(default)]
     edits: Vec<(BlockPos, BlockId)>,
     // One job at a time, because neighbouring columns write to each other.
@@ -158,15 +160,15 @@ impl ClientLight {
     pub(crate) fn column_ready(
         &self,
         chunks: &ClientChunks,
-        column: IVec2,
+        column: ColumnPos,
     ) -> bool {
-        ChunkPos::column_neighborhood(column).all(|neighbour| {
+        column.neighborhood().all(|neighbour| {
             self.levels.is_lit(neighbour) || !chunks.complete(neighbour)
         })
     }
 
     /// Requeue the running job if a change to this column makes its copies stale.
-    fn interrupt(&mut self, column: IVec2) {
+    fn interrupt(&mut self, column: ColumnPos) {
         let lit = self.levels.is_lit(column);
         // A change to a lit column spreads one column out, and so does the job.
         if let Some(job) = self.job.take_if(|job| {
@@ -188,7 +190,7 @@ impl ClientLight {
     }
 
     /// Prioritize replacement snapshots so published terrain regains light promptly.
-    pub(crate) fn queue_column(&mut self, column: IVec2) {
+    pub(crate) fn queue_column(&mut self, column: ColumnPos) {
         if self.detach(column) {
             self.ready.push_front(column);
         } else {
@@ -198,7 +200,7 @@ impl ClientLight {
     }
 
     /// Mark a column unlit now and leave its neighbours to the next job.
-    fn detach(&mut self, column: IVec2) -> bool {
+    fn detach(&mut self, column: ColumnPos) -> bool {
         self.interrupt(column);
         let Some(light) = self.levels.detach(column) else {
             return false;
@@ -231,12 +233,12 @@ impl ClientLight {
             self.edits.push((chunk.block(index), previous));
         }
         if self.edits.len() != before {
-            self.interrupt(chunk.0.xz());
+            self.interrupt(chunk.column());
         }
     }
 
     /// Cancel queued arrivals and withdraw the light of a column that leaves the mirror.
-    pub(crate) fn unload_column(&mut self, column: IVec2) {
+    pub(crate) fn unload_column(&mut self, column: ColumnPos) {
         self.detach(column);
         self.ready.retain(|&queued| queued != column);
     }
@@ -321,7 +323,7 @@ mod tests {
         let (grass, stone) = (BlockId(2), BlockId(3));
         mirror.block(own, BlockId::AIR);
         mirror.block(east, stone);
-        mirror.send_climate(own.0.xz());
+        mirror.send_climate(own.column());
         mirror.settle();
         // Observe edits before the lighting system drains them in this frame.
         mirror.0.add_systems(
@@ -404,13 +406,18 @@ mod tests {
         let world = mirror.0.world();
         assert_eq!(world.resource::<ClientChunks>().0.len(), 11);
         assert!(world.resource::<MeshQueue>().idle());
-        assert!(!world.resource::<ClientLight>().levels.is_lit(IVec2::ZERO));
+        assert!(
+            !world
+                .resource::<ClientLight>()
+                .levels
+                .is_lit(ColumnPos::default())
+        );
         mirror.send_layer(missing, ChunkStorage::Uniform(BlockId::AIR));
-        mirror.light(IVec2::ZERO);
+        mirror.light(ColumnPos::default());
         let world = mirror.0.world();
         let queue = world.resource::<MeshQueue>();
         // Only the edited layer has anything to mesh. Air needs no job at all.
-        for pos in ChunkPos::column_layers(IVec2::ZERO) {
+        for pos in ChunkPos::column_layers(ColumnPos::default()) {
             assert_eq!(queue.job(pos).is_some_and(|job| job.1), pos.0.y == 0);
         }
     }
@@ -428,10 +435,10 @@ mod tests {
         }
         mirror.block(diagonal, BlockId(1));
         mirror.fill_air_except(ChunkPos(IVec3::NEG_X));
-        mirror.light(IVec2::ZERO);
+        mirror.light(ColumnPos::default());
         let world = mirror.0.world();
         let levels = &world.resource::<ClientLight>().levels;
-        assert!(!levels.is_lit(diagonal.0.xz()));
+        assert!(!levels.is_lit(diagonal.column()));
         assert!(world.resource::<MeshQueue>().job(center) == Some((1, false)));
         mirror.settle();
         let world = mirror.0.world();
@@ -439,7 +446,7 @@ mod tests {
             world
                 .resource::<ClientLight>()
                 .levels
-                .is_lit(diagonal.0.xz())
+                .is_lit(diagonal.column())
         );
         assert!(
             world
@@ -461,7 +468,7 @@ mod tests {
             mirror.block(ChunkPos(IVec3::X * x), BlockId(1));
         }
         mirror.block(east, BlockId(1));
-        mirror.light(IVec2::ZERO);
+        mirror.light(ColumnPos::default());
         // The second batch holds the eastern column until the unload cancels it.
         mirror.0.world_mut().resource_mut::<ClientLight>().stall();
         assert!(
@@ -471,10 +478,17 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Unload(ColumnUnload(IVec2::X)));
+            .write_message(TerrainEvent::Unload(ColumnUnload(ColumnPos(
+                IVec2::X,
+            ))));
         mirror.0.update();
         let world = mirror.0.world();
-        assert!(!world.resource::<ClientLight>().levels.is_lit(IVec2::X));
+        assert!(
+            !world
+                .resource::<ClientLight>()
+                .levels
+                .is_lit(ColumnPos(IVec2::X))
+        );
         assert!(world.resource::<MeshQueue>().job(center).unwrap().1);
     }
 
@@ -500,14 +514,14 @@ mod tests {
                 },
             ));
         }
-        mirror.light(IVec2::X);
+        mirror.light(ColumnPos(IVec2::X));
         let world = mirror.0.world();
         let chunks = world.resource::<ClientChunks>();
         let mut fresh = WorldLight::new((&Harness::layers()).into());
-        fresh.light_column(IVec2::ZERO, chunks);
-        fresh.light_column(IVec2::X, chunks);
+        fresh.light_column(ColumnPos::default(), chunks);
+        fresh.light_column(ColumnPos(IVec2::X), chunks);
         let levels = &world.resource::<ClientLight>().levels;
-        for pos in [IVec2::ZERO, IVec2::X]
+        for pos in [ColumnPos::default(), ColumnPos(IVec2::X)]
             .into_iter()
             .flat_map(ChunkPos::column_layers)
         {
@@ -608,7 +622,7 @@ mod tests {
         let east = ChunkPos(IVec3::X);
         mirror.fill_air_except(east);
         mirror.send_layer(east, ChunkStorage::Uniform(BlockId(3)));
-        mirror.light(IVec2::X);
+        mirror.light(ColumnPos(IVec2::X));
         assert!(
             mirror
                 .0
@@ -622,7 +636,9 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Unload(ColumnUnload(IVec2::X)));
+            .write_message(TerrainEvent::Unload(ColumnUnload(ColumnPos(
+                IVec2::X,
+            ))));
         mirror.0.update();
         let queue = mirror.0.world().resource::<MeshQueue>();
         assert!(queue.job(center).is_none());

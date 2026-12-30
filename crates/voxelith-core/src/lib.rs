@@ -92,7 +92,8 @@ pub use content::{
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    ChunkPos, LocalIndex, SEA_LEVEL, Span, WORLD_HEIGHT, WorldBorder,
+    ChunkPos, ColumnPos, LocalIndex, SEA_LEVEL, Span, WORLD_HEIGHT,
+    WorldBorder,
 };
 pub use deeds::{Deeds, Feat};
 pub use farm::{
@@ -118,7 +119,7 @@ pub use inventory::{
 };
 pub use kiln::{Kiln, KilnAction, KilnStage, KilnStep};
 pub use map::{
-    MapRule, MapSheet, MapTile, OreSign, Reading, Readings, Waypoint,
+    MapRule, MapSheet, MapTile, OreSign, Reading, Readings, SheetPos, Waypoint,
     WaypointError, WaypointIcon, WaypointName, Waypoints,
 };
 pub use mend::{MendStop, Mending};

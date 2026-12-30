@@ -97,8 +97,9 @@ pub struct LightChanges {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::{IVec2, IVec3};
+    use glam::IVec3;
     use std::path::Path;
+    use voxelith_core::ColumnPos;
     use voxelith_core::{BlockId, BlockPos, Content, Face, Facing, LocalIndex};
 
     impl BlockSource for HashMap<ChunkPos, ChunkStorage> {
@@ -122,7 +123,7 @@ mod tests {
                     registry.def(lower).unwrap().partner().unwrap().block;
                 let pos = ChunkPos(IVec3::Y);
                 let mut blocks: HashMap<_, _> =
-                    ChunkPos::column_layers(IVec2::ZERO)
+                    ChunkPos::column_layers(ColumnPos::default())
                         .map(|pos| (pos, ChunkStorage::Uniform(BlockId::AIR)))
                         .collect();
                 let layer = blocks.get_mut(&pos).unwrap();
@@ -147,7 +148,7 @@ mod tests {
                     layer.set(BlockPos(at).local(), block);
                 }
                 let mut light = WorldLight::new(LightTables::from(&registry));
-                light.light_column(IVec2::ZERO, &blocks);
+                light.light_column(ColumnPos::default(), &blocks);
                 let inside = LocalIndex::new(8, 8, 8);
                 let sky = light.chunk(pos).unwrap().sky(inside);
                 assert_eq!(sky > 0, lit, "{facing:?} lit={lit}: {sky}");
@@ -161,9 +162,10 @@ mod tests {
         let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
             .unwrap()
             .blocks;
-        let mut blocks: HashMap<_, _> = ChunkPos::column_layers(IVec2::ZERO)
-            .map(|pos| (pos, ChunkStorage::Uniform(BlockId::AIR)))
-            .collect();
+        let mut blocks: HashMap<_, _> =
+            ChunkPos::column_layers(ColumnPos::default())
+                .map(|pos| (pos, ChunkStorage::Uniform(BlockId::AIR)))
+                .collect();
         let pos = ChunkPos(IVec3::Y);
         let layer = blocks.get_mut(&pos).unwrap();
         for (x, code) in [
@@ -174,7 +176,7 @@ mod tests {
             layer.set(LocalIndex::new(x, 8, 0), registry.id(code).expect(code));
         }
         let mut light = WorldLight::new(LightTables::from(&registry));
-        light.light_column(IVec2::ZERO, &blocks);
+        light.light_column(ColumnPos::default(), &blocks);
         let sky = |x| light.chunk(pos).unwrap().sky(LocalIndex::new(x, 7, 0));
         assert_eq!(sky(0), ChunkLight::MAX);
         assert_eq!(sky(1), sky(0));

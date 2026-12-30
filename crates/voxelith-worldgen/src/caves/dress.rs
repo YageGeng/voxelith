@@ -1,6 +1,6 @@
 //! Hang and stand dripstone in the caves, and lay crusts on their floors.
 use glam::{IVec2, IVec3, Vec3Swizzles};
-use voxelith_core::{BlockId, CHUNK_SIZE};
+use voxelith_core::BlockId;
 
 use super::{Cave, Hollow};
 use crate::{
@@ -41,7 +41,7 @@ struct Dresser<'a> {
 impl ColumnPass<'_> {
     /// Dress this column's share of a cave before anything grows on the ground above.
     pub(crate) fn dress_cave(&self, cells: &mut ColumnCells) {
-        let column = self.origin / CHUNK_SIZE;
+        let column = self.column();
         let Some((rules, noise)) = &self.world.rules().caves else {
             return;
         };
@@ -91,7 +91,7 @@ impl Dresser<'_> {
         let ceiling = p.extend(hollow.end).xzy();
         let share = f64::from(dripstone.share(cells.at(cell(hollow.end))));
         // The floor can be lower here than right beside it, where somebody walks.
-        let column = self.pass.origin / CHUNK_SIZE;
+        let column = self.pass.column();
         let way = self.cave.path(column, index, hollow.start - 1..hollow.end);
         let height = hollow.end - way.unwrap_or(hollow.start).max(hollow.start);
         // Most rocks have hardly any, so ask them before the noise.

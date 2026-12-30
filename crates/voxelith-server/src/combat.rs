@@ -141,6 +141,7 @@ impl Combat {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use voxelith_core::ColumnPos;
 
     use bevy::{ecs::system::RunSystemOnce, math::DVec3};
     use bevy_replicon::prelude::*;
@@ -168,7 +169,7 @@ mod tests {
             ItemStack::fresh(item, 1, &content)
         };
         let mut chunks = world.resource_mut::<ChunkMap>();
-        for pos in ChunkPos::column_layers(IVec2::ZERO) {
+        for pos in ChunkPos::column_layers(ColumnPos::default()) {
             chunks.0.insert(pos, Chunk::uniform(BlockId::AIR));
         }
         let place = DVec3::new(16., 100., 20.);

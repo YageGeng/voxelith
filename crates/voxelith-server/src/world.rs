@@ -13,9 +13,9 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
     Aabb, Blank, BlockDef, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS,
-    CellState, ChestSlots, Chunk, ChunkPos, ChunkStorage, Climb, Content, Face,
-    FireContent, FireState, ItemStack, LocalIndex, Pot, Ray, ShapeBox,
-    SignText, Span, WORLD_HEIGHT, WorldBorder,
+    CellState, ChestSlots, Chunk, ChunkPos, ChunkStorage, Climb, ColumnPos,
+    Content, Face, FireContent, FireState, ItemStack, LocalIndex, Pot, Ray,
+    ShapeBox, SignText, Span, WORLD_HEIGHT, WorldBorder,
 };
 use voxelith_worldgen::PastWeather;
 
@@ -385,7 +385,7 @@ impl ChunkMap {
     /// Borrow a bottom-up snapshot only if every layer is resident.
     pub(crate) fn column(
         &self,
-        column: IVec2,
+        column: ColumnPos,
     ) -> Option<[&Chunk; CHUNK_LAYERS as usize]> {
         let mut positions = ChunkPos::column_layers(column);
         let layers: [_; CHUNK_LAYERS as usize] = std::array::from_fn(|_| {
@@ -429,7 +429,7 @@ impl ChunkMap {
         // All layers of a column have the same answer. Moving within the retention ring
         // often evicts nothing.
         let mut leaving: HashSet<_> =
-            chunks.0.keys().map(|pos| pos.0.xz()).collect();
+            chunks.0.keys().map(|pos| pos.column()).collect();
         leaving.retain(|&at| !clients.iter().any(|it| it.covers(at)));
         // The food goes on aging, here or on the disk. Afterwards the walls may be gone, and
         // no answer about a cellar reaches farther. From one end of the longest one, the cell
@@ -449,7 +449,7 @@ impl ChunkMap {
         }
         let mut snapshots = None;
         chunks.0.retain(|&pos, chunk| {
-            if !leaving.contains(&pos.0.xz()) {
+            if !leaving.contains(&pos.column()) {
                 return true;
             }
             snapshots

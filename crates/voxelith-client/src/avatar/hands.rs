@@ -385,6 +385,7 @@ mod tests {
         ui::DefaultUiCamera,
     };
     use std::{path::Path, time::Duration};
+    use voxelith_core::ColumnPos;
     use voxelith_core::{
         BlockId, BlockPos, BlockRegistry, ChunkPos, DamageCause, ItemStack,
         Vitals,
@@ -767,7 +768,7 @@ mod tests {
                     dirty.global = global.iter().collect();
                 },
             );
-        session.light(IVec2::ZERO);
+        session.light(ColumnPos::default());
         for view in [Perspective::First, Perspective::Back] {
             session.0.insert_resource(view);
             // Let the switch, the equip and the first uploads settle.
@@ -1364,7 +1365,7 @@ mod tests {
         session.0.insert_resource(Harness::skin());
         session.equip("base:glass-red");
         session.block(ChunkPos(IVec3::ZERO), BlockId::AIR);
-        session.light(IVec2::ZERO);
+        session.light(ColumnPos::default());
         session.0.world_mut().resource_mut::<Motion>().pose.position =
             DVec3::new(3.5, 3.6, 5.5);
         session.0.update();

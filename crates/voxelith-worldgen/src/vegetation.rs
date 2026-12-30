@@ -248,6 +248,7 @@ impl ColumnPass<'_> {
 #[cfg(test)]
 mod tests {
     use std::{cell::OnceCell, path::Path};
+    use voxelith_core::ColumnPos;
 
     use super::*;
     use crate::{Generator, WorldGenConfig, tests::Bundled};
@@ -323,7 +324,7 @@ mod tests {
         /// Use identical climate values at every site so only world-space draws vary.
         fn decorate(&self, cells: &mut Vec<BlockId>) {
             let mut dense = ColumnCells::from(std::mem::take(cells));
-            ColumnPass::new(&self.world, IVec2::new(-3, 1))
+            ColumnPass::new(&self.world, ColumnPos::new(-3, 1))
                 .vegetate(&[self.surface; COLUMN_CELLS], &mut dense);
             *cells = dense.blocks().to_vec();
         }
@@ -672,8 +673,8 @@ mod tests {
         // Sample the same complete grid at one forest wavelength per step.
         for cz in (-64..=64).step_by(8) {
             for cx in (-64..=64).step_by(8) {
-                let pos = IVec2::new(cx, cz);
-                let origin = pos * CHUNK_SIZE;
+                let pos = ColumnPos::new(cx, cz);
+                let origin = pos.origin();
                 let region = world.region((origin.x, origin.y).into());
                 let column = OnceCell::new();
                 for i in 0..COLUMN_CELLS {
@@ -778,7 +779,7 @@ mod tests {
         let (mut plants, mut scatter) = (0, 0);
         for z in -2..=2 {
             for x in -2..=2 {
-                let p = IVec2::new(x, z);
+                let p = ColumnPos::new(x, z);
                 let before = reference.generate_column(p);
                 let after = decorated.generate_column(p);
                 for (old, new) in before.iter().zip(&after) {
@@ -884,7 +885,7 @@ mod tests {
         let blocks = &bundled.config.vegetation.attachments;
         let registry = &bundled.registry;
         let world = bundled.world(1);
-        let pass = ColumnPass::new(&world, IVec2::ZERO);
+        let pass = ColumnPass::new(&world, ColumnPos::default());
         let ground = registry.id("base:soil-high-grass").unwrap();
         let obstacle = registry.id("base:leaves-oak").unwrap();
         let y = CHUNK_SIZE - 2;

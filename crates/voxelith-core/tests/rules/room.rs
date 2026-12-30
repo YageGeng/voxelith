@@ -1,10 +1,10 @@
 //! Judge rooms made of the shipped blocks, from scratch and through the cache.
 use std::{collections::HashMap, sync::Arc};
 
-use glam::{IVec2, IVec3, ivec3};
+use glam::{IVec3, ivec3};
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CellarFlaw, ChunkCells, ChunkPos,
-    ChunkStorage, Draft, Face, Leak, Room, Rooms, Space, Survey,
+    ChunkStorage, ColumnPos, Draft, Face, Leak, Room, Rooms, Space, Survey,
 };
 
 use super::Shipped;
@@ -22,7 +22,8 @@ impl Site {
     /// Load the columns around the origin with nothing but air.
     fn new() -> Self {
         let blocks = Shipped::content().blocks;
-        let layers = ChunkPos::column_neighborhood(IVec2::ZERO)
+        let layers = ColumnPos::default()
+            .neighborhood()
             .flat_map(ChunkPos::column_layers)
             .map(|pos| (pos, ChunkStorage::Uniform(BlockId::AIR).into()))
             .collect();
@@ -461,7 +462,7 @@ fn answers_last_until_something_near_changes() {
     let row = (0..32).map(|x| BlockPos(ground.0.with_x(x)).local());
     rooms.edit(ground.chunk(), row);
     rooms.edit(BlockPos(at).chunk(), []);
-    rooms.unload(IVec2::X);
+    rooms.unload(ColumnPos::new(1, 0));
     assert!(Arc::ptr_eq(&first, &site.cached(&mut rooms, at)));
     // A window depends on the sky above, however high the change is.
     let window = at + ivec3(-1, 1, 2);
@@ -476,7 +477,7 @@ fn answers_last_until_something_near_changes() {
     assert_eq!(shaded.space, Space::Closed(site.room(at)));
     assert_ne!(shaded.space, sunny.space);
     // Unloading any column in reach drops it as well.
-    rooms.unload(IVec2::ZERO);
+    rooms.unload(ColumnPos::default());
     assert!(!Arc::ptr_eq(&shaded, &site.cached(&mut rooms, at)));
 }
 

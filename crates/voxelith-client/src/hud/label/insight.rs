@@ -268,6 +268,7 @@ impl Insight {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use voxelith_core::ColumnPos;
 
     use voxelith_core::{CellState, ChunkPos, HOURS_PER_DAY};
     use voxelith_protocol::{BlockBatch, PlantTended, TerrainEvent};
@@ -319,7 +320,12 @@ mod tests {
             (60, 200, Climate::TooHot),
             (20, 40, Climate::TooDry),
         ] {
-            let grid = Harness::climate_of(IVec2::ZERO, half_degrees, rain, 0);
+            let grid = Harness::climate_of(
+                ColumnPos::default(),
+                half_degrees,
+                rain,
+                0,
+            );
             let world = session.0.world_mut();
             world.write_message(TerrainEvent::Climate(grid));
             world.write_message(Harness::edit(pos, CellState::from(block)));

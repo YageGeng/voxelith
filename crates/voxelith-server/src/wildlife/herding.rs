@@ -8,8 +8,8 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use voxelith_climate::{Latitude, Season};
 use voxelith_core::{
-    AnimalDef, BlockDef, BlockPos, Call, GameMode, Individual, Night, Plight,
-    Spell,
+    AnimalDef, BlockDef, BlockPos, Call, ColumnPos, GameMode, Individual,
+    Night, Plight, Spell,
 };
 use voxelith_protocol::{
     AnimalCare, AnimalLook, AnimalPose, AnimalTraits, LedBy, PlayerName,
@@ -178,7 +178,8 @@ impl Herds<'_, '_> {
         let packs = columns.values().flat_map(|packs| &packs.list);
         let mut crowd: usize = packs.map(|pack| pack.members.len()).sum();
         for (_, away, column) in turns {
-            let Some(packs) = columns.get_mut(&IVec2::from(column)) else {
+            let Some(packs) = columns.get_mut(&ColumnPos(IVec2::from(column)))
+            else {
                 continue;
             };
             let mut news = false;
@@ -188,7 +189,12 @@ impl Herds<'_, '_> {
                 // gone from here before it sleeps.
                 news |= pack.awake;
                 let budget = Self::CROWD.saturating_sub(crowd);
-                news |= self.visit(IVec2::from(column), pack, away, budget);
+                news |= self.visit(
+                    ColumnPos(IVec2::from(column)),
+                    pack,
+                    away,
+                    budget,
+                );
                 news |= pack.awake;
                 crowd += pack.members.len();
             }
@@ -211,7 +217,7 @@ impl Herds<'_, '_> {
     /// nearest. Without any player all of them are far away.
     fn line_up(
         &mut self,
-        columns: &mut HashMap<IVec2, Packs>,
+        columns: &mut HashMap<ColumnPos, Packs>,
     ) -> Vec<(bool, u32, [i32; 2])> {
         let now = self.clock.time().total_hours;
         let animals = self.animals.as_readonly();
@@ -246,7 +252,7 @@ impl Herds<'_, '_> {
         let all = turns
             .iter()
             .filter(|_| any_due)
-            .map(|&(.., column)| IVec2::from(column));
+            .map(|&(.., column)| ColumnPos(IVec2::from(column)));
         let all =
             all.filter_map(|column| Some((column, columns.get(&column)?)));
         let census = self.census(all);
@@ -258,7 +264,7 @@ impl Herds<'_, '_> {
     /// whether the disk has to hear of it even if it sleeps before and after.
     fn visit(
         &mut self,
-        column: IVec2,
+        column: ColumnPos,
         pack: &mut Pack,
         away: u32,
         budget: usize,
@@ -507,7 +513,7 @@ impl Herds<'_, '_> {
     }
 
     /// Catch up with everything since anybody was here, and turn the animals into entities.
-    fn wake(&mut self, column: IVec2, pack: &mut Pack, budget: usize) {
+    fn wake(&mut self, column: ColumnPos, pack: &mut Pack, budget: usize) {
         let content = Arc::clone(self.world.shared());
         let def = pack.herd.def(&content);
         let season = self.season(pack, def);
@@ -567,7 +573,7 @@ impl Herds<'_, '_> {
     /// Turn as many of the waiting animals of a herd into entities as there is budget for.
     fn fill(
         &mut self,
-        column: IVec2,
+        column: ColumnPos,
         pack: &mut Pack,
         def: &AnimalDef,
         budget: usize,
@@ -644,7 +650,7 @@ impl Herds<'_, '_> {
 
     /// Let time pass for a herd that is awake. Its animals in numbers become entities while
     /// there is budget, and newcomers join it by day.
-    fn tend(&mut self, column: IVec2, pack: &mut Pack, budget: usize) {
+    fn tend(&mut self, column: ColumnPos, pack: &mut Pack, budget: usize) {
         let content = Arc::clone(self.world.shared());
         let def = pack.herd.def(&content);
         let season = self.season(pack, def);
@@ -743,7 +749,7 @@ impl Herds<'_, '_> {
 
 impl Pack {
     /// Name this herd for its animals.
-    pub(super) fn id(&self, column: IVec2) -> PackId {
+    pub(super) fn id(&self, column: ColumnPos) -> PackId {
         PackId {
             column,
             species: self.herd.species,

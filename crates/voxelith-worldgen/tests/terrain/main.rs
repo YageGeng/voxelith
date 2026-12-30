@@ -22,8 +22,8 @@ use glam::{IVec2, IVec3};
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
     BlockId, BlockRegistry, BlockSupport, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE,
-    COLUMN_CELLS, CellState, ChunkCells, Content, Face, LocalIndex, SEA_LEVEL,
-    WORLD_HEIGHT, WaterUse, WorldBorder,
+    COLUMN_CELLS, CellState, ChunkCells, ColumnPos, Content, Face, LocalIndex,
+    SEA_LEVEL, WORLD_HEIGHT, WaterUse, WorldBorder,
 };
 use voxelith_worldgen::{
     ColumnSurface, EnvironmentModel, Generator, WorldGenConfig,
@@ -104,7 +104,7 @@ impl Terrain {
         assert!(logs.contains(&log));
         let world =
             Generator::new(seed, WorldBorder::DEFAULT_RADIUS, self.config);
-        let column = Column(world.generate_column(pos));
+        let column = Column(world.generate_column(ColumnPos(pos)));
         // Neither tundra nor sand can host a tree. The same column must also
         // contain a real trunk on neighbouring grass at these two transitions.
         let root_bed = id(match ground {
@@ -341,9 +341,9 @@ impl PlantSurvey {
             let mut plants = HashMap::new();
             for cz in 0..Self::SIDE {
                 for cx in 0..Self::SIDE {
-                    let column = Column(
-                        world.generate_column(origin + IVec2::new(cx, cz)),
-                    );
+                    let column = Column(world.generate_column(ColumnPos(
+                        origin + IVec2::new(cx, cz),
+                    )));
                     for (layer, chunk) in column.0.iter().enumerate() {
                         let mut palette = chunk.storage.palette().iter();
                         if chunk.inner.is_empty()
@@ -487,7 +487,7 @@ fn dominant_landform_reaches_each_surface() {
     let registry = Content::load(&root).unwrap().blocks;
     let config = WorldGenConfig::load(&root, &registry).unwrap();
     let world = Generator::new(1, WorldBorder::DEFAULT_RADIUS, config);
-    let column = Column(world.generate_column(IVec2::new(7, -16)));
+    let column = Column(world.generate_column(ColumnPos::new(7, -16)));
     // At z=-512 both cells have the same climate and height. Lakeland beats
     // mountains 36.73% to 35.71% at x=248, then loses 36.22% to 36.61%.
     for (x, material) in [(248, "base:mud"), (249, "base:soil-low-grass")] {
@@ -513,8 +513,8 @@ fn pools_never_spill_across_column_seams() {
     for z in -1..=8 {
         for x in -1..=8 {
             let p = origin + IVec2::new(x, z);
-            columns.insert(p, Column(world.generate_column(p)));
-            climate.insert(p, world.column_climate(p));
+            columns.insert(p, Column(world.generate_column(ColumnPos(p))));
+            climate.insert(p, world.column_climate(ColumnPos(p)));
         }
     }
     let size = IVec2::splat(CHUNK_SIZE);
@@ -593,12 +593,12 @@ fn pools_are_fresh_water_and_freeze() {
     )
     .unwrap();
     let pos = IVec2::new(26, -331);
-    let column = Column(world.generate_column(pos));
+    let column = Column(world.generate_column(ColumnPos(pos)));
     let storages = column.0.each_ref().map(|chunk| chunk.storage.as_ref());
     let surface = ColumnSurface::from_column(&storages, &model.blocks);
     // January and July noon exercise the same seasonal overlay as natural lakes.
     let [winter, summer] = [2700., 3996.].map(|total_hours| {
-        model.column(pos, &surface, GameTime { total_hours })
+        model.column(ColumnPos(pos), &surface, GameTime { total_hours })
     });
     assert_eq!(model.blocks.ice, registry.id("base:lake-ice").unwrap());
     let fresh = registry.id("base:water-fresh").unwrap();
@@ -629,7 +629,7 @@ fn pools_keep_peat_below_glacier_cover() {
     // Prepare the height cache first, as a neighbouring canopy search would.
     let origin = pos * CHUNK_SIZE;
     world.surface_height(origin.x, origin.y);
-    let column = Column(world.generate_column(pos));
+    let column = Column(world.generate_column(ColumnPos(pos)));
     let (mut dry, mut pools) = (0, 0);
     for i in 0..COLUMN_CELLS {
         let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
@@ -672,8 +672,10 @@ fn deterministic_columns() {
             if reverse {
                 order.reverse();
             }
-            let mut result: Vec<_> =
-                order.iter().map(|&p| world.generate_column(p)).collect();
+            let mut result: Vec<_> = order
+                .iter()
+                .map(|&p| world.generate_column(ColumnPos(p)))
+                .collect();
             if reverse {
                 result.reverse();
             }
@@ -705,7 +707,7 @@ fn below_sea_level_air_becomes_water() {
         Terrain::load().config,
     );
     for p in [IVec2::ZERO, IVec2::new(-17, 23), IVec2::splat(1234)] {
-        let col = Column(world.generate_column(p));
+        let col = Column(world.generate_column(ColumnPos(p)));
         for y in 0..voxelith_core::SEA_LEVEL {
             for x in 0..32 {
                 for z in 0..32 {
@@ -729,7 +731,7 @@ fn surface_height_matches_generated_column() {
         terrain.config,
     );
     for p in [IVec2::new(-2, -16), IVec2::splat(17), IVec2::new(1, -938)] {
-        let col = Column(world.generate_column(p));
+        let col = Column(world.generate_column(ColumnPos(p)));
         for x in 0..32 {
             for z in 0..32 {
                 let h = (0..WORLD_HEIGHT)
@@ -759,16 +761,16 @@ fn outside_border_is_air() {
     for p in [IVec2::X, IVec2::splat(-2), IVec2::splat(i32::MAX)] {
         assert!(
             world
-                .generate_column(p)
+                .generate_column(ColumnPos(p))
                 .iter()
                 .all(|c| c.storage.palette() == [BlockId::AIR])
         );
     }
-    let col = Column(world.generate_column(IVec2::ZERO));
+    let col = Column(world.generate_column(ColumnPos::default()));
     assert_ne!(col.at(11, 0, 11), BlockId::AIR);
     assert_eq!(col.at(12, 0, 11), BlockId::AIR);
     assert_eq!(world.surface_height(12, 0), 0);
-    let negative = Column(world.generate_column(IVec2::NEG_ONE));
+    let negative = Column(world.generate_column(ColumnPos(IVec2::NEG_ONE)));
     assert_ne!(negative.at(20, 0, 20), BlockId::AIR);
     assert_eq!(negative.at(19, 0, 20), BlockId::AIR);
     assert_eq!(world.surface_height(-13, 0), 0);
@@ -874,7 +876,9 @@ fn spawn_on_land_above_sea() {
     let y = world.surface_height(p.x, p.z);
     assert_eq!(p.y, y + 1);
     assert!(y > voxelith_core::SEA_LEVEL);
-    let column = Column(world.generate_column(at.div_euclid(IVec2::splat(32))));
+    let column = Column(
+        world.generate_column(ColumnPos(at.div_euclid(IVec2::splat(32)))),
+    );
     let ground =
         column.at(p.x.rem_euclid(32) as u8, y, p.z.rem_euclid(32) as u8);
     assert!(

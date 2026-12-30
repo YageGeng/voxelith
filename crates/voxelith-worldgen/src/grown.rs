@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use glam::{IVec2, IVec3, Vec3Swizzles};
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, WORLD_HEIGHT};
+use voxelith_core::{BlockId, BlockPos, ColumnPos, WORLD_HEIGHT};
 
 use crate::{
     Generator, Native,
@@ -39,7 +39,7 @@ impl Generator {
     pub fn tree_at(
         &self,
         pos: BlockPos,
-        natives: impl Fn(IVec2) -> Option<Arc<Native>>,
+        natives: impl Fn(ColumnPos) -> Option<Arc<Native>>,
     ) -> Option<GrownTree> {
         if !pos.in_world() || !self.rules().border.contains_block(pos) {
             return None;
@@ -89,14 +89,14 @@ struct Claims<'a> {
     #[builder(default)]
     current: u16,
     /// What is known of the columns of the area.
-    natives: HashMap<IVec2, Arc<Native>>,
+    natives: HashMap<ColumnPos, Arc<Native>>,
 }
 
 impl<'a> Claims<'a> {
     /// Start with an area of the full height of the world, in which nothing grows yet.
     fn new(
         world: &'a Generator,
-        natives: impl Fn(IVec2) -> Option<Arc<Native>>,
+        natives: impl Fn(ColumnPos) -> Option<Arc<Native>>,
         area: IRect,
     ) -> Self {
         let size = area.max - area.min + 1;
@@ -204,8 +204,8 @@ mod tests {
     /// The finished blocks around a place, column by column.
     struct Land<'a> {
         world: &'a Generator,
-        columns: HashMap<IVec2, Vec<ChunkCells>>,
-        natives: RefCell<HashMap<IVec2, Arc<Native>>>,
+        columns: HashMap<ColumnPos, Vec<ChunkCells>>,
+        natives: RefCell<HashMap<ColumnPos, Arc<Native>>>,
     }
 
     impl<'a> Land<'a> {
@@ -240,7 +240,7 @@ mod tests {
 
         /// Check from both sides that the trees rooted in a column share out all of their
         /// blocks, and count the cells that they lose to others.
-        fn check(&mut self, column: IVec2) -> usize {
+        fn check(&mut self, column: ColumnPos) -> usize {
             let trees = &self.world.rules().trees;
             let mut lost = 0;
             for root in &self.world.terrain(column).roots {
@@ -288,7 +288,7 @@ mod tests {
         }
         let world = grove.world(3);
         let mut land = Land::new(&world);
-        assert!(land.check(IVec2::NEG_ONE) > 20);
+        assert!(land.check(ColumnPos(IVec2::NEG_ONE)) > 20);
     }
 
     /// Hills, cliffs and ponds clip trees, which the lookup has to know.
@@ -318,9 +318,12 @@ mod tests {
             trees.species.retain(|tree| tree.log == log);
             trees.spacing = spacing;
             let world = Generator::new(1, CHUNK_SIZE - 1, self.config);
-            for column in
-                [IVec2::ZERO, IVec2::NEG_X, IVec2::NEG_Y, IVec2::NEG_ONE]
-            {
+            for column in [
+                ColumnPos(IVec2::ZERO),
+                ColumnPos(IVec2::NEG_X),
+                ColumnPos(IVec2::NEG_Y),
+                ColumnPos(IVec2::NEG_ONE),
+            ] {
                 world.reliefs.get_or_build(column, || {
                     let bed = |index| {
                         let (x, _, z) = LocalIndex::from_column(index, 0).xyz();
@@ -363,7 +366,7 @@ mod tests {
                 .map(|(pos, _)| (pos.column(), world.native(pos.column())))
                 .collect();
             across += u32::from(own.len() > 1);
-            let known = |column: IVec2| own.get(&column).map(Arc::clone);
+            let known = |column: ColumnPos| own.get(&column).map(Arc::clone);
             assert_eq!(idle.tree_at(root, known), Some(whole), "{root:?}");
             // Without any column nobody knows the tree.
             assert_eq!(idle.tree_at(root, |_| None), None);
@@ -381,13 +384,13 @@ mod tests {
         let world = Bundled::load().swamp(spacing);
         let mut land = Land::new(&world);
         let mut feet = 0;
-        for (root, _) in world.tree_roots(IVec2::ZERO) {
+        for (root, _) in world.tree_roots(ColumnPos::default()) {
             let tree = land.tree_at(root).expect("a mangrove");
             let deep = tree.cells.iter().filter(|it| it.0.0.y < root.0.y);
             feet += deep.count();
         }
         assert!(feet > 10, "{feet}");
-        land.check(IVec2::ZERO);
+        land.check(ColumnPos::default());
     }
 
     /// Crowded mangroves share out every cell of the land alike, whether their feet and
@@ -398,8 +401,12 @@ mod tests {
         let border = world.rules().border;
         let mut land = Land::new(&world);
         let (mut lost, mut sunk, mut cut) = (0, 0, 0);
-        for column in [IVec2::ZERO, IVec2::NEG_X, IVec2::NEG_Y, IVec2::NEG_ONE]
-        {
+        for column in [
+            ColumnPos(IVec2::ZERO),
+            ColumnPos(IVec2::NEG_X),
+            ColumnPos(IVec2::NEG_Y),
+            ColumnPos(IVec2::NEG_ONE),
+        ] {
             lost += land.check(column);
             for (root, _) in world.tree_roots(column) {
                 let tree = land.tree_at(root).expect("a mangrove");
@@ -427,7 +434,7 @@ mod tests {
         let jungle = pack.id("log-jungle");
         let land = Land::new(&world);
         let mut giants: Vec<_> = (0..12_000)
-            .map(|i| IVec2::new(i % 12 * 9, i / 12 * 3 - 1500))
+            .map(|i| ColumnPos::new(i % 12 * 9, i / 12 * 3 - 1500))
             .flat_map(|column| world.tree_roots(column).collect::<Vec<_>>())
             .filter(|(_, log)| *log == jungle)
             .take(1500)

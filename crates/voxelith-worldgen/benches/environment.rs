@@ -3,7 +3,9 @@ use std::{hint::black_box, path::Path, sync::Arc};
 use criterion::{BatchSize, Criterion};
 use glam::IVec2;
 use voxelith_climate::{CalendarConfig, GameTime};
-use voxelith_core::{BlockRegistry, COLUMN_CELLS, Content, WorldBorder};
+use voxelith_core::{
+    BlockRegistry, COLUMN_CELLS, ColumnPos, Content, WorldBorder,
+};
 use voxelith_worldgen::{
     ColumnSurface, EnvironmentModel, Generator, WorldGenConfig,
 };
@@ -26,7 +28,7 @@ fn main() {
     let time = GameTime {
         total_hours: CalendarConfig::default().hours_per_year() * 2. - 1.,
     };
-    let column = IVec2::new(-8, -8);
+    let column = ColumnPos::new(-8, -8);
     // Exercise both interpolations for all cells, even over water.
     let surface = ColumnSurface {
         support: Box::new([Some(180); COLUMN_CELLS]),

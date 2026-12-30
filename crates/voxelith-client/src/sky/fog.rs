@@ -159,6 +159,7 @@ mod tests {
     use bevy::{ecs::system::RunSystemOnce, math::DVec3};
     use std::{path::Path, time::Duration};
     use voxelith_climate::{CalendarConfig, SunPosition};
+    use voxelith_core::ColumnPos;
     use voxelith_core::{
         BlockId, BlockRegistry, ChunkPos, ChunkStorage, TintSample, WorldBorder,
     };
@@ -457,7 +458,7 @@ mod tests {
                 storage.set(BlockPos(IVec3::new(-1, 2, 0)).local(), fire);
             }
             let mut chunks = world.resource_mut::<ClientChunks>();
-            for pos in ChunkPos::column_layers(chunk.0.xz()) {
+            for pos in ChunkPos::column_layers(chunk.column()) {
                 let air = ChunkStorage::Uniform(BlockId::AIR);
                 chunks.0.insert(pos, air.into());
             }
@@ -465,7 +466,7 @@ mod tests {
             let blocks = ClientChunks(chunks.0.clone(), default());
             world.run_system_once(ClientLight::install).unwrap();
             let mut light = world.resource_mut::<ClientLight>();
-            light.levels.light_column(chunk.0.xz(), &blocks);
+            light.levels.light_column(chunk.column(), &blocks);
             view.frame(1.8, 0).color.to_srgba().to_vec3()
         });
         assert!((dark * 5.).cmplt(open).all(), "{dark} in {open}");
@@ -486,7 +487,12 @@ mod tests {
         for sea in [0_u8, 64, 128, 192, 255] {
             let mut climate =
                 view.0.world_mut().resource_mut::<ClientClimate>();
-            climate.insert(Harness::climate_of(IVec2::NEG_X, 24, 0, sea));
+            climate.insert(Harness::climate_of(
+                ColumnPos(IVec2::NEG_X),
+                24,
+                0,
+                sea,
+            ));
             let color = view.frame(1.8, 0).color.to_srgba().to_vec3();
             let expected = view.haze(12., f32::from(sea) / 255.);
             assert!(color.abs_diff_eq(expected, 1e-6), "{sea}: {color}");

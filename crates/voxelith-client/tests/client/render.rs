@@ -10,7 +10,7 @@ fn climate_arriving_during_first_mesh_replaces_neutral_result() {
     let pos = ChunkPos(IVec3::ZERO);
     mirror.block(pos, BlockId(2));
     mirror.0.update();
-    mirror.send_climate(pos.0.xz());
+    mirror.send_climate(pos.column());
     // Wait for the published cutout to carry the corrected green value.
     mirror.wait_for_terrain(|mesh| {
         // The last word of a vertex holds its tint below the shade.

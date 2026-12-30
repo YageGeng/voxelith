@@ -226,7 +226,7 @@ fn shut_gates_are_saved_with_all_that_they_do() {
     let mut h = Harness::meadow(NOON, 1, &[]);
     h.save.0.view_radius = 3;
     let mut h = h.reopen_at(NOON);
-    let rim = (h.center() - 3) * CHUNK_SIZE;
+    let rim = (h.center() + IVec2::splat(-3)).origin();
     let height = h.spawn.floor().y as i32 + 20;
     let across = 7 * CHUNK_SIZE;
     // The water comes from the south.

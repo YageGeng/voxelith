@@ -2,7 +2,7 @@
 use std::ops::RangeInclusive;
 
 use glam::Vec3Swizzles;
-use voxelith_core::{BlockPos, CHUNK_SIZE};
+use voxelith_core::BlockPos;
 
 use crate::{Generator, area::IRect, column::Surface};
 
@@ -65,7 +65,7 @@ impl Footing {
             if roots.any(|root| around.contains(root.pos.xz())) {
                 return None;
             }
-            for (_, index) in area.cells_in(column * CHUNK_SIZE) {
+            for (_, index) in area.cells_in(column.origin()) {
                 let surface = sites.surfaces().get(index)?;
                 // Walls would stand in the mouth of a cave.
                 if surface.sunk > 0
@@ -94,7 +94,7 @@ impl Footing {
         };
         area.columns().all(|column| {
             let relief = world.relief(column);
-            let mut cells = area.cells_in(column * CHUNK_SIZE);
+            let mut cells = area.cells_in(column.origin());
             cells.all(|(_, index)| suits(relief.surface(index)))
         })
     }

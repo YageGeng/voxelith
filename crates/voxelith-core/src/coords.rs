@@ -22,6 +22,71 @@ pub struct BlockPos(pub IVec3);
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ChunkPos(pub IVec3);
 
+/// A column of chunks, counted in chunks along world X and Z. The `y` of the vector is the
+/// world Z, like in every horizontal vector.
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct ColumnPos(pub IVec2);
+
+impl ColumnPos {
+    /// Name a column by its numbers along X and Z.
+    pub const fn new(x: i32, z: i32) -> Self {
+        Self(IVec2::new(x, z))
+    }
+
+    /// The level position of the first cell of this column, the one with the least X and Z.
+    pub fn origin(self) -> IVec2 {
+        self.0 * CHUNK_SIZE
+    }
+
+    /// Visit this column and the eight around it.
+    pub fn neighborhood(self) -> impl Iterator<Item = Self> {
+        (-1..=1)
+            .flat_map(move |z| (-1..=1).map(move |x| self + IVec2::new(x, z)))
+    }
+
+    /// The largest distance along either axis, in columns.
+    pub fn chebyshev_distance(self, other: Self) -> u32 {
+        (self.0 - other.0).abs().max_element().cast_unsigned()
+    }
+}
+
+impl std::fmt::Display for ColumnPos {
+    /// Write the column like its vector, such as `[3, -4]`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::ops::Deref for ColumnPos {
+    type Target = IVec2;
+
+    /// Read the numbers of a column like those of any other vector.
+    fn deref(&self) -> &IVec2 {
+        &self.0
+    }
+}
+
+impl std::ops::Add<IVec2> for ColumnPos {
+    type Output = Self;
+
+    /// Step so many columns along X and Z.
+    fn add(self, step: IVec2) -> Self {
+        Self(self.0 + step)
+    }
+}
+
+impl std::ops::Sub for ColumnPos {
+    type Output = IVec2;
+
+    /// Tell how many columns lie between two, along X and Z.
+    fn sub(self, other: Self) -> IVec2 {
+        self.0 - other.0
+    }
+}
+
 /// Storage order also gives sparse environment offsets a stable file order.
 #[derive(
     Copy,
@@ -69,7 +134,7 @@ impl WorldBorder {
     }
 
     /// Tell whether any cell of a chunk column lies between the walls.
-    pub fn contains_column(self, column: IVec2) -> bool {
+    pub fn contains_column(self, column: ColumnPos) -> bool {
         let range = self.chunk_range();
         range.contains(&column.x) && range.contains(&column.y)
     }
@@ -101,12 +166,12 @@ impl WorldBorder {
     /// List the columns that a view covers. Those that only touch a wall are left out.
     pub fn columns(
         self,
-        center: IVec2,
+        center: ColumnPos,
         radius: u32,
-    ) -> impl Iterator<Item = IVec2> {
+    ) -> impl Iterator<Item = ColumnPos> {
         let rows = self.extent(center.y, radius);
         self.extent(center.x, radius)
-            .flat_map(move |x| rows.clone().map(move |z| IVec2::new(x, z)))
+            .flat_map(move |x| rows.clone().map(move |z| ColumnPos::new(x, z)))
     }
 
     /// Clip a view along one axis without overflowing at extreme radii.
@@ -133,8 +198,8 @@ impl From<DVec3> for BlockPos {
 
 impl BlockPos {
     /// Find the column of chunks that this cell is in.
-    pub fn column(self) -> IVec2 {
-        self.chunk().0.xz()
+    pub fn column(self) -> ColumnPos {
+        self.chunk().column()
     }
 
     /// Find the middle of the floor of this cell, where whoever stands in it has the feet.
@@ -191,15 +256,14 @@ impl BlockPos {
 impl ChunkPos {
     /// Preserve storage order and let skylight scan down without collecting layers.
     pub fn column_layers(
-        column: IVec2,
+        column: ColumnPos,
     ) -> impl DoubleEndedIterator<Item = Self> {
         (0..CHUNK_LAYERS).map(move |y| Self(IVec3::new(column.x, y, column.y)))
     }
 
-    /// Visit a column and the eight columns around it.
-    pub fn column_neighborhood(column: IVec2) -> impl Iterator<Item = IVec2> {
-        (-1..=1)
-            .flat_map(move |z| (-1..=1).map(move |x| column + IVec2::new(x, z)))
+    /// Find the column that this chunk is a layer of.
+    pub fn column(self) -> ColumnPos {
+        ColumnPos(self.0.xz())
     }
 
     /// Visit every chunk whose one-cell padding contains this cell of ours.
@@ -315,10 +379,11 @@ impl Span {
     }
 
     /// List the chunk columns that the span touches.
-    pub(crate) fn columns(&self) -> impl Iterator<Item = IVec2> + use<> {
+    pub(crate) fn columns(&self) -> impl Iterator<Item = ColumnPos> + use<> {
         let [min, max] = [self.min, self.max].map(|end| end.xz() >> CHUNK_BITS);
-        (min.x..=max.x)
-            .flat_map(move |x| (min.y..=max.y).map(move |z| IVec2::new(x, z)))
+        (min.x..=max.x).flat_map(move |x| {
+            (min.y..=max.y).map(move |z| ColumnPos::new(x, z))
+        })
     }
 
     /// Find all blocks of some kinds, layer by layer. Whatever is not in memory has none.

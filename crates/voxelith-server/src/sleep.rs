@@ -12,7 +12,7 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CellState, ChunkCells,
-    ChunkPos, Feat, Furniture, GameMode, Night,
+    ChunkPos, ColumnPos, Feat, Furniture, GameMode, Night,
 };
 use voxelith_protocol::{
     BedNotice, Craft, HoldUse, InventoryRequest, LineRequest, MiningTarget,
@@ -287,8 +287,8 @@ type NewColumn = [ChunkCells; CHUNK_LAYERS as usize];
 /// New land around a bed far away, as far as a search for the bed has missed any.
 #[derive(Default)]
 struct BedLand {
-    columns: HashMap<IVec2, NewColumn>,
-    coming: Option<(IVec2, Task<NewColumn>)>,
+    columns: HashMap<ColumnPos, NewColumn>,
+    coming: Option<(ColumnPos, Task<NewColumn>)>,
 }
 
 /// The land around the beds of all who wait to come back to life. It gets ready in the
@@ -312,7 +312,12 @@ impl BedLands {
     }
 
     /// Begin to work out a column around a bed.
-    fn fetch(&mut self, bed: BlockPos, column: IVec2, world: &Arc<Generator>) {
+    fn fetch(
+        &mut self,
+        bed: BlockPos,
+        column: ColumnPos,
+        world: &Arc<Generator>,
+    ) {
         let world = Arc::clone(world);
         let job = async move { world.generate_column(column) };
         let task = AsyncComputeTaskPool::get().spawn(job);
@@ -327,7 +332,7 @@ impl BedLands {
     /// Lend a layer of the new land around a bed.
     fn layer(&self, bed: BlockPos, pos: ChunkPos) -> Option<&ChunkCells> {
         let layer = usize::try_from(pos.0.y).ok()?;
-        self.0.get(&bed)?.columns.get(&pos.0.xz())?.get(layer)
+        self.0.get(&bed)?.columns.get(&pos.column())?.get(layer)
     }
 }
 
@@ -337,7 +342,7 @@ enum Unfit {
     /// The bed is no use, and the player hears why.
     Told(BedNotice),
     /// Nobody has worked out this column yet, which takes longer than a tick.
-    Unknown(IVec2),
+    Unknown(ColumnPos),
 }
 
 impl From<BedNotice> for Unfit {
@@ -404,7 +409,7 @@ impl BedSearch<'_> {
                     })?;
                     let new = || lands.layer(bed, layer).cloned();
                     let chunk = chunk.or_else(|| Some(new()?.into()));
-                    slot.insert(chunk.ok_or(Unfit::Unknown(layer.0.xz()))?)
+                    slot.insert(chunk.ok_or(Unfit::Unknown(layer.column()))?)
                 },
             };
             Ok(chunk.cell(pos.local()))
@@ -457,6 +462,7 @@ impl BedSearch<'_> {
 #[cfg(test)]
 mod tests {
     use std::any::type_name;
+    use voxelith_core::SheetPos;
 
     use bevy::{
         ecs::system::{RunSystemOnce, SystemState},
@@ -630,11 +636,11 @@ mod tests {
                 bait: None,
             };
             let tile = Box::new([0; voxelith_core::COLUMN_CELLS]).into();
-            let column = IVec2::ZERO;
+            let column = ColumnPos(IVec2::ZERO);
             const MAP: &str = "nobody gets up to look at a map";
             vec![
                 Self::new(h, Survey { column, tile }, Some(MAP)),
-                Self::new(h, SheetRequest(column), Some(MAP)),
+                Self::new(h, SheetRequest(SheetPos::default()), Some(MAP)),
                 Self::new(h, WaypointRequest::Remove(0), Some(MAP)),
                 Self::new(h, hello, Some("nobody has a body before it")),
                 Self::new(h, ViewDistance(8), Some("only the screen changes")),

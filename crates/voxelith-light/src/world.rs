@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use glam::{IVec2, Vec3Swizzles, ivec3};
-use voxelith_core::{BlockId, BlockPos, ChunkPos};
+use voxelith_core::{BlockId, BlockPos, ChunkPos, ColumnPos};
 
 use crate::chunk::Channel;
 use crate::propagate::Update;
@@ -46,7 +46,7 @@ impl WorldLight {
     /// Take a lit column out without relighting its neighbours.
     ///
     /// Merge it back and unload it to withdraw its light.
-    pub fn detach(&mut self, column: IVec2) -> Option<Self> {
+    pub fn detach(&mut self, column: ColumnPos) -> Option<Self> {
         if !self.is_lit(column) {
             return None;
         }
@@ -61,7 +61,7 @@ impl WorldLight {
     /// Copy these columns, sharing their layers until either side writes them.
     ///
     /// Lighting or unloading a column needs its whole neighbourhood.
-    pub fn region(&self, columns: impl IntoIterator<Item = IVec2>) -> Self {
+    pub fn region(&self, columns: impl IntoIterator<Item = ColumnPos>) -> Self {
         let mut region = self.empty();
         for pos in columns.into_iter().flat_map(ChunkPos::column_layers) {
             if let Some(light) = self.chunks.get(&pos) {
@@ -81,15 +81,16 @@ impl WorldLight {
     }
 
     /// Light travels fewer than 32 steps, so only the surrounding nine columns matter.
-    fn nearby_emitters(&self, column: IVec2) -> bool {
+    fn nearby_emitters(&self, column: ColumnPos) -> bool {
         !self.emitters.is_empty()
-            && ChunkPos::column_neighborhood(column)
+            && column
+                .neighborhood()
                 .flat_map(ChunkPos::column_layers)
                 .any(|pos| self.emitters.contains_key(&pos))
     }
 
     /// Check whether a column can be sampled by the mesher.
-    pub fn is_lit(&self, column: IVec2) -> bool {
+    pub fn is_lit(&self, column: ColumnPos) -> bool {
         self.chunks
             .contains_key(&ChunkPos(ivec3(column.x, 0, column.y)))
     }
@@ -97,7 +98,7 @@ impl WorldLight {
     /// Seed a complete column, then exchange light with its lit neighbours.
     pub fn light_column(
         &mut self,
-        column: IVec2,
+        column: ColumnPos,
         blocks: &impl BlockSource,
     ) -> LightChanges {
         if self.is_lit(column)
@@ -201,7 +202,7 @@ impl WorldLight {
     /// changes are reported.
     pub fn unload_columns(
         &mut self,
-        columns: &[IVec2],
+        columns: &[ColumnPos],
         blocks: &impl BlockSource,
     ) {
         let mut update = Update::builder().world(self).blocks(blocks).build();

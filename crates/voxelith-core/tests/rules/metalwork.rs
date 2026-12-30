@@ -10,10 +10,10 @@ use std::{
 use glam::{IVec3, ivec3};
 use voxelith_core::{
     BlockId, BlockPos, Cast, CastStop, Casting, CellNote, CharStage, Charring,
-    Chunk, ChunkCells, ChunkPos, ChunkStorage, Content, Cover, CoverFlaw, Face,
-    FireContent, FireState, Firmness, Forge, ForgeAction, ForgeStop, Hot,
-    Inventory, ItemStack, Load, LocalIndex, Melt, PourStop, Rooms, SavedStack,
-    Smoulder,
+    Chunk, ChunkCells, ChunkPos, ChunkStorage, ColumnPos, Content, Cover,
+    CoverFlaw, Face, FireContent, FireState, Firmness, Forge, ForgeAction,
+    ForgeStop, Hot, Inventory, ItemStack, Load, LocalIndex, Melt, PourStop,
+    Rooms, SavedStack, Smoulder,
 };
 
 use super::Shipped;
@@ -264,7 +264,7 @@ impl Yard {
     fn new(pile: &str) -> Self {
         let layers = (0..2).flat_map(|x| (0..2).map(move |z| (x, z)));
         let layers = layers
-            .flat_map(|at| ChunkPos::column_layers(at.into()))
+            .flat_map(|(x, z)| ChunkPos::column_layers(ColumnPos::new(x, z)))
             .map(|pos| (pos, ChunkStorage::Uniform(BlockId::AIR).into()));
         let mut yard = Self {
             smithy: Smithy::load(),

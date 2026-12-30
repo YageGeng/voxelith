@@ -6,8 +6,8 @@ use std::{
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, DamageCause, GameMode, HeldSlot::Hotbar,
-    SEA_LEVEL, Wear,
+    BlockId, BlockPos, CHUNK_SIZE, ColumnPos, DamageCause, GameMode,
+    HeldSlot::Hotbar, SEA_LEVEL, Wear,
 };
 use voxelith_protocol::{
     BlockBatch, BlockChanged, FellingTime, InventorySnapshot, MiningTarget,
@@ -38,7 +38,9 @@ impl Woods {
         let start = Instant::now();
         let tree = (0..40 * 40)
             .map(|i| from + IVec2::new(i % 40, i / 40))
-            .flat_map(|at| h.generator().tree_roots(at).collect::<Vec<_>>())
+            .flat_map(|at| {
+                h.generator().tree_roots(ColumnPos(at)).collect::<Vec<_>>()
+            })
             .filter(|(_, wood)| *wood == log)
             .filter_map(|(root, _)| {
                 let world = h.generator();
@@ -124,7 +126,7 @@ impl Woods {
         let own: HashSet<_> = tree.cells.iter().map(|it| it.0).collect();
         let center = tree.root.column();
         (0..9)
-            .map(|i| center + IVec2::new(i % 3, i / 3) - 1)
+            .map(|i| center + IVec2::new(i % 3 - 1, i / 3 - 1))
             .flat_map(|at| h.generator().tree_roots(at).collect::<Vec<_>>())
             .filter(|(root, _)| *root != tree.root)
             .filter_map(|(root, _)| {
@@ -343,7 +345,7 @@ fn a_tree_out_of_memory_stays() {
         let root = woods.tree.root;
         let cells = woods.tree.cells.iter();
         let far = cells.map(|it| it.0.chunk());
-        let far = far.clone().find(|at| at.0.xz() != root.column());
+        let far = far.clone().find(|at| at.column() != root.column());
         let far = far.expect("a second column");
         let map = |woods: &mut Woods| {
             let world = woods.h.server.world_mut();

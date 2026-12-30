@@ -9,8 +9,8 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Angling, Bait, BlockPos, BlockShape, Content, Feat, FishSize, GameMode,
-    Gear, HeldSlot, ItemId, ItemStack, Plenty,
+    Angling, Bait, BlockPos, BlockShape, ColumnPos, Content, Feat, FishSize,
+    GameMode, Gear, HeldSlot, ItemId, ItemStack, Plenty,
 };
 use voxelith_protocol::{
     Angler, Carrying, Hook, LineLanded, LineRequest, Noise, PlayerPose,
@@ -139,7 +139,7 @@ pub(crate) struct Fishery<'w, 's> {
     /// Every line in the water. Nobody saves them.
     lines: Local<'s, EntityHashMap<Line>>,
     /// The column of each fish that hangs on a hook in this tick, once for each.
-    claims: Local<'s, Vec<IVec2>>,
+    claims: Local<'s, Vec<ColumnPos>>,
     reports: Reports<'w>,
     drops: MessageWriter<'w, DropSpawn>,
     landed: MessageWriter<'w, ToClients<LineLanded>>,
@@ -338,7 +338,7 @@ impl Fishery<'_, '_> {
     }
 
     /// Tell which column loses a fish once this comes out of the water. Junk costs none.
-    fn home(&self, catch: Catch, line: &Line) -> Option<IVec2> {
+    fn home(&self, catch: Catch, line: &Line) -> Option<ColumnPos> {
         match catch {
             Catch::Junk(_) => None,
             Catch::Fish(_) => Some(line.cell.column()),
@@ -347,7 +347,7 @@ impl Fishery<'_, '_> {
     }
 
     /// Let a fish bite, unless others already have all that are left on their hooks.
-    fn claim(&mut self, column: IVec2) -> bool {
+    fn claim(&mut self, column: ColumnPos) -> bool {
         let left = self.waters.school(column).map_or(0, |(it, _)| it.count());
         let taken = self.claims.iter().filter(|&&it| it == column).count();
         let free = taken < left;

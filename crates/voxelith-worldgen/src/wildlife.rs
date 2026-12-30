@@ -1,7 +1,7 @@
 //! Tell where the herds of a world have their homes, from the seed alone.
 use glam::{IVec2, IVec3, Vec3Swizzles};
 use voxelith_core::{
-    AnimalBook, AnimalDef, AnimalId, BlockPos, CHUNK_SIZE, Climate, SEA_LEVEL,
+    AnimalBook, AnimalDef, AnimalId, BlockPos, Climate, ColumnPos, SEA_LEVEL,
 };
 
 use crate::{Generator, column::Surface, seed::WorldSeed};
@@ -55,7 +55,7 @@ impl Generator {
     pub fn dens<'a>(
         &'a self,
         animals: &'a AnimalBook,
-        column: IVec2,
+        column: ColumnPos,
     ) -> impl Iterator<Item = Den> + 'a {
         let inside = self.rules().border.contains_column(column);
         let cave = inside.then(|| self.cave_den(animals, column)).flatten();
@@ -69,7 +69,7 @@ impl Generator {
     }
 
     /// Let some of the hunters that live around a cave move into its first hall.
-    fn cave_den(&self, animals: &AnimalBook, column: IVec2) -> Option<Den> {
+    fn cave_den(&self, animals: &AnimalBook, column: ColumnPos) -> Option<Den> {
         let ground = self.cave(column)?.den?;
         if ground.column() != column {
             return None;
@@ -103,7 +103,7 @@ impl Generator {
         &self,
         species: AnimalId,
         def: &AnimalDef,
-        column: IVec2,
+        column: ColumnPos,
     ) -> Option<Den> {
         let spacing = i32::from(def.spacing);
         let square = column.div_euclid(IVec2::splat(spacing));
@@ -116,7 +116,7 @@ impl Generator {
             let hash = draw.hash(WorldSeed::DEN + channel);
             (hash % u64::from(def.spacing)) as i32
         };
-        if square * spacing + IVec2::new(pick(0), pick(1)) != column
+        if square * spacing + IVec2::new(pick(0), pick(1)) != column.0
             || draw.unit(WorldSeed::DEN + 2) >= f64::from(def.chance)
         {
             return None;
@@ -130,7 +130,7 @@ impl Generator {
             Den::suits(def, surface).then_some((index, surface))
         })?;
         let (x, _, z) = voxelith_core::LocalIndex::from_column(index, 0).xyz();
-        let origin = column * CHUNK_SIZE;
+        let origin = column.origin();
         let ground = IVec3::new(
             origin.x + i32::from(x),
             surface.y,
@@ -206,7 +206,9 @@ mod tests {
         let animals = &Bundled::pack().animals;
         let dens = (0..32).flat_map(|z| (1900..1910).map(move |x| (x, z)));
         let dens = dens.flat_map(|(x, z)| {
-            world.dens(animals, IVec2::new(x, z)).collect::<Vec<_>>()
+            world
+                .dens(animals, ColumnPos::new(x, z))
+                .collect::<Vec<_>>()
         });
         let hunter = |den: &Den| animals.def(den.species).unwrap().predator;
         assert!(dens.filter_map(|den| hunter(&den)).count() > 0);

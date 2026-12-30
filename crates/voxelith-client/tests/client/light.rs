@@ -1,7 +1,7 @@
 use super::harness::Harness;
 use bevy::prelude::*;
 use voxelith_client::{ClientChunks, ClientLight};
-use voxelith_core::{BlockId, ChunkPos, ChunkStorage, LocalIndex};
+use voxelith_core::{BlockId, ChunkPos, ChunkStorage, ColumnPos, LocalIndex};
 
 /// Already published terrain must relight ahead of a full batch of arrivals.
 #[test]
@@ -14,9 +14,9 @@ fn replacement_precedes_new_columns() {
         mirror.block(ChunkPos(IVec3::X * x), BlockId(1));
     }
     mirror.block(center, BlockId(2));
-    mirror.light(IVec2::ZERO);
+    mirror.light(ColumnPos::default());
     let levels = mirror.0.world().resource::<ClientLight>().levels();
-    assert!(!levels.is_lit(IVec2::X * 12));
+    assert!(!levels.is_lit(ColumnPos(IVec2::X * 12)));
 }
 
 /// Replacing a solid roof must leave the same field as a fresh open column.
@@ -40,13 +40,13 @@ fn resent_chunk_relights_column() {
         0
     );
     mirror.send_layer(roof, ChunkStorage::Uniform(BlockId::AIR));
-    mirror.light(IVec2::ZERO);
+    mirror.light(ColumnPos::default());
     let world = mirror.0.world();
     let mut fresh =
         voxelith_light::WorldLight::new((&Harness::layers()).into());
-    fresh.light_column(IVec2::ZERO, world.resource::<ClientChunks>());
+    fresh.light_column(ColumnPos::default(), world.resource::<ClientChunks>());
     let levels = world.resource::<ClientLight>().levels();
-    for pos in ChunkPos::column_layers(IVec2::ZERO) {
+    for pos in ChunkPos::column_layers(ColumnPos::default()) {
         assert_eq!(levels.chunk(pos).unwrap(), fresh.chunk(pos).unwrap());
     }
 }

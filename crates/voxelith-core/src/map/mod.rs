@@ -15,8 +15,8 @@ use serde::{
 };
 
 use crate::{
-    CHUNK_BITS, COLUMN_CELLS, CodecError, WorldBorder, chunk::Checksummed,
-    content::Quotable,
+    CHUNK_BITS, COLUMN_CELLS, CodecError, ColumnPos, WorldBorder,
+    chunk::Checksummed, content::Quotable,
 };
 
 /// How much the players of a world may know about where they are.
@@ -85,7 +85,7 @@ impl MapTile {
 
     /// Tell how far the middle of a column is from a place, squared, in blocks. Any column
     /// that a message can name will do.
-    pub fn distance_squared(column: IVec2, x: f64, z: f64) -> f64 {
+    pub fn distance_squared(column: ColumnPos, x: f64, z: f64) -> f64 {
         let edge = f64::from(1 << CHUNK_BITS);
         let middle = (column.as_dvec2() + 0.5) * edge;
         middle.distance_squared(glam::DVec2::new(x, z))
@@ -139,6 +139,29 @@ impl Visitor<'_> for Pixels {
     }
 }
 
+/// A sheet of the map, counted in sheets of [`MapSheet::COLUMNS`] columns along X and Z.
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct SheetPos(pub IVec2);
+
+impl std::fmt::Display for SheetPos {
+    /// Write the sheet like its vector, such as `[3, -4]`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::ops::Deref for SheetPos {
+    type Target = IVec2;
+
+    /// Read the numbers of a sheet like those of any other vector.
+    fn deref(&self) -> &IVec2 {
+        &self.0
+    }
+}
+
 /// The known part of 8 by 8 columns, which share one file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "BTreeMap<u8, MapTile>")]
@@ -155,8 +178,8 @@ impl MapSheet {
     pub const TILES: u8 = 1 << (2 * Self::BITS);
 
     /// Name the sheet that a column is on.
-    pub fn of(column: IVec2) -> IVec2 {
-        column >> Self::BITS
+    pub fn of(column: ColumnPos) -> SheetPos {
+        SheetPos(column.0 >> Self::BITS)
     }
 
     /// Name the place of a column on its sheet.
@@ -165,20 +188,20 @@ impl MapSheet {
         clippy::cast_possible_truncation,
         reason = "the masked bits are small and positive"
     )]
-    pub fn slot(column: IVec2) -> u8 {
-        let place = column & (Self::COLUMNS - 1);
+    pub fn slot(column: ColumnPos) -> u8 {
+        let place = column.0 & (Self::COLUMNS - 1);
         (place.x | place.y << Self::BITS) as u8
     }
 
     /// Find the column in one place of a sheet.
-    pub fn column(sheet: IVec2, slot: u8) -> IVec2 {
+    pub fn column(sheet: SheetPos, slot: u8) -> ColumnPos {
         let slot = i32::from(slot);
         let place = IVec2::new(slot & (Self::COLUMNS - 1), slot >> Self::BITS);
-        (sheet << Self::BITS) + place
+        ColumnPos((sheet.0 << Self::BITS) + place)
     }
 
     /// Tell whether any column of a sheet lies between the walls of the world.
-    pub fn is_inside(sheet: IVec2, border: WorldBorder) -> bool {
+    pub fn is_inside(sheet: SheetPos, border: WorldBorder) -> bool {
         let (first, last) = border.chunk_range().into_inner();
         // The columns themselves could be too far out for a number.
         let range = first >> Self::BITS..=last >> Self::BITS;
@@ -196,12 +219,12 @@ impl MapSheet {
     }
 
     /// Look up a column, which has to be on this sheet.
-    pub fn get(&self, column: IVec2) -> Option<&MapTile> {
+    pub fn get(&self, column: ColumnPos) -> Option<&MapTile> {
         self.0.get(&Self::slot(column))
     }
 
     /// Draw a column, which has to be on this sheet, over whatever was there.
-    pub fn insert(&mut self, column: IVec2, tile: MapTile) {
+    pub fn insert(&mut self, column: ColumnPos, tile: MapTile) {
         self.0.insert(Self::slot(column), tile);
     }
 
@@ -269,13 +292,14 @@ mod tests {
             (-9, 63, [-2, 7]),
             (i32::MIN, i32::MAX, [i32::MIN >> 3, i32::MAX >> 3]),
         ] {
-            let column = IVec2::new(x, z);
-            let sheet = IVec2::from(sheet);
+            let column = ColumnPos::new(x, z);
+            let sheet = SheetPos(IVec2::from(sheet));
             assert_eq!(MapSheet::of(column), sheet);
             assert_eq!(MapSheet::column(sheet, MapSheet::slot(column)), column);
         }
         let slots = 0..MapSheet::TILES;
-        let places = slots.map(|slot| MapSheet::column(IVec2::ONE, slot));
+        let places =
+            slots.map(|slot| MapSheet::column(SheetPos(IVec2::ONE), slot));
         assert!(places.map(MapSheet::slot).eq(0..MapSheet::TILES));
     }
 
@@ -294,8 +318,8 @@ mod tests {
             // Its columns would wrap around into the middle of the world.
             (1 << 29, 1 << 29, false),
         ] {
-            let sheet = IVec2::new(x, z);
-            assert_eq!(MapSheet::is_inside(sheet, border), inside, "{sheet}");
+            let sheet = SheetPos(IVec2::new(x, z));
+            assert_eq!(MapSheet::is_inside(sheet, border), inside, "{sheet:?}");
         }
     }
 
@@ -304,11 +328,11 @@ mod tests {
     fn sheets_round_trip_and_reject_damage() {
         let tile = |color| MapTile::from(Box::new([color; COLUMN_CELLS]));
         let mut sheet = MapSheet::default();
-        let column = IVec2::new(-1, 5);
+        let column = ColumnPos::new(-1, 5);
         sheet.insert(column, tile(7));
         let mut newer = MapSheet::default();
         newer.insert(column, tile(8));
-        newer.insert(IVec2::ZERO, tile(9));
+        newer.insert(ColumnPos::default(), tile(9));
         sheet.overlay(&newer);
         assert_eq!(sheet, newer);
         let bytes = sheet.to_saved_bytes();

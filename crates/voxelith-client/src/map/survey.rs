@@ -9,8 +9,8 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE,
-    COLUMN_CELLS, ChunkCells, ChunkPos, ChunkStorage, ColormapId, LocalIndex,
-    MapTile,
+    COLUMN_CELLS, ChunkCells, ChunkPos, ChunkStorage, ColormapId, ColumnPos,
+    LocalIndex, MapTile,
 };
 use voxelith_protocol::Survey;
 
@@ -181,7 +181,11 @@ impl Painter<'_> {
         clippy::indexing_slicing,
         reason = "all cells of a column lie in the grid of its heights"
     )]
-    fn paint(&self, column: IVec2, old: Option<&MapTile>) -> Option<MapTile> {
+    fn paint(
+        &self,
+        column: ColumnPos,
+        old: Option<&MapTile>,
+    ) -> Option<MapTile> {
         const EDGE: usize = Painter::EDGE;
         let own = self.chunks.column(column)?;
         if !self.climate.knows(column) {
@@ -191,7 +195,7 @@ impl Painter<'_> {
         // One more row and column to the north and to the west.
         let mut heights = [[None; EDGE + 1]; EDGE + 1];
         let [west, north, corner] = [IVec2::X, IVec2::Y, IVec2::ONE]
-            .map(|step| self.chunks.column(column - step));
+            .map(|step| self.chunks.column(column + -step));
         for i in 0..=EDGE {
             // Both rims lie in the last cells of their columns.
             let last = |i: usize| (i + EDGE - 1) % EDGE;
@@ -314,7 +318,7 @@ impl Surveyor<'_, '_> {
     }
 
     /// List the columns whose middle is near enough, each with its squared distance.
-    fn around(&self) -> impl Iterator<Item = (IVec2, f64)> + use<> {
+    fn around(&self) -> impl Iterator<Item = (ColumnPos, f64)> + use<> {
         let position = self.motion.pose.position;
         let center = BlockPos::from(position).column();
         let columns = self.bounds.border.columns(center, Self::RADIUS);
@@ -326,7 +330,7 @@ impl Surveyor<'_, '_> {
     }
 
     /// Find the nearest column that this session has not drawn yet.
-    fn next_new(&self) -> Option<IVec2> {
+    fn next_new(&self) -> Option<ColumnPos> {
         self.around()
             .filter(|&(column, _)| {
                 !self.chart.is_drawn(column)
@@ -338,7 +342,7 @@ impl Surveyor<'_, '_> {
     }
 
     /// Go on with the round over everything that has been drawn.
-    fn next_old(&mut self) -> Option<IVec2> {
+    fn next_old(&mut self) -> Option<ColumnPos> {
         let ready: Vec<_> = self
             .around()
             .map(|(column, _)| column)
@@ -390,7 +394,7 @@ mod tests {
         }
 
         /// Collect the columns that went to the server.
-        fn surveyed(&mut self) -> Vec<IVec2> {
+        fn surveyed(&mut self) -> Vec<ColumnPos> {
             let world = self.0.world_mut();
             let mut sent = world.resource_mut::<Messages<Survey>>();
             sent.drain().map(|survey| survey.column).collect()
@@ -402,7 +406,7 @@ mod tests {
     fn a_column_is_drawn_from_above() {
         let mut session = Harness::bundled(None);
         // The border of this session is 100 cells away, and the player stands in here.
-        let column = IVec2::new(-1, 1);
+        let column = ColumnPos::new(-1, 1);
         let layer = ChunkPos(IVec3::new(-1, 5, 1));
         session.fill_air_except(layer);
         session.fill(layer, |x, y, z| match (x, y, z) {
@@ -457,7 +461,7 @@ mod tests {
                         if y < top { "sand" } else { "" }
                     },
                 );
-                session.send_climate(layer.0.xz());
+                session.send_climate(layer.column());
             }
         }
         for _ in 0..8 {
@@ -465,7 +469,7 @@ mod tests {
         }
         // Every column once, the nearest one first, in one frame each.
         let drawn = session.surveyed();
-        assert_eq!((drawn.len(), drawn[0]), (4, corner));
+        assert_eq!((drawn.len(), drawn[0].0), (4, corner));
         let round = |session: &mut Harness| {
             for _ in 0..60 {
                 session.wait(100);
@@ -484,10 +488,11 @@ mod tests {
             .0
             .world_mut()
             .write_message(Harness::edit(roof, planks));
-        assert_eq!(round(&mut session), [corner]);
+        assert_eq!(round(&mut session), [ColumnPos(corner)]);
         assert_ne!(session.pixel(-5, 40), before);
         // What has left the view stays on the map, and its neighbour keeps its slopes.
-        let gone = TerrainEvent::Unload(ColumnUnload(corner - IVec2::X));
+        let gone =
+            TerrainEvent::Unload(ColumnUnload(ColumnPos(corner - IVec2::X)));
         session.0.world_mut().write_message(gone);
         assert_eq!(round(&mut session), []);
         assert!(session.pixel(-40, 40).is_some());
@@ -498,7 +503,7 @@ mod tests {
             let edit = Harness::edit(roof, planks);
             session.0.world_mut().write_message(edit);
         }
-        assert_eq!(round(&mut session), [corner]);
+        assert_eq!(round(&mut session), [ColumnPos(corner)]);
         let after = [-32, -20].map(|x| session.pixel(x, 45));
         assert_eq!(before[0], after[0]);
         assert_ne!(before[1], after[1]);
@@ -517,7 +522,7 @@ mod tests {
         };
         let edit = Harness::edit(BlockPos(IVec3::new(-32, 171, 45)), stone);
         session.0.world_mut().write_message(edit);
-        assert_eq!(round(&mut session), [corner]);
+        assert_eq!(round(&mut session), [ColumnPos(corner)]);
         assert_ne!(session.pixel(-32, 45), edge);
         // Nobody knows what a damaged layer looks like, so the old picture stays.
         let layer = ChunkPos(IVec3::new(corner.x, 5, corner.y));

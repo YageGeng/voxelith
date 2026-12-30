@@ -1,8 +1,8 @@
 //! Count the wild crops around the places where a game begins.
 use glam::IVec2;
 use voxelith_core::{
-    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, CellState, LocalIndex,
-    WorldBorder,
+    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, CellState, ColumnPos,
+    LocalIndex, WorldBorder,
 };
 use voxelith_worldgen::Generator;
 
@@ -67,7 +67,7 @@ impl Forage {
         if nearest.distance_squared(spawn) > Self::WALK * Self::WALK {
             return;
         }
-        let column = Column(world.generate_column(pos));
+        let column = Column(world.generate_column(ColumnPos(pos)));
         for i in 0..COLUMN_CELLS {
             let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
             let p = near + IVec2::new(x.into(), z.into());

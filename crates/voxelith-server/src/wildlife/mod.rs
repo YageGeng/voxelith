@@ -43,8 +43,8 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::{GameTime, Latitude};
 use voxelith_core::{
-    AnimalDef, AnimalId, BlockPos, Content, Fauna, Gear, Herd, Individual,
-    ItemId, Plight,
+    AnimalDef, AnimalId, BlockPos, ColumnPos, Content, Fauna, Gear, Herd,
+    Individual, ItemId, Plight,
 };
 use voxelith_protocol::{AnimalAct, AnimalPose};
 
@@ -57,7 +57,7 @@ use packs::Packs;
 /// with the animals that got there in the arms of a player or by a trap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PackId {
-    column: IVec2,
+    column: ColumnPos,
     species: AnimalId,
     wild: bool,
 }
@@ -85,7 +85,10 @@ impl Wildlife {
 
 impl PackId {
     /// Find the herd among those in memory.
-    fn find(self, columns: &mut HashMap<IVec2, Packs>) -> Option<&mut Pack> {
+    fn find(
+        self,
+        columns: &mut HashMap<ColumnPos, Packs>,
+    ) -> Option<&mut Pack> {
         columns.get_mut(&self.column)?.find(self.species, self.wild)
     }
 }
@@ -165,10 +168,10 @@ struct Hunter {
 #[derive(Resource)]
 pub(crate) struct Wildlife {
     /// Every column in memory has an entry, also without any herd.
-    columns: HashMap<IVec2, Packs>,
+    columns: HashMap<ColumnPos, Packs>,
     /// Those of them with a file that nobody could read or put aside. It must stay as it is,
     /// so whatever lives there is gone after the session, and no animal may move there.
-    sealed: HashSet<IVec2>,
+    sealed: HashSet<ColumnPos>,
     hunters: Vec<Hunter>,
     chores: Chores,
     /// Whoever had an animal on a rope that this was the last use of.
@@ -213,7 +216,7 @@ impl Wildlife {
     ///
     /// Those that are in memory already know more than the disk, and their entities would
     /// belong to nobody any more. Without anything, the file stays as it is.
-    pub(crate) fn load(&mut self, column: IVec2, fauna: Option<Fauna>) {
+    pub(crate) fn load(&mut self, column: ColumnPos, fauna: Option<Fauna>) {
         match self.columns.entry(column) {
             Entry::Vacant(place) => {
                 if fauna.is_none() {
@@ -441,6 +444,7 @@ impl Animal {
 #[cfg(test)]
 mod tests {
     use bevy::prelude::*;
+    use voxelith_core::ColumnPos;
     use voxelith_core::{BlockPos, Fauna, Herd};
 
     use super::Wildlife;
@@ -468,11 +472,14 @@ mod tests {
         };
         let member = world.spawn_empty().id();
         let mut wildlife = world.resource_mut::<Wildlife>();
-        wildlife.load(IVec2::ZERO, Some(fauna(2)));
-        let packs = wildlife.columns.get_mut(&IVec2::ZERO).expect("loaded");
+        wildlife.load(ColumnPos::default(), Some(fauna(2)));
+        let packs = wildlife
+            .columns
+            .get_mut(&ColumnPos::default())
+            .expect("loaded");
         packs.list[0].members.push(member);
-        wildlife.load(IVec2::ZERO, Some(fauna(3)));
-        let packs = &wildlife.columns[&IVec2::ZERO];
+        wildlife.load(ColumnPos::default(), Some(fauna(3)));
+        let packs = &wildlife.columns[&ColumnPos::default()];
         assert_eq!(packs.list.len(), 1);
         assert_eq!(packs.list[0].members, [member]);
         assert_eq!(packs.list[0].herd.room, 2);

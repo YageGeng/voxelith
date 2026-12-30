@@ -28,9 +28,9 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockPos, BlockRegistry, Chunk, ChunkPos, CodecError, Content, Deeds,
-    Fauna, GameMode, Herd, MapSheet, Plight, Readings, SavedDealings,
-    SavedInventory, SavedItem, Vitals, Waypoints, WorldBorder,
+    BlockPos, BlockRegistry, Chunk, ChunkPos, CodecError, ColumnPos, Content,
+    Deeds, Fauna, GameMode, Herd, MapSheet, Plight, Readings, SavedDealings,
+    SavedInventory, SavedItem, SheetPos, Vitals, Waypoints, WorldBorder,
 };
 use voxelith_protocol::PlayerPose;
 use voxelith_worldgen::{Generator, WorldGenConfig};
@@ -469,7 +469,7 @@ impl WorldSave {
     }
 
     /// Name the file with all animals of one column.
-    fn fauna_path(&self, column: IVec2) -> PathBuf {
+    fn fauna_path(&self, column: ColumnPos) -> PathBuf {
         let [x, z] = column.to_array();
         self.dir.join("wildlife").join(format!("{x}_{z}.bin"))
     }
@@ -481,7 +481,7 @@ impl WorldSave {
     /// [put the file aside](Self::put_fauna_aside).
     pub(crate) fn fauna(
         &self,
-        column: IVec2,
+        column: ColumnPos,
         content: &Content,
         now: GameTime,
     ) -> Result<Option<Fauna>, ServerError> {
@@ -513,7 +513,7 @@ impl WorldSave {
     /// Keep the damaged file of a column out of the way of the next save.
     pub(crate) fn put_fauna_aside(
         &self,
-        column: IVec2,
+        column: ColumnPos,
     ) -> Result<(), ServerError> {
         // Somebody can have replaced a directory since the world was opened.
         Self::check_dirs(&self.dir, &Journal::DIRS)?;
@@ -587,7 +587,7 @@ impl WorldSave {
     fn sheet_path(
         &self,
         name: &str,
-        IVec2 { x, y: z }: IVec2,
+        SheetPos(IVec2 { x, y: z }): SheetPos,
     ) -> Result<PathBuf, ServerError> {
         let name = Self::file_name(name)?;
         Ok(self

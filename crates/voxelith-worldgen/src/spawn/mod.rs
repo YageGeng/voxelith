@@ -200,6 +200,7 @@ mod tests {
     use glam::Vec3Swizzles;
     use std::collections::HashSet;
     use voxelith_climate::StartSeason;
+    use voxelith_core::ColumnPos;
     use voxelith_core::{
         Aabb, BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, WorldBorder,
     };
@@ -244,7 +245,7 @@ mod tests {
         config.vegetation.communities = Box::new([meadow]);
         let world = Generator::new(7, WorldBorder::DEFAULT_RADIUS, config);
         let ground = IVec3::Y * world.surface_height(0, 0);
-        let origin = world.generate_column(IVec2::ZERO);
+        let origin = world.generate_column(ColumnPos::default());
         let body = [1, 2].map(|dy| {
             let pos = BlockPos(ground + IVec3::Y * dy);
             origin[pos.chunk().0.y.cast_unsigned() as usize].get(pos.local())
@@ -286,7 +287,7 @@ mod tests {
         {
             grove.lone_root = Some(root);
             let world = grove.world(1);
-            let origin = world.generate_column(IVec2::ZERO);
+            let origin = world.generate_column(ColumnPos::default());
             let occupied = [1, 2].map(|dy| {
                 let p = BlockPos(IVec3::Y * (grove.surface.y + dy));
                 origin[p.chunk().0.y.cast_unsigned() as usize].get(p.local())
@@ -421,7 +422,7 @@ mod tests {
         let world = Generator::new(1, border, config);
         let edge = border / CHUNK_SIZE + 6;
         for column in (-edge..edge)
-            .flat_map(|z| (-edge..edge).map(move |x| IVec2::new(x, z)))
+            .flat_map(|z| (-edge..edge).map(move |x| ColumnPos::new(x, z)))
         {
             world.reliefs.get_or_build(column, || {
                 let surfaces = vec![cold; COLUMN_CELLS];

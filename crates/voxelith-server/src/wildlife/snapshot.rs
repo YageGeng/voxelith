@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::Fauna;
+use voxelith_core::{ColumnPos, Fauna};
 
 use super::{Animal, Wildlife};
 
@@ -18,7 +18,7 @@ impl HerdSnapshots<'_, '_> {
     /// List the columns whose animals the disk may not know in this state.
     pub(crate) fn changed(
         &mut self,
-    ) -> impl Iterator<Item = (IVec2, Arc<Fauna>)> {
+    ) -> impl Iterator<Item = (ColumnPos, Arc<Fauna>)> {
         let animals = self.animals;
         let Wildlife {
             columns, sealed, ..
@@ -33,7 +33,7 @@ impl HerdSnapshots<'_, '_> {
     /// Take the animals of a column out of memory, and return what the disk has to know.
     pub(crate) fn unload(
         &mut self,
-        column: IVec2,
+        column: ColumnPos,
         commands: &mut Commands<'_, '_>,
     ) -> Option<Arc<Fauna>> {
         let mut packs = self.wildlife.columns.remove(&column)?;

@@ -529,7 +529,7 @@ mod tests {
         yard.send(snapshot);
         assert!(yard.blanks().is_empty());
         yard.put(Yard::FIRST, yard.block);
-        yard.send(TerrainEvent::Unload(ColumnUnload(Yard::CHUNK.0.xz())));
+        yard.send(TerrainEvent::Unload(ColumnUnload(Yard::CHUNK.column())));
         assert!(yard.blanks().is_empty());
     }
 
@@ -549,7 +549,7 @@ mod tests {
         let granite = content.blocks.id("base:granite").unwrap();
         yard.put(LocalIndex(9), granite);
         yard.put(LocalIndex(9), BlockId::AIR);
-        yard.send(TerrainEvent::Unload(ColumnUnload(far.0.xz())));
+        yard.send(TerrainEvent::Unload(ColumnUnload(far.column())));
         let pos = Yard::CHUNK.block(Yard::LAST);
         let blank = yard.work;
         yard.send(TerrainEvent::Blank(BlankChanged { pos, blank }));
@@ -600,7 +600,7 @@ mod tests {
         yard.put(Yard::FIRST, BlockId::AIR);
         assert!(yard.model(Yard::FIRST).is_none());
         assert_eq!(yard.model(Yard::LAST).unwrap().0, last);
-        yard.send(TerrainEvent::Unload(ColumnUnload(Yard::CHUNK.0.xz())));
+        yard.send(TerrainEvent::Unload(ColumnUnload(Yard::CHUNK.column())));
         assert!(yard.model(Yard::LAST).is_none());
     }
 
@@ -728,8 +728,8 @@ mod tests {
             content.blocks.id("base:granite").unwrap()
         };
         yard.session.0.update();
-        yard.session.light(Yard::CHUNK.0.xz());
-        for corner in ChunkPos::column_neighborhood(Yard::CHUNK.0.xz()) {
+        yard.session.light(Yard::CHUNK.column());
+        for corner in Yard::CHUNK.column().neighborhood() {
             for layer in ChunkPos::column_layers(corner) {
                 if layer.0.y == Yard::CHUNK.0.y + 1 {
                     let stone = ChunkStorage::Uniform(granite);

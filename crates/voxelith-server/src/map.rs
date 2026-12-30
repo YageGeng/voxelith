@@ -9,8 +9,8 @@ use bevy::{
 };
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    CHUNK_SIZE, Feat, GameMode, MapRule, MapSheet, MapTile, WaypointError,
-    Waypoints, WorldBorder,
+    CHUNK_SIZE, Feat, GameMode, MapRule, MapSheet, MapTile, SheetPos,
+    WaypointError, Waypoints, WorldBorder,
 };
 use voxelith_protocol::{
     PlayerName, PlayerPose, SheetData, SheetRequest, Survey, SurveyReceipt,
@@ -122,7 +122,7 @@ impl Marks {
 
 /// The sheets of the own map that a client waits for while workers read their files.
 #[derive(Component, Default)]
-pub(crate) struct Cartographer(Vec<(IVec2, Task<SheetData>)>);
+pub(crate) struct Cartographer(Vec<(SheetPos, Task<SheetData>)>);
 
 impl Cartographer {
     /// So many sheets of one client can be on their way. A client that knows its place never

@@ -86,7 +86,9 @@ impl<'a, 'w> Spoilage<'a, 'w> {
         let Range { start, end } = self.hours;
         match aged {
             Aged::Not => false,
-            Aged::Older => Simulation::is_checkpoint(chunk.0.xz(), start, end),
+            Aged::Older => {
+                Simulation::is_checkpoint(chunk.column(), start, end)
+            },
             Aged::Turned => true,
         }
     }

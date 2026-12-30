@@ -15,9 +15,9 @@ use criterion::{BatchSize, Criterion, SamplingMode};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE,
-    ChestSlots, Chunk, ChunkPos, Coals, Content, Farm, FarmWater, Fauna,
-    Fertility, FireState, GameMode, Herd, Individual, ItemStack, LocalIndex,
-    PitTop, Rack,
+    ChestSlots, Chunk, ChunkPos, Coals, ColumnPos, Content, Farm, FarmWater,
+    Fauna, Fertility, FireState, GameMode, Herd, Individual, ItemStack,
+    LocalIndex, PitTop, Rack,
 };
 use voxelith_protocol::{
     Hello, LocalClient, LocalClientPlugin, LocalTransport, PROTOCOL_VERSION,
@@ -211,7 +211,7 @@ impl Bench {
             if x.abs().max(z.abs()) > Self::VIEW as i32 {
                 continue;
             }
-            for layer in ChunkPos::column_layers(column) {
+            for layer in ChunkPos::column_layers(ColumnPos(column)) {
                 let block = if layer.0.y < center.y {
                     soil
                 } else {

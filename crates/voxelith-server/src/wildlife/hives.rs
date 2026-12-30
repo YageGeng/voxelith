@@ -9,8 +9,8 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::{GameTime, Latitude};
 use voxelith_core::{
-    Apiary, BlockPos, ChunkPos, DamageCause, Force, GameMode, Hive, HiveStage,
-    Meadow, Spell,
+    Apiary, BlockPos, ChunkPos, ColumnPos, DamageCause, Force, GameMode, Hive,
+    HiveStage, Meadow, Spell,
 };
 use voxelith_protocol::{Noise, PlayerPose};
 
@@ -28,7 +28,7 @@ pub(crate) struct HiveChanged(pub(crate) BlockPos);
 /// A hive on its way through the hours that nobody has worked out yet.
 #[derive(TypedBuilder)]
 struct Visit {
-    column: IVec2,
+    column: ColumnPos,
     /// Its place in the list of the column.
     index: usize,
     hive: Hive,

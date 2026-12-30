@@ -134,7 +134,7 @@ impl Prospector {
     ) -> bool {
         Self::around(pos)
             .chunks()
-            .filter(|layer| border.contains_column(layer.0.xz()))
+            .filter(|layer| border.contains_column(layer.column()))
             .all(|layer| chunks.0.contains_key(&layer))
     }
 

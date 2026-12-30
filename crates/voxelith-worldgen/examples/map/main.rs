@@ -13,7 +13,7 @@ use image::{Rgb, RgbImage};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkCells, ChunkStorage,
-    Content, LocalIndex,
+    ColumnPos, Content, LocalIndex,
 };
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
@@ -294,11 +294,13 @@ impl Map {
                         for x_group in xs.chunk_by(same_chunk) {
                             let pos = IVec2::new(x_group[0].1, z_group[0].1)
                                 .div_euclid(IVec2::splat(CHUNK_SIZE));
-                            let chunks = world.generate_column(pos);
+                            let chunks = world.generate_column(ColumnPos(pos));
                             // A giant has four shafts and mangroves have many grounded feet.
                             // Index origins once per column so stepped samples remain exact.
                             let mut roots = [None; COLUMN_CELLS];
-                            for (origin, log) in world.tree_roots(pos) {
+                            for (origin, log) in
+                                world.tree_roots(ColumnPos(pos))
+                            {
                                 roots[origin.local().column()] = Some(log);
                             }
                             for &(row, z) in z_group {
@@ -437,7 +439,7 @@ mod tests {
             let log = registry.id(code).unwrap();
             let color = palette.blocks[usize::from(log.0)].color;
             let marks = image.pixels().filter(|p| p.0 == color).count();
-            let roots = world.tree_roots(glam::IVec2::new(x, z));
+            let roots = world.tree_roots(ColumnPos(glam::IVec2::new(x, z)));
             assert_eq!(marks, roots.filter(|(_, id)| *id == log).count());
             assert!(marks > 0, "{code}");
         }

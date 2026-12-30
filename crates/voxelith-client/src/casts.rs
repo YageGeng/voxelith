@@ -246,6 +246,7 @@ impl CellMesher for CastMesher<'static> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use voxelith_core::ColumnPos;
 
     use super::*;
     use crate::tests::Harness;
@@ -355,7 +356,7 @@ mod tests {
         // Another block takes no metal, and late news about one change nothing.
         assert_eq!(send(&mut session, Harness::edit(pos, BlockId::AIR)), None);
         assert_eq!(send(&mut session, change(full)), None);
-        let unload = TerrainEvent::Unload(ColumnUnload(IVec2::ZERO));
+        let unload = TerrainEvent::Unload(ColumnUnload(ColumnPos::default()));
         assert_eq!(send(&mut session, unload), None);
         assert_eq!(send(&mut session, change(full)), None);
     }

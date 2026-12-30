@@ -1,7 +1,7 @@
 use std::{collections::HashMap, hint::black_box, path::Path};
 
 use criterion::Criterion;
-use glam::{IVec3, Vec3Swizzles};
+use glam::IVec3;
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CellState, ChunkCells, ChunkPos,
     ChunkStorage, ColormapId, Content, LocalIndex, TintSample, WorldBorder,
@@ -21,7 +21,7 @@ impl Terrain {
         world: &Generator,
         registry: &BlockRegistry,
     ) -> ColumnTints {
-        let climate = world.column_climate(center.0.xz());
+        let climate = world.column_climate(center.column());
         let palette = self.chunk(center).expect("center layer").palette();
         let mut tints = ColumnTints::default();
         for (i, map) in registry.colormaps().iter().enumerate() {
@@ -103,7 +103,7 @@ fn main() {
         // Prepare an independent, fully lit neighbourhood outside each timed loop.
         let mut terrain = Terrain::default();
         let mut sky = WorldLight::new(LightTables::from(&registry));
-        for col in ChunkPos::column_neighborhood(center.0.xz()) {
+        for col in center.column().neighborhood() {
             terrain.0.extend(
                 ChunkPos::column_layers(col).zip(world.generate_column(col)),
             );
@@ -140,7 +140,7 @@ fn main() {
                 assert_eq!(layer.inner.len(), plants);
             }
         }
-        for col in ChunkPos::column_neighborhood(center.0.xz()) {
+        for col in center.column().neighborhood() {
             sky.light_column(col, &terrain);
         }
         let positions = MeshInput::neighborhood(center);

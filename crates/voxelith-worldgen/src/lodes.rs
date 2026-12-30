@@ -8,8 +8,7 @@ use std::{
 use glam::{IVec2, IVec3, Vec3Swizzles};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Abundance, BlockId, BlockPos, CHUNK_SIZE, OreSign, Reading, SEA_LEVEL,
-    WORLD_HEIGHT,
+    Abundance, BlockId, BlockPos, OreSign, Reading, SEA_LEVEL, WORLD_HEIGHT,
 };
 
 use crate::{
@@ -554,7 +553,7 @@ impl ColumnPass<'_> {
 
     /// Cover the whole column.
     pub(super) fn area(&self) -> IRect {
-        IRect::column(self.origin / CHUNK_SIZE)
+        IRect::column(BlockPos::level(self.origin).column())
     }
 
     /// Turn rock into ore, but only the kinds of rock that can hold it.
@@ -651,6 +650,8 @@ mod tests {
         collections::{HashMap, HashSet},
         thread,
     };
+    use voxelith_core::CHUNK_SIZE;
+    use voxelith_core::ColumnPos;
 
     use super::*;
     use crate::{config::RockStrata, tests::Bundled};
@@ -674,9 +675,9 @@ mod tests {
 
     impl Finished {
         /// Generate one column.
-        fn of(world: &Generator, column: IVec2) -> Self {
+        fn of(world: &Generator, column: ColumnPos) -> Self {
             Self {
-                origin: column * CHUNK_SIZE,
+                origin: column.origin(),
                 chunks: world.generate_column(column).into(),
             }
         }

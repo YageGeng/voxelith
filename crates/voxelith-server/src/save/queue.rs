@@ -14,8 +14,8 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, Fauna, MapSheet,
-    MapTile, SavedDealings, SavedItem,
+    BlockId, BlockPos, CellState, Chunk, ChunkPos, ColumnPos, Content, Fauna,
+    MapSheet, MapTile, SavedDealings, SavedItem, SheetPos,
 };
 use voxelith_protocol::{PlayerName, PlayerPose, Posture, SheetData};
 
@@ -75,7 +75,7 @@ struct Snapshots {
     header: Option<Header>,
     chunks: HashMap<ChunkPos, Arc<Chunk>>,
     players: HashMap<PathBuf, PlayerSave>,
-    fauna: HashMap<IVec2, Arc<Fauna>>,
+    fauna: HashMap<ColumnPos, Arc<Fauna>>,
     // Only what the players have drawn since their files were written. The writer adds it to
     // the rest, so that nobody has to keep whole maps in memory.
     maps: HashMap<PathBuf, Arc<MapSheet>>,
@@ -314,12 +314,16 @@ impl SaveQueue {
     }
 
     /// Hold the animals of a column until the next capture, like its terrain.
-    pub(crate) fn enqueue_fauna(&mut self, column: IVec2, fauna: Arc<Fauna>) {
+    pub(crate) fn enqueue_fauna(
+        &mut self,
+        column: ColumnPos,
+        fauna: Arc<Fauna>,
+    ) {
         self.latest.fauna.insert(column, fauna);
     }
 
     /// Find animals that are newer than the file of their column.
-    pub(crate) fn fauna(&self, column: IVec2) -> Option<Arc<Fauna>> {
+    pub(crate) fn fauna(&self, column: ColumnPos) -> Option<Arc<Fauna>> {
         self.latest.fauna.get(&column).map(Arc::clone)
     }
 
@@ -327,7 +331,7 @@ impl SaveQueue {
     pub(crate) fn chart(
         &mut self,
         name: &str,
-        column: IVec2,
+        column: ColumnPos,
         tile: MapTile,
     ) -> Result<(), ServerError> {
         let path = self.save.sheet_path(name, MapSheet::of(column))?;
@@ -344,7 +348,7 @@ impl SaveQueue {
     pub(crate) fn sheet(
         &self,
         name: &str,
-        pos: IVec2,
+        pos: SheetPos,
     ) -> Result<Task<SheetData>, ServerError> {
         let path = self.save.sheet_path(name, pos)?;
         let newer = self.latest.maps.get(&path).map(Arc::clone);
@@ -697,7 +701,7 @@ mod tests {
         let mut queue = h.app.world_mut().resource_mut::<SaveQueue>();
         let mut draw = |color: u16| {
             let tile = Box::new([color; COLUMN_CELLS]).into();
-            queue.chart("player", IVec2::ZERO, tile).unwrap();
+            queue.chart("player", ColumnPos::default(), tile).unwrap();
             queue.latest.clone()
         };
         let [first, second, _] = [5, 6, 5].map(&mut draw);
@@ -720,7 +724,7 @@ mod tests {
         let mut queue = world.resource_mut::<SaveQueue>();
         for (column, color) in [(IVec2::ZERO, 5), (IVec2::splat(8), 6)] {
             let tile = Box::new([color; COLUMN_CELLS]).into();
-            queue.chart("player", column, tile).unwrap();
+            queue.chart("player", ColumnPos(column), tile).unwrap();
         }
         let mut chunk = Chunk::uniform(BlockId(1));
         chunk.dirty = true;

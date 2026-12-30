@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockDef, BlockPos, BlockRegistry, Exposure, Room, Rooms, Space, Span,
-    Survey,
+    BlockDef, BlockPos, BlockRegistry, ColumnPos, Exposure, Room, Rooms, Space,
+    Span, Survey,
 };
 use voxelith_protocol::PlayerPose;
 
@@ -68,12 +68,12 @@ impl ServerRooms {
         &mut self,
         chunks: &mut ChunkMap,
         blocks: &BlockRegistry,
-        concerned: impl Fn(IVec2) -> bool,
+        concerned: impl Fn(ColumnPos) -> bool,
     ) {
         let layers = chunks.0.iter();
         let stocked: Vec<_> = layers
             .filter(|(pos, chunk)| {
-                !chunk.chests.is_empty() && concerned(pos.0.xz())
+                !chunk.chests.is_empty() && concerned(pos.column())
             })
             .flat_map(|(pos, chunk)| {
                 let full = chunk.chests.iter().filter(|(_, it)| it.food() > 0);

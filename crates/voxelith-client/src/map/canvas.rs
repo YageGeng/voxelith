@@ -411,6 +411,7 @@ impl Plotter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+    use voxelith_core::ColumnPos;
 
     use bevy::{ecs::system::RunSystemOnce, math::DVec2};
     use voxelith_core::{MapRule, Waypoint, WaypointIcon};
@@ -493,7 +494,7 @@ mod tests {
         let before = version(&mut desk);
         assert_eq!(version(&mut desk), before);
         let mut chart = desk.0.0.world_mut().resource_mut::<Chart>();
-        chart.draw(IVec2::ZERO, &Desk::tile(7), Duration::ZERO);
+        chart.draw(ColumnPos::default(), &Desk::tile(7), Duration::ZERO);
         let drawn = version(&mut desk);
         assert!(drawn > before);
         desk.give([Desk::point("", 3, 40, false)]);
@@ -634,7 +635,7 @@ mod tests {
         for x in -128..128 {
             for z in -128..128 {
                 let tile = Desk::tile(if (x + z) % 2 == 0 { 5 } else { 9 });
-                chart.draw(IVec2::new(x, z), &tile, Duration::ZERO);
+                chart.draw(ColumnPos::new(x, z), &tile, Duration::ZERO);
             }
         }
         let canvas = world.query_filtered::<Entity, With<Canvas>>();

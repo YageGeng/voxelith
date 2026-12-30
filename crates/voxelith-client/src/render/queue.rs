@@ -16,7 +16,7 @@ use bevy::{
 use std::{cmp::Reverse, collections::BinaryHeap, sync::Arc};
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
-use voxelith_core::{ChunkPos, Face, RenderLayer};
+use voxelith_core::{ChunkPos, ColumnPos, Face, RenderLayer};
 use voxelith_mesh::{ChunkMeshes, ColumnTints, MeshBlock, MeshInput};
 
 /// Read everything that a mesh depends on when submitting and validating jobs.
@@ -40,8 +40,11 @@ impl MeshScene<'_> {
 
     /// Resolve tints lazily only for a submission or a completed tinted mesh.
     fn tints(&mut self, pos: ChunkPos, midpoint: GameTime) -> Arc<ColumnTints> {
-        self.climate
-            .column_tints(pos.0.xz(), midpoint, &self.content.0.blocks)
+        self.climate.column_tints(
+            pos.column(),
+            midpoint,
+            &self.content.0.blocks,
+        )
     }
 }
 
@@ -303,7 +306,7 @@ pub(crate) struct MeshQueue {
     center: ChunkPos,
     // Reuse the allocation while sharing one lighting check across twelve layers.
     #[builder(default, setter(skip))]
-    readiness: HashMap<IVec2, bool>,
+    readiness: HashMap<ColumnPos, bool>,
 }
 
 impl MeshQueue {
@@ -320,7 +323,7 @@ impl MeshQueue {
     const DETAIL_RADIUS: i32 = 5;
 
     /// Refresh published layers only. Outstanding jobs check their own snapshots.
-    fn refresh_column(&mut self, column: IVec2) {
+    fn refresh_column(&mut self, column: ColumnPos) {
         for pos in ChunkPos::column_layers(column) {
             let shown = self.published.get(&pos);
             if shown.is_some_and(|chunk| chunk.traits.tinted) {
@@ -497,7 +500,7 @@ impl MeshQueue {
         scene: &MeshScene<'_>,
     ) -> Option<bool> {
         // Lighting a column invalidates all of its layers again when they become meshable.
-        let column = pos.0.xz();
+        let column = pos.column();
         scene.light.levels.is_lit(column).then(|| {
             *self.readiness.entry(column).or_insert_with(|| {
                 scene.light.column_ready(&scene.chunks, column)
@@ -569,12 +572,12 @@ impl MeshQueue {
             .map(|(&pos, job)| Reverse(Self::rank(self.center, pos, job)))
             .collect();
         let mut slots = frame.submits;
-        let mut refreshed: Vec<IVec2> = Vec::new();
+        let mut refreshed: Vec<ColumnPos> = Vec::new();
         while slots > 0
             && let Some(Reverse((cosmetic, _, pos))) = order.pop()
         {
             let pos = ChunkPos(pos.into());
-            let column = pos.0.xz();
+            let column = pos.column();
             let refreshes =
                 cosmetic && !self.loading && !refreshed.contains(&column);
             // Nothing after the first refresh is any more urgent. Too many of them would
@@ -619,7 +622,7 @@ impl MeshQueue {
             && scene.light.idle()
             && bounds
                 .border
-                .columns(self.center.0.xz(), bounds.view_radius)
+                .columns(self.center.column(), bounds.view_radius)
                 .all(|column| scene.chunks.complete(column))
         {
             tracing::info!(
@@ -746,7 +749,7 @@ mod tests {
         }
         mirror.block(water, BlockId(3));
         // Keep this leaf below the tropical threshold so a bucket changes its color.
-        let climate = Harness::climate_of(leaf.0.xz(), 10, 0, 0);
+        let climate = Harness::climate_of(leaf.column(), 10, 0, 0);
         mirror
             .0
             .world_mut()
@@ -757,7 +760,9 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Unload(ColumnUnload(retired.0.xz())));
+            .write_message(TerrainEvent::Unload(ColumnUnload(
+                retired.column(),
+            )));
         mirror.settle();
         mirror.change_bucket();
         let queue = mirror.0.world().resource::<MeshQueue>();
@@ -909,7 +914,7 @@ mod tests {
         mirror.block(other, BlockId(2));
         mirror.settle();
         assert_eq!(mirror.leaf_color(pos), [1.; 4]);
-        mirror.send_climate(pos.0.xz());
+        mirror.send_climate(pos.column());
         mirror.0.update();
         let queue = mirror.0.world().resource::<MeshQueue>();
         assert!(queue.jobs.waiting.is_empty());
@@ -926,8 +931,8 @@ mod tests {
         let pos = ChunkPos(IVec3::ZERO);
         mirror.block(pos, BlockId(2));
         // Submit the first job before its tints arrive.
-        mirror.light(pos.0.xz());
-        mirror.send_climate(pos.0.xz());
+        mirror.light(pos.column());
+        mirror.send_climate(pos.column());
         // Stop on the first publication, before the next frame can submit a retint.
         let start = Instant::now();
         loop {
@@ -945,7 +950,7 @@ mod tests {
         // Water has no tint mask, while the rock fixture tints its top face.
         mirror.block(pos, BlockId(3));
         mirror.0.update();
-        mirror.light(pos.0.xz());
+        mirror.light(pos.column());
         let queue = mirror.0.world().resource::<MeshQueue>();
         assert!(!queue.jobs.running[&pos].request.cosmetic);
         mirror.settle();
@@ -958,7 +963,7 @@ mod tests {
         let mut mirror = Harness::new();
         let center = ChunkPos(IVec3::Y);
         let (rock, air) = (BlockId(1), BlockId::AIR);
-        let columns = ChunkPos::column_neighborhood(IVec2::ZERO);
+        let columns = ColumnPos::default().neighborhood();
         for pos in columns.flat_map(ChunkPos::column_layers) {
             let id = if pos.0.y < 3 { rock } else { air };
             mirror.send_layer(pos, ChunkStorage::Uniform(id));
@@ -1138,7 +1143,7 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Unload(ColumnUnload(pos.0.xz())));
+            .write_message(TerrainEvent::Unload(ColumnUnload(pos.column())));
         mirror.0.update();
         let world = mirror.0.world();
         assert!(world.get_entity(rock).is_err());
@@ -1168,7 +1173,9 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Unload(ColumnUnload(IVec2::X)));
+            .write_message(TerrainEvent::Unload(ColumnUnload(ColumnPos(
+                IVec2::X,
+            ))));
         mirror.0.update();
         assert!(mirror.0.world().resource::<MeshQueue>().idle());
         assert_eq!(faces(&mut mirror), 6);
@@ -1273,7 +1280,7 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Unload(ColumnUnload(pos.0.xz())));
+            .write_message(TerrainEvent::Unload(ColumnUnload(pos.column())));
         mirror.0.update();
         assert!(mirror.0.world().get_entity(entity).is_err());
         assert!(
@@ -1290,7 +1297,7 @@ mod tests {
                 .world()
                 .resource::<ClientLight>()
                 .levels
-                .is_lit(pos.0.xz())
+                .is_lit(pos.column())
         );
         assert_eq!(mirror.0.world().resource::<MeshQueue>().published(), 0);
     }

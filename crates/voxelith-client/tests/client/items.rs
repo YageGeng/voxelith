@@ -4,7 +4,8 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy::{math::DVec3, mesh::MeshTag, prelude::*};
 use voxelith_client::{ClientContent, ClientInventory, TerrainMaterial};
 use voxelith_core::{
-    GameMode, HeldSlot::Hotbar, Inventory, InventoryAction, ItemId, ItemStack,
+    ColumnPos, GameMode, HeldSlot::Hotbar, Inventory, InventoryAction, ItemId,
+    ItemStack,
 };
 use voxelith_protocol::{
     DroppedItem, InventoryRequest, InventorySnapshot, ItemPosition,
@@ -164,7 +165,7 @@ fn dropped_item_entity_gets_mesh() {
         .unwrap();
     let pos = voxelith_core::ChunkPos(IVec3::ZERO);
     session.block(pos, torch);
-    session.light(IVec2::ZERO);
+    session.light(ColumnPos::default());
     let world = session.0.world();
     // The light reaches the shader through the tag, so the geometry stays shared.
     assert_eq!(world.get::<Mesh3d>(layer).unwrap().0, mesh.0);

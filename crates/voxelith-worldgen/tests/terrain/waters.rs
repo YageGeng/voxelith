@@ -6,8 +6,8 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 use voxelith_climate::ClimateClock;
 use voxelith_core::{
-    BlockId, BlockRegistry, BlockShape, CHUNK_SIZE, Face, LocalIndex,
-    SEA_LEVEL, WaterUse, WorldBorder,
+    BlockId, BlockRegistry, BlockShape, CHUNK_SIZE, ColumnPos, Face,
+    LocalIndex, SEA_LEVEL, WaterUse, WorldBorder,
 };
 use voxelith_worldgen::Generator;
 
@@ -82,8 +82,8 @@ impl Survey {
 
     /// Check all water of one column and count every plant that belongs to it.
     fn check(&self, pos: IVec2, counts: &mut HashMap<BlockId, usize>) {
-        let column = Column(self.world.generate_column(pos));
-        let climate = self.world.column_climate(pos);
+        let column = Column(self.world.generate_column(ColumnPos(pos)));
+        let climate = self.world.column_climate(ColumnPos(pos));
         for (i, &annual) in climate.temperature.iter().enumerate() {
             let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
             let p = pos * CHUNK_SIZE + IVec2::new(x.into(), z.into());
@@ -216,9 +216,10 @@ fn the_shelf_is_planted() {
     let salt = survey.registry.id("base:water-salt").unwrap();
     let count = |pos: IVec2| {
         // Most columns hold no shelf, so generate their blocks only on demand.
-        let column =
-            LazyCell::new(|| Column(survey.world.generate_column(pos)));
-        let climate = survey.world.column_climate(pos);
+        let column = LazyCell::new(|| {
+            Column(survey.world.generate_column(ColumnPos(pos)))
+        });
+        let climate = survey.world.column_climate(ColumnPos(pos));
         let (mut beds, mut planted) = (0, 0);
         for (i, &annual) in climate.temperature.iter().enumerate() {
             let (x, _, z) = LocalIndex::from_column(i, 0).xyz();

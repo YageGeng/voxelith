@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use glam::{IVec3, Vec3Swizzles};
+use glam::IVec3;
 use typed_builder::TypedBuilder;
 
 use super::{
@@ -368,7 +368,7 @@ impl BlockRegistry {
     ) -> bool {
         let base = pos.chunk();
         let (x, y, z) = pos.local().xyz();
-        ChunkPos::column_layers(base.0.xz())
+        ChunkPos::column_layers(base.column())
             .filter(|chunk| chunk.0.y >= base.0.y)
             .any(|chunk| {
                 let Some(cells) = layer(chunk) else {

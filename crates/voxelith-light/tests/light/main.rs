@@ -9,14 +9,14 @@ use std::collections::{HashMap, HashSet};
 use glam::{IVec2, IVec3, Vec3Swizzles, ivec2, ivec3};
 use voxelith_core::{
     BlockId, BlockPos, CELL_COUNT, CHUNK_SIZE, COLUMN_CELLS, ChunkPos,
-    ChunkStorage, LocalIndex, WORLD_HEIGHT,
+    ChunkStorage, ColumnPos, LocalIndex, WORLD_HEIGHT,
 };
 use voxelith_light::{BlockSource, ChunkLight, LightTables, WorldLight};
 
 #[derive(Default)]
 struct World {
     blocks: HashMap<ChunkPos, ChunkStorage>,
-    lit: HashSet<IVec2>,
+    lit: HashSet<ColumnPos>,
 }
 
 impl BlockSource for World {
@@ -51,7 +51,7 @@ impl World {
     }
 
     /// Load complete columns with a flat solid base below y=60.
-    fn load(&mut self, col: IVec2) {
+    fn load(&mut self, col: ColumnPos) {
         for pos in ChunkPos::column_layers(col) {
             let mut layer = ChunkStorage::Uniform(if pos.0.y < 2 {
                 Self::STONE
@@ -68,15 +68,15 @@ impl World {
     }
 
     /// Record membership independently of the engine's ready flag.
-    fn light(&mut self, sky: &mut WorldLight, col: IVec2) {
+    fn light(&mut self, sky: &mut WorldLight, col: ColumnPos) {
         self.lit.insert(col);
         // Go through a partial copy, as client workers do. The full solvers
         // below catch anything that lighting needs from outside the copy.
-        let mut region = sky.region(ChunkPos::column_neighborhood(col));
+        let mut region = sky.region(col.neighborhood());
         let changes = region.light_column(col, self);
         sky.merge(region);
         for &pos in self.blocks.keys() {
-            if (pos.0.xz() - col).abs().max_element() <= 1 {
+            if (pos.column() - col).abs().max_element() <= 1 {
                 assert!(changes.chunks.contains(&pos));
             }
         }
@@ -86,7 +86,7 @@ impl World {
     fn withdraw(
         &mut self,
         light: &mut WorldLight,
-        gone: &[IVec2],
+        gone: &[ColumnPos],
         edits: &[(IVec3, BlockId)],
     ) {
         let detached: Vec<_> = gone
@@ -99,10 +99,8 @@ impl World {
         let edits: Vec<_> =
             edits.iter().map(|&(p, id)| self.set(p, id)).collect();
         light.edit(&edits, self);
-        let mut region = light.region(
-            gone.iter()
-                .flat_map(|&col| ChunkPos::column_neighborhood(col)),
-        );
+        let mut region =
+            light.region(gone.iter().flat_map(|&col| col.neighborhood()));
         for column in detached {
             region.merge(column);
         }
@@ -232,7 +230,7 @@ impl World {
             }
         }
         for &pos in self.blocks.keys() {
-            if !self.lit.contains(&pos.0.xz()) {
+            if !self.lit.contains(&pos.column()) {
                 assert!(sky.chunk(pos).is_none());
                 continue;
             }
@@ -256,9 +254,9 @@ impl World {
         let mut world = Self::default();
         for z in -1..=1 {
             for x in -1..=1 {
-                let col = ivec2(x, z);
+                let col = ColumnPos::new(x, z);
                 world.load(col);
-                let o = col * 32;
+                let o = col.origin();
                 world.roof(
                     ivec3(o.x, 64 + x, o.y),
                     o + ivec2(22, 31),
@@ -280,9 +278,9 @@ impl World {
 fn open_sky_column_is_full_brightness() {
     let mut world = World::default();
     let mut sky = World::engine();
-    world.load(IVec2::ZERO);
-    world.light(&mut sky, IVec2::ZERO);
-    for pos in ChunkPos::column_layers(IVec2::ZERO) {
+    world.load(ColumnPos::default());
+    world.light(&mut sky, ColumnPos::default());
+    for pos in ChunkPos::column_layers(ColumnPos::default()) {
         for i in 0..CELL_COUNT as u16 {
             let p = pos.block(LocalIndex(i)).0;
             assert_eq!(
@@ -299,9 +297,9 @@ fn shaft_repair_and_extinguishing_preserve_the_other_channel() {
     let mut world = World::default();
     let mut light = World::engine();
     let torch = ivec3(16, 70, 16);
-    world.load(IVec2::ZERO);
+    world.load(ColumnPos::default());
     world.set(torch, World::TORCH);
-    world.light(&mut light, IVec2::ZERO);
+    world.light(&mut light, ColumnPos::default());
     assert_eq!(World::at(&light, torch), 15);
     assert_eq!(World::block(&light, torch), 14);
 
@@ -319,9 +317,9 @@ fn shaft_repair_and_extinguishing_preserve_the_other_channel() {
 fn overhang_decays_one_per_step() {
     let mut world = World::default();
     let mut sky = World::engine();
-    world.load(IVec2::ZERO);
+    world.load(ColumnPos::default());
     world.roof(ivec3(8, 64, 0), ivec2(31, 31), World::STONE);
-    world.light(&mut sky, IVec2::ZERO);
+    world.light(&mut sky, ColumnPos::default());
     assert_eq!(
         [8, 9, 10].map(|x| World::at(&sky, ivec3(x, 63, 16))),
         [14, 13, 12]
@@ -333,14 +331,14 @@ fn overhang_decays_one_per_step() {
 fn leaves_and_water_attenuate() {
     let mut world = World::default();
     let mut sky = World::engine();
-    world.load(IVec2::ZERO);
+    world.load(ColumnPos::default());
     for y in 70..72 {
         world.roof(ivec3(0, y, 0), ivec2(15, 31), World::LEAF);
     }
     for y in 60..65 {
         world.roof(ivec3(16, y, 0), ivec2(31, 31), World::WATER);
     }
-    world.light(&mut sky, IVec2::ZERO);
+    world.light(&mut sky, ColumnPos::default());
     assert_eq!(
         [71, 70, 69].map(|y| World::at(&sky, ivec3(7, y, 16))),
         [14, 13, 12]
@@ -353,10 +351,10 @@ fn leaves_and_water_attenuate() {
 fn sealed_cave_is_dark() {
     let mut world = World::default();
     let mut sky = World::engine();
-    world.load(IVec2::ZERO);
+    world.load(ColumnPos::default());
     let p = ivec3(12, 40, 12);
     world.set(p, BlockId::AIR);
-    world.light(&mut sky, IVec2::ZERO);
+    world.light(&mut sky, ColumnPos::default());
     assert_eq!(World::at(&sky, p), 0);
 }
 
@@ -365,10 +363,10 @@ fn sealed_cave_is_dark() {
 fn roof_darkens_below_and_removal_restores() {
     let mut world = World::default();
     let mut sky = World::engine();
-    world.load(IVec2::ZERO);
-    world.light(&mut sky, IVec2::ZERO);
+    world.load(ColumnPos::default());
+    world.light(&mut sky, ColumnPos::default());
     let p = ivec3(0, 96, 0);
-    let before: Vec<_> = ChunkPos::column_layers(IVec2::ZERO)
+    let before: Vec<_> = ChunkPos::column_layers(ColumnPos::default())
         .map(|pos| (pos, std::sync::Arc::clone(sky.chunk(pos).expect("lit"))))
         .collect();
     let changes = sky.edit(&[world.set(p, World::STONE)], &world);
@@ -386,8 +384,8 @@ fn roof_darkens_below_and_removal_restores() {
 fn closed_shaft_repairs_seeds_below_consecutive_edits() {
     let mut world = World::default();
     let mut sky = World::engine();
-    world.load(IVec2::ZERO);
-    world.light(&mut sky, IVec2::ZERO);
+    world.load(ColumnPos::default());
+    world.light(&mut sky, ColumnPos::default());
     let top = ivec3(8, 96, 8);
     let edits = [
         world.set(top, World::STONE),
@@ -403,13 +401,13 @@ fn closed_shaft_repairs_seeds_below_consecutive_edits() {
 fn light_crosses_into_lit_neighbour_only() {
     let mut world = World::default();
     let mut sky = World::engine();
-    world.load(IVec2::ZERO);
-    world.load(IVec2::X);
+    world.load(ColumnPos::default());
+    world.load(ColumnPos::new(1, 0));
     world.roof(ivec3(0, 64, 0), ivec2(31, 31), World::STONE);
-    world.light(&mut sky, IVec2::ZERO);
+    world.light(&mut sky, ColumnPos::default());
     assert_eq!(World::at(&sky, ivec3(31, 63, 16)), 0);
     world.check(&sky);
-    world.light(&mut sky, IVec2::X);
+    world.light(&mut sky, ColumnPos::new(1, 0));
     assert_eq!(World::at(&sky, ivec3(31, 63, 16)), 14);
     world.check(&sky);
 }
@@ -419,9 +417,9 @@ fn light_crosses_into_lit_neighbour_only() {
 fn slab_roof_blocks_downward_light() {
     let mut world = World::default();
     let mut sky = World::engine();
-    world.load(IVec2::ZERO);
+    world.load(ColumnPos::default());
     world.roof(ivec3(8, 64, 0), ivec2(31, 31), World::SLAB);
-    world.light(&mut sky, IVec2::ZERO);
+    world.light(&mut sky, ColumnPos::default());
     for x in 8..32 {
         assert_eq!(World::at(&sky, ivec3(x, 64, 16)), ChunkLight::MAX);
         assert!(World::at(&sky, ivec3(x, 63, 16)) < ChunkLight::MAX);
@@ -437,8 +435,8 @@ fn light_independent_of_column_order() {
     let mut b = World::engine();
     for x in -1..=1 {
         for z in -1..=1 {
-            world.light(&mut a, ivec2(x, z));
-            world.light(&mut b, ivec2(-x, -z));
+            world.light(&mut a, ColumnPos(ivec2(x, z)));
+            world.light(&mut b, ColumnPos(ivec2(-x, -z)));
         }
     }
     for &pos in world.blocks.keys() {
@@ -454,12 +452,12 @@ fn incremental_matches_full_recompute() {
     let mut sky = World::engine();
     let mut rng = fastrand::Rng::with_seed(0x5a17);
     for _ in 0..200 {
-        let col = ivec2(rng.i32(-1..=1), rng.i32(-1..=1));
+        let col = ColumnPos::new(rng.i32(-1..=1), rng.i32(-1..=1));
         match rng.u8(0..5) {
             0 | 1 if !world.lit.contains(&col) => world.light(&mut sky, col),
             0 | 1 => {
                 // An edit may reach the neighbours before the withdrawal does.
-                let start = col * 32 + IVec2::splat(15);
+                let start = col.origin() + IVec2::splat(15);
                 let edits: Vec<_> = (0..rng.usize(0..=12))
                     .map(|_| {
                         let xz = (start
@@ -474,7 +472,8 @@ fn incremental_matches_full_recompute() {
             kind => {
                 let count = if kind == 2 { 1 } else { rng.usize(2..=12) };
                 let mut edits = Vec::new();
-                let start = col * 32 + ivec2(rng.i32(0..32), rng.i32(0..32));
+                let start =
+                    col.origin() + ivec2(rng.i32(0..32), rng.i32(0..32));
                 for _ in 0..count {
                     let xz = (start + ivec2(rng.i32(-2..=2), rng.i32(-2..=2)))
                         .clamp(IVec2::splat(-32), IVec2::splat(63));
@@ -499,16 +498,16 @@ fn incremental_matches_full_recompute() {
 fn unload_removes_light_that_came_from_column() {
     let mut world = World::default();
     let mut sky = World::engine();
-    world.load(IVec2::ZERO);
-    world.load(IVec2::X);
+    world.load(ColumnPos::default());
+    world.load(ColumnPos::new(1, 0));
     world.roof(ivec3(0, 64, 0), ivec2(31, 31), World::STONE);
-    world.light(&mut sky, IVec2::X);
-    world.light(&mut sky, IVec2::ZERO);
+    world.light(&mut sky, ColumnPos::new(1, 0));
+    world.light(&mut sky, ColumnPos::default());
     let p = ivec3(31, 63, 16);
     assert_eq!(World::at(&sky, p), 14);
-    world.lit.remove(&IVec2::X);
+    world.lit.remove(&ColumnPos::new(1, 0));
     world.blocks.retain(|pos, _| pos.0.xz() != IVec2::X);
-    sky.unload_columns(&[IVec2::X], &world);
+    sky.unload_columns(&[ColumnPos(IVec2::X)], &world);
     assert_eq!(World::at(&sky, p), 0);
     world.check(&sky);
 }
@@ -518,10 +517,10 @@ fn unload_removes_light_that_came_from_column() {
 fn torch_light_falls_off_by_one() {
     let mut world = World::default();
     let mut light = World::engine();
-    world.load(IVec2::ZERO);
+    world.load(ColumnPos::default());
     let p = ivec3(16, 90, 16);
     world.set(p, World::TORCH);
-    world.light(&mut light, IVec2::ZERO);
+    world.light(&mut light, ColumnPos::default());
     for distance in 0..=14 {
         for step in [IVec3::X, IVec3::NEG_Y] {
             let q = p + distance * step;
@@ -537,7 +536,7 @@ fn torch_light_falls_off_by_one() {
 fn block_light_respects_opacity_and_faces() {
     let mut world = World::default();
     let mut light = World::engine();
-    world.load(IVec2::ZERO);
+    world.load(ColumnPos::default());
     let p = ivec3(12, 40, 12);
     world.set(p, World::TORCH);
     world.set(p + IVec3::X, World::LEAF);
@@ -546,7 +545,7 @@ fn block_light_respects_opacity_and_faces() {
     world.set(p + 5 * IVec3::X, BlockId::AIR);
     world.set(p + IVec3::Y, World::SLAB);
     world.set(p - IVec3::X, World::OPAQUE_EMITTER);
-    world.light(&mut light, IVec2::ZERO);
+    world.light(&mut light, ColumnPos::default());
     assert_eq!(
         [1, 2, 3, 4, 5].map(|i| World::block(&light, p + i * IVec3::X)),
         [13, 12, 8, 0, 0]
@@ -562,7 +561,7 @@ fn block_light_edit_matches_full_relight() {
     let mut world = World::default();
     let mut light = World::engine();
     let mut rng = fastrand::Rng::with_seed(0x1a17);
-    for col in [IVec2::ZERO, IVec2::X] {
+    for col in [ColumnPos::default(), ColumnPos::new(1, 0)] {
         world.load(col);
         for _ in 0..500 {
             let p = ivec3(
@@ -614,27 +613,27 @@ fn block_light_edit_matches_full_relight() {
 fn block_light_crosses_into_late_column() {
     let mut world = World::default();
     let mut light = World::engine();
-    world.load(IVec2::ZERO);
-    world.load(IVec2::X);
+    world.load(ColumnPos::default());
+    world.load(ColumnPos::new(1, 0));
     let edge = ivec3(31, 64, 16);
-    world.light(&mut light, IVec2::ZERO);
+    world.light(&mut light, ColumnPos::default());
     let changes = light.edit(&[world.set(edge, World::TORCH)], &world);
     assert!(changes.chunks.contains(&BlockPos(edge + IVec3::X).chunk()));
     assert_eq!(World::block(&light, edge), 14);
-    assert!(!light.is_lit(IVec2::X));
-    world.light(&mut light, IVec2::X);
+    assert!(!light.is_lit(ColumnPos(IVec2::X)));
+    world.light(&mut light, ColumnPos::new(1, 0));
     assert_eq!(World::block(&light, edge + IVec3::X), 13);
     let before = light.clone();
-    world.lit.remove(&IVec2::X);
-    light.unload_columns(&[IVec2::X], &world);
+    world.lit.remove(&ColumnPos::new(1, 0));
+    light.unload_columns(&[ColumnPos(IVec2::X)], &world);
     world.check_relight(&light);
-    world.light(&mut light, IVec2::X);
+    world.light(&mut light, ColumnPos::new(1, 0));
     for &pos in world.blocks.keys() {
         assert_eq!(before.chunk(pos), light.chunk(pos));
     }
     // Unload the emitter after its block data has already been discarded.
     world.blocks.retain(|pos, _| pos.0.xz() != IVec2::ZERO);
-    light.unload_columns(&[IVec2::ZERO], &world);
+    light.unload_columns(&[ColumnPos::default()], &world);
     assert_eq!(World::block(&light, edge + IVec3::X), 0);
     assert!(light.chunk(BlockPos(edge).chunk()).is_none());
 }
@@ -650,8 +649,8 @@ fn block_light_order_independent() {
     let mut b = World::engine();
     for x in -1..=1 {
         for z in -1..=1 {
-            world.light(&mut a, ivec2(x, z));
-            world.light(&mut b, ivec2(-x, -z));
+            world.light(&mut a, ColumnPos(ivec2(x, z)));
+            world.light(&mut b, ColumnPos(ivec2(-x, -z)));
         }
     }
     assert_eq!(World::block(&a, ivec3(32, 66, 32)), 13);
@@ -670,7 +669,7 @@ fn stale_torch_palette_stays_dark() {
     world.set(p, World::OUT);
     for x in -1..=1 {
         for z in -1..=1 {
-            light.light_column(ivec2(x, z), &world);
+            light.light_column(ColumnPos(ivec2(x, z)), &world);
         }
     }
     for &pos in world.blocks.keys() {
@@ -682,16 +681,16 @@ fn stale_torch_palette_stays_dark() {
     light.edit(&[world.set(p, World::TORCH)], &world);
     // A distant emitter must not illuminate an out-of-range column.
     let distant = ivec2(2, 0);
-    world.load(distant);
-    light.light_column(distant, &world);
+    world.load(ColumnPos(distant));
+    light.light_column(ColumnPos(distant), &world);
     assert_eq!(World::block(&light, ivec3(64, 66, 31)), 0);
     let diagonal = IVec2::ONE;
-    light.unload_columns(&[diagonal], &world);
-    light.light_column(diagonal, &world);
+    light.unload_columns(&[ColumnPos(diagonal)], &world);
+    light.light_column(ColumnPos(diagonal), &world);
     assert_eq!(World::block(&light, ivec3(32, 66, 32)), 12);
     light.edit(&[world.set(p, World::OUT)], &world);
-    light.unload_columns(&[diagonal], &world);
-    light.light_column(diagonal, &world);
+    light.unload_columns(&[ColumnPos(diagonal)], &world);
+    light.light_column(ColumnPos(diagonal), &world);
     assert_eq!(World::block(&light, ivec3(32, 66, 32)), 0);
 }
 
@@ -700,8 +699,8 @@ fn stale_torch_palette_stays_dark() {
 fn batch_unload_withdraws_light_that_crossed_several_columns() {
     let mut world = World::default();
     let mut light = World::engine();
-    let kept = ivec2(1, 1);
-    let gone = [ivec2(2, 2), ivec2(1, 2), ivec2(2, 1)];
+    let kept = ColumnPos::new(1, 1);
+    let gone = [(2, 2), (1, 2), (2, 1)].map(|(x, z)| ColumnPos::new(x, z));
     for col in gone.into_iter().chain([kept]) {
         world.load(col);
     }
@@ -728,8 +727,7 @@ fn batch_unload_matches_full_relight() {
             let xz = ivec2(rng.i32(-6..=38), rng.i32(-6..=38));
             world.set(ivec3(xz.x, 67, xz.y), World::TORCH);
         }
-        let mut cols: Vec<_> =
-            ChunkPos::column_neighborhood(IVec2::ZERO).collect();
+        let mut cols: Vec<_> = ColumnPos::default().neighborhood().collect();
         rng.shuffle(&mut cols);
         for &col in &cols {
             world.light(&mut light, col);

@@ -17,7 +17,7 @@ use glam::{IVec2, IVec3, Vec3Swizzles};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     Abundance, BlockId, BlockPos, BlockRegistry, CELL_COUNT, CHUNK_SIZE,
-    ChunkCells, Content, LocalIndex, SEA_LEVEL, WorldBorder,
+    ChunkCells, ColumnPos, Content, LocalIndex, SEA_LEVEL, WorldBorder,
 };
 use voxelith_worldgen::{Generator, OreId, WorldGenConfig};
 
@@ -199,11 +199,11 @@ impl Survey {
         let end = (spawn.xz() + radius).div_euclid(size);
         for z in start.y..=end.y {
             for x in start.x..=end.x {
-                let column = IVec2::new(x, z);
+                let column = ColumnPos::new(x, z);
                 let chunks = world.generate_column(column);
                 self.search(column, &chunks, &mut tally, &mut cells);
                 for index in 0..(CHUNK_SIZE * CHUNK_SIZE) {
-                    let p = column * CHUNK_SIZE
+                    let p = column.origin()
                         + IVec2::new(index % CHUNK_SIZE, index / CHUNK_SIZE);
                     if p.distance_squared(spawn.xz()) <= radius * radius {
                         let height = world.surface_height(p.x, p.y);
@@ -250,7 +250,7 @@ impl Survey {
     /// Note everything of interest in one column.
     fn search(
         &self,
-        column: IVec2,
+        column: ColumnPos,
         chunks: &[ChunkCells],
         tally: &mut Tally,
         cells: &mut [HashSet<IVec3>],
@@ -346,10 +346,10 @@ impl Survey {
         let world = self.world(seed);
         let mut counts = [BTreeMap::new(), BTreeMap::new()];
         for i in 0..400 {
-            let column = IVec2::new(i % 20 - 10, i / 20 - 10) * 13;
+            let column = ColumnPos::new((i % 20 - 10) * 13, (i / 20 - 10) * 13);
             let chunks = world.generate_column(column);
             for (x, z) in [(3, 5), (19, 8), (9, 21), (28, 27)] {
-                let p = column * CHUNK_SIZE + IVec2::new(x, z);
+                let p = column.origin() + IVec2::new(x, z);
                 let ground = world.surface_height(p.x, p.y);
                 if ground < SEA_LEVEL {
                     continue;

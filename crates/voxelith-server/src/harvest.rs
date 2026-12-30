@@ -2,11 +2,12 @@
 //! cuttings that grow up or wither.
 use std::cell::OnceCell;
 
-use bevy::math::{IVec2, IVec3};
+use bevy::math::IVec3;
 use voxelith_climate::{GameTime, Latitude};
 use voxelith_core::{
     Berry, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE,
-    COLUMN_CELLS, CellState, Chunk, ChunkPos, Face, LocalIndex, WildCrop,
+    COLUMN_CELLS, CellState, Chunk, ChunkPos, ColumnPos, Face, LocalIndex,
+    WildCrop,
 };
 use voxelith_protocol::ColumnClimate;
 
@@ -135,7 +136,7 @@ impl Simulation {
     /// Every one of them has a record of its hour, so no cell needs a scan.
     pub(crate) fn regrow(
         &self,
-        column: IVec2,
+        column: ColumnPos,
         layers: [&Chunk; CHUNK_LAYERS as usize],
         time: GameTime,
         changes: &mut [LayerChanges; CHUNK_LAYERS as usize],

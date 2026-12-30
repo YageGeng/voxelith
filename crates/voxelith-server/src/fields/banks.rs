@@ -1,8 +1,8 @@
 //! The water around farmland, seen one slice of a chunk at a time.
 use bevy::math::{IVec2, IVec3, Vec3Swizzles};
 use voxelith_core::{
-    BlockDef, BlockId, BlockPos, CHUNK_SIZE, ChunkPos, Farm, FarmWater, Flow,
-    LocalIndex,
+    BlockDef, BlockId, BlockPos, CHUNK_SIZE, ChunkPos, ColumnPos, Farm,
+    FarmWater, Flow, LocalIndex,
 };
 
 use crate::{ChunkMap, environment::Simulation};
@@ -103,13 +103,13 @@ impl Banks {
 
 impl ChunkMap {
     /// List every column with a cell of the square around this one, each of them once.
-    pub(crate) fn columns_around(pos: BlockPos, reach: u8) -> Vec<IVec2> {
+    pub(crate) fn columns_around(pos: BlockPos, reach: u8) -> Vec<ColumnPos> {
         let reach = i32::from(reach);
         let mut columns: Vec<_> = [(-1, -1), (-1, 1), (1, -1), (1, 1)]
             .map(|(x, z)| BlockPos(pos.0 + IVec3::new(x, 0, z) * reach))
             .map(|corner| corner.column())
             .into();
-        columns.sort_unstable_by_key(IVec2::to_array);
+        columns.sort_unstable_by_key(|it| it.to_array());
         columns.dedup();
         columns
     }
@@ -117,7 +117,11 @@ impl ChunkMap {
     /// Look again at the water around the farmland of a column, before an hour passes.
     ///
     /// Next to chunks that are not in memory the last answer stays.
-    pub(crate) fn irrigate(&mut self, column: IVec2, simulation: &Simulation) {
+    pub(crate) fn irrigate(
+        &mut self,
+        column: ColumnPos,
+        simulation: &Simulation,
+    ) {
         let mut count = 0;
         for pos in ChunkPos::column_layers(column) {
             let Some(chunk) = self.0.get(&pos) else {

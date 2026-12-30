@@ -6,7 +6,7 @@ use std::{
 
 use glam::{IVec2, Vec3Swizzles};
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, WORLD_HEIGHT};
+use voxelith_core::{BlockId, BlockPos, ColumnPos, WORLD_HEIGHT};
 
 use crate::{
     Generator, Settlements, WorldSeed,
@@ -233,7 +233,7 @@ impl Generator {
     /// Find out what in a column belongs to people who live there. This may have to look at
     /// a lot of terrain, so nobody should wait for it, and whoever asks more than once should
     /// keep the answer.
-    pub fn estate(&self, column: IVec2) -> Estate {
+    pub fn estate(&self, column: ColumnPos) -> Estate {
         // Nobody lives beyond the border, where the numbers may not have room for a square.
         if !self.rules().border.contains_column(column) {
             return Estate::default();
@@ -312,7 +312,7 @@ impl ColumnPass<'_> {
         let Some(settlements) = &self.world.rules().settlements else {
             return surfaces;
         };
-        let own = IRect::column(self.origin / CHUNK_SIZE);
+        let own = IRect::column(BlockPos::level(self.origin).column());
         for building in colonies.iter().flat_map(|it| &it.buildings) {
             let house = settlements.houses.get(building.house);
             let house = house.expect("resolved house");
@@ -359,6 +359,7 @@ impl ColumnPass<'_> {
 #[cfg(test)]
 mod tests {
     use std::{collections::HashMap, thread};
+    use voxelith_core::CHUNK_SIZE;
 
     use glam::IVec3;
     use voxelith_core::{
@@ -369,7 +370,7 @@ mod tests {
     use crate::tests::Bundled;
 
     /// The finished blocks around some houses, column by column.
-    struct Land(HashMap<IVec2, Vec<ChunkCells>>);
+    struct Land(HashMap<ColumnPos, Vec<ChunkCells>>);
 
     impl Land {
         /// Generate the columns of an area, all of them in one world.
@@ -564,7 +565,7 @@ mod tests {
             for far in [IVec2::splat(x), IVec2::new(x, 0), IVec2::new(0, x)] {
                 assert!(!world.is_built(far));
                 assert!(world.nearest_village(far).is_none());
-                assert!(world.estate(far).0.is_empty());
+                assert!(world.estate(ColumnPos(far)).0.is_empty());
             }
         }
         let edge = WorldBorder::DEFAULT_RADIUS - 1;

@@ -67,7 +67,7 @@ impl ColumnPass<'_> {
         if trees.species.is_empty() {
             return Vec::new();
         }
-        let cave = self.world.opening(self.origin / CHUNK_SIZE);
+        let cave = self.world.opening(BlockPos::level(self.origin).column());
         // Preserve tree channels and traversal order while sharing grid clipping.
         self.jittered_sites(trees.spacing, WorldSeed::TREE_JITTER)
             .filter(|&(p, _)| {
@@ -152,8 +152,8 @@ impl ColumnPass<'_> {
             });
             let places = around.filter_map(|p| {
                 // Neighbouring columns never have to know about it.
-                let own =
-                    BlockPos::level(p).column() == self.origin / CHUNK_SIZE;
+                let own = BlockPos::level(p).column()
+                    == BlockPos::level(self.origin).column();
                 let pos = BlockPos::level(p);
                 let index = own.then(|| pos.local().column())?;
                 let surface = surfaces.get(index)?;
@@ -340,6 +340,7 @@ impl Trees {
 #[cfg(test)]
 mod tests {
     use std::collections::{HashMap, HashSet};
+    use voxelith_core::ColumnPos;
 
     use super::*;
     use crate::{
@@ -439,8 +440,8 @@ mod tests {
         for (xs, zs) in [(16..20, -304..-302), (24..26, -304..-300)] {
             for z in zs {
                 for x in xs.clone() {
-                    let column = IVec2::new(x, z);
-                    let origin = column * CHUNK_SIZE;
+                    let column = ColumnPos::new(x, z);
+                    let origin = column.origin();
                     let region = after.region((origin.x, origin.y).into());
                     let chunks = after.generate_column(column);
                     for dz in 0..CHUNK_SIZE {
@@ -563,7 +564,7 @@ mod tests {
             .position(|f| f.code == "wetland")
             .unwrap() as u8;
         let world = Generator::new(1, WorldBorder::DEFAULT_RADIUS, pack.config);
-        let pass = ColumnPass::new(&world, IVec2::ZERO);
+        let pass = ColumnPass::new(&world, ColumnPos::default());
         for (temperature, pool_depth, wood) in [
             (4., 0, Some("spruce")),
             (4., 1, None),
@@ -598,7 +599,7 @@ mod tests {
         let pack = Bundled::load();
         let log = pack.registry.id("base:log-mangrove").unwrap();
         let world = Generator::new(1, WorldBorder::DEFAULT_RADIUS, pack.config);
-        let pass = ColumnPass::new(&world, IVec2::ZERO);
+        let pass = ColumnPass::new(&world, ColumnPos::default());
         for (depth, seaside, expected) in [
             (1, true, true),
             (2, true, true),
@@ -634,7 +635,7 @@ mod tests {
         assert!(!range.contains(26., 0.5_f32.next_up()));
         let acacia = pack.registry.id("base:log-acacia").unwrap();
         let world = Generator::new(1, WorldBorder::DEFAULT_RADIUS, pack.config);
-        let pass = ColumnPass::new(&world, IVec2::ZERO);
+        let pass = ColumnPass::new(&world, ColumnPos::default());
         let mut surface = Surface::builder()
             .y(SEA_LEVEL + 6)
             .temperature(26.)
@@ -730,11 +731,14 @@ mod tests {
                 assert!(crossed, "no crossing for {kind}, seed {seed}");
                 // Compare air too, including the clipped rim, to catch extra or wrapped branches.
                 let top = expected.keys().map(|p| p.y).max().unwrap();
-                for column in
-                    [IVec2::ZERO, IVec2::NEG_X, IVec2::NEG_Y, IVec2::NEG_ONE]
-                {
+                for column in [
+                    ColumnPos(IVec2::ZERO),
+                    ColumnPos(IVec2::NEG_X),
+                    ColumnPos(IVec2::NEG_Y),
+                    ColumnPos(IVec2::NEG_ONE),
+                ] {
                     let chunks = world.generate_column(column);
-                    let origin = column * CHUNK_SIZE;
+                    let origin = column.origin();
                     for y in grove.surface.y + 1..=top {
                         let layer =
                             &chunks[(y / CHUNK_SIZE).cast_unsigned() as usize];
@@ -792,8 +796,8 @@ mod tests {
             }
         }
         overlaps.retain(|(p, _)| !wood.contains(p));
-        let left = IVec2::NEG_X;
-        let right = IVec2::ZERO;
+        let left = ColumnPos(IVec2::NEG_X);
+        let right = ColumnPos::default();
         let forward = [a.generate_column(left), a.generate_column(right)];
         let reverse = [b.generate_column(right), b.generate_column(left)];
         for side in [0, 1] {
@@ -952,7 +956,8 @@ mod tests {
             let mut best = f32::INFINITY;
             let mut count = 0;
             for step in 0..33 * 33 {
-                let column = center + IVec2::new(step % 33, step / 33) - 16;
+                let column =
+                    center + IVec2::new(step % 33 - 16, step / 33 - 16);
                 for (y, layer) in
                     world.generate_column(column).iter().enumerate()
                 {

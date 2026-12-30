@@ -5,8 +5,8 @@ use glam::{IVec2, Vec3Swizzles};
 use typed_builder::TypedBuilder;
 use voxelith_climate::ClimateClock;
 use voxelith_core::{
-    BlockId, BlockRegistry, BlockSupport, CHUNK_SIZE, LocalIndex, SEA_LEVEL,
-    WaterUse, WorldBorder,
+    BlockId, BlockRegistry, BlockSupport, CHUNK_SIZE, ColumnPos, LocalIndex,
+    SEA_LEVEL, WaterUse, WorldBorder,
 };
 use voxelith_worldgen::Generator;
 
@@ -76,9 +76,9 @@ impl Survey {
 
     /// Check all clay of one column and everything around it.
     fn check(&self, pos: IVec2) -> Counts {
-        let column = Column(self.world.generate_column(pos));
-        let climate = self.world.column_climate(pos);
-        for (root, _) in self.world.tree_roots(pos) {
+        let column = Column(self.world.generate_column(ColumnPos(pos)));
+        let climate = self.world.column_climate(ColumnPos(pos));
+        for (root, _) in self.world.tree_roots(ColumnPos(pos)) {
             let (x, _, z) = root.local().xyz();
             let ground = column.at(x, root.0.y - 1, z);
             assert!(![self.turf, self.clay].contains(&ground), "{root:?}");

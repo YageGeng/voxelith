@@ -226,7 +226,7 @@ mod tests {
         let mut looks = Vec::new();
         for steps in 0..3 {
             session.block(chunk, leaves);
-            session.send_climate(chunk.0.xz());
+            session.send_climate(chunk.column());
             session.settle();
             let world = session.0.world_mut();
             let old = world.query_filtered::<Entity, With<Flake>>();
@@ -244,7 +244,7 @@ mod tests {
                     cells: vec![(chunk.block(at), leaves)],
                 }),
                 TerrainEvent::Batch(BlockBatch { chunk, changes }),
-                TerrainEvent::Unload(ColumnUnload(chunk.0.xz())),
+                TerrainEvent::Unload(ColumnUnload(chunk.column())),
             ];
             world.write_message_batch(events.into_iter().take(steps + 1));
             session.0.update();

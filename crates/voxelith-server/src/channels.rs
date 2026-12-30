@@ -10,7 +10,8 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, COLUMN_CELLS, CellState, Chunk, ChunkPos, Flow, Span,
+    BlockId, BlockPos, COLUMN_CELLS, CellState, Chunk, ChunkPos, ColumnPos,
+    Flow, Span,
 };
 
 use crate::{
@@ -72,7 +73,7 @@ pub(crate) struct Channels {
     doubts: HashMap<BlockPos, usize>,
     /// Published channels that are wrong, by their columns, and whether they should be full.
     #[builder(default)]
-    flips: HashMap<IVec2, HashMap<BlockPos, bool>>,
+    flips: HashMap<ColumnPos, HashMap<BlockPos, bool>>,
 }
 
 impl FromWorld for Channels {

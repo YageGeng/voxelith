@@ -1,12 +1,12 @@
 //! Let hours pass over the farmland of a column, on the snapshot that a job holds.
 use std::ops::RangeInclusive;
 
-use bevy::math::{IVec2, IVec3};
+use bevy::math::IVec3;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{ClimateClock, GameTime, WeatherSample};
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, CellState, Chunk, ChunkPos,
-    Crop, EnvOffset, Farm, FarmWeather, Fertility, SEA_LEVEL,
+    ColumnPos, Crop, EnvOffset, Farm, FarmWeather, Fertility, SEA_LEVEL,
 };
 use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::{ColumnEnvironment, ColumnSurface};
@@ -43,7 +43,7 @@ impl Simulation {
     /// Columns without farmland cost nothing but a look at their empty tables.
     pub(crate) fn cultivate(
         &self,
-        column: IVec2,
+        column: ColumnPos,
         layers: [&Chunk; CHUNK_LAYERS as usize],
         surface: &ColumnSurface,
         potentials: &ColumnEnvironment,
@@ -118,7 +118,7 @@ impl Simulation {
     /// Collect the farmland of a column that is behind this hour.
     pub(super) fn plots<'a>(
         &'a self,
-        column: IVec2,
+        column: ColumnPos,
         layers: [&Chunk; CHUNK_LAYERS as usize],
         surface: &ColumnSurface,
         now: u32,
@@ -182,13 +182,13 @@ impl Simulation {
     /// Give every hour to all plots of a column, which share one look at the sky.
     fn pass(
         &self,
-        column: IVec2,
+        column: ColumnPos,
         hours: RangeInclusive<u32>,
         plots: &mut [Plot<'_>],
     ) {
         let climate =
             ColumnClimate::from((column, &self.model.climate(column)));
-        let middle = column * CHUNK_SIZE + CHUNK_SIZE / 2;
+        let middle = column.origin() + CHUNK_SIZE / 2;
         let middle = BlockPos(IVec3::new(middle.x, SEA_LEVEL, middle.y));
         // Only a crop minds the snow, and only where it can lie.
         let snow = plots

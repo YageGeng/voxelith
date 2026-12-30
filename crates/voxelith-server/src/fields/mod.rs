@@ -142,8 +142,9 @@ impl TerrainWriter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use std::{path::Path, sync::Arc};
+    use voxelith_core::ColumnPos;
 
-    use bevy::{ecs::system::RunSystemOnce, math::IVec2};
+    use bevy::ecs::system::RunSystemOnce;
     use voxelith_climate::{CalendarConfig, GameTime};
     use voxelith_core::{
         CHUNK_LAYERS, CHUNK_SIZE, Chunk, EnvOffset, FarmWater, Fertility,
@@ -163,7 +164,7 @@ mod tests {
     /// A column with farmland, without a server around it.
     struct Country {
         simulation: Simulation,
-        column: IVec2,
+        column: ColumnPos,
         layers: [Chunk; CHUNK_LAYERS as usize],
     }
 
@@ -173,12 +174,16 @@ mod tests {
         const CROPS: [&str; 3] = ["carrot", "grain", "flax"];
 
         /// Lay out farmland in every condition across the seam of two layers.
-        fn new(column: IVec2, hour: u32) -> Self {
+        fn new(column: ColumnPos, hour: u32) -> Self {
             Self::under(CalendarConfig::default(), column, hour)
         }
 
         /// Lay out the same farmland in a world with another calendar.
-        fn under(calendar: CalendarConfig, column: IVec2, hour: u32) -> Self {
+        fn under(
+            calendar: CalendarConfig,
+            column: ColumnPos,
+            hour: u32,
+        ) -> Self {
             let path = Path::new(BlockRegistry::BUNDLED_CONTENT);
             let content = crate::tests::Harness::pack();
             let config = WorldGenConfig::load(path, &content.blocks).unwrap();
@@ -257,7 +262,7 @@ mod tests {
 
         /// Plant carrots under the last snow of a winter. They grow as soon as that is gone.
         fn snowed_in(z: i32, start: u32) -> Self {
-            let mut country = Self::new(IVec2::new(3, z), start);
+            let mut country = Self::new(ColumnPos::new(3, z), start);
             let [soil, crop] =
                 ["farmland-high", "crop-carrot-2"].map(|code| country.id(code));
             let farm =
@@ -365,7 +370,7 @@ mod tests {
         // A mild place, one with deadly winters, and one in the south.
         let mut fates = [0; 3];
         for (z, start) in [(0, 1300), (-120, 900), (300, 200)] {
-            let column = IVec2::new(3, z);
+            let column = ColumnPos::new(3, z);
             let end = start + 1500;
             let poured = start + 333;
             let mut live = Country::new(column, start);
@@ -415,7 +420,7 @@ mod tests {
     #[test]
     fn a_crash_between_checkpoints_loses_nothing() {
         for (z, start) in [(0, 1300), (-120, 900)] {
-            let column = IVec2::new(3, z);
+            let column = ColumnPos::new(3, z);
             let mut live = Country::new(column, start);
             let mut disk = live.layers.clone();
             for layer in &mut live.layers {
@@ -499,7 +504,7 @@ mod tests {
     fn quiet_fields_are_saved_twice_a_day() {
         let start = 1300;
         let hours = |x: i32| {
-            let mut country = Country::new(IVec2::new(x, 0), start);
+            let mut country = Country::new(ColumnPos::new(x, 0), start);
             let air = Chunk::uniform(BlockId::AIR);
             country.layers[Country::GROUND + 1] = air;
             let mut disk = country.layers.clone();
@@ -519,7 +524,7 @@ mod tests {
         assert!(here.iter().all(|hour| !there.contains(hour)));
         // One long pass must not count as twelve short ones, whenever it ends.
         for end in start + 12..start + 24 {
-            let mut country = Country::new(IVec2::new(3, 0), start);
+            let mut country = Country::new(ColumnPos::new(3, 0), start);
             country.layers[Country::GROUND].dirty = false;
             country.visit(end);
             assert!(country.layers[Country::GROUND].dirty, "{end}");
@@ -578,7 +583,7 @@ mod tests {
         };
         for calendar in [CalendarConfig::default(), real] {
             let year = calendar.days_per_year() * 24;
-            let column = IVec2::new(3, -120);
+            let column = ColumnPos::new(3, -120);
             // The winter lies early in the last year and decides what is left at its end.
             let start = 3 * year / 4;
             let end = start + 3 * year;
@@ -604,7 +609,7 @@ mod tests {
     /// Salt water kills within the hour, and shows as the reason even on fallow land.
     #[test]
     fn salt_water_kills_the_crop() {
-        let mut country = Country::new(IVec2::new(3, 0), 1300);
+        let mut country = Country::new(ColumnPos::new(3, 0), 1300);
         for farm in country.layers[Country::GROUND].farms.values_mut() {
             farm.water = FarmWater::Salt;
         }
@@ -622,7 +627,7 @@ mod tests {
     /// Land without fields has no records to settle and nothing to save.
     #[test]
     fn columns_without_farmland_do_no_work() {
-        let mut country = Country::new(IVec2::new(3, 0), 1300);
+        let mut country = Country::new(ColumnPos::new(3, 0), 1300);
         for layer in &mut country.layers {
             layer.farms.clear();
         }
@@ -658,7 +663,7 @@ mod tests {
     /// Water reaches three cells at its own height, the nearest one counts, and salt wins.
     #[test]
     fn water_reaches_three_cells() {
-        let country = Country::new(IVec2::ZERO, 0);
+        let country = Country::new(ColumnPos::default(), 0);
         let [fresh, salt, ice] =
             ["water-fresh", "water-salt", "lake-ice"].map(|it| country.id(it));
         // The field lies at a corner, so its water is in another chunk.
@@ -717,7 +722,7 @@ mod tests {
             (field.0 + IVec3::new(0, 40, -1), false),
         ] {
             let farm = Farm::tilled(Fertility::High, FarmWater::Dry, 0);
-            let layers = ChunkPos::column_layers(IVec2::ZERO);
+            let layers = ChunkPos::column_layers(ColumnPos::default());
             let mut chunks = ChunkMap(
                 layers
                     .map(|it| (it, Chunk::uniform(BlockId::AIR)))

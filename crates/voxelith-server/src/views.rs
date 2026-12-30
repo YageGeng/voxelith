@@ -1,7 +1,7 @@
 //! What each client gets to hear of. Terrain has rules of its own, see [`Interest`](crate::Interest).
 use bevy::{math::DVec3, prelude::*};
 use bevy_replicon::shared::replication::visibility::VisibilityFilter;
-use voxelith_core::BlockPos;
+use voxelith_core::{BlockPos, ColumnPos};
 use voxelith_protocol::{AnimalPose, ItemPosition, PlayerPose};
 
 use crate::session::Session;
@@ -10,12 +10,12 @@ use crate::session::Session;
 /// near its own player.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 #[component(immutable)]
-pub(crate) struct Locale(IVec2);
+pub(crate) struct Locale(ColumnPos);
 
 /// The column that a client watches from.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 #[component(immutable)]
-pub(crate) struct Vantage(IVec2);
+pub(crate) struct Vantage(ColumnPos);
 
 impl VisibilityFilter for Locale {
     type ClientComponent = Vantage;

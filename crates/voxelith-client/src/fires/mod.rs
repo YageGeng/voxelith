@@ -286,6 +286,7 @@ impl RackDisplay {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use voxelith_core::ColumnPos;
 
     use super::*;
     use crate::{ClientContent, tests::Harness};
@@ -330,7 +331,7 @@ mod tests {
         let pit = world.spawn(pit).id();
         let mut items = world.query::<(Entity, &RestingItem, &Transform)>();
         session.block(ChunkPos(IVec3::ZERO), lit);
-        session.light(IVec2::ZERO);
+        session.light(ColumnPos::default());
         let mut show = |session: &mut Harness, rack: Option<ItemStack>| {
             let world = session.0.world_mut();
             world.get_mut::<FirePit>(pit).unwrap().top = rack.map(|stack| {
@@ -396,7 +397,7 @@ mod tests {
         let pit = world.spawn(pit).id();
         let mut items = world.query::<(&RestingItem, &Transform)>();
         session.block(ChunkPos(IVec3::ZERO), lit);
-        session.light(IVec2::ZERO);
+        session.light(ColumnPos::default());
         let stand = Vec3::new(3.5, 4.9375, 5.5);
         let raise = Vec3::Y * 0.25;
         let pot = item("base:cooking-pot");

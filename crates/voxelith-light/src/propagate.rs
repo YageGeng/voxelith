@@ -1,11 +1,11 @@
 //! Spread and withdraw light across the layers touched by one update.
 use std::{collections::VecDeque, sync::Arc};
 
-use glam::{IVec2, IVec3, Vec3Swizzles, ivec3};
+use glam::{IVec2, IVec3, ivec3};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, ChunkPos, ChunkStorage, Face,
-    LocalIndex, WORLD_HEIGHT,
+    BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, ChunkPos, ChunkStorage,
+    ColumnPos, Face, LocalIndex, WORLD_HEIGHT,
 };
 
 use crate::chunk::Channel;
@@ -139,9 +139,10 @@ impl<B: BlockSource> Update<'_, B> {
     const DOWN: u8 = 1 << Face::Down as u8;
 
     /// Refresh all meshes switching between a real column and fallback samples.
-    pub(super) fn invalidate_column(&mut self, column: IVec2) {
+    pub(super) fn invalidate_column(&mut self, column: ColumnPos) {
         self.writes.changes.chunks.extend(
-            ChunkPos::column_neighborhood(column)
+            column
+                .neighborhood()
                 .flat_map(ChunkPos::column_layers)
                 .filter(|&pos| self.blocks.chunk(pos).is_some()),
         );
@@ -216,7 +217,7 @@ impl<B: BlockSource> Update<'_, B> {
     }
 
     /// Find the lowest direct-sky cell in each shaft without allocating a layer list.
-    pub(super) fn seed(&mut self, column: IVec2) {
+    pub(super) fn seed(&mut self, column: ColumnPos) {
         let mut heights = [WORLD_HEIGHT; COLUMN_CELLS];
         let mut open = [true; COLUMN_CELLS];
         let mut remaining = COLUMN_CELLS;
@@ -248,7 +249,7 @@ impl<B: BlockSource> Update<'_, B> {
     }
 
     /// Decode only candidate palettes and seed sources below roofs as well as in air.
-    pub(super) fn seed_emitters(&mut self, column: IVec2) {
+    pub(super) fn seed_emitters(&mut self, column: ColumnPos) {
         for pos in ChunkPos::column_layers(column) {
             let storage = self.blocks.chunk(pos).expect("complete column");
             let tables = &self.world.tables;
@@ -275,7 +276,11 @@ impl<B: BlockSource> Update<'_, B> {
     }
 
     /// Settle local seeds before exchanging this channel with lit neighbours.
-    pub(super) fn light_channel(&mut self, column: IVec2, channel: Channel) {
+    pub(super) fn light_channel(
+        &mut self,
+        column: ColumnPos,
+        channel: Channel,
+    ) {
         self.propagate(Some(column), channel);
         self.borders(column, false, channel);
         self.settle(channel);
@@ -286,8 +291,12 @@ impl<B: BlockSource> Update<'_, B> {
         clippy::indexing_slicing,
         reason = "each offset is guarded by the corresponding x or z bound"
     )]
-    fn exposed_sides(&mut self, column: IVec2, heights: &[i32; COLUMN_CELLS]) {
-        let origin = column * CHUNK_SIZE;
+    fn exposed_sides(
+        &mut self,
+        column: ColumnPos,
+        heights: &[i32; COLUMN_CELLS],
+    ) {
+        let origin = column.origin();
         for (i, &height) in heights.iter().enumerate() {
             let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
             let mut end = height;
@@ -316,7 +325,7 @@ impl<B: BlockSource> Update<'_, B> {
     /// Compare opposite boundary strips before arrival propagation or withdrawal.
     pub(super) fn borders(
         &mut self,
-        column: IVec2,
+        column: ColumnPos,
         unloading: bool,
         channel: Channel,
     ) {
@@ -483,7 +492,7 @@ impl<B: BlockSource> Update<'_, B> {
     }
 
     /// Monotone BFS across open faces, initially confined to a newly loaded column.
-    fn propagate(&mut self, limit: Option<IVec2>, channel: Channel) {
+    fn propagate(&mut self, limit: Option<ColumnPos>, channel: Channel) {
         let mut cached: Option<Layer<'_>> = None;
         while let Some(p) = self.spread.pop_front() {
             let pos = p.chunk();
@@ -504,7 +513,7 @@ impl<B: BlockSource> Update<'_, B> {
                 }
                 let q = BlockPos(p.0 + face.normal());
                 let pos = q.chunk();
-                if limit.is_some_and(|column| pos.0.xz() != column) {
+                if limit.is_some_and(|column| pos.column() != column) {
                     continue;
                 }
                 if cached.as_ref().is_none_or(|layer| layer.pos != pos) {

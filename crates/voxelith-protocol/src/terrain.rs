@@ -10,14 +10,14 @@ use voxelith_climate::{
 };
 use voxelith_core::{
     Blank, BlockId, BlockPos, COLUMN_CELLS, Cast, CellNote, CellState,
-    ChunkCells, ChunkPos, Farm, FarmStall, ItemStack, LocalIndex, PitTop,
-    SignText, Smoulder,
+    ChunkCells, ChunkPos, ColumnPos, Farm, FarmStall, ItemStack, LocalIndex,
+    PitTop, SignText, Smoulder,
 };
 
 /// One X-fastest climate grid shared by all vertical layers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TypedBuilder)]
 pub struct ColumnClimate {
-    pub column: IVec2,
+    pub column: ColumnPos,
     #[serde(
         serialize_with = "ColumnClimate::serialize_grid",
         deserialize_with = "ColumnClimate::deserialize_grid"
@@ -116,13 +116,13 @@ impl ColumnClimate {
     }
 }
 
-impl From<(IVec2, &ClimateGrid)> for ColumnClimate {
+impl From<(ColumnPos, &ClimateGrid)> for ColumnClimate {
     /// Round to the nearest wire unit and saturate values outside its range.
     #[expect(
         clippy::cast_sign_loss,
         reason = "shares are clamped to the unsigned byte range before conversion"
     )]
-    fn from((column, data): (IVec2, &ClimateGrid)) -> Self {
+    fn from((column, data): (ColumnPos, &ClimateGrid)) -> Self {
         let share = |value: f32| {
             (value * Self::SHARE_SCALE)
                 .round()
@@ -161,7 +161,7 @@ pub struct ChunkData {
 
 /// Drop all layers of a column, which also arrived together.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ColumnUnload(pub IVec2);
+pub struct ColumnUnload(pub ColumnPos);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockChanged {

@@ -71,7 +71,7 @@ use vegetation::FlowerPatch;
 use voxelith_climate::{ClimateGrid, StartSeason};
 use voxelith_core::{
     Abundance, BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    ChunkCells, ChunkStorage, LocalIndex, WorldBorder,
+    ChunkCells, ChunkStorage, ColumnPos, LocalIndex, WorldBorder,
 };
 pub use wildlife::Den;
 
@@ -86,12 +86,12 @@ pub struct Generator {
     fields: RegionFields,
     regions: LruCache<RegionPos, Arc<RegionMaps>>,
     // The land without any caves, which decides where they run.
-    reliefs: LruCache<IVec2, Arc<ColumnTerrain>>,
+    reliefs: LruCache<ColumnPos, Arc<ColumnTerrain>>,
     // The same for places around which nobody needs whole columns.
     tiles: LruCache<Tile, Arc<ColumnTerrain>>,
     // One system or none for each square of the grid.
     caves: LruCache<IVec2, Option<Arc<Cave>>>,
-    columns: LruCache<IVec2, Arc<ColumnTerrain>>,
+    columns: LruCache<ColumnPos, Arc<ColumnTerrain>>,
     // A crown reaches several columns, which would each grow the tree again.
     trees: LruCache<IVec3, Arc<Tree>>,
     // A lode often lies in several columns as well. Most sites turn out to have none.
@@ -235,9 +235,9 @@ impl Generator {
     }
 
     /// Sample all annual fields with a single region cache lookup per column.
-    pub fn column_climate(&self, column: IVec2) -> ClimateGrid {
+    pub fn column_climate(&self, column: ColumnPos) -> ClimateGrid {
         // Aligned columns fit in one region, including at negative boundaries.
-        let origin = column * CHUNK_SIZE;
+        let origin = column.origin();
         let region = self.region((origin.x, origin.y).into());
         let mut data = ClimateGrid {
             temperature: Box::new([0.; COLUMN_CELLS]),
@@ -265,13 +265,13 @@ impl Generator {
     ///
     /// Caves run where this land and the lodes in it allow, so neither of them may ask for
     /// [`column`](Self::column), which would wait for the very same cave.
-    fn relief(&self, column: IVec2) -> Arc<ColumnTerrain> {
+    fn relief(&self, column: ColumnPos) -> Arc<ColumnTerrain> {
         self.reliefs
             .get_or_build(column, || ColumnPass::new(self, column).build())
     }
 
     /// Shape the bare terrain of a column for the first of all passes that ask for it.
-    fn column(&self, column: IVec2) -> Arc<ColumnTerrain> {
+    fn column(&self, column: ColumnPos) -> Arc<ColumnTerrain> {
         self.columns.get_or_build(column, || {
             let relief = self.relief(column);
             match self.cave(column) {
@@ -282,7 +282,7 @@ impl Generator {
     }
 
     /// Query beds and roots without allocating a dense block column.
-    fn terrain(&self, column: IVec2) -> Arc<ColumnSites> {
+    fn terrain(&self, column: ColumnPos) -> Arc<ColumnSites> {
         // Only an opening changes the ground, so most queries never wait for a cave.
         let terrain = match self.opening(column) {
             Some(_) => self.column(column),
@@ -306,7 +306,7 @@ impl Generator {
     /// Return chunks from bottom to top, clipping the horizontal walls per block.
     pub fn generate_column(
         &self,
-        column: IVec2,
+        column: ColumnPos,
     ) -> [ChunkCells; CHUNK_LAYERS as usize] {
         // Reject remote requests before scaling possibly extreme chunk coordinates.
         if !self.rules.border.contains_column(column) {
@@ -320,7 +320,7 @@ impl Generator {
     /// Yield one trunk origin and its log ID per tree rooted in this column.
     pub fn tree_roots(
         &self,
-        column: IVec2,
+        column: ColumnPos,
     ) -> impl Iterator<Item = (BlockPos, BlockId)> + '_ {
         // Keep the cached sites alive for the iterator without exposing species or seeds.
         let border = self.rules.border;
@@ -345,7 +345,8 @@ impl Generator {
         }
         let p = IVec2::new(x, z);
         let size = IVec2::splat(CHUNK_SIZE);
-        self.terrain(p.div_euclid(size)).height(p.rem_euclid(size))
+        let column = BlockPos::level(p).column();
+        self.terrain(column).height(p.rem_euclid(size))
     }
 }
 
@@ -449,11 +450,11 @@ mod tests {
                 Generator::new(seed, Self::BORDER, self.pack.config.clone());
             for z in -1..=0 {
                 for x in -1..=0 {
-                    let column = IVec2::new(x, z);
+                    let column = ColumnPos::new(x, z);
                     world.reliefs.get_or_build(column, || {
                         let mut surfaces = vec![self.surface; COLUMN_CELLS];
                         if let Some(root) = self.lone_root {
-                            let local = root - column * CHUNK_SIZE;
+                            let local = root - column.origin();
                             if local.min_element() >= 0
                                 && local.max_element() < CHUNK_SIZE
                             {
@@ -516,7 +517,7 @@ mod tests {
         } = pack.config.layers;
         for (cover, water) in [(0.0, salt_water), (1.0, fresh_water)] {
             let world = pack.lake(cover);
-            let col = Column(world.generate_column(IVec2::ZERO));
+            let col = Column(world.generate_column(ColumnPos::default()));
             let mut count = 0;
             for x in 0..32 {
                 for z in 0..32 {
@@ -541,7 +542,7 @@ mod tests {
             ice,
             ..
         } = pack.config.layers;
-        let pole = IVec2::new(0, (-30_000_i32).div_euclid(32));
+        let pole = ColumnPos::new(0, (-30_000_i32).div_euclid(32));
         for (cover, top, below) in
             [(1.0, ice, fresh_water), (0.0, salt_water, salt_water)]
         {
@@ -595,7 +596,7 @@ mod tests {
         ] {
             pack.config.land_cover = cover;
             let world = pack.world(42);
-            let col = Column(world.generate_column(IVec2::ZERO));
+            let col = Column(world.generate_column(ColumnPos::default()));
             for x in 0..32 {
                 let top = 162 - shift;
                 assert_eq!(world.surface_height(x.into(), 0), top);

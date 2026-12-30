@@ -234,6 +234,7 @@ mod tests {
     use crate::{Generator, WorldGenConfig, config::ClimateRange};
     use std::path::Path;
     use std::thread;
+    use voxelith_core::ColumnPos;
     use voxelith_core::Content;
 
     struct Fixture(WorldGenConfig);
@@ -271,12 +272,12 @@ mod tests {
         for i in 0..8 {
             let draw = seed.at(IVec2::X * i, 0);
             let column =
-                IVec2::from_array([0, 1].map(|axis| {
+                ColumnPos(IVec2::from_array([0, 1].map(|axis| {
                     (draw.hash(axis) % 1_800_000) as i32 - 900_000
-                }));
+                })));
             let data = world.column_climate(column);
             let side = voxelith_core::CHUNK_SIZE;
-            let origin = column * side;
+            let origin = column.0 * side;
             for (i, ((&temperature, &rainfall), &sea)) in data
                 .temperature
                 .iter()

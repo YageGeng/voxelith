@@ -3,7 +3,7 @@
 use std::{cell::OnceCell, sync::Arc};
 
 use glam::IVec2;
-use voxelith_core::{CHUNK_SIZE, LocalIndex, SEA_LEVEL};
+use voxelith_core::{BlockPos, CHUNK_SIZE, ColumnPos, LocalIndex, SEA_LEVEL};
 
 use super::{
     ColumnCells, ColumnPass, ColumnSites, ColumnTerrain, Surface, SurfaceSite,
@@ -91,7 +91,7 @@ impl ColumnTerrain {
     pub(crate) fn sites(
         &self,
         world: &Generator,
-        column: IVec2,
+        column: ColumnPos,
     ) -> &Arc<ColumnSites> {
         self.sites.get_or_init(|| {
             let pass = ColumnPass::new(world, column);
@@ -128,7 +128,7 @@ impl ColumnPass<'_> {
         let mut pools = Vec::new();
         let border = rules.border.cells();
         let size = IVec2::splat(CHUNK_SIZE);
-        let column = self.origin / CHUNK_SIZE;
+        let column = self.column();
         // Pin only raw cache entries. Resolving neighbouring roots here could
         // wait on this very pool, and reading carved beds would split patches.
         let neighbours = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y]
@@ -155,7 +155,7 @@ impl ColumnPass<'_> {
                 }
                 let local = near.rem_euclid(size).as_u8vec2();
                 let index = LocalIndex::column_index(local.x, local.y);
-                let other = near.div_euclid(size);
+                let other = BlockPos::level(near).column();
                 let rim: &ColumnTerrain = if other == column {
                     raw
                 } else {
@@ -242,7 +242,7 @@ mod tests {
                     for z in (-64..64).step_by(4) {
                         for x in (-64..64).step_by(4) {
                             let pass =
-                                ColumnPass::new(&world, IVec2::new(x, z));
+                                ColumnPass::new(&world, ColumnPos::new(x, z));
                             survey.measure(&pass, wetland, water);
                         }
                     }
@@ -264,7 +264,7 @@ mod tests {
             if usize::from(form.dominant) != wetland {
                 return;
             }
-            let pos = pass.origin / CHUNK_SIZE;
+            let pos = pass.column();
             let raw = world.reliefs.get_or_build(pos, || pass.build());
             let chunks = world.generate_column(pos);
             for (i, site) in raw.surfaces.iter().enumerate() {
@@ -306,10 +306,10 @@ mod tests {
         let pinned = ColumnTerrain::new(vec![wet; COLUMN_CELLS], Vec::new());
         let mut low = wet;
         low.y -= 10;
-        world.reliefs.get_or_build(IVec2::ZERO, || {
+        world.reliefs.get_or_build(ColumnPos::default(), || {
             ColumnTerrain::new(vec![low; COLUMN_CELLS], Vec::new())
         });
-        let sites = pinned.sites(&world, IVec2::ZERO);
+        let sites = pinned.sites(&world, ColumnPos::default());
         assert!(sites.height(IVec2::splat(16)) < wet.y);
     }
 
@@ -329,11 +329,11 @@ mod tests {
             .rainfall(0.7)
             .forest(0.)
             .build();
-        for column in [IVec2::NEG_X, IVec2::ZERO] {
+        for column in [ColumnPos(IVec2::NEG_X), ColumnPos(IVec2::ZERO)] {
             world.reliefs.get_or_build(column, || {
                 let mut surfaces = vec![wet; COLUMN_CELLS];
                 let mut gaps = Vec::new();
-                if column == IVec2::ZERO {
+                if column == ColumnPos::default() {
                     let i = LocalIndex::column_index(0, 4);
                     surfaces[i].y += 1;
                     let gap = Gap::builder()
@@ -348,12 +348,13 @@ mod tests {
         // Both sides can discover the seam concurrently. Replaying the
         // finished cache in reverse order must leave every block identical.
         let (left, right) = std::thread::scope(|scope| {
-            let left = scope.spawn(|| world.generate_column(IVec2::NEG_X));
-            let right = world.generate_column(IVec2::ZERO);
+            let left =
+                scope.spawn(|| world.generate_column(ColumnPos(IVec2::NEG_X)));
+            let right = world.generate_column(ColumnPos::default());
             (left.join().unwrap(), right)
         });
-        assert!(right == world.generate_column(IVec2::ZERO));
-        assert!(left == world.generate_column(IVec2::NEG_X));
+        assert!(right == world.generate_column(ColumnPos::default()));
+        assert!(left == world.generate_column(ColumnPos(IVec2::NEG_X)));
         let at = |x: u8, z: u8| left[5].get(LocalIndex::new(x, 1, z));
         assert_eq!(right[5].get(LocalIndex::new(0, 1, 4)), BlockId::AIR);
         assert_eq!(at(31, 4), mud, "the ledge has an open side");

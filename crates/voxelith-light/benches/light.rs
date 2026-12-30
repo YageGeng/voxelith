@@ -87,7 +87,7 @@ fn main() {
         .set(local, BlockId::AIR.into());
     let snow = registry.id("base:snow-layer-1").expect("snow");
     let mut edits = Vec::new();
-    let origin = center * CHUNK_SIZE;
+    let origin = center.origin();
     for z in origin.y..origin.y + CHUNK_SIZE {
         for x in origin.x..origin.x + CHUNK_SIZE {
             let y = (0..WORLD_HEIGHT)

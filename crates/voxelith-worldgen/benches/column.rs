@@ -1,8 +1,7 @@
 use std::{hint::black_box, path::Path};
 
 use criterion::Criterion;
-use glam::IVec2;
-use voxelith_core::{BlockRegistry, Content};
+use voxelith_core::{BlockRegistry, ColumnPos, Content};
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
 /// Cycle through more than 2048 columns so only the region cache stays warm.
@@ -17,16 +16,16 @@ fn main() {
     for z in -2..2 {
         for x in -2..2 {
             // Prime the same sixteen regions through the column API.
-            black_box(world.column_climate(
-                IVec2::new(x, z) * (512 / voxelith_core::CHUNK_SIZE),
-            ));
+            black_box(world.column_climate(ColumnPos(
+                glam::IVec2::new(x, z) * (512 / voxelith_core::CHUNK_SIZE),
+            )));
         }
     }
     let mut i = 0;
     let mut criterion = Criterion::default().configure_from_args();
     criterion.bench_function("generate_column", |b| {
         b.iter(|| {
-            let column = IVec2::new(i % 64 - 32, i / 64 - 32);
+            let column = ColumnPos::new(i % 64 - 32, i / 64 - 32);
             i = (i + 1) % 4096;
             world.generate_column(black_box(column))
         })

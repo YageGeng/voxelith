@@ -457,6 +457,7 @@ mod tests {
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
     use bevy_hanabi::SpawnerSettings;
     use std::time::Duration;
+    use voxelith_core::ColumnPos;
     use voxelith_core::{ChunkPos, ChunkStorage};
 
     /// The block that `Harness::block` places, a few steps in front of the player.
@@ -472,7 +473,7 @@ mod tests {
             session.block(ChunkPos(PIT.chunk().0), id);
             let pit = FirePit::builder().pos(PIT).fuel_minutes(60).build();
             let fire = session.0.world_mut().spawn(pit).id();
-            session.light(IVec2::new(0, 1));
+            session.light(ColumnPos::new(0, 1));
             // Nothing sets the haze without the sky, so clear the view.
             let world = session.0.world_mut();
             let mut fog = world.query::<&mut DistanceFog>();

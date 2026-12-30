@@ -8,8 +8,8 @@ use bevy::{math::DVec3, prelude::*};
 use serde::Deserialize;
 use voxelith_climate::{CalendarConfig, StartSeason};
 use voxelith_core::{
-    Abundance, BlockId, BlockPos, CHUNK_SIZE, Chunk, ChunkPos, Content,
-    GameMode,
+    Abundance, BlockId, BlockPos, CHUNK_SIZE, Chunk, ChunkPos, ColumnPos,
+    Content, GameMode,
     HeldSlot::{self, Hotbar},
     Inventory, ItemStack, Vitals,
 };
@@ -418,7 +418,7 @@ fn worlds_keep_their_ore() {
         // Snow and ripe berries change the ground, but nothing reaches the rock down there.
         let deep = h.received::<ChunkData>(0).iter();
         for chunk in deep.filter(|chunk| chunk.pos.0.y == 2) {
-            let column = IVec2::new(chunk.pos.0.x, chunk.pos.0.z);
+            let column = ColumnPos::new(chunk.pos.0.x, chunk.pos.0.z);
             let [rich, usual] = [&h, &usual]
                 .map(|h| h.generator().generate_column(column)[2].clone());
             assert!(chunk.cells == rich);

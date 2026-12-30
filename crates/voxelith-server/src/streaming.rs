@@ -6,7 +6,7 @@ use bevy::{
 };
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockPos, ChunkPos, WorldBorder};
+use voxelith_core::{BlockPos, ChunkPos, ColumnPos, WorldBorder};
 use voxelith_protocol::{
     Backlog, ChunkData, ColumnUnload, PlayerPose, TerrainEvent, ViewDistance,
     ViewDistanceConfirmed,
@@ -25,14 +25,14 @@ pub(crate) struct Interest {
     // Keep the negotiated radius with the queue so eviction agrees with planning.
     radius: u32,
     #[builder(default)]
-    center: Option<IVec2>,
+    center: Option<ColumnPos>,
     #[builder(default)]
-    pending: VecDeque<IVec2>,
+    pending: VecDeque<ColumnPos>,
     /// Whether somebody still has to look beyond the view once all of it is sent.
     #[builder(default)]
     curious: bool,
     #[builder(default)]
-    sent: HashSet<IVec2>,
+    sent: HashSet<ColumnPos>,
     /// The last update that has sent any columns, and their bytes. The transport counts them
     /// only after all ticks of the update.
     #[builder(default)]
@@ -102,7 +102,7 @@ impl Interest {
         // therefore gets even a large event without a deep copy.
         let mut targets = clients
             .iter()
-            .filter(|(_, interest)| interest.sent.contains(&pos.0.xz()))
+            .filter(|(_, interest)| interest.sent.contains(&pos.column()))
             .map(|(peer, _)| SendTargets::Single(peer.into()));
         let Some(first) = targets.next() else {
             return;
@@ -120,26 +120,26 @@ impl Interest {
     }
 
     /// Include pending demand and the extra ring retained by this subscriber.
-    pub(crate) fn covers(&self, column: IVec2) -> bool {
+    pub(crate) fn covers(&self, column: ColumnPos) -> bool {
         self.sent.contains(&column) || self.wants(column)
     }
 
     /// Only active demand can keep a job alive after recentering.
-    pub(crate) fn wants(&self, column: IVec2) -> bool {
+    pub(crate) fn wants(&self, column: ColumnPos) -> bool {
         self.center.is_some_and(|center| {
             center.chebyshev_distance(column) <= self.radius
         })
     }
 
     /// Tell how far a column lies from the player, squared, once anybody knows where that is.
-    pub(crate) fn distance(&self, column: IVec2) -> Option<i64> {
+    pub(crate) fn distance(&self, column: ColumnPos) -> Option<i64> {
         // Widen before squaring.
         let center = self.center?.as_i64vec2();
         Some(column.as_i64vec2().distance_squared(center))
     }
 
     /// Queue the missing columns of the view around a new center, nearest first.
-    fn recenter(&mut self, center: IVec2, border: i32) {
+    fn recenter(&mut self, center: ColumnPos, border: i32) {
         self.center = Some(center);
         let mut missing: Vec<_> = WorldBorder(border)
             .columns(center, self.radius)
@@ -180,7 +180,7 @@ impl Interest {
                 refusals.refuse(client, Self::DAMAGED);
                 continue;
             }
-            let center = chunk.0.xz();
+            let center = chunk.column();
             if interest.center != Some(center) {
                 resubscribed = true;
                 // Keep a travel buffer only for movement. An explicit shrink should
@@ -307,7 +307,7 @@ mod tests {
         world.spawn(Interest::builder().radius(1).build());
         for count in 1..=2 {
             let mut interested = Interest::builder().radius(1).build();
-            interested.sent.insert(chunk.0.xz());
+            interested.sent.insert(chunk.column());
             world.spawn(interested);
             let changes = vec![(LocalIndex(0), BlockId::AIR.into())];
             let original = changes.as_ptr();
@@ -331,7 +331,7 @@ mod tests {
                     unreachable!()
                 };
                 let sent = &world.get::<Interest>(peer).unwrap().sent;
-                assert!(sent.contains(&chunk.0.xz()));
+                assert!(sent.contains(&chunk.column()));
                 assert!(peers.insert(peer));
                 let TerrainEvent::Batch(batch) = &event.message else {
                     unreachable!()
@@ -377,8 +377,8 @@ mod tests {
         let far = WorldBorder(i32::MAX).chunk_range();
         for center in [IVec2::new(3, -1), IVec2::splat(*far.end())] {
             let mut interest = Interest::builder().radius(2).build();
-            interest.sent.insert(center - IVec2::X);
-            interest.recenter(center, i32::MAX);
+            interest.sent.insert(ColumnPos(center - IVec2::X));
+            interest.recenter(ColumnPos(center), i32::MAX);
             let distances: Vec<_> = interest
                 .pending
                 .iter()
@@ -389,7 +389,7 @@ mod tests {
             // Two rows and columns lie beyond a corner of the world.
             let view = if center.x == 3 { 25 } else { 9 };
             assert_eq!(distances.len(), view - 1);
-            assert!(!interest.pending.contains(&(center - IVec2::X)));
+            assert!(!interest.pending.contains(&ColumnPos(center - IVec2::X)));
         }
     }
 }

@@ -263,6 +263,7 @@ impl BlendedLandform<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use voxelith_core::ColumnPos;
 
     /// Inland nothing moves, and at sea every height finds its way back.
     #[test]
@@ -364,7 +365,7 @@ mod tests {
         for cover in [0., 0.6, 1.] {
             pack.config.land_cover = cover;
             let world = pack.world(1);
-            let pass = ColumnPass::new(&world, IVec2::NEG_ONE);
+            let pass = ColumnPass::new(&world, ColumnPos(IVec2::NEG_ONE));
             let mut profiles = pass.profiles(pass.area());
             assert!(profiles.iter().all(|p| p.limit < ColumnTerrain::HEIGHT));
             let first =

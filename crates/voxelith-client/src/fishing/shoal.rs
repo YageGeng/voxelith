@@ -125,6 +125,7 @@ mod tests {
     use super::*;
     use crate::{ClientContent, tests::Harness};
     use voxelith_core::ChunkPos;
+    use voxelith_core::ColumnPos;
 
     /// A fish ends where the server has it, with the head first, and turns the shorter way.
     #[test]
@@ -174,7 +175,7 @@ mod tests {
     fn fish_wear_the_model_of_their_item() {
         let mut session = Harness::bundled(None);
         session.block(ChunkPos(IVec3::ZERO), voxelith_core::BlockId::AIR);
-        session.light(IVec2::ZERO);
+        session.light(ColumnPos::default());
         let world = session.0.world_mut();
         let content = &world.resource::<ClientContent>().0;
         let item = content.items.id("base:raw-fish").unwrap();

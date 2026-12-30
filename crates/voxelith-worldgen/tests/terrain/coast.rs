@@ -3,7 +3,9 @@ use std::cell::LazyCell;
 
 use glam::IVec2;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, CHUNK_SIZE, LocalIndex, SEA_LEVEL, WorldBorder};
+use voxelith_core::{
+    BlockId, CHUNK_SIZE, ColumnPos, LocalIndex, SEA_LEVEL, WorldBorder,
+};
 use voxelith_worldgen::Generator;
 
 use super::{Column, Terrain};
@@ -58,9 +60,11 @@ impl Coast {
     /// Compare every cell of a column at the waterline with its eastern and southern
     /// neighbours. Count where salt water touches fresh water, dry ground and a beach.
     fn contacts(&self, pos: IVec2) -> [usize; 3] {
-        let sea = self.world.column_climate(pos).sea;
+        let sea = self.world.column_climate(ColumnPos(pos)).sea;
         // Most columns hold no coast, so generate their blocks only on demand.
-        let column = LazyCell::new(|| Column(self.world.generate_column(pos)));
+        let column = LazyCell::new(|| {
+            Column(self.world.generate_column(ColumnPos(pos)))
+        });
         let water = |(x, z)| column.at(x, SEA_LEVEL - 1, z);
         let ground = |(x, z): (u8, u8)| {
             let p = pos * CHUNK_SIZE + IVec2::new(x.into(), z.into());

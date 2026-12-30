@@ -2,7 +2,9 @@
 use std::collections::HashMap;
 
 use glam::IVec2;
-use voxelith_core::{BlockId, CHUNK_SIZE, LocalIndex, SEA_LEVEL, WorldBorder};
+use voxelith_core::{
+    BlockId, CHUNK_SIZE, ColumnPos, LocalIndex, SEA_LEVEL, WorldBorder,
+};
 use voxelith_worldgen::Generator;
 
 use super::{Column, Terrain};
@@ -45,13 +47,13 @@ impl Tropics {
     /// Count what lies on the floor of the warm sea and on its beaches.
     fn count(&self, pos: IVec2) -> Counts {
         let mut counts = Counts::new();
-        let climate = self.world.column_climate(pos);
+        let climate = self.world.column_climate(ColumnPos(pos));
         // Reefs need a warm sea, and nearly half of the warm columns are land.
         let warm = climate.temperature.iter().any(|&t| t >= Self::WARM);
         if !warm || climate.sea.iter().all(|&sea| sea <= Self::COAST) {
             return counts;
         }
-        let column = Column(self.world.generate_column(pos));
+        let column = Column(self.world.generate_column(ColumnPos(pos)));
         let places = climate.temperature.iter().zip(&climate.sea[..]);
         for (i, (&annual, &sea)) in places.enumerate() {
             let (x, _, z) = LocalIndex::from_column(i, 0).xyz();

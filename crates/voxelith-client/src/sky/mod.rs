@@ -370,6 +370,7 @@ mod tests {
         tests::Harness,
     };
     use voxelith_climate::{ClimateClock, GameTime};
+    use voxelith_core::ColumnPos;
     use voxelith_core::{BlockId, ChunkPos};
     use voxelith_protocol::{TerrainEvent, TimeSync};
 
@@ -463,7 +464,7 @@ mod tests {
         let pos = ChunkPos(IVec3::ZERO);
         mirror.block(pos, BlockId(2));
         let world = mirror.0.world_mut();
-        let climate = Harness::climate_of(IVec2::ZERO, 70, 255, 0);
+        let climate = Harness::climate_of(ColumnPos::default(), 70, 255, 0);
         world.write_message(TerrainEvent::Climate(climate));
         world.write_message(TimeSync {
             time: GameTime { total_hours: 12. },

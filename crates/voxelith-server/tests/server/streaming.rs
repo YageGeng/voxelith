@@ -2,7 +2,8 @@ use std::collections::HashSet;
 
 use bevy::{math::DVec3, prelude::*, time::TimeUpdateStrategy};
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, ChunkPos, WORLD_HEIGHT,
+    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, ChunkPos, ColumnPos,
+    WORLD_HEIGHT,
 };
 use voxelith_protocol::*;
 use voxelith_server::{ChunkMap, ServerPlugin, WorldClock};
@@ -43,7 +44,7 @@ fn streams_nearby_columns() {
     let mut seen = HashSet::new();
     let mut last = 0;
     for column in data.chunks(layers) {
-        let own = column[0].pos.0.xz();
+        let own = column[0].pos.column();
         assert!(seen.insert(own));
         assert!(
             column
@@ -51,7 +52,7 @@ fn streams_nearby_columns() {
                 .map(|chunk| chunk.pos)
                 .eq(ChunkPos::column_layers(own))
         );
-        let distance = own.distance_squared(center);
+        let distance = own.distance_squared(center.0);
         assert!(distance >= last);
         last = distance;
     }
@@ -83,7 +84,7 @@ fn damaged_layers_are_named_until_they_load() {
         })
         .filter(|pos| pos.0.xz() == gap.0.xz())
         .collect();
-    assert!(layers.into_iter().eq(ChunkPos::column_layers(gap.0.xz())));
+    assert!(layers.into_iter().eq(ChunkPos::column_layers(gap.column())));
     h.move_player(h.spawn + DVec3::X * f64::from(CHUNK_SIZE));
     h.pump(4);
     assert!(h.received::<Rejected>(0).is_empty());
@@ -251,7 +252,7 @@ fn a_body_waits_for_a_layer_on_its_way() {
     let reach = Posture::Standing.bounds(DVec3::ZERO).max.x;
     let touching = edge - DVec3::new(reach, 16., 16.);
     // The next column goes, as if nobody had ever loaded it. Its files are intact.
-    let column = ChunkPos::column_layers(own.xz() + IVec2::X);
+    let column = ChunkPos::column_layers(ColumnPos(own.xz() + IVec2::X));
     h.move_player(touching);
     for pos in column {
         h.server
@@ -389,7 +390,7 @@ fn no_columns_beyond_border() {
     let mut expected = HashSet::new();
     for z in -2..=1 {
         for x in -2..=1 {
-            expected.extend(ChunkPos::column_layers(IVec2::new(x, z)));
+            expected.extend(ChunkPos::column_layers(ColumnPos::new(x, z)));
         }
     }
     h.pump(3);
@@ -441,7 +442,7 @@ fn vertical_motion_keeps_subscriptions() {
 fn moving_away_unloads() {
     let mut h = Harness::playing(2);
     let old = Harness::target(h.spawn).chunk();
-    let unload = ColumnUnload(old.0.xz());
+    let unload = ColumnUnload(old.column());
     let start = h.above_terrain("Player0");
     let distance = (old.0.x + 3) * CHUNK_SIZE - start.x.floor() as i32;
     // Faster than any player could run.
@@ -559,7 +560,7 @@ fn view_radius_clamped() {
     assert_eq!(h.server.world().resource::<ChunkMap>().0.len(), narrow);
     // The narrower client's buffer must end at two columns despite the cap of two.
     let old = ChunkPos(Harness::target(h.spawn).chunk().0 - IVec3::X);
-    let unload = ColumnUnload(old.0.xz());
+    let unload = ColumnUnload(old.column());
     // The remaining client changed vector slots but kept its original name.
     let start = h.above_terrain("Player1");
     let distance = (old.0.x + 3) * CHUNK_SIZE - start.x.floor() as i32;
@@ -599,7 +600,7 @@ fn column_climate_precedes_chunk_data_once() {
                 );
             },
             TerrainEvent::Data(data) => {
-                assert!(seen.contains(&data.pos.0.xz()));
+                assert!(seen.contains(&data.pos.column()));
                 chunks += 1;
             },
             // The hourly update can already touch the first columns.
@@ -664,7 +665,7 @@ fn view_distance_clamps_and_streams() {
     let layers = CHUNK_LAYERS as usize;
     assert_eq!(sent.len() - removed.len() * layers, Harness::chunks_for(1));
     let center = BlockPos::from(h.spawn).column();
-    assert!(sent.iter().map(|c| c.pos.0.xz()).all(|column| {
+    assert!(sent.iter().map(|c| c.pos.column()).all(|column| {
         removed.contains(&column) == (column.chebyshev_distance(center) > 1)
     }));
     h.send(0, ViewDistance(2));
