@@ -1,0 +1,25 @@
+{
+  "code": "clutch-upright",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "no_item": true,
+  "drops": [{"item": "clutch", "count": [1, 1], "chance": 1.0}],
+  "shape": {
+    "boxes": [
+      [1, 0, 2, 5, 2, 14],
+      [11, 0, 2, 15, 2, 14],
+      [1, 2, 5, 3, 14, 11],
+      [13, 2, 5, 15, 14, 11],
+      [3, 2, 1, 13, 4, 3],
+      [3, 2, 13, 13, 4, 15],
+      [3, 12, 1, 13, 14, 3],
+      [3, 12, 13, 13, 14, 15],
+      {"box": [13, 7, 11, 15, 9, 15], "texture": "block/power_oak_dark"},
+      {"box": [12, 6, 14, 15, 10, 16], "texture": "block/power_bronze"},
+      {"box": [6, 0, 6, 10, 16, 10], "texture": "block/clear"}
+    ]
+  },
+  "textures": {"all": "block/power_oak"}
+}

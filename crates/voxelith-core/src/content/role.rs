@@ -180,6 +180,10 @@ impl Content {
         {
             return BlockRole::Hive;
         }
+        // Hands only fill and empty a machine, whatever it does with that.
+        if self.power.machine(block).is_some() {
+            return BlockRole::Container;
+        }
         // A full trough and an empty nest have nothing for the hands, but a name.
         let store = self.stables.at(block).next();
         if self.processing.at(block).next().is_some()

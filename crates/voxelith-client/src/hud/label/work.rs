@@ -40,23 +40,18 @@ impl Label<'_> {
             parts.push(locale.format("station.waits", &days));
             return Some(parts);
         }
-        let taken = content.processing.find(block, None, &content.items);
-        if let Some(process) = taken {
-            let made = [("made", self.list(&process.outputs))];
-            parts.push(locale.format("station.take", &made));
-            return Some(parts);
-        }
         let inventory = &self.player.inventory;
         // A click tries both hands as well, but whatever the main one holds has its own use
-        // first. Some things have none, yet a missing hint does less harm than a wrong one.
+        // first, and an empty one takes something out. Some things have none, yet a missing hint does less harm than a wrong one.
         let main = inventory.held(inventory.main_hand());
+        let taken = content.processing.find(block, None, &content.items);
         let work = [inventory.main_hand(), HeldSlot::Offhand];
         let work = work.into_iter().find_map(|slot| {
             let held = inventory.held(slot)?;
             let process =
                 content.processing.find(block, Some(held), &content.items)?;
             let turn = slot != HeldSlot::Offhand
-                || main.is_none()
+                || (main.is_none() && taken.is_none())
                 || (process.tool.is_some()
                     && process.is_wielded(main, &content.items));
             turn.then_some((process, held, slot))
@@ -84,6 +79,12 @@ impl Label<'_> {
                 let args = [("tool", tool), ("tier", tier.to_string())];
                 parts.push(locale.format("station.other_hand", &args));
             }
+            return Some(parts);
+        }
+        // Only a hand with nothing for this place wonders what it can take out.
+        if let Some(process) = taken {
+            let made = [("made", self.list(&process.outputs))];
+            parts.push(locale.format("station.take", &made));
             return Some(parts);
         }
         parts.extend(self.wanted(block));
@@ -172,8 +173,8 @@ mod tests {
                 "quern",
                 None,
                 None,
-                "石磨 · 手拿鹿角、骨头、玉米、谷粒来用",
-                "Quern · Use it with Antler, Bone, Corn, Grain",
+                "石磨 · 手拿鹿角、骨头、玉米、谷粒、石灰石块、贝壳来用",
+                "Quern · Use it with Antler, Bone, Corn, Grain, Limestone Chunk, Seashells",
             ),
             (
                 "quern",
@@ -277,7 +278,7 @@ mod tests {
         };
         let block = content.blocks.id("base:quern").unwrap();
         let grinds = "石磨 · 按住右键：谷粒 ×2 → 面粉 ×2";
-        let wants = "石磨 · 手拿鹿角、骨头、玉米、谷粒来用";
+        let wants = "石磨 · 手拿鹿角、骨头、玉米、谷粒、石灰石块、贝壳来用";
         for (main, expected) in [(None, grinds), (stack("planks"), wants)] {
             let world = app.world_mut();
             let mut player = world.resource_mut::<ClientInventory>();

@@ -1,6 +1,6 @@
 {
   "code": "copper-saw-blade",
-  "tags": ["copper-heads"],
+  "tags": ["copper-heads", "saw-blades"],
   "texture": "item/copper_saw_blade",
   "model": {"boxes": [
     [2, 2, 7, 14, 4, 8],

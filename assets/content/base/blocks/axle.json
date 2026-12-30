@@ -1,0 +1,15 @@
+{
+  "code": "axle",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true, "upright": "axle-upright"},
+  "item_texture": "item/axle",
+  "shape": {
+    "boxes": [
+      [6, 6, 0, 10, 10, 16]
+    ]
+  },
+  "textures": {"all": "block/clear"}
+}

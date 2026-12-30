@@ -1,0 +1,10 @@
+{
+  "blocks": [
+    "clutch-open",
+    "clutch-upright-open"
+  ],
+  "part": "clutch-open",
+  "loss": 0.01,
+  "limit": 6000,
+  "model": "power/clutch-open"
+}

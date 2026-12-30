@@ -1,0 +1,17 @@
+{
+  "shape": [
+    "P",
+    "A",
+    "P"
+  ],
+  "keys": {
+    "P": {
+      "tag": "planks"
+    },
+    "A": "axle"
+  },
+  "output": {
+    "item": "pinion",
+    "count": 1
+  }
+}

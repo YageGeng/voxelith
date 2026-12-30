@@ -1,0 +1,13 @@
+{
+  "chain": [
+    "windmill-rotor-8",
+    "windmill-rotor-4",
+    "windmill-rotor"
+  ],
+  "outputs": [
+    {
+      "item": "windmill-sail",
+      "count": 4
+    }
+  ]
+}

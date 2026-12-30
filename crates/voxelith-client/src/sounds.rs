@@ -19,7 +19,7 @@ use voxelith_protocol::{AnimalCall, Noise, WorldNoise};
 
 use crate::{
     ClientSet, ClientState, Paused, Settings, WorldCamera, bees::Hum,
-    felling::Thud, render::RenderOrigin,
+    felling::Thud, render::RenderOrigin, shafts::Rumble,
 };
 
 pub(crate) struct SoundPlugin;
@@ -158,6 +158,7 @@ impl Sounds {
             Noise::Bell => "bell",
             Noise::Pouring => "pouring",
             Noise::Crushing => "crushing",
+            Noise::Snap => "shaft-snap",
         }
     }
 
@@ -197,6 +198,15 @@ type Voices<'w, 's> = Query<
     Without<WorldCamera>,
 >;
 
+/// Everything that can start a sound: animals, other noises, bees, trees and mills.
+type News<'w, 's> = (
+    MessageReader<'w, 's, AnimalCall>,
+    MessageReader<'w, 's, WorldNoise>,
+    MessageReader<'w, 's, Hum>,
+    MessageReader<'w, 's, Thud>,
+    MessageReader<'w, 's, Rumble>,
+);
+
 impl Voice {
     /// More than this many at once only make noise.
     const LIMIT: usize = 16;
@@ -234,12 +244,7 @@ impl Voice {
         (sounds, settings): (Res<'_, Sounds>, Res<'_, Settings>),
         origin: Res<'_, RenderOrigin>,
         camera: Single<'_, '_, &Transform, With<WorldCamera>>,
-        (mut calls, mut noises, mut hums, mut thuds): (
-            MessageReader<'_, '_, AnimalCall>,
-            MessageReader<'_, '_, WorldNoise>,
-            MessageReader<'_, '_, Hum>,
-            MessageReader<'_, '_, Thud>,
-        ),
+        (mut calls, mut noises, mut hums, mut thuds, mut rumbles): News<'_, '_>,
         voices: Query<'_, '_, (Entity, &Self)>,
     ) {
         // Nothing old may be heard once the volume goes up.
@@ -248,11 +253,13 @@ impl Voice {
             noises.clear();
             hums.clear();
             thuds.clear();
+            rumbles.clear();
         }
         if calls.is_empty()
             && noises.is_empty()
             && hums.is_empty()
             && thuds.is_empty()
+            && rumbles.is_empty()
         {
             return;
         }
@@ -266,6 +273,7 @@ impl Voice {
             .map(|it| (Sounds::file(it.noise), it.position))
             .chain(hums.read().map(|hum| (Self::HUM, hum.0)))
             .chain(thuds.read().map(|thud| (Self::THUD, thud.0)))
+            .chain(rumbles.read().map(|it| (it.sound, it.at)))
             .filter_map(|(name, position)| {
                 Some((sounds.noise(name)?, position, Noise::REACH))
             });
@@ -383,6 +391,7 @@ mod tests {
                 .add_message::<WorldNoise>()
                 .add_message::<Hum>()
                 .add_message::<Thud>()
+                .add_message::<Rumble>()
                 .add_systems(Update, (Voice::follow, Voice::play).chain());
             app.world_mut().spawn((WorldCamera, Transform::default()));
             app
@@ -412,11 +421,13 @@ mod tests {
             Noise::Bell,
             Noise::Pouring,
             Noise::Crushing,
+            Noise::Snap,
         ];
         let names = noises
             .map(Sounds::file)
             .into_iter()
-            .chain([Voice::HUM, Voice::THUD]);
+            .chain([Voice::HUM, Voice::THUD])
+            .chain(Rumble::sounds());
         let names: HashSet<_> = names.collect();
         for name in &names {
             assert!(sounds.noise(name).is_some(), "{name}");

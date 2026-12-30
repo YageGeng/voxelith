@@ -1,0 +1,14 @@
+{
+  "station": "sawmill",
+  "input": {
+    "item": "log-mangrove",
+    "count": 1
+  },
+  "outputs": [
+    {
+      "item": "planks-mangrove",
+      "count": 8
+    }
+  ],
+  "seconds": 2
+}

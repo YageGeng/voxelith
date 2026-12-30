@@ -5,7 +5,8 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockDef, Content, ContentError, Ingredient, ItemRegistry, RecipeInput,
+    BlockDef, BlockRegistry, Content, ContentError, Ingredient, ItemRegistry,
+    RecipeInput,
     def::Remap,
     index::{Book, Entry},
     pack::{Known, PackBook, PackFile},
@@ -83,6 +84,28 @@ impl Process {
         self.station == block || self.looks.contains(&block)
     }
 
+    /// Name what this station turns into, which goes on facing the same way.
+    pub fn next(
+        &self,
+        station: BlockId,
+        blocks: &BlockRegistry,
+    ) -> Option<BlockId> {
+        let becomes = self.becomes?;
+        match blocks.def(station)?.facing() {
+            Some(facing) => blocks.faced(becomes, facing),
+            None => Some(becomes),
+        }
+    }
+
+    /// Tell whether a machine can do this by itself: it makes something out of what goes in,
+    /// needs no other hand, and leaves its station as it is.
+    pub fn is_automatic(&self) -> bool {
+        self.input.is_some()
+            && self.tool.is_none()
+            && self.becomes.is_none()
+            && (self.crushes || !self.outputs.is_empty())
+    }
+
     /// Name the work of a hand that feeds this kind of item to the station here.
     pub fn hold(&self, pos: BlockPos, item: ItemId) -> UseAction {
         UseAction::Process {
@@ -130,12 +153,13 @@ impl Process {
     }
 
     /// Resolve one file, which either works on what a hand gives or empties the station.
-    /// Every step of a chain is a process of its own.
+    /// Every step of a chain is a process of its own, and comes with its place in that
+    /// chain.
     fn load(
         file: &PackFile<'_>,
         known: Known<'_>,
         id: ProcessId,
-    ) -> Result<Vec<Self>, ContentError> {
+    ) -> Result<Vec<(Self, Option<usize>)>, ContentError> {
         let Known { blocks, items, .. } = known;
         let raw: ProcessFile = file.read()?;
         let recipes = RecipeLoader { file, items };
@@ -153,9 +177,11 @@ impl Process {
                 vec![(station, becomes.transpose()?)]
             },
             (None, Some(chain), None) if chain.len() > 1 => {
-                let link = |name: &String| file.block("chain", name, blocks);
-                let chain: Vec<_> =
-                    chain.iter().map(link).collect::<Result<_, _>>()?;
+                let link = |(i, name): (usize, &String)| {
+                    file.block(format!("chain[{i}]"), name, blocks)
+                };
+                let chain = chain.iter().enumerate().map(link);
+                let chain = chain.collect::<Result<Vec<_>, _>>()?;
                 let next = chain.iter().skip(1).map(|&next| Some(next));
                 chain.iter().copied().zip(next).collect()
             },
@@ -168,23 +194,25 @@ impl Process {
             let state = blocks.def(station)?.state.as_ref()?;
             Some(Arc::clone(&state.looks))
         };
-        // The next block would face another way than the one before.
+        // A block that turns goes on facing the same way, see [`Self::next`].
         let turned = |&(station, becomes): &(_, Option<_>)| {
-            let facing = blocks.def(station).and_then(BlockDef::facing);
-            becomes.is_some() && facing.is_some()
+            let turns = |id| blocks.def(id).and_then(BlockDef::facing);
+            let turns = |id| turns(id).is_some();
+            becomes.is_some_and(|next| turns(station) != turns(next))
         };
+        let turned = steps.iter().position(turned);
+        // A chain names the wrong block itself.
+        let link = |step| raw.chain.as_ref().map(|_| step);
+        let place = Self::place(turned.and_then(link), 1, "becomes");
         let turns = steps.iter().all(|(_, becomes)| becomes.is_some());
         let outputs = raw.outputs.iter().enumerate();
         let outputs = outputs
             .map(|(i, it)| recipes.output(it, &format!("outputs[{i}]")))
             .collect::<Result<Vec<_>, _>>()?;
         let seconds = raw.seconds.unwrap_or_default();
+        let faced = "expected two blocks that both have a facing, or none";
+        file.check([(turned.is_none(), place, faced)])?;
         file.check([
-            (
-                !steps.iter().any(turned),
-                "becomes",
-                "a station with a facing cannot turn into another block",
-            ),
             (
                 input.is_some() == raw.seconds.is_some(),
                 "seconds",
@@ -231,8 +259,8 @@ impl Process {
                 "expected something to come of it",
             ),
         ])?;
-        let step = |(station, becomes)| {
-            Self::builder()
+        let step = |(i, (station, becomes))| {
+            let process = Self::builder()
                 .id(id)
                 .station(station)
                 .looks(looks(station).unwrap_or_default())
@@ -243,9 +271,19 @@ impl Process {
                 .becomes(becomes)
                 .duration(Duration::from_secs_f64(seconds))
                 .exposed(raw.exposed)
-                .build()
+                .build();
+            (process, link(i))
         };
-        Ok(steps.into_iter().map(step).collect())
+        Ok(steps.into_iter().enumerate().map(step).collect())
+    }
+
+    /// Name the block of a chain that a step has at its beginning or its end, or else the
+    /// field that says the same without a chain.
+    fn place(step: Option<usize>, end: usize, field: &str) -> String {
+        step.map_or_else(
+            || field.to_owned(),
+            |step| format!("chain[{}]", step + end),
+        )
     }
 
     /// Tell whether the same hand at the same station could mean both.
@@ -308,19 +346,20 @@ impl PackBook for ProcessBook {
         known: Known<'_>,
     ) -> Result<(), ContentError> {
         let id = self.entries.last().map_or(0, |last| last.id.0 + 1);
-        for process in Process::load(file, known, ProcessId(id))? {
+        for (process, link) in Process::load(file, known, ProcessId(id))? {
             let items = known.items;
+
             file.check([
                 (
                     !self
                         .at(process.station)
                         .any(|it| it.overlaps(&process, items)),
-                    "input",
+                    Process::place(link, 0, "input"),
                     "another process takes the same at this station",
                 ),
                 (
                     !self.is_endless(&process),
-                    "becomes",
+                    Process::place(link, 1, "becomes"),
                     "expected an end, but an empty hand would never stop here",
                 ),
             ])?;

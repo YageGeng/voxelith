@@ -1,0 +1,24 @@
+{
+  "code": "bearing",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true},
+  "item_texture": "item/bearing",
+  "shape": {
+    "boxes": [
+      [1, 0, 3, 6, 2, 13],
+      [10, 0, 3, 15, 2, 13],
+      [6, 0, 4, 10, 2, 12],
+      [2, 2, 5, 6, 12, 11],
+      [10, 2, 5, 14, 12, 11],
+      {"box": [6, 2, 5, 10, 6, 11], "texture": "block/power_bearing_face"},
+      {"box": [6, 10, 5, 10, 13, 11], "texture": "block/power_bearing_face"},
+      {"box": [4, 12, 6, 6, 13, 10], "texture": "block/power_bronze"},
+      {"box": [10, 12, 6, 12, 13, 10], "texture": "block/power_bronze"},
+      {"box": [6, 6, 0, 10, 10, 16], "texture": "block/clear"}
+    ]
+  },
+  "textures": {"all": "block/power_oak"}
+}

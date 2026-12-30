@@ -22,6 +22,7 @@ use crate::{
     ClientSet, ClientState,
     atlas::{AtlasLayout, BlockTables},
     avatar::{Hand, Side},
+    shafts::Shafts,
 };
 
 pub(crate) use glow::Glow;
@@ -212,7 +213,10 @@ impl ItemVisuals {
                 let mesh = ChunkMeshes::of_item(model, |path| atlas.uv(path));
                 (mesh, Some(&model.shape), Some(Self::STALK))
             } else if let Some(block) = def.block {
-                let mesh = ChunkMeshes::of_block(block, &tables.blocks, &tints);
+                let mut mesh =
+                    ChunkMeshes::of_block(block, &tables.blocks, &tints);
+                let turns = &mut mesh[RenderLayer::Foliage];
+                Shafts::rest(turns, block, content, atlas);
                 let def =
                     content.blocks.def(block).expect("registered block item");
                 // The spines of a cactus stay flat, as in the world.

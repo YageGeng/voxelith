@@ -1,0 +1,14 @@
+{
+  "blocks": [
+    "windmill-rotor"
+  ],
+  "part": "windmill",
+  "limit": 12000,
+  "model": "power/hub",
+  "windmill": {
+    "sails": 0,
+    "sail_kw": 0.5,
+    "rated_wind": 8,
+    "rated_rpm": 10
+  }
+}

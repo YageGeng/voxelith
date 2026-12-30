@@ -23,6 +23,7 @@ mod motions;
 mod pack;
 mod particles;
 mod patterns;
+mod power;
 mod processing;
 mod recipes;
 mod registry;
@@ -75,6 +76,7 @@ use pack::{Known, PackBook, PackLoader};
 pub use particles::{ParticleColor, Particles};
 pub use patterns::PatternBook;
 use patterns::PatternLinks;
+pub use power::PowerBook;
 pub use processing::{Process, ProcessBook, ProcessId};
 pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeInput, RecipeShape};
@@ -151,6 +153,8 @@ pub struct Content {
     pub castings: CastBook,
     /// What players do at querns, presses and bins. Packs can do without any.
     pub processing: ProcessBook,
+    /// Shafts, gears, windmills and machines. Packs can do without any.
+    pub power: PowerBook,
     pub patterns: PatternBook,
     pub animals: AnimalBook,
     pub traps: TrapBook,
@@ -218,6 +222,7 @@ impl Content {
         let smithing = SmithingBook::load(&packs, &items, &metals)?;
         let castings = CastBook::load(&packs, known, &patterns, &metals)?;
         let processing = ProcessBook::load(&packs, known)?;
+        let power = PowerBook::load(&packs, known, &processing)?;
         let animals = AnimalBook::load(&packs, known)?;
         let traps = TrapBook::load(&packs, known)?;
         let stables = StableBook::load(&packs, known)?;
@@ -235,6 +240,7 @@ impl Content {
             .smithing(smithing)
             .castings(castings)
             .processing(processing)
+            .power(power)
             .patterns(patterns)
             .fire(fire.map(|fire| fire.with_kiln(kiln.as_ref())))
             .kiln(kiln)
@@ -354,6 +360,7 @@ impl Content {
             .smithing(self.smithing.remapped(&ids))
             .castings(self.castings.remapped(&ids))
             .processing(self.processing.remapped(&ids))
+            .power(self.power.remapped(&ids))
             .patterns(self.patterns.remapped(&ids))
             .fire(fire.map(|fire| fire.with_kiln(kiln.as_ref())))
             .kiln(kiln)

@@ -488,6 +488,10 @@ pub struct BlockState {
     /// What a right click turns this block into, and back again.
     #[builder(default)]
     pub(crate) toggles: Option<BlockId>,
+    /// The same block on end. Players put either of them down along the side that they
+    /// click on.
+    #[builder(default)]
+    pub(crate) upright: Option<BlockId>,
     /// The other half, without which this one cannot stay.
     #[builder(default)]
     pub(crate) partner: Option<Partner>,
@@ -758,6 +762,7 @@ impl BlockState {
         let Self {
             looks,
             toggles,
+            upright,
             partner,
             flow,
             facing: _,
@@ -770,6 +775,7 @@ impl BlockState {
         let all: Option<_> = looks.iter().map(|&id| (ids.block)(id)).collect();
         *looks = all.unwrap_or_default();
         *toggles = toggles.and_then(ids.block);
+        *upright = upright.and_then(ids.block);
         *flow = flow.and_then(|flow| flow.remapped(ids));
         *partner = partner.and_then(|Partner { block, side }| {
             let block = (ids.block)(block)?;
@@ -864,6 +870,11 @@ impl BlockDef {
     /// Tell what a right click turns this block into.
     pub fn toggles(&self) -> Option<BlockId> {
         self.state.as_ref()?.toggles
+    }
+
+    /// Find the same block on end, if players can put it down that way.
+    pub fn upright(&self) -> Option<BlockId> {
+        self.state.as_ref()?.upright
     }
 
     /// Tell what else players use the block for.

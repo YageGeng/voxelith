@@ -1,6 +1,6 @@
 //! What players make at querns, presses, bins and pans.
 use bevy::prelude::*;
-use voxelith_core::{BlockPos, HeldSlot, Process};
+use voxelith_core::{BlockPos, BlockRole, HeldSlot, Process};
 use voxelith_protocol::PlayerPose;
 
 use crate::reports::Why;
@@ -17,6 +17,9 @@ impl Edits<'_, '_> {
     ) -> Result<&Process, Why> {
         let station = self.reach().station(player, pos)?;
         let content = self.content();
+        if content.role(station) != BlockRole::Station {
+            return Err(Why::Rule("hands have no work to do there"));
+        }
         let held = inventory.inventory.held(slot);
         let process = content
             .processing
@@ -27,16 +30,18 @@ impl Edits<'_, '_> {
             self.reach().exposed(player, pos)?;
         }
         // A full bin has a lid, which must not close on somebody inside.
-        if process.becomes.is_some_and(|next| {
+        let next = process.next(station, &content.blocks);
+        if next.is_none() && process.becomes.is_some() {
+            return Err(Why::Rule("this station has no such next look"));
+        }
+        if next.is_some_and(|next| {
             self.reach().overlaps_player(pos, next, station)
         }) {
             return Err(Why::Crowded);
         }
         // Neither a flame nor anything else that water takes no part in comes about in it.
         let cell = self.terrain.cell(pos).ok_or(Why::NotLoaded)?;
-        if process
-            .becomes
-            .is_some_and(|next| content.blocks.placed(cell, next).is_none())
+        if next.is_some_and(|next| content.blocks.placed(cell, next).is_none())
         {
             return Err(Why::Rule("the station is under water"));
         }
@@ -69,7 +74,9 @@ impl Edits<'_, '_> {
             },
         };
         let content = self.content();
-        let (becomes, station) = (process.becomes, process.station);
+        let (block, station) = (self.terrain.block(pos), process.station);
+        let becomes =
+            block.and_then(|block| process.next(block, &content.blocks));
         let (wears, crushes) = (process.tool.is_some(), process.crushes);
         let products =
             process.products(inventory.inventory.held(slot), content);

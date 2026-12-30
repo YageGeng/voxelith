@@ -351,6 +351,8 @@ pub enum Noise {
     Pouring,
     /// A hammer breaks a piece of ore.
     Crushing,
+    /// A shaft breaks, or a storm takes sails away.
+    Snap,
 }
 
 impl Noise {

@@ -33,8 +33,8 @@ fn ladders_take_sticks_and_a_rope() {
     let rope = Ingredient::Item(id);
     let uses = content.recipes.all().iter();
     let uses = uses.filter(|it| it.shape.inputs().any(|it| it.item == rope));
-    // The other thing is horse tack.
-    assert_eq!(uses.count(), 2);
+    // The others are horse tack and the sails of a windmill.
+    assert_eq!(uses.count(), 3);
 }
 
 /// A complete solid side holds a ladder, and only on the side that it faces. A rope needs

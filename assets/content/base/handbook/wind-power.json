@@ -1,0 +1,26 @@
+{
+  "code": "wind-power",
+  "order": 45,
+  "icon": "windmill-rotor",
+  "about": [
+    "windmill-rotor",
+    "windmill-rotor-4",
+    "windmill-rotor-8",
+    "windmill-sail",
+    "axle",
+    "bearing",
+    "angle-gear",
+    "large-gear",
+    "pinion",
+    "clutch",
+    "clutch-open",
+    "clutch-upright-open",
+    "brake",
+    "brake-set",
+    "brake-upright-set",
+    "millstone",
+    "sawmill",
+    "limestone-chunk",
+    "lime"
+  ]
+}

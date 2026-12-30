@@ -506,7 +506,7 @@ impl ItemStack {
     }
 
     /// Remove up to the requested amount and clear the exhausted slot.
-    fn take(slot: &mut Slot, amount: u16) -> Slot {
+    pub(crate) fn take(slot: &mut Slot, amount: u16) -> Slot {
         let stack = slot.as_mut()?;
         let count = amount.min(stack.count);
         if count == 0 {
@@ -536,7 +536,7 @@ impl ItemStack {
     /// Merge across all destinations before opening any new stacks. No cell gets more than
     /// the room there, which goes by the numbers of the group and the cell. Whoever wants to
     /// take it back notes what each changed cell held.
-    fn store(
+    pub(crate) fn store(
         mut self,
         groups: &mut [&mut [Slot]],
         room: impl Fn(usize, usize) -> u16,

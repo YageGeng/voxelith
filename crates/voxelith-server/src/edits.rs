@@ -578,7 +578,8 @@ impl Edits<'_, '_> {
 
     /// Choose how a block faces when a player puts it down here.
     ///
-    /// It looks the way that the player does. A ladder leans on the wall that was clicked if
+    /// It looks the way that the player does. A shaft goes on from the side that was clicked,
+    /// if there is a look for that. A ladder leans on the wall that was clicked if
     /// that can hold it, and a rope goes on as it hangs above.
     fn turned(
         &self,
@@ -591,6 +592,13 @@ impl Edits<'_, '_> {
         let (pose, ..) = self.players.get(player).ok()?;
         let ahead = blocks.faced(block, Facing::from_yaw(pose.yaw))?;
         let def = blocks.def(block)?;
+        if let Some(upright) = def.upright() {
+            let along = Facing::ALL
+                .into_iter()
+                .find(|&side| Face::from(side) == clicked.opposite());
+            return along
+                .map_or(Some(upright), |side| blocks.faced(block, side));
+        }
         if def.back().is_none() {
             return Some(ahead);
         }

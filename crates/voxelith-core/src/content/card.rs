@@ -2,7 +2,6 @@
 use std::{
     cmp::Ordering::{Equal, Less},
     collections::HashMap,
-    ops::RangeInclusive,
     path::PathBuf,
 };
 
@@ -55,6 +54,37 @@ struct CardFile {
     shade: [f32; 2],
 }
 
+/// How large a model may get. Plants are everywhere, while moving parts are few.
+#[derive(Clone, Copy)]
+pub(super) struct ModelLimits {
+    /// Where the corners may be before they are turned, in sixteenths of a block.
+    extent: (f32, f32),
+    /// Where they may end up, in blocks, which keeps vertices near their chunk.
+    reach: (f32, f32),
+    cards: usize,
+}
+
+impl ModelLimits {
+    /// Plants may lean out of their block and grow two blocks high. Each card is stored
+    /// again for every plant in view.
+    pub(super) const PLANT: Self = Self {
+        extent: (-16., 48.),
+        reach: (-2., 3.),
+        cards: 32,
+    };
+    /// The sails of a windmill sweep over nine blocks.
+    pub(super) const MOVING: Self = Self {
+        extent: (-64., 80.),
+        reach: (-4., 5.),
+        cards: 400,
+    };
+
+    /// Tell whether all of these lie between two ends, which not even NaN does.
+    fn holds((low, high): (f32, f32), axes: &[f32; 3]) -> bool {
+        axes.iter().all(|axis| (low..=high).contains(axis))
+    }
+}
+
 /// A texture path with the size that turns pixels into fractions.
 struct Sheet {
     path: PathBuf,
@@ -62,22 +92,20 @@ struct Sheet {
 }
 
 impl CardFile {
-    /// Plants may lean out of their block and grow two blocks high.
-    const EXTENT: RangeInclusive<f32> = -16.0..=48.0;
-    /// Where the corners may end up in blocks, which keeps vertices near their chunk.
-    const REACH: RangeInclusive<f32> = -2.0..=3.0;
-
     /// Turn one card, or name the field that makes it impossible.
     fn compile(
         self,
         sheets: &HashMap<String, Sheet>,
+        limits: ModelLimits,
     ) -> Result<ModelCard, (&'static str, String)> {
         let Some(sheet) = sheets.get(&self.texture) else {
             return Err(("texture", format!("unknown name {}", self.texture)));
         };
         for (field, point) in [("from", self.from), ("to", self.to)] {
-            if !point.iter().all(|axis| Self::EXTENT.contains(axis)) {
-                return Err((field, "expected -16 to 48 on every axis".into()));
+            if !ModelLimits::holds(limits.extent, &point) {
+                let (low, high) = limits.extent;
+                let reason = format!("expected {low} to {high} on every axis");
+                return Err((field, reason));
             }
         }
         let [[x0, y0, z0], [x1, y1, z1]] = [self.from, self.to];
@@ -122,12 +150,12 @@ impl CardFile {
             (turn * (Vec3::from_array(corner) - pivot) + pivot) / 16.
         });
         // A distant pivot can throw a card anywhere, and NaN lies nowhere.
-        let mut axes = corners.iter().flat_map(Vec3::as_ref);
-        if !axes.all(|axis| Self::REACH.contains(axis)) {
-            return Err((
-                "rotate",
-                "turns the card more than two blocks away".into(),
-            ));
+        let near = |at: &Vec3| ModelLimits::holds(limits.reach, at.as_ref());
+        if !corners.iter().all(near) {
+            let blocks = -limits.reach.0;
+            let reason =
+                format!("turns the card more than {blocks} blocks away");
+            return Err(("rotate", reason));
         }
         let [width, height] = [width, height].map(|size| size as f32);
         Ok(ModelCard::builder()
@@ -146,14 +174,14 @@ impl CardFile {
 }
 
 impl BlockModel {
-    /// Each card is stored again for every plant in view.
-    const MAX_CARDS: usize = 32;
-
     /// Compile one file against the textures of its pack.
-    pub(super) fn load(file: &PackFile<'_>) -> Result<Self, ContentError> {
+    pub(super) fn load(
+        file: &PackFile<'_>,
+        limits: ModelLimits,
+    ) -> Result<Self, ContentError> {
         let model: BlockModelFile = file.read()?;
-        if !(1..=Self::MAX_CARDS).contains(&model.cards.len()) {
-            let reason = format!("expected 1 to {} cards", Self::MAX_CARDS);
+        if !(1..=limits.cards).contains(&model.cards.len()) {
+            let reason = format!("expected 1 to {} cards", limits.cards);
             return Err(file.invalid("cards", reason));
         }
         let mut sheets = HashMap::with_capacity(model.textures.len());
@@ -177,7 +205,7 @@ impl BlockModel {
             .into_iter()
             .enumerate()
             .map(|(index, card)| {
-                card.compile(&sheets).map_err(|(field, reason)| {
+                card.compile(&sheets, limits).map_err(|(field, reason)| {
                     file.invalid(format!("cards[{index}].{field}"), reason)
                 })
             })

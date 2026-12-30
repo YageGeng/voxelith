@@ -75,6 +75,10 @@ pub enum Step {
         seconds: f32,
         days: Option<[f32; 2]>,
     },
+    /// Put it into a machine, which takes so many seconds for a batch at its rated speed.
+    Mill {
+        seconds: f32,
+    },
     /// Roast on the rack of a fire pit, or bake in an oven.
     Cook {
         hearth: Hearth,
@@ -340,27 +344,40 @@ impl Ways {
                 let mut all = content.processing.all().iter();
                 all.find(|it| it.station == growth.into && it.input.is_none())
             });
+            let seconds = process.duration.as_secs_f32();
             let step = Step::Process {
-                seconds: process.duration.as_secs_f32(),
+                seconds,
                 days: growth.map(|growth| growth.days),
             };
+            let machines = content.power.machines_for(process);
+            let machines = machines.map(|(block, machine)| {
+                let seconds = seconds / machine.pace;
+                (Step::Mill { seconds }, block)
+            });
+            // Hands do nothing at the machine itself.
+            let own = content.power.machine(process.station).is_some();
+            let hands = (!own).then_some((step, process.station));
+            let places: Vec<_> = hands.into_iter().chain(machines).collect();
             let tool = process.tool.map(RecipeInput::from);
             let mut add = |input: RecipeInput, source| {
                 let last = ready.map_or(&[][..], |ready| &ready.outputs);
                 let made = process.made_of(source, &content.items);
                 let mut outputs = last.iter().copied().chain(made);
-                if let Some((item, count)) = outputs.next() {
-                    let inputs = [Some(input), tool].into_iter().flatten();
-                    self.all.push(
-                        Way::builder()
-                            .step(step.clone())
-                            .blocks(vec![process.station])
-                            .inputs(inputs.map(Some).collect())
-                            .output((item, count..=count))
-                            .also(outputs.collect())
-                            .build(),
-                    );
-                }
+                let Some((item, count)) = outputs.next() else {
+                    return;
+                };
+                let also: Vec<_> = outputs.collect();
+                let inputs = [Some(input), tool].into_iter().flatten();
+                let inputs: Vec<_> = inputs.map(Some).collect();
+                self.all.extend(places.iter().map(|(step, block)| {
+                    Way::builder()
+                        .step(step.clone())
+                        .blocks(vec![*block])
+                        .inputs(inputs.clone())
+                        .output((item, count..=count))
+                        .also(also.clone())
+                        .build()
+                }));
             };
             if !process.crushes {
                 add(input, None);
@@ -987,6 +1004,7 @@ impl Ways {
                         Step::Mine { .. }
                             | Step::Pick { .. }
                             | Step::Process { .. }
+                            | Step::Mill { .. }
                             | Step::Cook { .. }
                             | Step::Melt { .. }
                             | Step::Alloy { .. }

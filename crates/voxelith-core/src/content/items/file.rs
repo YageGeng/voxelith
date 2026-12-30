@@ -19,6 +19,7 @@ use crate::{
         BlockModel, ContentError, DisplayScale, DisplaySize, ItemDisplay,
         ItemModel,
         blocks::Hours,
+        card::ModelLimits,
         model::{ModelFile, Textures},
         pack::PackFile,
         recipes::OutputFile,
@@ -563,7 +564,10 @@ impl ItemLoader<'_> {
         let kind = ModelKind::Item;
         let mut model = ModelFile { file, kind }.resolve(shape, textures)?;
         model.cards = cards
-            .map(|name| BlockModel::load(&file.model("cards", &name)?))
+            .map(|name| {
+                let file = file.model("cards", &name)?;
+                BlockModel::load(&file, ModelLimits::PLANT)
+            })
             .transpose()?;
         Ok(model)
     }

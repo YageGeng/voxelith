@@ -274,7 +274,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 65);
+        assert_eq!(texts.len(), 67);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -1107,6 +1107,16 @@ fn sources_keep_their_word() {
                     let milk = kept.milk.map(|it| it.filled);
                     let egg = kept.laying.map(|it| it.item);
                     [milk, egg].contains(&Some(id))
+                },
+                Step::Mill { seconds } => {
+                    let machine = content.power.machine(way.blocks[0]);
+                    let machine = machine.expect(code);
+                    let mut all = content.processing.at(machine.station);
+                    let process = all.find(|it| it.input == Some(*inputs[0]));
+                    let process = process.expect(code);
+                    let batch = process.duration.as_secs_f32() / machine.pace;
+                    (seconds - batch).abs() < 1e-4
+                        && process.outputs.contains(&(id, *count.start()))
                 },
                 Step::Process { seconds, days } => {
                     let wanted = *inputs[0];

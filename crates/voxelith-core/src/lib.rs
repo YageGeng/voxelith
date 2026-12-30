@@ -38,6 +38,8 @@ mod metal;
 // Agree on the hours for beds and roofs.
 mod night;
 mod pen;
+// Turn the same shafts at the same speeds on both ends.
+mod power;
 mod prospect;
 mod raycast;
 // Judge the same closed spaces on both ends.
@@ -83,12 +85,12 @@ pub use content::{
     Laying, Loot, LootEntry, MealBook, MealRecipe, MealVessel, Metal,
     MetalBook, Milk, MixError, ModelCard, Molten, MotionBook, Page, Pan,
     Panful, Paragraph, ParticleColor, Particles, Partner, PatternBook,
-    PlainFood, Predator, Process, ProcessBook, ProcessId, Prowl, Recipe,
-    RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer, SeasonTint,
-    Shield, Shot, Sickness, SmithingBook, StableBook, Step, StoreKind,
-    SwordDef, TagId, Territory, TextureRef, Thrust, TintSample, ToolDef,
-    ToolKind, Trader, TraderBook, Translations, Trap, TrapBook, Ware, Wares,
-    WaterUse, Way, Ways, WeaponDef, WildCrop, WindMode, Wool, Yield,
+    PlainFood, PowerBook, Predator, Process, ProcessBook, ProcessId, Prowl,
+    Recipe, RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer,
+    SeasonTint, Shield, Shot, Sickness, SmithingBook, StableBook, Step,
+    StoreKind, SwordDef, TagId, Territory, TextureRef, Thrust, TintSample,
+    ToolDef, ToolKind, Trader, TraderBook, Translations, Trap, TrapBook, Ware,
+    Wares, WaterUse, Way, Ways, WeaponDef, WildCrop, WindMode, Wool, Yield,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -126,6 +128,10 @@ pub use mend::{MendStop, Mending};
 pub use metal::{Bar, Billet, Blend, Hot, Load, Melt, Quality};
 pub use night::Night;
 pub use pen::{Neighbour, Outcome, Pen, Spell, Store};
+pub use power::{
+    Balance, Drive, Labor, Machine, PartKind, PowerNetwork, PowerNode,
+    PowerPart, Pull, SiteFlaw, Trouble, WindSite, Windmill,
+};
 // Sample rock by the same rules that the handbook quotes.
 pub use prospect::{Amount, Findings, ProspectMode, SampleFit, Samples};
 // Export the bounded ray alongside its hit so callers can reuse a query.

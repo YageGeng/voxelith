@@ -85,6 +85,8 @@ mod processing;
 mod prospecting;
 // Read the notes on play that the server leaves in the world folder.
 mod playlog;
+// Let the wind grind and saw, and break what bears too much.
+mod power;
 // Cut reeds with a knife, and wait for them to grow back.
 mod reeds;
 // Build scaffolds, climb them and take them down.

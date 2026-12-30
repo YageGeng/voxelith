@@ -1,0 +1,15 @@
+{
+  "code": "pinion",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true, "upright": "pinion-upright"},
+  "item_texture": "item/pinion",
+  "shape": {
+    "boxes": [
+      [3, 3, 0, 13, 13, 16]
+    ]
+  },
+  "textures": {"all": "block/clear"}
+}

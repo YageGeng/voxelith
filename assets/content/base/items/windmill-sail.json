@@ -1,0 +1,14 @@
+{
+  "code": "windmill-sail",
+  "texture": "item/windmill_sail",
+  "max_stack": 16,
+  "model": {
+    "boxes": [
+      [2, 0, 5, 14, 2, 11],
+      [3, 2, 6, 13, 4, 10],
+      {"box": [2, 0, 4, 14, 2, 5], "texture": "block/power_cog"},
+      {"box": [2, 0, 11, 14, 2, 12], "texture": "block/power_cog"}
+    ]
+  },
+  "textures": {"all": "item3d/windmill_sail"}
+}

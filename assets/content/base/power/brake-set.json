@@ -1,0 +1,10 @@
+{
+  "blocks": [
+    "brake-set",
+    "brake-upright-set"
+  ],
+  "part": "brake-set",
+  "loss": 0.01,
+  "limit": 6000,
+  "model": "power/brake"
+}

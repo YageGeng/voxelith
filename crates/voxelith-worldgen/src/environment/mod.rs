@@ -12,7 +12,7 @@ use glam::{IVec2, Vec3Swizzles};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{
     CalendarConfig, ClimateClock, ClimateGrid, GameTime, Latitude,
-    WeatherInstant,
+    WeatherInstant, Wind,
 };
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -224,6 +224,11 @@ impl EnvironmentModel {
     /// Freeze the weather that both snow and fires see at this time.
     pub fn weather(&self, time: &GameTime) -> WeatherInstant<'_> {
         self.clock.instant(time)
+    }
+
+    /// Read the wind at a time and at a place with this much rain, as every client does.
+    pub fn wind(&self, time: &GameTime, precipitation: f32) -> Wind {
+        self.clock.wind(time, precipitation)
     }
 
     /// Read the annual means of a column, which decide where a cutting can live.

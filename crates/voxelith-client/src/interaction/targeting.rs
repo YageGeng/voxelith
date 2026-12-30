@@ -121,6 +121,8 @@ pub(crate) enum Aim {
     },
     /// Either half of something that opens and closes, or of a bed.
     Fixture(BlockPos),
+    /// A shaft or a gear, which hands do nothing with.
+    Shaft(BlockPos),
     /// A home of bees that has nothing to take yet.
     Hive {
         pos: BlockPos,
@@ -288,10 +290,13 @@ impl Targeting<'_, '_> {
                 return Some(aim);
             }
             match role {
-                BlockRole::Berries
-                | BlockRole::Harvest
-                | BlockRole::Field
-                | BlockRole::Plain => None,
+                BlockRole::Berries | BlockRole::Harvest | BlockRole::Field => {
+                    None
+                },
+                BlockRole::Plain => {
+                    let turns = self.content.0.power.part(block).is_some();
+                    turns.then_some(Aim::Shaft(pos))
+                },
                 BlockRole::Cutting => Some(Aim::Cutting { pos, block }),
                 BlockRole::Hive => Some(Aim::Hive { pos, block }),
                 BlockRole::Station => Some(Aim::Station { pos, block }),

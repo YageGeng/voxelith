@@ -408,6 +408,8 @@ fn only_rooted_blocks_need_support() {
                 "base:barrel",
                 "base:stall-counter",
                 "base:cart-wheel",
+                "base:millstone",
+                "base:sawmill",
                 "base:old-table",
                 "base:old-chair",
                 "base:painted-vessel",

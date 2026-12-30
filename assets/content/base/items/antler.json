@@ -1,5 +1,6 @@
 {
   "code": "antler",
+  "tags": ["millable"],
   "texture": "item/antler",
   "model": {
     "boxes": [

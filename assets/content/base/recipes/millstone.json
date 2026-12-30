@@ -1,0 +1,21 @@
+{
+  "shape": [
+    "PAP",
+    "PQP",
+    "LLL"
+  ],
+  "keys": {
+    "P": {
+      "tag": "planks"
+    },
+    "A": "axle",
+    "Q": "quern",
+    "L": {
+      "tag": "logs"
+    }
+  },
+  "output": {
+    "item": "millstone",
+    "count": 1
+  }
+}

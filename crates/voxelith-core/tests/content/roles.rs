@@ -51,7 +51,8 @@ fn every_block_has_its_role() {
             "Door",
             "door door-open door-open-upper door-upper fence-gate fence-gate-open \
              copper-fence-gate copper-fence-gate-open sluice-gate sluice-gate-open \
-             sluice-gate-open-wet",
+             sluice-gate-open-wet clutch clutch-open \
+             clutch-upright-open brake brake-set brake-upright-set",
         ),
         (
             "Hearth",
@@ -84,12 +85,13 @@ fn every_block_has_its_role() {
              copper-trough-mash-6 copper-trough-mash-7 copper-trough-mash-8 \
              copper-water-trough copper-water-trough-1 copper-water-trough-2 \
              copper-water-trough-3 copper-water-trough-4 copper-water-trough-5 \
-             copper-water-trough-6 copper-water-trough-7 copper-water-trough-8",
+             copper-water-trough-6 copper-water-trough-7 copper-water-trough-8 \
+             windmill-rotor windmill-rotor-4 windmill-rotor-8",
         ),
         (
             "Container",
-            "basket chest granary mineral-bin painted-vessel reed-chest \
-             storage-vessel",
+            "basket chest granary millstone mineral-bin painted-vessel reed-chest \
+             sawmill storage-vessel",
         ),
         ("Pot", "flowerpot"),
         ("Blank", "clay-lump stone-blank"),
@@ -132,7 +134,8 @@ fn every_block_has_its_role() {
 }
 
 /// No block could mean two things to a click, so the order of the roles decides nothing
-/// yet. Only farmland takes both water and tools.
+/// yet. Only farmland takes both water and tools, and hands do not do the work of a machine
+/// at the machine itself.
 #[test]
 fn no_block_has_two_roles() {
     let content = Fixtures::bundled();
@@ -147,6 +150,7 @@ fn no_block_has_two_roles() {
             fires.hearth(id).is_some(),
             content.blocks.is_timed(id)
                 || content.processing.at(id).next().is_some()
+                    && content.power.machine(id).is_none()
                 || store.is_some_and(|(kind, _)| kind != StoreKind::Dung),
             def.container.is_some(),
             def.stacks(),

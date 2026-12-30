@@ -149,6 +149,9 @@ struct StateFile {
     partner: Option<PartnerFile>,
     // The other look, open or closed, by its code in this pack.
     toggles: Option<String>,
+    // The same block on end, by its code in this pack. Players put either of them down
+    // along the side that they click on.
+    upright: Option<String>,
     // Reach out to blocks of this group and to solid sides, with the arms if there are any.
     connects: Option<String>,
     // The boxes that lead to a neighbour in the north, in the syntax of a shape.
@@ -478,6 +481,7 @@ impl BlockRegistry {
         // Both halves of a block toggle together, so all pairs come first.
         for (id, links) in ids() {
             links.link_toggle(id, &mut registry)?;
+            links.link_upright(id, &mut registry)?;
         }
         for (id, links) in ids() {
             links.link_work(id, &mut registry)?;

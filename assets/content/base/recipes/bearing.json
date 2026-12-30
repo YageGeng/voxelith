@@ -1,0 +1,17 @@
+{
+  "shape": [
+    "PAP",
+    "S S"
+  ],
+  "keys": {
+    "P": {
+      "tag": "planks"
+    },
+    "A": "axle",
+    "S": "stick"
+  },
+  "output": {
+    "item": "bearing",
+    "count": 1
+  }
+}

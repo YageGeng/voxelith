@@ -1,5 +1,6 @@
 {
   "code": "bone",
+  "tags": ["millable"],
   "texture": "item/bone",
   "model": {"boxes": [[7, 1, 7, 9, 13, 9], [6, 0, 6, 10, 2, 9], [6, 12, 7, 10, 14, 10]]},
   "textures": {"all": "item3d/bone"},

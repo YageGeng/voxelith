@@ -29,6 +29,8 @@ mod packs;
 mod panning;
 mod particles;
 mod plants;
+// Shafts, gears and machines, and what files can get wrong about them.
+mod power;
 mod processing;
 mod recipes;
 mod reef;

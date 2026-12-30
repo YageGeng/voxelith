@@ -79,6 +79,10 @@ pub enum Feat {
     Probe,
     /// Bought something from a trader or sold something to one.
     Trade,
+    /// Was near when a mill ground something without any hands.
+    Grind,
+    /// Was near when a mill sawed a log.
+    Saw,
 }
 
 /// Everything that a player has done for the first time in survival mode.

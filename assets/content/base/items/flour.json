@@ -1,5 +1,6 @@
 {
   "code": "flour",
+  "tags": ["milled"],
   "texture": "item/flour",
   "food": {
     "stew": 120,

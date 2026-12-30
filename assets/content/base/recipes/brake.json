@@ -1,0 +1,18 @@
+{
+  "shape": [
+    "HSH",
+    "PAP"
+  ],
+  "keys": {
+    "S": "stick",
+    "A": "axle",
+    "P": {
+      "tag": "planks"
+    },
+    "H": "raw-hide"
+  },
+  "output": {
+    "item": "brake",
+    "count": 1
+  }
+}

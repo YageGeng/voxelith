@@ -271,6 +271,7 @@ impl Interaction<'_, '_> {
             | Aim::Hive { .. }
             | Aim::Column(_)
             | Aim::Rope(_)
+            | Aim::Shaft(_)
             | Aim::Animal { .. } => Verdict::Pass,
         }
     }
@@ -468,6 +469,7 @@ impl Interaction<'_, '_> {
             | Aim::Hive { .. }
             | Aim::Column(_)
             | Aim::Rope(_)
+            | Aim::Shaft(_)
             | Aim::Animal { .. } => Verdict::Pass,
         }
     }

@@ -1,0 +1,15 @@
+{
+  "code": "axle-upright",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "no_item": true,
+  "drops": [{"item": "axle", "count": [1, 1], "chance": 1.0}],
+  "shape": {
+    "boxes": [
+      [6, 0, 6, 10, 16, 10]
+    ]
+  },
+  "textures": {"all": "block/clear"}
+}

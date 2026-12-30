@@ -7,8 +7,8 @@ use crate::{
     BlockTint, ContentError, ItemModel, Particles, Pattern, RenderLayer,
     VoxelLayer, WindMode, Work,
     content::{
-        BlockOverlay, colormap::Colormaps, looks::Looks, model::ModelFile,
-        pack::PackFile, patterns::PatternLinks,
+        BlockOverlay, card::ModelLimits, colormap::Colormaps, looks::Looks,
+        model::ModelFile, pack::PackFile, patterns::PatternLinks,
     },
     shape::{ModelKind, ShapeFile},
 };
@@ -239,9 +239,9 @@ impl<'a> BlockFile<'a, '_> {
             .iter()
             .enumerate()
             .map(|(index, name)| {
-                BlockModel::load(
-                    &self.file.model(format!("{field}[{index}]"), name)?,
-                )
+                let key = format!("{field}[{index}]");
+                let file = self.file.model(key, name)?;
+                BlockModel::load(&file, ModelLimits::PLANT)
             })
             .collect()
     }

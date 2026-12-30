@@ -8,8 +8,8 @@ use crate::{
     Angling, Armor, BlockDef, BlockId, BowDef, Call, CellarFlaw, Charring,
     Content, ContentError, Exposure, Farm, Flow, FoodDef, Forge, Garment,
     HOURS_PER_DAY, Hive, Individual, Ingredient, ItemDef, ItemId, ItemStack,
-    MapTile, Night, Nutrition, Pen, Quality, Readings, RecipeInput, Room,
-    Samples, SignText, Stall, Territory, Translations, UseAction, Vitals,
+    MapTile, Night, Nutrition, Pen, PowerPart, Quality, Readings, RecipeInput,
+    Room, Samples, SignText, Stall, Territory, Translations, UseAction, Vitals,
     Waypoints, WeaponDef,
 };
 
@@ -67,6 +67,7 @@ impl GuideText {
 /// - `{cellar.limit}`, `{cold.grace}`: how rooms and the cold work
 /// - `{armor.least}`, `{mend.lost}`, `{mend.salvage}`: how armor stops blows, and what repairs
 ///   and a chisel leave of the metal
+/// - `{shaft.ratio}`, `{axle.limit}`, `{millstone.least}`: how gears, shafts and machines turn
 /// - `{hour.seconds}`, `{night.hunger}`: what depends on the length of a day in this world
 /// - `{winter.days}`, `{winter.sheep}`: how long the winter is in this world, and the portions
 ///   that an animal eats in it
@@ -335,6 +336,7 @@ impl GuideWriter<'_> {
             ("fish", field) => Angling::rule(field),
             ("bell", field) => Individual::rule(field),
             ("channel", field) => Flow::rule(field),
+            ("shaft", field) => PowerPart::rule(field),
             ("territory", field) => Territory::rule(field),
             ("sign", field) => SignText::rule(field),
             ("quality", field) => Quality::rule(field),
@@ -421,6 +423,7 @@ impl GuideWriter<'_> {
             .and_then(|id| items.def(id)?.quote(field))
             .or_else(|| blocks.def(block?)?.quote(field))
             .or_else(|| self.content.castings.get(block?)?.quote(field))
+            .or_else(|| self.content.power.part(block?)?.quote(field))
             .or_else(|| metals.get(item?)?.quote(field))
             .or_else(|| traps.of(block?)?.quote(field))
             .or_else(|| animals.def(animals.id(code)?)?.quote(field));

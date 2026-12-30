@@ -4,6 +4,7 @@ mod fire;
 mod insight;
 mod metal;
 mod place;
+mod power;
 mod smithing;
 mod work;
 
@@ -41,6 +42,9 @@ impl Label<'_> {
         let hint = |block, key| {
             Some(vec![self.block(block)?, self.locale.text(key).to_owned()])
         };
+        if let Insight::Shaft(news) = self.insight {
+            return self.shaft(aim, &news);
+        }
         match *aim {
             Aim::Pit {
                 kind, lit, replica, ..
@@ -84,7 +88,7 @@ mod tests {
 
     impl SelectionPanel {
         /// Read the label on the screen.
-        pub(in crate::hud) fn shown(app: &mut App) -> String {
+        pub(crate) fn shown(app: &mut App) -> String {
             let world = app.world_mut();
             let mut label =
                 world.query_filtered::<&Text, With<SelectionText>>();

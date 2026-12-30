@@ -12,9 +12,9 @@ use serde_json::Value;
 use super::{
     AnimalBook, BlockRegistry, CastBook, ContentError, Crop, FoodDef, Handbook,
     ItemId, ItemRegistry, MealBook, MetalBook, MotionBook, PatternLinks,
-    ProcessBook, RecipeBook, SmithingBook, StableBook, TagId, TraderBook,
-    Translations, TrapBook, blocks::BlockLinks, colormap::Colormaps,
-    def::Remap,
+    PowerBook, ProcessBook, RecipeBook, SmithingBook, StableBook, TagId,
+    TraderBook, Translations, TrapBook, blocks::BlockLinks,
+    colormap::Colormaps, def::Remap,
 };
 use crate::{Apiary, BlockId, FireContent, Kiln};
 
@@ -79,7 +79,7 @@ impl PackLoader {
     const TEXTURES: &str = "textures";
     const WORLDGEN: &str = "worldgen";
     /// The directories that give a pack a purpose.
-    const CONTENT: [&str; 24] = [
+    const CONTENT: [&str; 25] = [
         AnimalBook::DIRECTORY,
         <Option<Apiary>>::DIRECTORY,
         BlockRegistry::DIRECTORY,
@@ -97,6 +97,7 @@ impl PackLoader {
         MetalBook::DIRECTORY,
         Self::MODELS,
         MotionBook::DIRECTORY,
+        PowerBook::DIRECTORY,
         ProcessBook::DIRECTORY,
         RecipeBook::DIRECTORY,
         SmithingBook::DIRECTORY,

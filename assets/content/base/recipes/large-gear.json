@@ -1,0 +1,20 @@
+{
+  "shape": [
+    "LPL",
+    "PAP",
+    "LPL"
+  ],
+  "keys": {
+    "L": {
+      "tag": "logs"
+    },
+    "P": {
+      "tag": "planks"
+    },
+    "A": "axle"
+  },
+  "output": {
+    "item": "large-gear",
+    "count": 1
+  }
+}

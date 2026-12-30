@@ -1,7 +1,7 @@
 {
   "variants": ["tin", "bismuth", "black", "poor"],
   "code": "{variant}-bronze-saw-blade",
-  "tags": ["bronze-heads"],
+  "tags": ["bronze-heads", "saw-blades"],
   "texture": "item/{variant}_bronze_saw_blade",
   "model": {"boxes": [
     [2, 2, 7, 14, 4, 8],

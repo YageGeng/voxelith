@@ -1,0 +1,16 @@
+{
+  "shape": [
+    "SCS",
+    "CRC",
+    "SCS"
+  ],
+  "keys": {
+    "S": "stick",
+    "C": "linen-cloth",
+    "R": "rope"
+  },
+  "output": {
+    "item": "windmill-sail",
+    "count": 1
+  }
+}

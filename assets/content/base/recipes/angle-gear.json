@@ -1,0 +1,18 @@
+{
+  "shape": [
+    "SPS",
+    "PAP",
+    "SPS"
+  ],
+  "keys": {
+    "P": {
+      "tag": "planks"
+    },
+    "A": "axle",
+    "S": "stick"
+  },
+  "output": {
+    "item": "angle-gear",
+    "count": 1
+  }
+}

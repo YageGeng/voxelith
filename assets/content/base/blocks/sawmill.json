@@ -1,0 +1,30 @@
+{
+  "code": "sawmill",
+  "container": {"slots": 8, "sections": ["logs", "planks"]},
+  "hardness": 2.5,
+  "tool": "axe",
+  "support": "below",
+  "solid": true,
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      [0, 0, 0, 3, 6, 3],
+      [13, 0, 0, 16, 6, 3],
+      [0, 0, 13, 3, 6, 16],
+      [13, 0, 13, 16, 6, 16],
+      [3, 2, 1, 13, 4, 3],
+      [3, 2, 13, 13, 4, 15],
+      [0, 6, 0, 7, 8, 6],
+      [9, 6, 0, 16, 8, 6],
+      [0, 6, 10, 7, 8, 16],
+      [9, 6, 10, 16, 8, 16],
+      {"box": [0, 4, 5, 3, 6, 11], "texture": "block/power_bearing_face"},
+      {"box": [13, 4, 5, 16, 6, 11], "texture": "block/power_bearing_face"},
+      {"box": [1, 8, 12, 6, 11, 14], "texture": "block/power_oak_dark"},
+      {"box": [10, 8, 12, 15, 11, 14], "texture": "block/power_oak_dark"},
+      {"box": [6, 8, 1, 7, 9, 5], "texture": "block/power_bronze"},
+      {"box": [9, 8, 1, 10, 9, 5], "texture": "block/power_bronze"}
+    ]
+  },
+  "textures": {"all": "block/power_oak"}
+}

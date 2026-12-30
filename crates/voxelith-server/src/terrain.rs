@@ -21,6 +21,7 @@ use crate::{
     environment::Environment,
     fire::Fires,
     luck::Luck,
+    power::Machinery,
     rooms::ServerRooms,
     save::SaveQueue,
     wildlife::HiveChanged,
@@ -43,6 +44,8 @@ pub(crate) struct TerrainWriter<'w, 's> {
     pub(crate) opened: ResMut<'w, OpenedTraps>,
     /// Channels fill or run dry at the end of the tick.
     pub(crate) channels: ResMut<'w, Channels>,
+    /// Shafts and gears hang together anew in the next step.
+    pub(crate) machinery: ResMut<'w, Machinery>,
     hives: MessageWriter<'w, HiveChanged>,
     // Metal in a mould is hard only after a while.
     clock: Res<'w, WorldClock>,
@@ -418,6 +421,8 @@ impl TerrainWriter<'_, '_> {
         self.fires
             .index(pos, old.block, cell.block, &mut self.commands);
         self.channels.note(pos, old.block, cell.block);
+        let power = &self.registry.0.power;
+        self.machinery.note(pos, [old.block, cell.block], power);
         if let Some(bees) = &self.registry.0.bees
             && [old.block, cell.block]
                 .iter()

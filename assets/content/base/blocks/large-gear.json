@@ -1,0 +1,15 @@
+{
+  "code": "large-gear",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true, "upright": "large-gear-upright"},
+  "item_texture": "item/large_gear",
+  "shape": {
+    "boxes": [
+      [2, 2, 2, 14, 14, 14]
+    ]
+  },
+  "textures": {"all": "block/clear"}
+}

@@ -1,0 +1,10 @@
+{
+  "blocks": [
+    "pinion",
+    "pinion-upright"
+  ],
+  "part": "pinion",
+  "loss": 0.03,
+  "limit": 6000,
+  "model": "power/pinion"
+}

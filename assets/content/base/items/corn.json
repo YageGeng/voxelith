@@ -11,7 +11,7 @@
     ]
   },
   "textures": {"all": "item3d/corn_cob"},
-  "tags": ["mash", "bait", "grain-store"],
+  "tags": ["mash", "bait", "grain-store", "millable"],
   "cooks_into": "roasted-corn",
   "food": {
     "stew": 130,

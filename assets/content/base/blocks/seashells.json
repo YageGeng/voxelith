@@ -1,6 +1,7 @@
 {
   "variants": ["scallop", "conch", "cockle"],
   "code": "seashell-{variant}",
+  "tags": ["seashells", "millable"],
   "hardness": 0.0,
   "solid": false,
   "water": "holds",

@@ -1,0 +1,9 @@
+{
+  "blocks": [
+    "bearing"
+  ],
+  "part": "bearing",
+  "loss": 0.01,
+  "limit": 6000,
+  "model": "power/axle"
+}

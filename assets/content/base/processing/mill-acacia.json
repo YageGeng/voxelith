@@ -1,0 +1,14 @@
+{
+  "station": "sawmill",
+  "input": {
+    "item": "log-acacia",
+    "count": 1
+  },
+  "outputs": [
+    {
+      "item": "planks-acacia",
+      "count": 8
+    }
+  ],
+  "seconds": 2
+}

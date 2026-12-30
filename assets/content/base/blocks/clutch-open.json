@@ -1,0 +1,31 @@
+{
+  "code": "clutch-open",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "no_item": true,
+  "drops": [{"item": "clutch", "count": [1, 1], "chance": 1.0}],
+  "state": {"facing": true, "toggles": "clutch"},
+  "shape": {
+    "boxes": [
+      [1, 0, 2, 5, 2, 14],
+      [11, 0, 2, 15, 2, 14],
+      [5, 0, 2, 11, 2, 4],
+      [5, 0, 12, 11, 2, 14],
+      [1, 2, 4, 3, 10, 12],
+      [13, 2, 4, 15, 10, 12],
+      [3, 10, 4, 13, 12, 6],
+      {"box": [12, 10, 11, 14, 15, 13], "texture": "block/power_oak_dark"},
+      {"box": [11, 14, 10, 15, 16, 14], "texture": "block/power_bronze"},
+      {"box": [6, 6, 12, 10, 10, 16], "texture": "block/power_axle"},
+      {"box": [3, 3, 10, 13, 13, 12], "texture": "block/power_bronze"},
+      {"box": [5, 10, 9, 7, 12, 10], "texture": "block/power_cog"},
+      {"box": [9, 4, 9, 11, 6, 10], "texture": "block/power_cog"},
+      {"box": [9, 10, 9, 11, 12, 10], "texture": "block/power_cog"},
+      {"box": [5, 4, 9, 7, 6, 10], "texture": "block/power_cog"},
+      {"box": [6, 6, 0, 10, 10, 16], "texture": "block/clear"}
+    ]
+  },
+  "textures": {"all": "block/power_oak"}
+}

@@ -48,6 +48,8 @@ mod mining;
 mod movement;
 // Notes on play for balancing, which the simulation never reads.
 mod playlog;
+// Windmills, shafts and machines go on through the night.
+mod power;
 mod processing;
 mod prospecting;
 // Whoever acts tells about it in the same way.
@@ -162,12 +164,14 @@ impl Plugin for ServerPlugin {
             .init_resource::<terrain::LostContainers>()
             .init_resource::<terrain::OpenedTraps>()
             .init_resource::<Channels>()
+            .init_resource::<power::Machinery>()
             // Worker state is independent of immutable world identity.
             .init_resource::<ColumnLoader>()
             .init_resource::<save::SaveQueue>()
             .init_resource::<Wildlife>()
             // Each client hears only of what is around its player.
             .add_visibility_filter::<views::Locale>()
+            .add_visibility_filter::<views::Landmark>()
             .add_message::<DropSpawn>()
             .add_message::<playlog::Note>()
             .add_message::<deeds::Did>()
@@ -313,6 +317,7 @@ impl ServerPlugin {
             // Newly streamed pits need replicas even when their fuel is frozen, and whatever
             // has come with them can be seen as well.
             fire::Fires::publish,
+            power::Machinery::publish,
             views::Locale::follow,
             Interest::send,
             (Cartographer::deliver, Marks::publish, Prospector::publish)

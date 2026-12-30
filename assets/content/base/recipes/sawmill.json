@@ -1,0 +1,23 @@
+{
+  "shape": [
+    "PBP",
+    "PAP",
+    "L L"
+  ],
+  "keys": {
+    "P": {
+      "tag": "planks"
+    },
+    "A": "axle",
+    "L": {
+      "tag": "logs"
+    },
+    "B": {
+      "tag": "saw-blades"
+    }
+  },
+  "output": {
+    "item": "sawmill",
+    "count": 1
+  }
+}

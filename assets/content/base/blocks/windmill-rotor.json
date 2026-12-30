@@ -1,0 +1,15 @@
+{
+  "code": "windmill-rotor",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true},
+  "item_texture": "item/windmill_rotor",
+  "shape": {
+    "boxes": [
+      [3, 3, 0, 13, 13, 14]
+    ]
+  },
+  "textures": {"all": "block/clear"}
+}

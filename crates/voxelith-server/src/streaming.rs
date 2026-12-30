@@ -124,6 +124,11 @@ impl Interest {
         self.sent.contains(&column) || self.wants(column)
     }
 
+    /// Tell how many columns the view reaches on each side.
+    pub(crate) fn radius(&self) -> u32 {
+        self.radius
+    }
+
     /// Only active demand can keep a job alive after recentering.
     pub(crate) fn wants(&self, column: ColumnPos) -> bool {
         self.center.is_some_and(|center| {

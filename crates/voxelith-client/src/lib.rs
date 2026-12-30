@@ -44,6 +44,8 @@ mod render;
 mod rooms;
 mod session;
 mod settings;
+// Gears keep their teeth in step between two reports of the server.
+mod shafts;
 mod signs;
 mod skeleton;
 mod skin_box;
@@ -180,6 +182,7 @@ impl Plugin for GameplayPlugin {
                 smithing::SmithingPlugin,
                 prospecting::ProspectingPlugin,
                 felling::FellingPlugin,
+                shafts::ShaftPlugin,
             ),
             // Install climate and precipitation independently of mesh publication.
             climate::ClimatePlugin,

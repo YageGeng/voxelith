@@ -1,0 +1,45 @@
+{
+  "code": "iron-machines",
+  "order": 44,
+  "icon": "large-gear",
+  "about": [
+    "large-gear",
+    "millstone"
+  ],
+  "goals": [
+    {
+      "code": "hub",
+      "obtain": [
+        "windmill-rotor"
+      ]
+    },
+    {
+      "code": "sails",
+      "obtain": [
+        "windmill-sail"
+      ]
+    },
+    {
+      "code": "grind",
+      "feat": "grind"
+    },
+    {
+      "code": "gear",
+      "obtain": [
+        "large-gear",
+        "pinion"
+      ]
+    },
+    {
+      "code": "saw",
+      "feat": "saw"
+    },
+    {
+      "code": "clutch",
+      "obtain": [
+        "clutch",
+        "brake"
+      ]
+    }
+  ]
+}

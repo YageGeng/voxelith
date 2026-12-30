@@ -18,6 +18,7 @@ use crate::{
     fires::Pits,
     interaction::Aim,
     rooms::{Keeping, Larder},
+    shafts::{Drivetrain, ShaftNews},
 };
 
 /// What the place and the hour do to the aimed block, as far as the client knows yet.
@@ -45,6 +46,8 @@ pub(in crate::hud) enum Insight {
     Mould(MouldNews),
     /// The record of the soil.
     Farm(FarmView),
+    /// How a shaft, a windmill or a machine turns.
+    Shaft(ShaftNews),
     /// The rounded temperature of the metal on an anvil, and the seconds for which a hammer
     /// still moves it.
     Heat { degrees: u16, seconds: u16 },
@@ -73,6 +76,7 @@ pub(in crate::hud) struct Surroundings<'w, 's> {
     larder: Larder<'w>,
     terrain: TerrainQuery<'w>,
     pits: Pits<'w, 's>,
+    train: Drivetrain<'w, 's>,
     time: Res<'w, Time>,
     lookout: Local<'s, Option<Lookout>>,
 }
@@ -209,6 +213,14 @@ impl Surroundings<'_, '_> {
 
     /// Find whatever there is to know about the target.
     fn about(&mut self, aim: &Aim) -> Option<Insight> {
+        if let Aim::Station { pos, .. }
+        | Aim::Container { pos, .. }
+        | Aim::Fixture(pos)
+        | Aim::Shaft(pos) = *aim
+            && let Some(news) = self.train.at(pos)
+        {
+            return Some(Insight::Shaft(news));
+        }
         match *aim {
             Aim::Cutting { pos, block } | Aim::Station { pos, block } => {
                 self.growth(pos, block)

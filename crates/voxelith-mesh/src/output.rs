@@ -2,7 +2,9 @@
 use std::path::Path;
 
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, ItemModel, RenderLayer, TextureRef};
+use voxelith_core::{
+    BlockId, BlockModel, BlockPos, ItemModel, RenderLayer, TextureRef,
+};
 
 use crate::mesher::Quad;
 use crate::volume::{FaceLight, Volume};
@@ -33,6 +35,33 @@ impl Default for ChunkMeshData {
 }
 
 impl ChunkMeshData {
+    /// Add all cards of a model under open sky, where only their own shade darkens them.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "the shade of a card is a fraction"
+    )]
+    pub fn push_cards(
+        &mut self,
+        model: &BlockModel,
+        uv: impl Fn(&Path) -> UvRect,
+    ) {
+        for card in &model.0 {
+            let [foot, tip] = card
+                .shade
+                .map(|shade| [60, 0, (shade * 100.).round() as u8]);
+            let quad = Quad {
+                positions: card.corners.map(Into::into),
+                light: FaceLight {
+                    corners: [foot, foot, tip, tip],
+                    flip: false,
+                },
+                rotation: 0,
+            };
+            let tile = uv(&card.texture).crop(card.uv);
+            self.push_face(&quad, tile, [0; 4], None);
+        }
+    }
+
     /// Emit both full and partial faces with independent tint and light data.
     ///
     /// `motion` is the last byte of the light at each corner.
@@ -85,10 +114,6 @@ impl ChunkMeshes {
     /// Give standalone geometry an air-padded cell without allocating a world block ID.
     ///
     /// Cards join the foliage, which shows them from both sides.
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "the shade of a card is a fraction"
-    )]
     pub fn of_item(model: &ItemModel, uv: impl Fn(&Path) -> UvRect) -> Self {
         let parts = model
             .part_textures
@@ -114,21 +139,8 @@ impl ChunkMeshes {
             &[None, Some(block)],
             &ColumnTints::default(),
         );
-        for card in model.cards.iter().flat_map(|model| &model.0) {
-            // Under open sky, only the card's own shade darkens it.
-            let [foot, tip] = card
-                .shade
-                .map(|shade| [60, 0, (shade * 100.).round() as u8]);
-            let quad = Quad {
-                positions: card.corners.map(Into::into),
-                light: FaceLight {
-                    corners: [foot, foot, tip, tip],
-                    flip: false,
-                },
-                rotation: 0,
-            };
-            let tile = uv(&card.texture).crop(card.uv);
-            meshes[RenderLayer::Foliage].push_face(&quad, tile, [0; 4], None);
+        if let Some(cards) = &model.cards {
+            meshes[RenderLayer::Foliage].push_cards(cards, uv);
         }
         meshes
     }

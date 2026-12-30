@@ -1,0 +1,14 @@
+{
+  "station": "quern",
+  "input": {
+    "tag": "seashells",
+    "count": 2
+  },
+  "outputs": [
+    {
+      "item": "lime",
+      "count": 1
+    }
+  ],
+  "seconds": 3
+}

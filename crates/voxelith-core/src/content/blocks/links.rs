@@ -196,6 +196,42 @@ impl BlockLinks<'_> {
         Ok(())
     }
 
+    /// Let players put a block down on end as well, and give that look its text and its item.
+    pub(super) fn link_upright(
+        &self,
+        id: BlockId,
+        blocks: &mut BlockRegistry,
+    ) -> Result<(), ContentError> {
+        let state = self.block.state.as_ref();
+        let Some(name) = state.and_then(|state| state.upright.as_ref()) else {
+            return Ok(());
+        };
+        let other = self.file.block("state.upright", name, blocks)?;
+        let family = blocks.def(id).map(|def| def.family().to_owned());
+        let def = blocks.def_mut(other);
+        let owner = def.state.as_ref().and_then(|it| it.look_of.as_ref());
+        self.file.check([
+            (
+                owner.is_none() || owner == family.as_ref(),
+                "state.upright",
+                "another block already stands up as this one",
+            ),
+            (
+                def.no_item && def.facing().is_none(),
+                "state.upright",
+                "expected a block without an item or a facing",
+            ),
+            (
+                state.is_some_and(|state| state.facing),
+                "state.upright",
+                "only a block with a facing lies down",
+            ),
+        ])?;
+        def.state_mut().look_of = family;
+        blocks.def_mut(id).state_mut().upright = Some(other);
+        Ok(())
+    }
+
     /// Join a channel or an open gate with its look full of water. The shut gate of the pair
     /// keeps the water back, and opens for both of them.
     pub(super) fn link_flow(

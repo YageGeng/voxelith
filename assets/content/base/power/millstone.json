@@ -1,0 +1,16 @@
+{
+  "blocks": [
+    "millstone"
+  ],
+  "part": "machine",
+  "shaft": "up",
+  "model": "power/runner",
+  "machine": {
+    "labor": "grind",
+    "kw": 1,
+    "rated_rpm": 60,
+    "least_rpm": 5,
+    "station": "quern",
+    "pace": 4
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "shape": [
+    "SAS",
+    "HPH"
+  ],
+  "keys": {
+    "S": "stick",
+    "A": "axle",
+    "P": {
+      "tag": "planks"
+    },
+    "H": "raw-hide"
+  },
+  "output": {
+    "item": "clutch",
+    "count": 1
+  }
+}

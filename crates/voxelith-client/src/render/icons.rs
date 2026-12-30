@@ -11,7 +11,10 @@ use image::{GenericImageView, Rgba, RgbaImage, imageops};
 use voxelith_core::{Content, RenderLayer};
 use voxelith_mesh::{ChunkMeshes, ColumnTints};
 
-use crate::atlas::{PackedAtlas, TileFilter};
+use crate::{
+    atlas::{PackedAtlas, TileFilter},
+    shafts::Shafts,
+};
 
 /// Keep the same code-keyed layout when CPU pixels become a GPU image handle.
 pub(crate) struct IconAtlas<I = Image> {
@@ -49,7 +52,9 @@ impl IconAtlas {
             depth: vec![f32::NEG_INFINITY; Self::SIZE.pow(2) as usize],
         };
         for (index, (code, id)) in (0..).zip(models) {
-            let model = ChunkMeshes::of_block(id, &tables.blocks, &tints);
+            let mut model = ChunkMeshes::of_block(id, &tables.blocks, &tints);
+            let turns = &mut model[RenderLayer::Foliage];
+            Shafts::rest(turns, id, content, &atlas.layout);
             let def = content.blocks.def(id).expect("registered icon block");
             cell.draw(&model, Frame::new(&model, def.shape.is_plant()));
 

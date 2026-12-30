@@ -4,7 +4,7 @@ use bevy_replicon::shared::replication::visibility::VisibilityFilter;
 use voxelith_core::{BlockPos, ColumnPos};
 use voxelith_protocol::{AnimalPose, ItemPosition, PlayerPose};
 
-use crate::session::Session;
+use crate::{Interest, session::Session};
 
 /// The column of something that moves around or burns. Each client hears only of what is
 /// near its own player.
@@ -29,8 +29,40 @@ impl VisibilityFilter for Locale {
     }
 }
 
+/// The column of something that belongs to the land, such as a shaft. Each client hears of it
+/// for as long as its view reaches there.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+#[component(immutable)]
+pub(crate) struct Landmark(pub(crate) ColumnPos);
+
+/// The land that a client sees: its middle, and how many columns that is on each side.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+#[component(immutable)]
+pub(crate) struct Horizon(ColumnPos, u32);
+
+impl VisibilityFilter for Landmark {
+    type ClientComponent = Horizon;
+    type Scope = Entity;
+
+    /// Terrain keeps one more ring for a while, where nobody misses what turns.
+    fn is_visible(&self, _client: Entity, view: Option<&Horizon>) -> bool {
+        view.is_some_and(|&Horizon(middle, radius)| {
+            middle.chebyshev_distance(self.0) <= radius
+        })
+    }
+}
+
 /// What has moved, and where it was before.
 type Moved<'a, T> = (Entity, &'a T, Option<&'a Locale>);
+
+/// A client with the view that it has asked for, and what it has heard of so far.
+type Watcher<'a> = (
+    Entity,
+    &'a Session,
+    &'a Interest,
+    Option<&'a Vantage>,
+    Option<&'a Horizon>,
+);
 
 impl Locale {
     /// So many columns away from a player things are still sent.
@@ -48,11 +80,11 @@ impl Locale {
     /// sight of the own body.
     pub(crate) fn follow(
         mut commands: Commands<'_, '_>,
-        clients: Query<'_, '_, (Entity, &Session, Option<&Vantage>)>,
+        clients: Query<'_, '_, Watcher<'_>>,
         players: Query<'_, '_, Moved<'_, PlayerPose>>,
         items: Query<'_, '_, Moved<'_, ItemPosition>, Changed<ItemPosition>>,
     ) {
-        for (client, session, before) in &clients {
+        for (client, session, interest, before, seen) in &clients {
             let Ok((player, pose, old)) = players.get(session.player) else {
                 continue;
             };
@@ -64,6 +96,10 @@ impl Locale {
             if before != Some(&vantage) {
                 commands.entity(client).insert(vantage);
             }
+            let horizon = Horizon(new.0, interest.radius());
+            if seen != Some(&horizon) {
+                commands.entity(client).insert(horizon);
+            }
         }
         for (item, position, old) in &items {
             let new = Self::of(position.0);
@@ -71,5 +107,22 @@ impl Locale {
                 commands.entity(item).insert(new);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mill is as visible as the land that it stands on, however far a client looks.
+    #[test]
+    fn landmarks_go_as_far_as_the_view() {
+        let far = Landmark(ColumnPos::new(12, -3));
+        let view = |radius| Horizon(ColumnPos::new(0, 0), radius);
+        let seen = |view: Option<Horizon>| {
+            far.is_visible(Entity::PLACEHOLDER, view.as_ref())
+        };
+        assert!(seen(Some(view(12))));
+        assert!(!seen(Some(view(11))) && !seen(None));
     }
 }

@@ -1,0 +1,9 @@
+{
+  "textures": {"axle": "block/power_axle"},
+  "cards": [
+    {"texture": "axle", "from": [6, 6, 0], "to": [6, 10, 16], "uv": [0, 0, 32, 32], "pivot": [8, 8, 8], "rotate": [0, 0, 0], "shade": [0.93, 0.93]},
+    {"texture": "axle", "from": [10, 6, 0], "to": [10, 10, 16], "uv": [0, 0, 32, 32], "pivot": [8, 8, 8], "rotate": [0, 0, 0], "shade": [0.93, 0.93]},
+    {"texture": "axle", "from": [6, 10, 0], "to": [10, 10, 16], "uv": [0, 0, 32, 32], "pivot": [8, 8, 8], "rotate": [0, 0, 0], "shade": [0.98, 0.98]},
+    {"texture": "axle", "from": [6, 6, 0], "to": [10, 6, 16], "uv": [0, 0, 32, 32], "pivot": [8, 8, 8], "rotate": [0, 0, 0], "shade": [0.93, 0.93]}
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "code": "brake",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true, "upright": "brake-upright"},
+  "item_texture": "item/brake",
+  "shape": {
+    "boxes": [
+      [1, 0, 3, 5, 2, 13],
+      [11, 0, 3, 15, 2, 13],
+      [5, 0, 3, 11, 2, 5],
+      [5, 0, 11, 11, 2, 13],
+      [1, 2, 5, 3, 12, 11],
+      [13, 2, 5, 15, 12, 11],
+      {"box": [4, 14, 6, 12, 15, 10], "texture": "block/power_iron"},
+      {"box": [12, 12, 7, 14, 16, 9], "texture": "block/power_oak_dark"},
+      {"box": [11, 15, 6, 15, 16, 10], "texture": "block/power_iron"},
+      {"box": [6, 6, 0, 10, 10, 16], "texture": "block/clear"}
+    ]
+  },
+  "textures": {"all": "block/power_oak"}
+}

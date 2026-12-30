@@ -1,0 +1,18 @@
+{
+  "shape": [
+    "LCL",
+    "CAC",
+    "LCL"
+  ],
+  "keys": {
+    "L": {
+      "tag": "logs"
+    },
+    "A": "axle",
+    "C": "copper-bits"
+  },
+  "output": {
+    "item": "windmill-rotor",
+    "count": 1
+  }
+}

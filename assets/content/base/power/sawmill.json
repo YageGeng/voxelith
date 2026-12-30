@@ -1,0 +1,16 @@
+{
+  "blocks": [
+    "sawmill"
+  ],
+  "part": "machine",
+  "shaft": "side",
+  "model": "power/saw-blade",
+  "machine": {
+    "labor": "saw",
+    "kw": 2,
+    "rated_rpm": 250,
+    "least_rpm": 100,
+    "station": "sawmill",
+    "pace": 1
+  }
+}

@@ -4,6 +4,7 @@ mod animals;
 mod local;
 mod map;
 mod player;
+mod power;
 mod session;
 mod terrain;
 mod trade;
@@ -23,13 +24,13 @@ pub use local::{
 };
 pub use map::*;
 pub use player::*;
+pub use power::*;
 pub use session::*;
 pub use terrain::*;
 pub use trade::*;
 
-/// Version 40 numbers every held use, names goods instead of the lines of a price list, and
-/// tells an empty sheet of a map from one that nobody can read.
-pub const PROTOCOL_VERSION: u32 = 41;
+/// Version 42 tells how shafts turn.
+pub const PROTOCOL_VERSION: u32 = 42;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -113,6 +114,8 @@ impl Plugin for ProtocolPlugin {
             .replicate::<ItemPosition>()
             .replicate::<ItemHeading>()
             // Pits have their own lifetime, independent of moving drops.
-            .replicate::<FirePit>();
+            .replicate::<FirePit>()
+            .replicate::<ShaftParts>()
+            .replicate::<ShaftPace>();
     }
 }

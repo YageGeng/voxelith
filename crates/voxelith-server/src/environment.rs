@@ -362,6 +362,7 @@ impl ColumnUpdate {
             // Thaw can remove a ceiling as well as a floor. Read both
             // neighbors live because earlier settlements may have changed them.
             for index in settle {
+                terrain.machinery.disturb(pos.block(index));
                 terrain.settle_neighbors(pos.block(index));
             }
         }

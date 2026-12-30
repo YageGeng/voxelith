@@ -1,0 +1,13 @@
+{
+  "code": "limestone-chunk",
+  "tags": ["millable"],
+  "texture": "item/limestone_chunk",
+  "model": {
+    "boxes": [
+      [3, 0, 5, 10, 3, 12],
+      [4, 3, 6, 9, 4, 11],
+      [10, 0, 4, 14, 2, 9]
+    ]
+  },
+  "textures": {"all": "item3d/limestone_chunk"}
+}

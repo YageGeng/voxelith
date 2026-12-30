@@ -1,0 +1,24 @@
+{
+  "code": "clutch",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true, "upright": "clutch-upright"},
+  "item_texture": "item/clutch",
+  "shape": {
+    "boxes": [
+      [1, 0, 2, 5, 2, 14],
+      [11, 0, 2, 15, 2, 14],
+      [5, 0, 2, 11, 2, 4],
+      [5, 0, 12, 11, 2, 14],
+      [1, 2, 4, 3, 10, 12],
+      [13, 2, 4, 15, 10, 12],
+      [3, 10, 4, 13, 12, 6],
+      {"box": [12, 10, 7, 14, 15, 9], "texture": "block/power_oak_dark"},
+      {"box": [11, 14, 6, 15, 16, 10], "texture": "block/power_bronze"},
+      {"box": [6, 6, 0, 10, 10, 16], "texture": "block/clear"}
+    ]
+  },
+  "textures": {"all": "block/power_oak"}
+}

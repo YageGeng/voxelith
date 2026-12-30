@@ -141,7 +141,25 @@ fn turned_stations_are_all_the_same() {
     let dir = Fixtures::mill();
     Fixtures::change(&dir, "blocks/mill", "state", json!({"facing": true}));
     let words = &["facing"];
-    Fixtures::rejected(dir.path(), "processing/grind", "becomes", words);
+    Fixtures::rejected(dir.path(), "processing/empty", "becomes", words);
+    // Two blocks that both turn go on facing the same way.
+    Fixtures::change(
+        &dir,
+        "blocks/mill-full",
+        "state",
+        json!({"facing": true}),
+    );
+    let content = Content::load(dir.path()).unwrap();
+    let find = |code: &str| content.blocks.id(&format!("test:{code}"));
+    for side in ["", "-east", "-south", "-west"] {
+        let mill = find(&format!("mill{side}")).unwrap();
+        let grind = content.processing.at(mill).find(|it| it.input.is_some());
+        let next = grind.unwrap().next(mill, &content.blocks);
+        assert_eq!(next, find(&format!("mill-full{side}")), "{side}");
+    }
+    Fixtures::change(&dir, "blocks/mill-full", "state", Value::Null);
+    std::fs::remove_file(dir.path().join("test/processing/empty.json"))
+        .unwrap();
     Fixtures::change(&dir, "processing/grind", "becomes", Value::Null);
     let content = Content::load(dir.path()).unwrap();
     for look in ["mill", "mill-east", "mill-south", "mill-west"] {

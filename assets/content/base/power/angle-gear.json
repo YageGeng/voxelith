@@ -1,0 +1,9 @@
+{
+  "blocks": [
+    "angle-gear"
+  ],
+  "part": "bevel",
+  "loss": 0.03,
+  "limit": 6000,
+  "model": "power/bevel"
+}

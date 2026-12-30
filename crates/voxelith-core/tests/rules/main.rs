@@ -6,6 +6,7 @@ mod herd;
 mod metalwork;
 mod pen;
 mod pot;
+mod power;
 mod room;
 mod vitals;
 

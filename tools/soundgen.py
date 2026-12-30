@@ -605,6 +605,286 @@ def crushing() -> np.ndarray:
     return y
 
 
+def mill_grind() -> np.ndarray:
+    """Synthesize a steady low millstone grind with subtle cracking grain (loop-friendly)."""
+    rng = np.random.default_rng(701)
+    dur = 1.60
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+
+    # Continuous mineral friction kept above thunder/sub-bass range yet rich and low.
+    raw = rng.standard_normal(n).astype(np.float32)
+    stone_low = biquad_bandpass(raw, 175.0, q=1.3) * 1.45
+    stone_body = biquad_bandpass(raw, 310.0, q=1.5) * 1.05
+    stone_grit = (
+        biquad_bandpass(rng.standard_normal(n).astype(np.float32), 720.0, q=1.6) * 0.34
+    )
+    stone_dust = (
+        biquad_bandpass(rng.standard_normal(n).astype(np.float32), 1320.0, q=1.4) * 0.10
+    )
+
+    # Even-symmetric rotational roughness (2 cycles across 1.6 s) for balanced loop edges.
+    motion = 0.88 - 0.12 * np.cos(2.0 * np.pi * (2.0 / dur) * t)
+    motion *= 0.94 + 0.06 * np.cos(2.0 * np.pi * (14.0 / dur) * t)
+    bed = (stone_low + stone_body + stone_grit + stone_dust) * motion
+    bed = one_pole_hp(one_pole_hp(bed, 98.0), 98.0)
+
+    # Fine dry grain cracks sitting lightly inside the stone grind rather than dominating it.
+    cracks = np.zeros(n, dtype=np.float32)
+    for t0 in rng.uniform(0.08, dur - 0.09, 72):
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.012 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        tick = biquad_bandpass(
+            rng.standard_normal(m).astype(np.float32),
+            float(rng.uniform(1800.0, 3600.0)),
+            q=2.8,
+        )
+        cracks[i0 : i0 + m] += (
+            float(rng.uniform(0.11, 0.30)) * tick * np.exp(-s * 300.0)
+        )
+
+    # Symmetric cosine fade edges so back-to-back playback stays smooth and steady.
+    fade_n = int(0.12 * SR)
+    env = np.ones(n, dtype=np.float32)
+    ramp = np.sin(np.linspace(0.0, 0.5 * np.pi, fade_n, dtype=np.float32)) ** 2
+    env[:fade_n] = 0.05 + 0.95 * ramp
+    env[-fade_n:] = 0.05 + 0.95 * ramp[::-1]
+    return (bed + cracks) * env
+
+
+def mill_saw() -> np.ndarray:
+    """Synthesize a circular saw cutting wood: mid-band fibrous hiss with gentle undulation."""
+    rng = np.random.default_rng(702)
+    dur = 1.60
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+
+    # Soft saw-tooth ripple at moderate rate so it sounds like cutting wood, not a harsh buzzer.
+    tooth_am = 0.85 + 0.15 * np.sin(2.0 * np.pi * 38.0 * t)
+    # Even-symmetric feeding undulation so both ends of the loop match in energy.
+    u = t / dur
+    swell = 0.80 - 0.20 * np.cos(2.0 * np.pi * 2.0 * u)
+    swell *= 0.91 + 0.09 * np.cos(2.0 * np.pi * 4.0 * u)
+
+    noise = rng.standard_normal(n).astype(np.float32)
+    wood_body = biquad_bandpass(noise, 520.0, q=1.7) * 0.62
+    mid_hiss = biquad_bandpass(noise, 1080.0, q=1.2) * 1.05
+    bite_hiss = (
+        biquad_bandpass(rng.standard_normal(n).astype(np.float32), 1780.0, q=1.5) * 0.78
+    )
+    air = (
+        biquad_bandpass(rng.standard_normal(n).astype(np.float32), 2480.0, q=1.7) * 0.30
+    )
+
+    # Very faint woody blade core tucked underneath the hiss (no protruding sine line).
+    blade_f = 288.0 + 22.0 * np.cos(2.0 * np.pi * 2.0 * u)
+    blade_ph = 2.0 * np.pi * np.cumsum(blade_f) / SR
+    blade = (np.sin(blade_ph) + 0.32 * np.sin(2.0 * blade_ph)) * 0.065
+
+    # Symmetric filter tilt for natural wood-grain variation.
+    tilt = 0.5 - 0.5 * np.cos(2.0 * np.pi * 2.0 * u)
+    sig = (
+        wood_body * (0.92 + 0.16 * (1.0 - tilt))
+        + mid_hiss
+        + bite_hiss * (0.76 + 0.38 * tilt)
+        + air * (0.68 + 0.44 * tilt)
+        + blade
+    )
+    # Roll off harsh highs and muddy lows so the loop stays smooth and non-fatiguing.
+    sig = one_pole_lp(one_pole_lp(one_pole_hp(sig, 240.0), 3300.0), 3700.0)
+    sig = sig * tooth_am * swell
+
+    fade_n = int(0.12 * SR)
+    env = np.ones(n, dtype=np.float32)
+    ramp = np.sin(np.linspace(0.0, 0.5 * np.pi, fade_n, dtype=np.float32)) ** 2
+    env[:fade_n] = 0.05 + 0.95 * ramp
+    env[-fade_n:] = 0.05 + 0.95 * ramp[::-1]
+    return sig * env
+
+
+def mill_turn() -> np.ndarray:
+    """Synthesize one slow wooden wheel turn: a soft wooden creak and a canvas sail whoosh."""
+    rng = np.random.default_rng(703)
+    dur = 1.40
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+
+    # Soft canvas sail sweeping through wind, peaking slightly after the creak begins.
+    whoosh_env = (np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 1.35) * (
+        0.58 + 0.42 * np.clip(t / 0.58, 0.0, 1.0)
+    )
+    wind_n = rng.standard_normal(n).astype(np.float32)
+    sail_low = biquad_bandpass(wind_n, 380.0, q=0.95) * 0.58
+    sail_cloth = (
+        biquad_bandpass(rng.standard_normal(n).astype(np.float32), 920.0, q=1.1) * 0.36
+    )
+    sail_air = (
+        biquad_bandpass(rng.standard_normal(n).astype(np.float32), 1650.0, q=1.3) * 0.14
+    )
+    whoosh = one_pole_hp(sail_low + sail_cloth + sail_air, 185.0) * whoosh_env
+
+    # One slow, light stick-slip wooden creak emerging clearly in the first half.
+    creak_t0, creak_dur = 0.10, 0.52
+    i0 = int(creak_t0 * SR)
+    m = int(creak_dur * SR)
+    s = np.arange(m, dtype=np.float32) / SR
+    u = s / creak_dur
+    # Smooth wooden rub rate that rises gently and relaxes.
+    pulse_f = 48.0 + 26.0 * np.sin(np.pi * u) + 3.0 * np.sin(2.0 * np.pi * 6.0 * s)
+    phase = np.cumsum(pulse_f) / SR
+    slip = np.exp(-((phase % 1.0) * 9.0)) - 0.12
+    # Add a soft pitched wooden harmonic arch so the creak reads distinctly against the wind.
+    arch_f = 330.0 + 115.0 * np.sin(np.pi * u)
+    arch_ph = 2.0 * np.pi * np.cumsum(arch_f) / SR
+    arch = (np.sin(arch_ph) + 0.45 * np.sin(2.0 * arch_ph)) * (
+        0.55 + 0.45 * np.clip(slip * 1.4, -0.5, 1.0)
+    )
+    scrape = biquad_bandpass(
+        rng.standard_normal(m).astype(np.float32), 720.0, q=2.2
+    ) * (0.55 + 0.45 * slip)
+    wood_creak = (
+        biquad_bandpass(slip.astype(np.float32), 340.0, q=3.8) * 1.05
+        + biquad_bandpass(slip.astype(np.float32), 720.0, q=4.2) * 0.78
+        + biquad_bandpass(slip.astype(np.float32), 1180.0, q=4.5) * 0.34
+        + biquad_bandpass(arch.astype(np.float32), 420.0, q=3.0) * 0.42
+        + scrape * 0.18
+    )
+    creak_env = (np.sin(np.pi * u) ** 1.35) * (
+        0.84 + 0.16 * np.sin(2.0 * np.pi * 6.5 * s)
+    )
+    y = whoosh * 0.62
+    y[i0 : i0 + m] += wood_creak * creak_env * 0.85
+    return one_pole_lp(y, 3400.0)
+
+
+def shaft_creak() -> np.ndarray:
+    """Synthesize urgent heavy wooden shaft creaks (three strained bursts nearing failure)."""
+    rng = np.random.default_rng(704)
+    dur = 0.92
+    n = int(dur * SR)
+    y = np.zeros(n, dtype=np.float32)
+
+    # Three tightening, escalating creak bursts with rising strained upper-mid pitch.
+    bursts = (
+        (0.01, 0.25, 0.72, 74.0, 112.0, 620.0),
+        (0.28, 0.26, 0.88, 86.0, 138.0, 820.0),
+        (0.56, 0.32, 1.00, 96.0, 168.0, 1020.0),
+    )
+    for start_s, b_dur, amp, f0, f1, formant_mid in bursts:
+        i0 = int(start_s * SR)
+        m = min(n - i0, int(b_dur * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        u = s / b_dur
+        jitter = one_pole_lp(rng.standard_normal(m).astype(np.float32), 48.0) * 11.0
+        # Rising strained stick-slip pulse train with wood-fiber roughness.
+        rate = f0 + (f1 - f0) * (u**1.15) + jitter
+        ph = np.cumsum(np.maximum(35.0, rate)) / SR
+        frac = ph % 1.0
+        pulses = (np.exp(-frac * 10.5) - 0.14) * (
+            1.0 + 0.38 * np.sin(2.0 * np.pi * 31.0 * s)
+        )
+        pulses_f32 = pulses.astype(np.float32)
+        # Tense, organically wobbling fiber-groan tone layered over stick-slip impulses.
+        wobble = one_pole_lp(rng.standard_normal(m).astype(np.float32), 28.0) * 65.0
+        groan_f = (formant_mid * 0.85) + (formant_mid * 0.35) * u + wobble
+        groan_ph = 2.0 * np.pi * np.cumsum(np.maximum(120.0, groan_f)) / SR
+        groan = (np.sin(groan_ph) + 0.45 * np.sin(1.98 * groan_ph)) * (
+            0.5 + 0.5 * np.clip(pulses_f32, 0.0, 1.0)
+        )
+        low_wood = biquad_bandpass(pulses_f32, 245.0, q=2.8) * 0.92
+        mid_groan = biquad_bandpass(pulses_f32, formant_mid, q=4.2) * 1.18
+        high_strain = biquad_bandpass(pulses_f32, formant_mid * 1.85, q=4.4) * 0.70
+        rasp = (
+            biquad_bandpass(
+                rng.standard_normal(m).astype(np.float32), formant_mid * 1.35, q=2.2
+            )
+            * 0.30
+        )
+        env = np.clip(s / 0.018, 0.0, 1.0) * np.clip((b_dur - s) / 0.036, 0.0, 1.0)
+        env *= 0.78 + 0.22 * np.sin(2.0 * np.pi * 12.0 * s + 0.5)
+        y[i0 : i0 + m] += (
+            amp * (low_wood + mid_groan + high_strain + groan * 0.26 + rasp) * env
+        )
+
+    # Low continuous tension rumble connecting the three bursts so it feels loaded.
+    t = np.arange(n, dtype=np.float32) / SR
+    tension = biquad_bandpass(
+        rng.standard_normal(n).astype(np.float32), 210.0, q=2.0
+    ) * (0.045 * np.clip(t / 0.04, 0.0, 1.0) * np.clip((dur - t) / 0.08, 0.0, 1.0))
+    y += tension
+
+    # Crisp warning micro-splinters inside the final heavy groan.
+    for t0, amp in ((0.66, 0.45), (0.74, 0.56), (0.80, 0.68)):
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.022 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        tick = biquad_bandpass(
+            rng.standard_normal(m).astype(np.float32),
+            float(rng.uniform(2100.0, 3800.0)),
+            q=2.0,
+        )
+        y[i0 : i0 + m] += amp * tick * np.exp(-s * 185.0)
+    return one_pole_hp(one_pole_lp(y, 4400.0), 120.0)
+
+
+def shaft_snap() -> np.ndarray:
+    """Synthesize a snapping wooden shaft: one crisp break followed by pieces hitting ground."""
+    rng = np.random.default_rng(705)
+    dur = 0.85
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+
+    # Tight loaded-wood shock thump right as the shaft breaks.
+    thump_f = 158.0 * np.exp(-t * 32.0) + 68.0
+    thump = np.sin(2.0 * np.pi * np.cumsum(thump_f) / SR) * np.exp(-t * 48.0)
+    y += 0.32 * thump
+
+    # Crisp, bright primary fracture crack plus staggered brittle splinter tears.
+    noise = rng.standard_normal(n).astype(np.float32)
+    y += 0.85 * biquad_bandpass(noise, 1180.0, q=1.1) * np.exp(-t * 58.0)
+    y += 1.18 * biquad_bandpass(noise, 2450.0, q=1.2) * np.exp(-t * 74.0)
+    y += 0.88 * biquad_bandpass(noise, 4200.0, q=1.4) * np.exp(-t * 110.0)
+
+    for offset_s, amp, center_hz in (
+        (0.012, 0.62, 1850.0),
+        (0.032, 0.50, 2850.0),
+        (0.060, 0.34, 3450.0),
+    ):
+        i0 = int(offset_s * SR)
+        m = min(n - i0, int(0.052 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        tear = biquad_bandpass(
+            rng.standard_normal(m).astype(np.float32), center_hz, q=1.7
+        )
+        y[i0 : i0 + m] += amp * tear * np.exp(-s * 92.0)
+
+    # Fallen wood chunks hitting and bouncing on the ground (dry hollow knocks).
+    pieces = (
+        (0.20, 0.90, 210.0, 960.0),
+        (0.35, 0.66, 270.0, 1240.0),
+        (0.47, 0.72, 330.0, 1440.0),
+        (0.61, 0.56, 395.0, 1680.0),
+        (0.71, 0.44, 455.0, 1920.0),
+    )
+    for t0, amp, f_wood, f_clack in pieces:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.085 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        body = (
+            np.sin(2.0 * np.pi * f_wood * s)
+            + 0.44 * np.sin(2.0 * np.pi * f_wood * 1.88 * s)
+            + 0.18 * np.sin(2.0 * np.pi * f_wood * 2.94 * s)
+        ) * np.exp(-s * 60.0)
+        clack = one_pole_lp(
+            biquad_bandpass(rng.standard_normal(m).astype(np.float32), f_clack, q=2.0),
+            3200.0,
+        ) * np.exp(-s * 86.0)
+        y[i0 : i0 + m] += amp * (body * 0.32 + clack * 0.96)
+    return one_pole_hp(y, 90.0)
+
+
 # Every sound, with the length of its fade-out in milliseconds
 SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "rabbit-alarm": (rabbit_alarm, 40.0),
@@ -629,6 +909,11 @@ SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "pouring": (pouring, 160.0),
     "shearing": (shearing, 80.0),
     "crushing": (crushing, 80.0),
+    "mill-grind": (mill_grind, 12.0),
+    "mill-saw": (mill_saw, 12.0),
+    "mill-turn": (mill_turn, 140.0),
+    "shaft-creak": (shaft_creak, 60.0),
+    "shaft-snap": (shaft_snap, 40.0),
 }
 
 

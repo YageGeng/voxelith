@@ -24,6 +24,7 @@ use crate::{
     environment::{Environment, Simulation},
     fire::Fires,
     items::{ItemSnapshots, LiveItem},
+    power::Machinery,
     rooms::ServerRooms,
     save::SaveQueue,
     spoilage::Spoilage,
@@ -144,6 +145,8 @@ pub(crate) struct Eviction<'w, 's> {
     rooms: ResMut<'w, ServerRooms>,
     // Fire entities leave with the same snapshot as ground items.
     fires: ResMut<'w, Fires>,
+    // Shafts stand still as soon as a part of them is gone.
+    machinery: ResMut<'w, Machinery>,
     herds: HerdSnapshots<'w, 's>,
 }
 
@@ -424,6 +427,7 @@ impl ChunkMap {
             registry,
             mut rooms,
             mut fires,
+            mut machinery,
             mut herds,
         } = eviction;
         // All layers of a column have the same answer. Moving within the retention ring
@@ -441,6 +445,7 @@ impl ChunkMap {
                     .any(|step| leaving.contains(&(column + step)))
             });
         }
+        machinery.unload(&leaving);
         for &column in &leaving {
             rooms.unload(column);
             if let Some(fauna) = herds.unload(column, &mut commands) {

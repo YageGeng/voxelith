@@ -1,0 +1,10 @@
+{
+  "blocks": [
+    "large-gear",
+    "large-gear-upright"
+  ],
+  "part": "large-gear",
+  "loss": 0.03,
+  "limit": 6000,
+  "model": "power/large-gear"
+}

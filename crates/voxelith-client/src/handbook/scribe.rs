@@ -214,6 +214,10 @@ impl<'a> Scribe<'a> {
                 let seconds = ("seconds", seconds.to_string());
                 self.words.format("handbook.process", &[blocks(), seconds])
             },
+            Step::Mill { seconds } => {
+                let seconds = ("seconds", seconds.to_string());
+                self.words.format("handbook.mill", &[blocks(), seconds])
+            },
             Step::Cook { hearth, hours } => {
                 let key = match hearth {
                     Hearth::Pit => "handbook.cook",
@@ -336,6 +340,7 @@ impl<'a> Scribe<'a> {
             | Step::Work(_)
             | Step::Forge
             | Step::Reforge
+            | Step::Mill { .. }
             | Step::Fire { .. } => {
                 details.push(self.inputs(way));
             },
@@ -651,6 +656,19 @@ impl<'a> Scribe<'a> {
             let args = [("sweep", tool.sweep.to_string())];
             return self.words.format("handbook.reaps", &args);
         }
+        // What a station keeps never comes out as something else.
+        let mut processes = self.content.processing.all().iter();
+        let filled = processes.find(|it| {
+            let input = it.input.map(|input| input.item);
+            it.outputs.is_empty() && input == Some(Ingredient::Item(id))
+        });
+        let station = filled
+            .and_then(|it| self.content.blocks.def(it.station))
+            .filter(|_| def.is_some_and(|def| def.food.is_none()));
+        if let Some(station) = station {
+            let name = self.words.block(station).to_owned();
+            return self.words.format("handbook.fits", &[("block", name)]);
+        }
         let key = def.map_or("handbook.useless", |def| {
             if def.edible().is_some() {
                 "handbook.eats"
@@ -951,6 +969,7 @@ mod tests {
                 "拿在主手挖岩石，看得出哪里有矿。",
             ),
             ("base:arrow", "弓射出去的箭，没断的还能捡回来。"),
+            ("base:windmill-sail", "对准风车轮毂按住右键装上去。"),
         ] {
             let id = content.items.id(code).unwrap();
             assert_eq!(scribe.idle(id), use_, "{code}");

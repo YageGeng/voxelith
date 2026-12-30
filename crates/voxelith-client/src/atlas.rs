@@ -67,6 +67,12 @@ impl From<&Content> for Atlas {
     fn from(content: &Content) -> Self {
         let mut atlas = Self::from(&content.blocks);
         atlas.terrain.0.insert(Self::WHITE.into(), 0);
+        // What turns inside a block shows up beside its own faces.
+        for (_, model) in content.power.models() {
+            for card in &model.0 {
+                atlas.terrain.0.entry(card.texture.clone()).or_default();
+            }
+        }
         for (_, item) in content.items.iter() {
             // A standalone item needs both its original UI crop and its model surfaces.
             if item.icon_block(&content.blocks).is_none() {

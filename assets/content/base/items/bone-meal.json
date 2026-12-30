@@ -1,5 +1,6 @@
 {
   "code": "bone-meal",
+  "tags": ["milled"],
   "texture": "item/bone_meal",
   "fertilizer": {"feed": [0, 30, 0]},
   "model": {

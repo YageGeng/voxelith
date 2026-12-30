@@ -68,3 +68,8 @@ Only **Public Domain**, **CC0**, and **procedurally synthesized** sounds are inc
 | `line-cast.ogg` | Procedurally synthesized fishing rod whip whoosh + small water plop (0.65 s, HP 90 Hz) | — (no script, the file is the original) | CC0 / Public Domain (self-made) |
 | `fish-bite.ogg` | Procedurally synthesized splash spray + hollow bubble gulp (0.38 s, HP 90 Hz) | — (no script, the file is the original) | CC0 / Public Domain (self-made) |
 | `fish-landed.ogg` | Procedurally synthesized rhythmic wet tail-flapping slaps (0.69 s, HP 80 Hz) | — (no script, the file is the original) | CC0 / Public Domain (self-made) |
+| `mill-grind.ogg` | Procedurally synthesized low stone-on-stone grind with fine grain cracks (loop-friendly, symmetric fade) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `mill-saw.ogg` | Procedurally synthesized mid-band circular wood saw hiss with gentle undulation (loop-friendly, symmetric fade) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `mill-turn.ogg` | Procedurally synthesized slow wooden wheel creak and soft canvas sail wind whoosh | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `shaft-creak.ogg` | Procedurally synthesized urgent heavy wooden shaft creaks with warning micro-splinters | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `shaft-snap.ogg` | Procedurally synthesized crisp wooden shaft snap followed by falling wood pieces hitting the ground | `tools/soundgen.py` | CC0 / Public Domain (self-made) |

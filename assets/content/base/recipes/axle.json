@@ -1,0 +1,14 @@
+{
+  "ingredients": [
+    {
+      "tag": "logs"
+    },
+    {
+      "tool": "chisel"
+    }
+  ],
+  "output": {
+    "item": "axle",
+    "count": 2
+  }
+}
