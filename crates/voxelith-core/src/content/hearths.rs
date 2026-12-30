@@ -8,7 +8,7 @@ use super::{
     pack::{Known, PackBook, PackFile},
 };
 use crate::{
-    BlockDef, BlockId, ItemId,
+    BlockDef, BlockId, BloomeryDef, ItemId,
     charcoal::Charring,
     fire::{
         Ash, Brine, CookingPot, FireContent, ForgeDef, Hearth, HearthDef, Lamp,
@@ -29,6 +29,7 @@ struct FireFile {
     pot: Option<PotFile>,
     forge: Option<ForgeFile>,
     charcoal: Option<CharcoalFile>,
+    bloomery: Option<BloomeryFile>,
 }
 
 /// One place for fuel and food, cold and burning.
@@ -52,8 +53,21 @@ struct ForgeFile {
     lit: String,
     /// How many ingots lie in there at once.
     batch: u16,
-    degrees: u16,
     fuel_hours: Hours,
+    bellows: Option<String>,
+}
+
+/// A furnace with its chimney.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BloomeryFile {
+    cold: String,
+    lit: String,
+    chimney: String,
+    batch: u16,
+    hours: Hours,
+    needs: u16,
+    degrees: u16,
 }
 
 /// The piles of firewood with one bundle up to four, and what they turn into.
@@ -157,6 +171,8 @@ impl FireLoader<'_> {
         let forge = forge.map(|it| self.forge(it)).transpose()?;
         let charring = raw.charcoal.as_ref();
         let charring = charring.map(|it| self.charring(it)).transpose()?;
+        let bloomery = raw.bloomery.as_ref();
+        let bloomery = bloomery.map(|it| self.bloomery(it)).transpose()?;
         Ok(FireContent::builder()
             .pit(pit)
             .oven(oven)
@@ -171,6 +187,7 @@ impl FireLoader<'_> {
             .pot(pot)
             .forge(forge)
             .charring(charring)
+            .bloomery(bloomery)
             .kiln(None)
             .build())
     }
@@ -253,25 +270,88 @@ impl FireLoader<'_> {
 
     /// Resolve a forge, whose pieces need no time of their own.
     fn forge(&mut self, raw: &ForgeFile) -> Result<ForgeDef, ContentError> {
-        self.file.check([
-            (
-                raw.batch > 0,
-                "forge.batch",
-                "expected room for some ingots",
-            ),
-            (
-                Metal::DEGREES.contains(&raw.degrees),
-                "forge.degrees",
-                Self::DEGREES,
-            ),
-        ])?;
+        self.file.check([(
+            raw.batch > 0,
+            "forge.batch",
+            "expected room for some ingots",
+        )])?;
+        let bellows = raw.bellows.as_ref();
+        let bellows = bellows
+            .map(|it| self.beside("forge.bellows", it, true))
+            .transpose()?;
         Ok(ForgeDef::builder()
             .cold(self.block("forge.cold", &raw.cold)?)
             .lit(self.flame("forge.lit", &raw.lit)?)
             .batch(raw.batch)
-            .degrees(raw.degrees)
             .fuel_hours(raw.fuel_hours.0)
+            .bellows(bellows)
             .build())
+    }
+
+    /// Resolve a furnace. How much ore goes into it is up to the metal.
+    fn bloomery(
+        &mut self,
+        raw: &BloomeryFile,
+    ) -> Result<BloomeryDef, ContentError> {
+        self.file.check([
+            (
+                // Even the smallest pieces of ore for all of them have to fit into a count.
+                (1..=100).contains(&raw.batch),
+                "bloomery.batch",
+                "expected 1 to 100 blooms",
+            ),
+            (
+                Metal::DEGREES.contains(&raw.needs),
+                "bloomery.needs",
+                Self::DEGREES,
+            ),
+            (
+                Metal::DEGREES.contains(&raw.degrees),
+                "bloomery.degrees",
+                Self::DEGREES,
+            ),
+        ])?;
+        let cold = self.block("bloomery.cold", &raw.cold)?;
+        let lit = self.flame("bloomery.lit", &raw.lit)?;
+        let chimney = self.beside("bloomery.chimney", &raw.chimney, false)?;
+        let blocks = self.known.blocks;
+        let stands =
+            |below: BlockId| blocks.is_attached(chimney, below.into(), None);
+        self.file.check([(
+            stands(cold) && stands(lit),
+            "bloomery.chimney",
+            "expected a block that stands on both forms of the furnace",
+        )])?;
+        Ok(BloomeryDef::builder()
+            .cold(cold)
+            .lit(lit)
+            .chimney(chimney)
+            .batch(raw.batch)
+            .hours(raw.hours.0)
+            .needs(raw.needs)
+            .degrees(raw.degrees)
+            .build())
+    }
+
+    /// Reserve a block that helps a fire without burning itself, and require that players can
+    /// turn it, or that they cannot.
+    fn beside(
+        &mut self,
+        key: &str,
+        name: &str,
+        turns: bool,
+    ) -> Result<BlockId, ContentError> {
+        let id = self.block(key, name)?;
+        let def = self.known.blocks.def(id);
+        let facing = def.and_then(BlockDef::facing);
+        let reason = if turns {
+            "expected a block with a facing"
+        } else {
+            "expected a block without a facing"
+        };
+        self.file
+            .check([(facing.is_some() == turns, key, reason)])?;
+        Ok(id)
     }
 
     /// Resolve the piles of firewood and what they turn into.
@@ -423,6 +503,7 @@ impl PackBook for Option<FireContent> {
             pot,
             forge,
             charring,
+            bloomery,
             kiln: _,
         } = &mut fires;
         *pit = pit.remapped(ids)?;
@@ -433,6 +514,7 @@ impl PackBook for Option<FireContent> {
         *pot = pot.and_then(|pot| pot.remapped(ids));
         *forge = forge.and_then(|forge| forge.remapped(ids));
         *charring = charring.and_then(|charring| charring.remapped(ids));
+        *bloomery = bloomery.and_then(|it| it.remapped(ids));
         Some(fires)
     }
 }
@@ -485,10 +567,30 @@ impl ForgeDef {
             cold,
             lit,
             batch: _,
-            degrees: _,
             fuel_hours: _,
+            bellows,
         } = &mut self;
         for block in [cold, lit] {
+            *block = (ids.block)(*block)?;
+        }
+        *bellows = bellows.and_then(ids.block);
+        Some(self)
+    }
+}
+
+impl BloomeryDef {
+    /// Translate all blocks, of which none can be missing.
+    fn remapped(mut self, ids: &Remap<'_>) -> Option<Self> {
+        let Self {
+            cold,
+            lit,
+            chimney,
+            batch: _,
+            hours: _,
+            needs: _,
+            degrees: _,
+        } = &mut self;
+        for block in [cold, lit, chimney] {
             *block = (ids.block)(*block)?;
         }
         Some(self)

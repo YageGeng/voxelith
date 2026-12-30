@@ -33,7 +33,7 @@ use typed_builder::TypedBuilder;
 use super::{
     BlockRegistry, ContentError, ItemDisplay, ItemModel, Metal, Quotable,
 };
-use crate::{BlockId, Fertilizer, ItemStack, Quality, ShapeBox};
+use crate::{BlockId, Coal, Fertilizer, ItemStack, Quality, ShapeBox};
 
 /// One-based runtime ID. Zero is reserved for air and never resolves.
 #[derive(
@@ -108,9 +108,9 @@ pub struct ItemDef {
     pub garment: Option<Garment>,
     #[builder(default)]
     pub fuel_hours: Option<f32>,
-    /// How long one piece keeps a forge hot, which only coal does.
+    /// What one piece does in a forge or a furnace, which only coal is good for.
     #[builder(default)]
-    pub forge_hours: Option<f32>,
+    pub coal: Option<Coal>,
     #[builder(default)]
     pub crucible: Option<Crucible>,
     /// How often this mould can be filled.
@@ -164,7 +164,6 @@ impl Quotable for ItemDef {
         match field {
             "seasoning" => Some(self.seasoning?.to_string()),
             "fuel" => Some(self.fuel_hours?.to_string()),
-            "coal" => Some(self.forge_hours?.to_string()),
             "holds" => Some(self.crucible?.units.to_string()),
             "ingots" => Some((self.crucible?.units / Metal::INGOT).to_string()),
             // Tools and garments count theirs on their own.
@@ -175,6 +174,7 @@ impl Quotable for ItemDef {
             _ => self
                 .food
                 .quote(field)
+                .or_else(|| self.coal.quote(field))
                 .or_else(|| self.tool.quote(field))
                 .or_else(|| self.garment.quote(field))
                 .or_else(|| self.fertilizer.quote(field))
@@ -192,6 +192,14 @@ impl ItemDef {
     const SALVAGED: u16 = 70;
     /// So many repairs take as much metal as a new one.
     const PATCHES: u16 = 4;
+
+    /// Tell whether nothing sets one of these apart from another. Then a number is enough to
+    /// remember many of them, as a furnace does.
+    pub(super) fn is_uniform(&self) -> bool {
+        self.crucible.is_none()
+            && self.durability().is_none()
+            && self.food.is_none()
+    }
 
     /// Tell how long a new one lasts, in uses of a tool or a mould, in the life of a garment or
     /// in the stretches that wash a pan clean.
@@ -287,7 +295,7 @@ impl ItemDef {
             max_stack: _,
             garment: _,
             fuel_hours: _,
-            forge_hours: _,
+            coal: _,
             crucible: _,
             uses: _,
             seasoning: _,

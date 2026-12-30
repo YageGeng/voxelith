@@ -231,7 +231,7 @@ impl Content {
         let handbook = Handbook::load(&packs, known)?;
         let motions = MotionBook::load(&packs, known)?;
         items.link_moulds(&castings);
-        Ok(Self::builder()
+        let content = Self::builder()
             .blocks(blocks)
             .items(items)
             .recipes(recipes)
@@ -252,7 +252,9 @@ impl Content {
             .handbook(handbook)
             .motions(motions)
             .fingerprint(PackLoader::fingerprint(&packs))
-            .build())
+            .build();
+        content.check_bellows(&packs)?;
+        Ok(content)
     }
 
     /// Append the boxes that a player can aim at in this cell, and name the block that owns

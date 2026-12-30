@@ -1,0 +1,64 @@
+{
+  "code": "iron-axe",
+  "tags": [
+    "iron-tools"
+  ],
+  "texture": "item/iron_axe",
+  "grip": "handle",
+  "model": {
+    "boxes": [
+      {
+        "box": [
+          7,
+          0,
+          7,
+          8,
+          14,
+          9
+        ],
+        "texture": "item3d/tool_handle"
+      },
+      [
+        6,
+        10,
+        7,
+        9,
+        13,
+        10
+      ],
+      [
+        7,
+        9,
+        4,
+        8,
+        13,
+        7
+      ],
+      {
+        "box": [
+          7,
+          8,
+          3,
+          8,
+          14,
+          4
+        ],
+        "texture": "item3d/tool_iron_edge"
+      }
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_iron"
+  },
+  "max_stack": 1,
+  "tool": {
+    "kind": "axe",
+    "tier": 4,
+    "speed": 8.0,
+    "durability": 1600
+  },
+  "contains": {
+    "item": "iron-bits",
+    "count": 20
+  }
+}

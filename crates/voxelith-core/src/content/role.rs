@@ -1,6 +1,9 @@
 //! Tell what a block is there for, so that both ends of a session agree on every click.
-use super::{Content, Furniture, StoreKind, Trap};
-use crate::{BlockId, Hearth};
+use super::{
+    Content, ContentError, Furniture, StoreKind, Trap,
+    pack::{PackBook, PackLoader},
+};
+use crate::{BlockId, FireContent, Hearth, Task};
 
 /// What a right click on a block is about, before anybody looks at the hands.
 ///
@@ -21,7 +24,7 @@ pub enum BlockRole {
     Trader,
     /// Either half of something that opens and closes.
     Door,
-    /// A fire pit, an oven or a forge, and whether it burns.
+    /// A fire pit, an oven, a forge or a furnace, and whether it burns.
     Hearth(Hearth, bool),
     /// Something to work at, or that is busy with what is in there.
     Station,
@@ -35,6 +38,8 @@ pub enum BlockRole {
     Kiln,
     /// Holds the metal that somebody forges.
     Anvil,
+    /// Blows into the forge in front of it.
+    Bellows,
     /// Firewood in a pile, cold or burning.
     Pile,
     /// A mould on the ground, with or without metal in it.
@@ -75,6 +80,7 @@ impl BlockRole {
             | Self::Pot
             | Self::Blank
             | Self::Anvil
+            | Self::Bellows
             | Self::Kiln
             | Self::Pile
             | Self::Mould => true,
@@ -95,7 +101,7 @@ impl BlockRole {
     /// of a trader will do, and some work at a station needs a free sight in its own file.
     pub fn needs_sight(self) -> bool {
         match self {
-            Self::Hearth(Hearth::Forge, _)
+            Self::Hearth(Hearth::Forge | Hearth::Bloomery, _)
             | Self::Pile
             | Self::Mould
             | Self::Anvil
@@ -111,6 +117,7 @@ impl BlockRole {
             | Self::Container
             | Self::Pot
             | Self::Blank
+            | Self::Bellows
             | Self::Kiln
             | Self::Field
             | Self::Ground
@@ -124,6 +131,14 @@ impl BlockRole {
 }
 
 impl Content {
+    /// Recognize the bellows of a forge, whichever way they look.
+    fn is_bellows(&self, block: BlockId) -> bool {
+        let kind = |it| self.blocks.kind(it);
+        let forge = self.fire.as_ref().and_then(|fires| fires.forge);
+        let bellows = forge.and_then(|forge| forge.bellows);
+        bellows.is_some_and(|it| kind(it) == kind(block))
+    }
+
     /// Find out what a block is there for. The first role counts if several would fit.
     pub fn role(&self, block: BlockId) -> BlockRole {
         let Some(def) = self.blocks.def(block) else {
@@ -180,9 +195,13 @@ impl Content {
         {
             return BlockRole::Hive;
         }
-        // Hands only fill and empty a machine, whatever it does with that.
-        if self.power.machine(block).is_some() {
-            return BlockRole::Container;
+        // Hands only fill and empty a machine, whatever it does with that. A hammer has nothing
+        // for them.
+        if let Some(machine) = self.power.machine(block) {
+            return match machine.task {
+                Task::Batches { .. } => BlockRole::Container,
+                Task::Beats { .. } => BlockRole::Plain,
+            };
         }
         // A full trough and an empty nest have nothing for the hands, but a name.
         let store = self.stables.at(block).next();
@@ -219,6 +238,28 @@ impl Content {
         if def.is_kiln() || raw.is_some() {
             return BlockRole::Kiln;
         }
+        if self.is_bellows(block) {
+            return BlockRole::Bellows;
+        }
         BlockRole::Plain
+    }
+
+    /// Refuse bellows that hands need for something else. Only all books together tell.
+    pub(super) fn check_bellows(
+        &self,
+        packs: &[PackLoader],
+    ) -> Result<(), ContentError> {
+        let mut bellows =
+            self.blocks.iter().filter(|(id, _)| self.is_bellows(*id));
+        let taken =
+            bellows.find(|(id, _)| self.role(*id) != BlockRole::Bellows);
+        let Some((_, def)) = taken else {
+            return Ok(());
+        };
+        // There is only one file about fires, or none would have been read.
+        let files = PackLoader::files(packs, <Option<FireContent>>::DIRECTORY)?;
+        let file = files.into_iter().next().expect("the file of the bellows");
+        let reason = format!("{} has another use", def.code);
+        Err(file.invalid("forge.bellows", reason))
     }
 }

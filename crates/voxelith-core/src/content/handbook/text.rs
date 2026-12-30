@@ -275,6 +275,7 @@ impl GuideWriter<'_> {
             "fire" => fire.quote(field),
             "oven" => fire.oven.quote(field),
             "forge" => fire.forge.quote(field),
+            "bloomery" => fire.bloomery.quote(field),
             "pot" => fire.pot.quote(field),
             "brine" => fire.pot?.brine.quote(field),
             _ => None,
@@ -322,7 +323,7 @@ impl GuideWriter<'_> {
             ("charcoal", field) if Charring::rule(field).is_some() => {
                 Charring::rule(field)
             },
-            ("tongs", field) => Forge::<ItemStack>::rule(field),
+            ("tongs" | "bellows", field) => Forge::<ItemStack>::rule(field),
             ("bow", field) => BowDef::rule(field),
             ("howl", field) => Call::rule(field),
             ("room", field) => Room::rule(field),
@@ -455,6 +456,11 @@ impl GuideWriter<'_> {
                     )
                     .find(|(it, _)| Some(*it) == item)
                     .map(|(_, count)| count.to_string())
+            },
+            "ingots" => {
+                let mut shapes = smithing.all().iter();
+                let shape = shapes.find(|it| Some(it.output) == item)?;
+                Some(shape.ingots.to_string())
             },
             "layers" => Some(stables.stock(block?)?.most.to_string()),
             "portions" => Some(stables.stock(block?)?.portions.to_string()),

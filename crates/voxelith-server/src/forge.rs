@@ -1,12 +1,13 @@
 //! What a click does to a forge and to the metal in its coals.
 use bevy::prelude::*;
 use voxelith_core::{
-    BlockPos, FireState, ForgeAction, HeldSlot, ItemStack, Lighter, Melt,
+    BlockPos, Face, Feat, FireState, ForgeAction, Hearth, HeldSlot, ItemStack,
+    Lighter, Melt,
 };
 use voxelith_protocol::PlayerPose;
 
 use crate::reports::Why;
-use crate::{Edits, PlayerInventory};
+use crate::{Edits, PlayerInventory, terrain::TerrainWriter};
 
 impl Edits<'_, '_> {
     /// Stoke a forge, or move metal between the hand and the coals, by the rule that the
@@ -44,8 +45,8 @@ impl Edits<'_, '_> {
                 self.light(id, pos);
                 return;
             },
-            (Some(Ok(ForgeAction::AddFuel(hours))), _) => {
-                forge.fuel_hours += hours;
+            (Some(Ok(ForgeAction::AddFuel(coal))), _) => {
+                forge.stoke(coal);
                 player.spend(slot, 1);
                 None
             },
@@ -106,5 +107,41 @@ impl Edits<'_, '_> {
             // The replica is published from this same chunk after all requests settle.
             None => *dirty = true,
         }
+    }
+
+    /// Push bellows down once, and blow into the burning forge in front of them. Returns where
+    /// the air goes.
+    pub(crate) fn blow(
+        &mut self,
+        id: Entity,
+        pos: BlockPos,
+    ) -> Result<BlockPos, Why> {
+        let hours = self.clock.time().total_hours;
+        let terrain = &mut self.terrain;
+        let forge = terrain.bellowed(pos).ok_or("bellows.stray")?;
+        let lit = terrain.block(forge);
+        let lit = lit.and_then(|block| terrain.fires.blocks.hearth(block));
+        if !lit.is_some_and(|(_, lit)| lit) {
+            return Err("bellows.cold".into());
+        }
+        if let Some((FireState::Forge(coals), dirty)) =
+            terrain.chunks.fire_mut(forge)
+        {
+            coals.blow(hours);
+            *dirty = true;
+        }
+        self.reports.did(id, Feat::Blow);
+        Ok(forge)
+    }
+}
+
+impl TerrainWriter<'_, '_> {
+    /// Find the forge at which the nozzle of some bellows points.
+    fn bellowed(&self, pos: BlockPos) -> Option<BlockPos> {
+        let blocks = &self.registry.0.blocks;
+        let ahead = blocks.def(self.block(pos)?)?.facing()?;
+        let forge = BlockPos(pos.0 + Face::from(ahead).normal());
+        let kind = self.fires.blocks.hearth(self.block(forge)?)?;
+        (kind.0 == Hearth::Forge).then_some(forge)
     }
 }

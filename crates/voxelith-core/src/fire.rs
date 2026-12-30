@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockId, BlockRegistry, CellState, Charring, Chunk, Content, ContentError,
-    Forge, ItemDef, ItemId, ItemRegistry, ItemStack, Kiln, LocalIndex,
-    Smoulder, ToolKind, content::Quotable,
+    BlockId, BlockRegistry, Bloomery, BloomeryDef, CellState, Charring, Chunk,
+    Content, ContentError, Forge, ItemDef, ItemId, ItemRegistry, ItemStack,
+    Kiln, LocalIndex, Smoulder, ToolKind, content::Quotable,
 };
 
 /// Everything that burns and cooks, as the packs describe it. The IDs are valid only for the
@@ -24,6 +24,9 @@ pub struct FireContent {
     /// Packs can do without charcoal.
     #[builder(default)]
     pub charring: Option<Charring>,
+    /// Packs can do without one, and then nobody smelts ore that no crucible melts.
+    #[builder(default)]
+    pub bloomery: Option<BloomeryDef>,
     /// The most fuel that a pit or an oven takes, in hours of a fire pit.
     pub fuel_hours: f32,
     pub ash: Ash,
@@ -64,10 +67,11 @@ pub struct ForgeDef {
     pub lit: BlockId,
     /// The most ingots that lie in there at the same time.
     pub batch: u16,
-    /// How hot the fire gets, in degrees Celsius.
-    pub degrees: u16,
     /// The most coal that it takes, in hours of its own.
     pub fuel_hours: f32,
+    /// What blows into the coals from beside it. Packs can do without.
+    #[builder(default)]
+    pub bellows: Option<BlockId>,
 }
 
 /// What burnt fuel leaves behind.
@@ -104,6 +108,8 @@ pub enum Hearth {
     Oven,
     /// Burns only coal, and heats metal instead of food.
     Forge,
+    /// Smelts one load of ore from its lighting to its end.
+    Bloomery,
 }
 
 impl Quotable for HearthDef {
@@ -121,11 +127,10 @@ impl Quotable for HearthDef {
 }
 
 impl Quotable for ForgeDef {
-    /// Tell how much fits between the coals, and how hot they get.
+    /// Tell how much fits between the coals. How hot they get is up to the coal.
     fn quote(&self, field: &str) -> Option<String> {
         Some(match field {
             "rack" => self.batch.to_string(),
-            "degrees" => self.degrees.to_string(),
             "fuel" => self.fuel_hours.to_string(),
             _ => return None,
         })
@@ -133,14 +138,15 @@ impl Quotable for ForgeDef {
 }
 
 impl Hearth {
-    pub const ALL: [Self; 3] = [Self::Pit, Self::Oven, Self::Forge];
+    pub const ALL: [Self; 4] =
+        [Self::Pit, Self::Oven, Self::Forge, Self::Bloomery];
 
     /// Tell what this fire makes of a piece of food.
     pub fn product(self, item: &ItemDef) -> Option<ItemId> {
         match self {
             Self::Pit => item.heat.cooks_into,
             Self::Oven => item.heat.bakes_into.or(item.heat.cooks_into),
-            Self::Forge => None,
+            Self::Forge | Self::Bloomery => None,
         }
     }
 }
@@ -327,13 +333,13 @@ impl FireContent {
         self.burning(block).map_or(block, |lamp| lamp.spent)
     }
 
-    /// Look up a kind of fire that food cooks over, which a forge is not. Only the pit is
-    /// always there.
+    /// Look up a kind of fire that food cooks over, which those for metal are not. Only the
+    /// pit is always there.
     pub fn def(&self, kind: Hearth) -> Option<&HearthDef> {
         match kind {
             Hearth::Pit => Some(&self.pit),
             Hearth::Oven => self.oven.as_ref(),
-            Hearth::Forge => None,
+            Hearth::Forge | Hearth::Bloomery => None,
         }
     }
 
@@ -344,10 +350,11 @@ impl FireContent {
                 self.def(kind).map(|def| [def.cold, def.lit])
             },
             Hearth::Forge => self.forge.map(|def| [def.cold, def.lit]),
+            Hearth::Bloomery => self.bloomery.map(|def| [def.cold, def.lit]),
         }
     }
 
-    /// Distinguish fire pits, ovens and forges from unrelated targets without looking up
+    /// Distinguish fire pits, ovens, forges and furnaces from unrelated targets without looking up
     /// codes, and tell whether they burn.
     pub fn hearth(&self, block: BlockId) -> Option<(Hearth, bool)> {
         Hearth::ALL.into_iter().find_map(|kind| {
@@ -436,12 +443,16 @@ impl FireContent {
         Some(CellState { block, ..cell })
     }
 
-    /// Return what rain leaves of a burning cell. The dome of an oven keeps it off, and some
-    /// lights do not mind.
+    /// Return what rain leaves of a burning cell. The dome of an oven and the chimney of a
+    /// furnace keep it off, and some lights do not mind.
     pub fn doused(&self, cell: CellState) -> Option<CellState> {
-        let oven = self.oven.is_some_and(|oven| cell.block == oven.lit);
+        let roofs = [
+            self.oven.map(|oven| oven.lit),
+            self.bloomery.map(|bloomery| bloomery.lit),
+        ];
+        let covered = roofs.contains(&Some(cell.block));
         let lamp = self.burning(cell.block).is_some_and(|it| it.rainproof);
-        self.extinguished(cell).filter(|_| !oven && !lamp)
+        self.extinguished(cell).filter(|_| !covered && !lamp)
     }
 
     /// Return what a burning cell becomes at the end of its time.
@@ -525,6 +536,11 @@ impl FireContent {
                 );
             },
             FireState::Forge(mut forge) => left.extend(forge.take()),
+            FireState::Bloomery(mut bloomery) => {
+                let def = self.bloomery.as_ref();
+                left.extend(def.and_then(|def| bloomery.take(def)));
+                left.extend(bloomery.unload());
+            },
             _ => {},
         }
         match old.top() {
@@ -678,6 +694,7 @@ pub enum FireState<S = ItemStack> {
     /// A burning pile of firewood, which needs no fuel but itself.
     Pile(Smoulder),
     Forge(Forge<S>),
+    Bloomery(Bloomery<S>),
 }
 
 /// The fuel, the food and the ash of a pit or an oven.
@@ -1030,6 +1047,7 @@ impl<S> FireState<S> {
                 coals.fuel_hours / fires.oven.map_or(1., |oven| oven.fuel_rate)
             },
             Self::Forge(forge) => forge.fuel_hours,
+            Self::Bloomery(bloomery) => bloomery.hours_left,
             // It goes on until somebody opens it.
             Self::Pile(_) => 0.,
         }
@@ -1041,6 +1059,7 @@ impl<S> FireState<S> {
             Self::Pit(_) => Some(Hearth::Pit),
             Self::Oven { .. } => Some(Hearth::Oven),
             Self::Forge(_) => Some(Hearth::Forge),
+            Self::Bloomery(_) => Some(Hearth::Bloomery),
             Self::Torch { .. } | Self::Kiln { .. } | Self::Pile(_) => None,
         }
     }
@@ -1052,7 +1071,8 @@ impl<S> FireState<S> {
             Self::Torch { .. }
             | Self::Kiln { .. }
             | Self::Pile(_)
-            | Self::Forge(_) => None,
+            | Self::Forge(_)
+            | Self::Bloomery(_) => None,
         }
     }
 
@@ -1063,7 +1083,8 @@ impl<S> FireState<S> {
             Self::Torch { .. }
             | Self::Kiln { .. }
             | Self::Pile(_)
-            | Self::Forge(_) => None,
+            | Self::Forge(_)
+            | Self::Bloomery(_) => None,
         }
     }
 
@@ -1085,6 +1106,9 @@ impl<S> FireState<S> {
             },
             Self::Pile(pile) => FireState::Pile(pile),
             Self::Forge(forge) => FireState::Forge(forge.map_stack(convert)),
+            Self::Bloomery(bloomery) => {
+                FireState::Bloomery(bloomery.map_stack(convert))
+            },
         }
     }
 }
@@ -1104,6 +1128,7 @@ impl FireState {
                 heat: 0.,
             },
             Hearth::Forge => Self::Forge(Forge::builder().build()),
+            Hearth::Bloomery => Self::Bloomery(Bloomery::builder().build()),
         }
     }
 
@@ -1259,6 +1284,7 @@ impl FireState {
                 (hours_left, None, None, None)
             },
             Self::Forge(forge) => return forge.burn(hours, content),
+            Self::Bloomery(bloomery) => return bloomery.burn(hours, content),
             Self::Pile(_) => return FireEvents::default(),
         };
         let spent = FireEvents::spend(remaining, hours.max(0.) * rate);

@@ -420,6 +420,9 @@ impl TerrainWriter<'_, '_> {
     ) {
         self.fires
             .index(pos, old.block, cell.block, &mut self.commands);
+        if old.block != cell.block {
+            self.stifle(pos);
+        }
         self.channels.note(pos, old.block, cell.block);
         let power = &self.registry.0.power;
         self.machinery.note(pos, [old.block, cell.block], power);

@@ -4,8 +4,11 @@ use std::sync::Arc;
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
     AnvilAction, AnvilStop, AnvilView, Bar, BlockPos, Content, Feat, GameMode,
-    HammerBlow, HeldSlot, ItemId, ItemStack, Load, Mending, Quality, Smithing,
+    HammerBlow, HammerMode, HeldSlot, Hot, ItemId, ItemStack, Load, Mending,
+    Metal, Quality, Smithing, Workpiece,
 };
+
+use voxelith_protocol::Noise;
 
 use crate::reports::Why;
 use crate::{DropSpawn, Edits, PlayerInventory, budget::Cooldown};
@@ -44,17 +47,37 @@ impl Edits<'_, '_> {
         let shape = shape.ok_or("not a shape of this metal")?;
         let code = &content.items.def(output).expect("known item").code;
         tracing::debug!("{player} chose {code} for the metal at {pos:?}");
-        let billet = anvil.metal.map(|stack| ItemStack {
+        // A changed pack can have lost the shape of several ingots that have joined. All of
+        // them go into the new one, or come back.
+        let joined = anvil.metal.and_then(|stack| match stack.load? {
+            Load::Billet(old) => Some(old.voxels() / Bar::INGOT),
+            Load::Melt(_) => None,
+        });
+        let mut left = joined.unwrap_or(1).saturating_sub(1) as u16;
+        let mut billet = shape.start();
+        while left > 0
+            && let Some(more) = shape.weld(&billet)
+        {
+            billet = more;
+            left -= 1;
+        }
+        let stack = anvil.metal.map(|stack| ItemStack {
             item: piece.billet,
-            load: Some(Load::Billet(shape.start())),
+            load: Some(Load::Billet(billet)),
             ..stack
         });
-        self.terrain.set_anvil(pos, billet);
+        self.terrain.set_anvil(pos, stack);
+        if left > 0
+            && let Some(ingots) =
+                ItemStack::fresh(piece.metal.ingot, left, &content)
+        {
+            self.drop_above(player, pos, ingots);
+        }
         Ok(())
     }
 
     /// Do one blow with the hammer in the main hand, and hand over whatever that finishes.
-    /// Returns where the hammer has met the metal.
+    /// Returns where the hammer has met the metal, and what that sounds like.
     pub(crate) fn hammer(
         &mut self,
         player: Entity,
@@ -62,7 +85,7 @@ impl Edits<'_, '_> {
         blow: HammerBlow,
         inventory: &mut PlayerInventory,
         arm: &mut HammerArm,
-    ) -> Result<DVec3, Why> {
+    ) -> Result<(Noise, DVec3), Why> {
         let content = Arc::clone(&self.terrain.registry.0);
         // Whoever sends too many blows gets none of them worked out.
         let now = self.clock.elapsed;
@@ -84,9 +107,8 @@ impl Edits<'_, '_> {
         billet.bar = bar;
         billet.struck = true;
         if bar == shape.goal {
-            let scrap = metal.scrap(billet.split);
-            let scrap = ItemStack::fresh(metal.bits, scrap, &content);
-            self.finish_forging(player, pos, shape, scrap, inventory);
+            let done = (metal, shape, billet.split);
+            self.finish_forging(player, pos, done, inventory);
         } else {
             let stack = anvil.metal.map(|stack| ItemStack {
                 load: Some(Load::Billet(billet)),
@@ -94,22 +116,37 @@ impl Edits<'_, '_> {
             });
             self.terrain.set_anvil(pos, stack);
         }
-        Ok((hit.min + hit.max) / 2.)
+        // Slag is brittle.
+        let cuts = shape.refines && blow.mode == HammerMode::Split;
+        let noise = if cuts { Noise::Slag } else { Noise::Hammer };
+        Ok((noise, (hit.min + hit.max) / 2.))
     }
 
-    /// Clear the anvil, and give the finished pieces and the scrap to whoever did the last
-    /// blow.
+    /// Clear the anvil, and give the finished pieces and the bits of all voxels that came off
+    /// to whoever did the last blow.
     fn finish_forging(
         &mut self,
         player: Entity,
         pos: BlockPos,
-        shape: &Smithing,
-        scrap: Option<ItemStack>,
+        (metal, shape, split): (&Metal, &Smithing, u8),
         inventory: &mut PlayerInventory,
     ) {
         let content = Arc::clone(&self.terrain.registry.0);
-        let made = ItemStack::fresh(shape.output, shape.count, &content)
-            .map(|made| made.of_quality(Quality::Forged, &content));
+        // Slag is no metal.
+        let scrap = if shape.refines { 0 } else { metal.scrap(split) };
+        let scrap = (scrap > 0)
+            .then(|| ItemStack::fresh(metal.bits, scrap, &content))
+            .flatten();
+        let made =
+            ItemStack::fresh(shape.output, shape.count, &content).map(|made| {
+                // An ingot is only the beginning of something.
+                let quality = if shape.refines {
+                    Quality::Plain
+                } else {
+                    Quality::Forged
+                };
+                made.of_quality(quality, &content)
+            });
         let code = content.items.def(shape.output).map(|def| &*def.code);
         tracing::debug!(
             "{player} forged {} at {pos:?}",
@@ -122,7 +159,12 @@ impl Edits<'_, '_> {
             }
         }
         inventory.queue_snapshot();
-        self.reports.did(player, Feat::Forge);
+        let feat = if shape.refines {
+            Feat::Refine
+        } else {
+            Feat::Forge
+        };
+        self.reports.did(player, feat);
     }
 
     /// Decide whether a player can repair what is in the main hand on this anvil.
@@ -182,6 +224,35 @@ impl Edits<'_, '_> {
                 let stack = inventory.spend(slot, 1).ok_or("empty hand")?;
                 tracing::debug!("{player} put metal on the anvil at {pos:?}");
                 self.terrain.set_anvil(pos, Some(stack));
+            },
+            AnvilAction::Weld(billet) => {
+                let held = inventory.spend(slot, 1).ok_or("empty hand")?;
+                tracing::debug!("{player} joined two ingots at {pos:?}");
+                // No blow would help any more if everything has its place by now.
+                if let Ok(Workpiece {
+                    metal,
+                    shape: Some((shape, _)),
+                    ..
+                }) = anvil.piece()
+                    && billet.bar == shape.goal
+                {
+                    let done = (metal, shape, billet.split);
+                    self.finish_forging(player, pos, done, inventory);
+                    return Ok(());
+                }
+                let stack = anvil.metal.map(|metal| {
+                    // All of the ingots share their heat.
+                    let there = billet.voxels() / Bar::INGOT;
+                    let parts = f64::from(there.max(1));
+                    let old = metal.degrees(hours) * (parts - 1.);
+                    let heat = (old + held.degrees(hours)) / parts;
+                    ItemStack {
+                        load: Some(Load::Billet(billet)),
+                        hot: Some(Hot::rounded(heat, hours)),
+                        ..metal
+                    }
+                });
+                self.terrain.set_anvil(pos, stack);
             },
             AnvilAction::Take => {
                 tracing::debug!("{player} took metal off the anvil at {pos:?}");

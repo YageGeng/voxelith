@@ -252,9 +252,9 @@ impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
     ///
-    /// Version 35 counts the hours of hot metal and burning kilns without an end, keeps how
-    /// worn a hanging rope is, and names the goods of a trader instead of their lines.
-    pub const SAVE_FORMAT: u32 = 36;
+    /// Version 37 has furnaces with ore and blooms, and forges that remember how hot their
+    /// coals get and how long bellows still blow.
+    pub const SAVE_FORMAT: u32 = 37;
 
     /// Every hour that a world can reach. Beyond that they get too coarse to count them one
     /// by one, and nobody could replay the time since a much earlier one.
@@ -618,6 +618,10 @@ impl FireState<SavedStack> {
                 forge.is_valid()
                     && forge.work.as_ref().is_none_or(SavedStack::is_valid)
             },
+            Self::Bloomery(bloomery) => {
+                bloomery.is_valid()
+                    && bloomery.stacks().all(SavedStack::is_valid)
+            },
         };
         if !valid {
             return Err(CodecError::Corrupt("invalid fire state".into()));
@@ -658,10 +662,9 @@ impl FireState<SavedStack> {
         if let FireState::Forge(forge) = &mut fire
             && let Some(work) = &mut forge.work
             && work.count > 1
-            && let Some(def) = content.items.def(work.item)
-            && def.max_stack == 1
+            && content.coals_hold(work, work.count) == Some(1)
         {
-            tracing::warn!("kept 1 of {} {} in a forge", work.count, def.code);
+            tracing::warn!("kept 1 of {work:?} in a forge");
             work.count = 1;
         }
         // A changed pack can turn a meal into something else, or cook what it did not. It can

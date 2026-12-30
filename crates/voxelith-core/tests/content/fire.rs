@@ -2,9 +2,9 @@
 use glam::IVec3;
 use serde_json::{Value, json};
 use voxelith_core::{
-    Ash, BlockPos, Brine, Coals, Content, DropEntry, FireContent, FireState,
-    FoodCategory, ForgeDef, Hearth, HearthDef, ItemStack, PitTop, Rack,
-    RenderLayer, TextureRef, ToolKind,
+    Ash, BlockPos, BloomeryDef, Brine, Coals, Content, DropEntry, Embers,
+    FireContent, FireState, FoodCategory, ForgeDef, Hearth, HearthDef,
+    ItemStack, PitTop, Rack, RenderLayer, TextureRef, ToolKind,
 };
 
 use super::Fixtures;
@@ -66,6 +66,7 @@ fn fire_content_loads() {
                 "base:oven-lit" => 13,
                 "base:fire-pit-lit" | "base:kiln-lit" => 15,
                 "base:forge-lit" => 14,
+                "base:bloomery-lit" => 12,
                 "base:firewood-pile-lit" => 6,
                 _ => 0,
             }
@@ -270,8 +271,29 @@ fn shipped_fires_keep_their_numbers() {
         .cold(block("base:forge"))
         .lit(block("base:forge-lit"))
         .batch(4);
-    let forge = forge.degrees(1300).fuel_hours(8.).build();
+    let forge = forge.fuel_hours(8.);
+    let forge = forge.bellows(Some(block("base:hide-bellows"))).build();
     assert_eq!(fires.forge, Some(forge));
+    let furnace = BloomeryDef::builder()
+        .cold(block("base:bloomery"))
+        .lit(block("base:bloomery-lit"))
+        .chimney(block("base:bloomery-chimney"))
+        .batch(6);
+    let furnace = furnace.hours(10.).needs(1200).degrees(900).build();
+    assert_eq!(fires.bloomery, Some(furnace));
+    let coal = |code: &str| {
+        let coal = content.items.def(item(code)).unwrap().coal.expect(code);
+        let Embers {
+            burns,
+            rests,
+            blown,
+        } = coal.embers;
+        (coal.hours, [burns, rests, blown])
+    };
+    assert_eq!(coal("base:lignite"), (0.75, [1100, 600, 1000]));
+    assert_eq!(coal("base:coal"), (1., [1200, 700, 1150]));
+    assert_eq!(coal("base:anthracite"), (2.3, [1200, 720, 1200]));
+    assert_eq!(coal("base:charcoal"), (0.5, [1300, 750, 1232]));
     // It heats metal, and nobody finds a rack in there.
     assert_eq!(fires.def(Hearth::Forge), None);
     assert_eq!(fires.looks(Hearth::Forge), Some([forge.cold, forge.lit]));
@@ -331,8 +353,18 @@ fn fire_files_are_checked() {
         // No fire is colder or hotter than any metal can be.
         ("pit.degrees", json!(0)),
         ("oven.degrees", json!(3001)),
-        ("forge.degrees", json!(99)),
         ("forge.batch", json!(0)),
+        // Bellows have to point at the forge, and a chimney points nowhere.
+        ("forge.bellows", json!("planks")),
+        ("forge.bellows", json!("forge")),
+        ("bloomery.chimney", json!("sawmill")),
+        ("bloomery.lit", json!("bloomery")),
+        ("bloomery.lit", json!("planks")),
+        ("bloomery.batch", json!(0)),
+        ("bloomery.batch", json!(101)),
+        ("bloomery.needs", json!(0)),
+        ("bloomery.degrees", json!(3001)),
+        ("bloomery.hours", json!(0)),
         ("ash.item", json!("nothing")),
         ("ash.hours", json!(0)),
         ("ash.most", json!(256)),

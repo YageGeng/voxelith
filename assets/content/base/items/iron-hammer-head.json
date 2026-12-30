@@ -1,0 +1,64 @@
+{
+  "code": "iron-hammer-head",
+  "tags": [
+    "iron-heads"
+  ],
+  "texture": "item/iron_hammer_head",
+  "model": {
+    "boxes": [
+      [
+        4,
+        1,
+        6,
+        7,
+        5,
+        10
+      ],
+      [
+        7,
+        2,
+        6,
+        9,
+        4,
+        10
+      ],
+      [
+        9,
+        1,
+        6,
+        12,
+        5,
+        10
+      ],
+      {
+        "box": [
+          3,
+          1,
+          6,
+          4,
+          5,
+          10
+        ],
+        "texture": "item3d/tool_iron_edge"
+      },
+      {
+        "box": [
+          12,
+          2,
+          6,
+          13,
+          4,
+          10
+        ],
+        "texture": "item3d/tool_iron_edge"
+      }
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_iron"
+  },
+  "contains": {
+    "item": "iron-bits",
+    "count": 20
+  }
+}

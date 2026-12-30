@@ -69,6 +69,8 @@ fn fires_give_off_smoke_flames_and_sparks() {
                 ("flame_core", 0, false),
                 ("spark", 0, false),
             ],
+            // The bricks hide the flames.
+            "base:bloomery-lit" => &[("smoke", 0, true), ("spark", 0, false)],
             "base:cooking-pot-water" | "base:cooking-pot-brine" => {
                 &[("smoke", 0, true)]
             },

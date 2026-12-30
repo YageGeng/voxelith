@@ -1,0 +1,28 @@
+{
+  "code": "hide-bellows",
+  "hardness": 1.0,
+  "tool": "axe",
+  "support": "below",
+  "solid": true,
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      [3, 0, 4, 13, 2, 15],
+      [5, 0, 2, 11, 2, 4],
+      [5, 2, 3, 11, 7, 5],
+      {"box": [6, 4, 2, 10, 8, 3], "texture": "block/bellows_nozzle"},
+      {"box": [7, 5, 0, 9, 7, 2], "texture": "block/bellows_nozzle"},
+      {"box": [3, 2, 5, 13, 5, 14], "texture": "block/bellows_hide"},
+      {"box": [4, 5, 6, 12, 8, 14], "texture": "block/bellows_hide"},
+      {"box": [3, 8, 9, 13, 10, 14], "texture": "block/bellows_hide"},
+      {"box": [4, 10, 12, 12, 12, 14], "texture": "block/bellows_hide"},
+      [5, 6, 3, 11, 8, 6],
+      [4, 8, 6, 12, 10, 9],
+      [3, 10, 9, 13, 12, 12],
+      [3, 12, 12, 13, 14, 15],
+      [6, 12, 15, 10, 14, 16],
+      [6, 0, 15, 10, 2, 16]
+    ]
+  },
+  "textures": {"all": "block/bellows_wood"}
+}

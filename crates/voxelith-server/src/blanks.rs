@@ -2,7 +2,7 @@
 //! anvil goes its own way in [`crate::smithing`], but its steps arrive with all others.
 use bevy::prelude::*;
 use voxelith_core::{BlockPos, ItemId};
-use voxelith_protocol::{Craft, CraftAction, Noise};
+use voxelith_protocol::{Craft, CraftAction};
 
 use crate::reports::Why;
 use crate::{
@@ -31,7 +31,7 @@ impl Edits<'_, '_> {
             let done = match action {
                 CraftAction::Strike(blow) => edits
                     .hammer(player, pos, blow, &mut inventory, &mut arm)
-                    .map(|hit| voices.noise(Noise::Hammer, hit)),
+                    .map(|(noise, hit)| voices.noise(noise, hit)),
                 CraftAction::Choose(output)
                     if edits.terrain.chunks.anvil(pos).is_some() =>
                 {

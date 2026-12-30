@@ -1,0 +1,42 @@
+{
+  "code": "ironworking",
+  "order": 48,
+  "icon": "iron-pickaxe",
+  "about": [
+    "hide-bellows",
+    "iron-ingot",
+    "iron-bits",
+    "iron-billet",
+    {
+      "tag": "iron-heads"
+    },
+    {
+      "tag": "iron-tools"
+    },
+    "iron-anvil-base",
+    "iron-anvil-top",
+    "iron-anvil"
+  ],
+  "goals": [
+    {
+      "code": "blow",
+      "feat": "blow"
+    },
+    {
+      "code": "refine",
+      "feat": "refine"
+    },
+    {
+      "code": "pickaxe",
+      "obtain": [
+        "iron-pickaxe"
+      ]
+    },
+    {
+      "code": "anvil",
+      "obtain": [
+        "iron-anvil"
+      ]
+    }
+  ]
+}

@@ -1,11 +1,12 @@
 //! Ray selection, wireframe geometry and the current interaction target.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, BlockRole, Cast, Casting, CellState, Content,
-    CookingPot, Face, ForgeAction, ForgeStop, ForgeView, Hearth, HearthView,
-    HeldSlot, Individual, Inventory, ItemId, ItemStack, KilnAction, KilnStep,
-    Lighter, PileAction, PitAction, PourStop, Process, ProcessId, Ray, RayHit,
-    ShapeBox, UseAction, WeaponDef,
+    Aabb, BlockId, BlockPos, BlockRole, BloomeryAction, BloomeryStop,
+    BloomeryView, Cast, Casting, CellState, Content, CookingPot, Face,
+    ForgeAction, ForgeStop, ForgeView, Hearth, HearthView, HeldSlot,
+    Individual, Inventory, ItemId, ItemStack, KilnAction, KilnStep, Lighter,
+    PileAction, PitAction, PourStop, Process, ProcessId, Ray, RayHit, ShapeBox,
+    UseAction, WeaponDef,
 };
 use voxelith_protocol::{AnimalAct, FirePit, PlayerPose};
 
@@ -113,6 +114,12 @@ pub(crate) enum Aim {
     Mould {
         pos: BlockPos,
         block: BlockId,
+    },
+    /// Bellows, and what keeps them from blowing into a forge.
+    Bellows {
+        pos: BlockPos,
+        block: BlockId,
+        flaw: Option<&'static str>,
     },
     /// Something with slots.
     Container {
@@ -337,6 +344,19 @@ impl Targeting<'_, '_> {
                     Some(Aim::Pile { pos, block, buried })
                 },
                 BlockRole::Mould => Some(Aim::Mould { pos, block }),
+                BlockRole::Bellows => {
+                    let ahead = self.content.0.blocks.def(block)?.facing()?;
+                    let ahead = Face::from(ahead).normal();
+                    let forge = terrain.target(BlockPos(pos.0 + ahead));
+                    let flaw = match forge.map(|it| self.role(it)) {
+                        Some(BlockRole::Hearth(Hearth::Forge, true)) => None,
+                        Some(BlockRole::Hearth(Hearth::Forge, false)) => {
+                            Some("bellows.cold")
+                        },
+                        _ => Some("bellows.stray"),
+                    };
+                    Some(Aim::Bellows { pos, block, flaw })
+                },
                 BlockRole::Kiln => {
                     let Content { kiln, blocks, .. } = &*self.content.0;
                     let kiln = kiln.as_ref()?;
@@ -397,6 +417,40 @@ impl Targeting<'_, '_> {
         let content = &self.content.0;
         let action =
             self.fire.content.work_forge(view, stack, tongs, content)?;
+        Some((pos, action))
+    }
+
+    /// Decide what a hand does at the aimed furnace, or why it does nothing, as the server
+    /// will.
+    pub(super) fn bloomery_action(
+        &self,
+        stack: Option<&ItemStack>,
+        tongs: bool,
+    ) -> Option<(BlockPos, Result<BloomeryAction, BloomeryStop>)> {
+        let Aim::Pit {
+            pos,
+            kind: Hearth::Bloomery,
+            lit,
+            replica,
+        } = *self.aim
+        else {
+            return None;
+        };
+        let pit = replica?;
+        let inside = pit.bloomery?;
+        let hours = self.clock.now().total_hours;
+        let def = self.fire.content.bloomery?;
+        let view = BloomeryView::builder()
+            .lit(lit)
+            .chimney(pit.chimney)
+            .inside(&inside)
+            .degrees(inside.degrees(&def, hours))
+            .build();
+        let content = &self.content.0;
+        let action = self
+            .fire
+            .content
+            .work_bloomery(view, stack, tongs, content)?;
         Some((pos, action))
     }
 
@@ -543,8 +597,8 @@ impl Targeting<'_, '_> {
         else {
             return None;
         };
-        // The coals of a forge follow rules of their own.
-        if kind == Hearth::Forge {
+        // Whatever is there for metal follows rules of its own.
+        if matches!(kind, Hearth::Forge | Hearth::Bloomery) {
             return None;
         }
         let pit = replica.as_ref();
@@ -620,6 +674,13 @@ impl Targeting<'_, '_> {
             ForgeAction::Light(lighter) => Some((pos, lighter)),
             _ => None,
         });
+        let furnace = || {
+            let (pos, action) = self.bloomery_action(stack, false)?;
+            match action.ok()? {
+                BloomeryAction::Light(lighter) => Some((pos, lighter)),
+                _ => None,
+            }
+        };
         let pit = || match self.pit_action(stack)? {
             (pos, PitAction::Light(lighter)) => Some((pos, lighter)),
             _ => None,
@@ -632,7 +693,8 @@ impl Targeting<'_, '_> {
             (pos, KilnAction::Light(lighter)) => Some((pos, lighter)),
             _ => None,
         };
-        forge.or_else(pit).or_else(pile).or_else(kiln)
+        let hearth = forge.or_else(furnace).or_else(pit);
+        hearth.or_else(pile).or_else(kiln)
     }
 
     /// Tell whether a drill can still light the pit or the kiln it was put to.

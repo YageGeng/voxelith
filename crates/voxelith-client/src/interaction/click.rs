@@ -251,8 +251,13 @@ impl Interaction<'_, '_> {
             Aim::Anvil { pos, block, stack } if plain => {
                 self.use_anvil(pos, block, stack)
             },
+            Aim::Bellows { pos, flaw, .. } if plain => match flaw {
+                None => interact(pos),
+                Some(reason) => Verdict::Stop(Some(reason)),
+            },
             Aim::Other
             | Aim::Anvil { .. }
+            | Aim::Bellows { .. }
             | Aim::Wild { .. }
             | Aim::Field { .. }
             | Aim::Fixture(_)
@@ -327,6 +332,12 @@ impl Interaction<'_, '_> {
             .inventory
             .has_tongs(&self.target.content.0.items);
         if let Some((pos, action)) = self.target.forge_action(stack, tongs) {
+            return match action {
+                Ok(_) => Verdict::Act(self.interact(pos, slot)),
+                Err(stop) => Verdict::Stop(Some(stop.key())),
+            };
+        }
+        if let Some((pos, action)) = self.target.bloomery_action(stack, tongs) {
             return match action {
                 Ok(_) => Verdict::Act(self.interact(pos, slot)),
                 Err(stop) => Verdict::Stop(Some(stop.key())),
@@ -465,6 +476,7 @@ impl Interaction<'_, '_> {
             | Aim::Trader { .. }
             | Aim::Blank { .. }
             | Aim::Anvil { .. }
+            | Aim::Bellows { .. }
             | Aim::Cutting { .. }
             | Aim::Hive { .. }
             | Aim::Column(_)
@@ -847,7 +859,8 @@ mod tests {
             world.despawn(pit);
         }
         for (x, work, degrees) in [(6, None, 20), (7, ingot, 900)] {
-            let forge = Some(ForgeWork { work, degrees });
+            let forge = ForgeWork::builder().work(work).degrees(degrees);
+            let forge = Some(forge.build());
             let pit = FirePit::builder().pos(at(x)).fuel_minutes(60);
             world.spawn(pit.forge(forge).build());
         }
@@ -2289,6 +2302,12 @@ mod tests {
                 .chain(sides.map(|at| (at, side.into())))
                 .chain([(IVec3::NEG_Y, support.into()), (IVec3::ZERO, cell)])
                 .chain(half.map(|it| (it.side.normal(), it.block.into())));
+            // Without its chimney a furnace goes out by itself.
+            let furnace = content.fire.unwrap().bloomery.unwrap();
+            let furnace = [furnace.cold, furnace.lit]
+                .contains(&block)
+                .then_some((IVec3::Y, furnace.chimney.into()));
+            let cells = cells.chain(furnace);
             // A roof, because the rain would put the fires out in the middle of a case.
             let roof = (IVec3::Y * 5, id("granite").into());
             for (at, cell) in cells.chain([roof]) {
@@ -2298,9 +2317,23 @@ mod tests {
             // Every fire has fuel, so that a cold one can be lit.
             let mut chunks = world.resource_mut::<ChunkMap>();
             let chunk = chunks.0.get_mut(&pos.chunk()).unwrap();
-            let fire = chunk.fires.get_mut(&pos.local());
-            if let Some(coals) = fire.and_then(FireState::coals_mut) {
-                coals.fuel_hours = 3.;
+            match chunk.fires.get_mut(&pos.local()) {
+                Some(FireState::Bloomery(inside)) => {
+                    let stack = |code: &str, count| {
+                        let item = content.items.id(&format!("base:{code}"));
+                        ItemStack::fresh(item.unwrap(), count, &content)
+                    };
+                    let lit = content.fire.unwrap().is_lit(block);
+                    inside.hours_left = if lit == Some(true) { 3. } else { 0. };
+                    inside.ore = stack("iron-nugget", 20);
+                    inside.coal = stack("charcoal", 1);
+                },
+                Some(fire) => {
+                    if let Some(coals) = fire.coals_mut() {
+                        coals.fuel_hours = 3.;
+                    }
+                },
+                None => {},
             }
             let mut inventory = Inventory::default();
             inventory.hotbar[0] = held;

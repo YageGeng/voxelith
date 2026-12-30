@@ -23,10 +23,18 @@ fn shipped_parts_are_complete() {
             let block = content.blocks.id(&format!("base:{code}{side}"));
             let machine = content.power.machine(block.unwrap()).unwrap();
             assert_eq!(machine.labor, labor, "{code}{side}");
-            let work = content.processing.at(machine.station);
+            let station = machine.station().unwrap();
+            let work = content.processing.at(station);
             assert!(work.filter(|it| it.is_automatic()).count() > 1);
         }
     }
+    let helve = content.blocks.id("base:helve-hammer-west").unwrap();
+    let machine = content.power.machine(helve).unwrap();
+    assert_eq!((machine.labor, machine.station()), (Labor::Hammer, None));
+    assert!(content.power.arm(helve).is_some());
+    // Three blows in a turn, and none while the shaft creeps.
+    assert!((machine.speed(10.) - 0.5).abs() < 1e-6);
+    assert!(machine.speed(3.9) == 0.);
     // Only a server without the station has no use for the machine.
     let blocks: Vec<_> = content
         .blocks
@@ -153,6 +161,45 @@ fn broken_parts_are_refused() {
             "machine.station",
             "no row",
         ),
+        // A hammer has cams instead of a station, and an arm that no other machine has.
+        (
+            "power/helve-hammer",
+            "machine.station",
+            json!("quern"),
+            "machine",
+            "for a hammer",
+        ),
+        (
+            "power/helve-hammer",
+            "machine.cams",
+            json!(0),
+            "machine.cams",
+            "0.1",
+        ),
+        (
+            "power/helve-hammer",
+            "machine.tier",
+            json!(0),
+            "machine.tier",
+            "1 or more",
+        ),
+        // What it is called and what it does belong together.
+        (
+            "power/helve-hammer",
+            "machine.labor",
+            json!("saw"),
+            "machine",
+            "for a hammer",
+        ),
+        (
+            "power/millstone",
+            "machine.labor",
+            json!("hammer"),
+            "machine",
+            "for a hammer",
+        ),
+        ("power/helve-hammer", "arm", Value::Null, "arm", "hammer"),
+        ("power/sawmill", "arm", json!("power/axle"), "arm", "hammer"),
         // Every step of a chain names its own block.
         (
             "processing/sails-set",

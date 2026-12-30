@@ -104,6 +104,41 @@ impl<'a> ChunkCatchUp<'a> {
             .build()
     }
 
+    /// Put out every furnace whose chimney is none any more, because the pack has changed. Its
+    /// fire must not go on for the time that nobody has seen.
+    pub(crate) fn stifle<E>(
+        &self,
+        column: ColumnPos,
+        layers: &mut [Result<Chunk, E>],
+    ) {
+        let Some(def) = self.blocks.bloomery else {
+            return;
+        };
+        let mut open = Vec::new();
+        for (i, pos) in ChunkPos::column_layers(column).enumerate() {
+            let Some(Ok(chunk)) = layers.get(i) else {
+                continue;
+            };
+            open.extend(chunk.fires.keys().filter_map(|&index| {
+                let above = BlockPos(pos.block(index).0 + IVec3::Y);
+                let next = i + usize::from(above.chunk() != pos);
+                // Below a layer that nobody can read the furnace waits as well.
+                let there = match layers.get(next) {
+                    Some(Ok(layer)) => layer.get(above.local()),
+                    _ => BlockId::AIR,
+                };
+                let burns = chunk.get(index) == def.lit;
+                (burns && there != def.chimney).then_some((i, index))
+            }));
+        }
+        for (i, index) in open {
+            if let Some(Ok(chunk)) = layers.get_mut(i) {
+                self.blocks.replace(chunk, index, def.cold);
+                chunk.dirty = true;
+            }
+        }
+    }
+
     /// Settle fires with the food over them, and then all the other food.
     pub(crate) fn apply(&self, pos: ChunkPos, chunk: &mut Chunk) {
         let now = self.now;

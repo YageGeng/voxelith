@@ -198,6 +198,9 @@ pub(crate) struct Ore<F = PatchSize> {
     /// What lies on the ground above a lode.
     #[builder(default)]
     pub stones: Option<BlockId>,
+    /// What the rock right below a lode becomes.
+    #[builder(default)]
+    pub floor: Option<BlockId>,
     pub formations: Box<[Formation]>,
     #[builder(default)]
     pub inclusion: Option<Inclusion>,
@@ -236,6 +239,7 @@ struct OreRule {
     patch: f64,
     cover: f64,
     stones: Option<String>,
+    floor: Option<String>,
     #[serde(default)]
     lodes: Vec<FormationRule>,
     child: Option<InclusionRule>,
@@ -353,6 +357,8 @@ impl ConfigFile<'_> {
             .stones
             .as_ref()
             .map(|code| self.standing(code, &format!("{path}.stones"), rock));
+        let floor = rule.floor.as_ref();
+        let floor = floor.map(|it| self.cube(it, &format!("{path}.floor")));
         // Without grades there is only one to choose.
         let grades = if rule.grades.is_empty() {
             [1.].into()
@@ -366,6 +372,7 @@ impl ConfigFile<'_> {
             .deepening(rule.deepening)
             .field(self.patch(path, (rule.patch, rule.cover))?)
             .stones(stones.transpose()?)
+            .floor(floor.transpose()?)
             .formations(formations)
             .inclusion(inclusion)
             .strike(strike)

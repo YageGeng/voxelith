@@ -40,6 +40,8 @@ pub(in crate::hud) enum Insight {
     Meadow(Meadow),
     /// How long a kiln still burns.
     Fire(FirePit),
+    /// The rounded temperature of the blooms in a furnace.
+    Blooms(u16),
     /// How a pile of firewood gets on, and where its kiln leaks.
     Kiln(KilnNews),
     /// How the metal in a mould gets on.
@@ -235,6 +237,15 @@ impl Surroundings<'_, '_> {
             Aim::Kiln { pos, .. } => self.pits.at(pos).map(Insight::Fire),
             Aim::Pile { pos, block, .. } => {
                 self.pile(pos, block).map(Insight::Kiln)
+            },
+            Aim::Pit {
+                replica: Some(pit), ..
+            } => {
+                let def = self.content.0.fire.as_ref()?.bloomery?;
+                let inside = pit.bloomery.filter(|it| it.blooms.is_some())?;
+                let hours = self.clock.now().total_hours;
+                let degrees = inside.degrees(&def, hours);
+                Some(Insight::Blooms(Hot::shown(degrees.into())))
             },
             Aim::Mould { pos, block } => {
                 self.mould(pos, block).map(Insight::Mould)

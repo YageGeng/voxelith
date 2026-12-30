@@ -299,7 +299,7 @@ fn alloys_and_tools_are_checked() {
         ),
         ("metals/tin", "anvil", json!(2), "an anvil for a billet"),
         // The alloy is fine, but nobody has an anvil for it.
-        (bronze, "anvil", json!(4), "some anvil"),
+        (bronze, "anvil", json!(5), "some anvil"),
         (bronze, "anvil", json!(0), "some anvil"),
         (bronze, "alloy", json!({}), "two to four metals"),
         (
@@ -352,6 +352,12 @@ fn metal_goes_round_without_growing() {
         }
         let billet = metal.billet.map(|it| (it, (metal.ingot, 1000)));
         worth.extend(billet);
+        if let Some(bloom) = &metal.bloom {
+            let each = 1000 / u32::from(metal.charge());
+            let ores = bloom.ores.iter().map(|&it| (it, (metal.ingot, each)));
+            worth.extend(ores);
+            worth.insert(bloom.item, (metal.ingot, 1000));
+        }
     }
     for (id, def) in items.iter() {
         // A chisel gets seven tenths of something, and a hammer everything out of an ore.
@@ -376,13 +382,25 @@ fn metal_goes_round_without_growing() {
     }
     for shape in content.smithing.all() {
         let metal = content.metals.get(shape.metal).unwrap();
-        let split = Bar::INGOT - shape.goal.count();
+        let ingots = u32::from(shape.ingots);
+        let split = ingots * Bar::INGOT - shape.goal.count();
         let scrap = metal.scrap(split as u8) * metal.bit();
-        let (of, units) = worth[&shape.output];
+        // Half an anvil is worth the metal that is still in it.
+        let left = (1000 * shape.goal.count()).div_ceil(Bar::INGOT);
+        let whole = (shape.metal, if ingots > 1 { left } else { 1000 });
+        let (of, units) = *worth.entry(shape.output).or_insert(whole);
         let all = units * u32::from(shape.count) + u32::from(scrap) * 10;
         let name = &items.def(shape.output).unwrap().code;
-        assert!(of == shape.metal && all <= 1000, "{name}: {all}");
+        // The voxel that a part of a bit takes along rounds up by less than one unit.
+        let kept = all <= 1000 * ingots + u32::from(ingots > 1);
+        assert!(of == shape.metal && kept, "{name}: {all}");
     }
+    // An anvil of iron comes of two halves.
+    let [anvil, iron, base, top] =
+        ["anvil", "ingot", "anvil-base", "anvil-top"]
+            .map(|it| items.id(&format!("base:iron-{it}")).unwrap());
+    let halves = [base, top].map(|it| worth[&it].1);
+    worth.insert(anvil, (iron, halves.iter().sum()));
     let mut checked = 0;
     for recipe in content.recipes.all() {
         let sum = |parts: &mut dyn Iterator<Item = (ItemId, u16)>| {
@@ -436,22 +454,38 @@ fn ingots_stay_in_the_coals() {
     let change = [
         ("items/copper-ingot", "max_stack", json!(2)),
         ("recipes/metal-anvil-salvage", "output.count", json!(2)),
+        ("items/iron-bloom", "max_stack", json!(1)),
     ];
     let content = Fixtures::shipped_with(&change).unwrap();
-    let ingot = content.items.id("base:copper-ingot").unwrap();
-    let four = ItemStack::fresh(ingot, 4, &content);
+    let id = |code: &str| content.items.id(&format!("base:{code}")).unwrap();
+    let shape = content.smithing.refining(id("iron-ingot")).unwrap();
+    let begun = shape.beat(&shape.start()).map(Load::Billet);
     let index = LocalIndex(3);
-    let mut chunk = Chunk::uniform(BlockId::AIR);
     let fires = content.fire.unwrap();
-    fires.replace(&mut chunk, index, fires.forge.unwrap().cold);
-    let forge = Forge::builder().work(four).build();
-    chunk.fires.insert(index, FireState::Forge(forge));
-    let bytes = chunk.to_saved_bytes(&content);
-    let chunk = Chunk::from_saved_bytes(&bytes, &content).unwrap();
-    let FireState::Forge(forge) = &chunk.fires[&index] else {
-        unreachable!("a forge")
-    };
-    assert_eq!(forge.work, four);
+    // Of what somebody has begun with there is never more than one.
+    for (code, load, kept) in [
+        ("copper-ingot", None, 4),
+        ("iron-bloom", None, 4),
+        ("iron-bloom", begun, 1),
+        ("crucible", None, 1),
+    ] {
+        let work = ItemStack::fresh(id(code), 4, &content).unwrap();
+        let work = ItemStack { load, ..work };
+        let mut chunk = Chunk::uniform(BlockId::AIR);
+        fires.replace(&mut chunk, index, fires.forge.unwrap().cold);
+        let forge = Forge::builder().work(Some(work)).build();
+        chunk.fires.insert(index, FireState::Forge(forge));
+        let bytes = chunk.to_saved_bytes(&content);
+        let chunk = Chunk::from_saved_bytes(&bytes, &content).unwrap();
+        let FireState::Forge(forge) = &chunk.fires[&index] else {
+            unreachable!("a forge")
+        };
+        let expected = ItemStack {
+            count: kept,
+            ..work
+        };
+        assert_eq!(forge.work, Some(expected), "{code}");
+    }
 }
 
 /// Metal needs a flat place in the middle of the block, with room for all of its layers.
@@ -530,16 +564,12 @@ fn metal_on_anvils_is_saved() {
     let two = ItemStack { count: 2, ..ingot };
     let error = Fixtures::reload(&content, anvil, two).unwrap_err();
     assert!(matches!(error, CodecError::Corrupt(_)), "{error}");
-    // A piece that nobody can have made starts anew, and so does one of no metal.
+    // A piece that nobody can have made starts anew.
     for wrong in [
         ItemStack {
             load: begun.load,
             ..ingot
         },
-        billet(Billet {
-            output: id("stick"),
-            ..shape.start()
-        }),
         billet(Billet {
             split: 1,
             struck: true,
@@ -565,9 +595,10 @@ fn metal_on_anvils_is_saved() {
 fn impossible_pieces_are_open_again() {
     let content = Fixtures::bundled();
     let id = |code: &str| content.items.id(&format!("base:{code}")).unwrap();
+    let copper = content.smithing.of(id("copper-ingot")).next().unwrap();
     let start = |output| Billet {
         output,
-        ..content.smithing.all()[0].start()
+        ..copper.start()
     };
     let struck = Billet {
         struck: true,
@@ -664,4 +695,167 @@ fn stations_are_no_anvils() {
     let ways = Ways::from(&content);
     let forged = |way: &Way| matches!(way.step, Step::Forge | Step::Reforge);
     assert!(!ways.all().iter().any(forged));
+}
+
+/// The shapes, blooms, coals and bellows of iron keep out of the way of each other, and every
+/// mistake names its field.
+#[test]
+fn iron_files_are_checked() {
+    let empty = "................";
+    let whole = ".....#######....";
+    // One voxel less than an ingot, which a single one of the five would do for.
+    let short = "......######....";
+    let layer = |last: &str| {
+        json!([empty, empty, empty, whole, whole, last, empty, empty])
+    };
+    let small = json!([layer(whole), layer(short)]);
+    let half = "smithing/anvil-base";
+    let content = Fixtures::bundled();
+    let iron = content.items.id("base:iron-ingot").unwrap();
+    let base = content.items.id("base:iron-anvil-base").unwrap();
+    let shape = content.smithing.get(iron, base).unwrap();
+    let mut joined = shape.start();
+    while let Some(more) = shape.weld(&joined) {
+        joined = more;
+    }
+    let row = |z, y| -> String {
+        let full = |x| joined.bar.height((x, z)) > y;
+        (0..16).map(|x| if full(x) { '#' } else { '.' }).collect()
+    };
+    let rows = |y| (0..8).map(|z| row(z, y)).collect::<Vec<_>>();
+    let heap: Vec<_> = (0..3).map(rows).collect();
+    let heap = json!(
+        heap.iter()
+            .filter(|it| it.concat().contains('#'))
+            .collect::<Vec<_>>()
+    );
+    let coal = "items/coal";
+    for (file, field, value, place, word) in [
+        (half, "layers", small, "ingots", "fewer"),
+        // Without a blow nothing would finish it.
+        (half, "layers", heap, "layers", "already"),
+        // Only ore and bits go into a furnace, and only blooms come out of it.
+        (
+            "metals/iron",
+            "bloom.item",
+            json!("iron-billet"),
+            "bloom.item",
+            "nobody melts",
+        ),
+        (
+            "metals/iron",
+            "bloom.item",
+            json!("crock-meal"),
+            "bloom.item",
+            "pot",
+        ),
+        (
+            "metals/iron",
+            "bloom.ores",
+            json!(["iron-ingot"]),
+            "bloom.ores[0]",
+            "ore or bits",
+        ),
+        (
+            "metals/iron",
+            "bloom.ores",
+            json!(["iron-billet"]),
+            "bloom.ores[0]",
+            "ore or bits",
+        ),
+        (
+            "metals/iron",
+            "bloom.ores",
+            json!(["crucible"]),
+            "bloom.ores[0]",
+            "ore or bits",
+        ),
+        (
+            "metals/iron",
+            "bloom.ores",
+            json!(["iron-nugget", "charcoal"]),
+            "bloom.ores[1]",
+            "ore or bits",
+        ),
+        // Nobody casts what a hammer and a furnace are there for.
+        (
+            "casting/ingot",
+            "outputs.copper-ingot",
+            json!("iron-bloom"),
+            "outputs.copper-ingot",
+            "only a hammer",
+        ),
+        (
+            "casting/ingot",
+            "outputs.copper-ingot",
+            json!("iron-nugget"),
+            "outputs.copper-ingot",
+            "into another",
+        ),
+        (
+            "smithing/shears",
+            "outputs.iron-ingot",
+            json!("iron-bloom"),
+            "outputs.iron-ingot",
+            "only a furnace",
+        ),
+        // It has to stand on the furnace while that burns as well.
+        (
+            "blocks/bloomery-chimney",
+            "support",
+            json!({"below": ["base:bloomery"]}),
+            "bloomery.chimney",
+            "both forms",
+        ),
+        (
+            "blocks/bloomery-chimney",
+            "support",
+            json!("below"),
+            "bloomery.chimney",
+            "both forms",
+        ),
+        (
+            "items/crucible",
+            "coal",
+            json!({"hours": 3, "burns": 1300, "rests": 750, "blown": 1232}),
+            "coal",
+            "holds metal",
+        ),
+        (coal, "coal.rests", json!(50), "coal.rests", "100"),
+        (coal, "coal.burns", json!(500), "coal.rests", "crucible"),
+        (coal, "coal.burns", json!(50), "coal.burns", "100"),
+        (coal, "coal.blown", json!(1301), "coal.blown", "between"),
+    ] {
+        let error = Fixtures::shipped_with(&[(file, field, value)]);
+        let message = error.expect_err(field).to_string();
+        // The furnace names what is wrong about its chimney.
+        let file = if file == "blocks/bloomery-chimney" {
+            "hearths/fire"
+        } else {
+            file
+        };
+        let place = format!("{file}.json at {place}: ");
+        assert!(
+            message.contains(&place) && message.contains(word),
+            "expected {place}{word}, got {message}"
+        );
+    }
+    // Coal that no forge has room for heats nothing there.
+    let hot = json!({"hours": 9, "burns": 1500, "rests": 750, "blown": 1232});
+    let content = Fixtures::shipped_with(&[("items/charcoal", "coal", hot)]);
+    let content = content.unwrap();
+    let iron = content.items.id("base:iron-ingot").unwrap();
+    let ways = Ways::from(&content);
+    let melts = |way: &Way| matches!(way.step, Step::Melt { .. });
+    assert!(!ways.uses(iron).any(melts));
+    for bellows in ["sawmill", "sawmill-south", "helve-hammer"] {
+        let change = [("hearths/fire", "forge.bellows", json!(bellows))];
+        let error = Fixtures::shipped_with(&change).expect_err(bellows);
+        let message = error.to_string();
+        let place = "hearths/fire.json at forge.bellows: ";
+        assert!(
+            message.contains(place) && message.contains("another use"),
+            "{message}"
+        );
+    }
 }

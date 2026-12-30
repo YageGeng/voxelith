@@ -111,7 +111,8 @@ fn tool_drops_roll_with_full_durability() {
     assert_eq!(stack.durability, Some(5));
 }
 
-/// A copper pickaxe breaks the ore of every metal but iron, and stone breaks none of them.
+/// A copper pickaxe breaks the ore of every metal but iron, and no coal. Stone breaks none of
+/// them.
 #[test]
 fn copper_breaks_all_ores_but_those_of_iron() {
     let Content { items, blocks, .. } = Fixtures::bundled();
@@ -123,7 +124,7 @@ fn copper_breaks_all_ores_but_those_of_iron() {
         let Some(ore) = block.code.strip_prefix("base:ore-") else {
             continue;
         };
-        let soft = ["coal", "stones"].iter().any(|it| ore.starts_with(it));
+        let soft = ore.starts_with("stones");
         if soft {
             continue;
         }
@@ -147,10 +148,13 @@ fn copper_breaks_all_ores_but_those_of_iron() {
         assert!(same.is_none_or(|it| it == breaks(copper)), "{ore}");
     }
     let expected = [
+        ("anthracite", None),
         ("bismuthinite", Some(true)),
         ("cassiterite", Some(true)),
+        ("coal", None),
         ("gold", Some(true)),
         ("hematite", None),
+        ("lignite", None),
         ("magnetite", None),
         ("malachite", Some(true)),
         ("native-copper", Some(true)),
@@ -420,6 +424,7 @@ fn bundled_item_models_and_grips() {
             | "base:bone" | "base:antler" | "base:fishing-rod"
             | "base:wooden-tongs" => ItemGrip::Handle,
             code if (code.starts_with("base:copper-")
+                || code.starts_with("base:iron-")
                 || code.contains("-bronze-"))
                 && item.tool.is_some() =>
             {

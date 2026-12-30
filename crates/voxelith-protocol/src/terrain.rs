@@ -9,9 +9,9 @@ use voxelith_climate::{
     ClimateClock, ClimateGrid, WeatherInstant, WeatherSample,
 };
 use voxelith_core::{
-    Blank, BlockId, BlockPos, COLUMN_CELLS, Cast, CellNote, CellState,
-    ChunkCells, ChunkPos, ColumnPos, Farm, FarmStall, ItemStack, LocalIndex,
-    PitTop, SignText, Smoulder,
+    Blank, BlockId, BlockPos, Bloomery, COLUMN_CELLS, Cast, CellNote,
+    CellState, ChunkCells, ChunkPos, ColumnPos, Embers, Farm, FarmStall,
+    ItemStack, LocalIndex, PitTop, SignText, Smoulder,
 };
 
 /// One X-fastest climate grid shared by all vertical layers.
@@ -362,17 +362,32 @@ pub struct FirePit {
     /// What lies in a forge.
     #[builder(default)]
     pub forge: Option<ForgeWork>,
+    /// What is in a furnace, with as much of its time as people see.
+    #[builder(default)]
+    pub bloomery: Option<Bloomery>,
+    /// Whether that furnace has its chimney.
+    #[builder(default)]
+    pub chimney: bool,
     /// How far a burning pile of firewood has come, by which clients judge it on their own.
     #[builder(default)]
     pub pile: Option<Smoulder>,
 }
 
 /// A forge as its players see it, whether it burns or cools down.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TypedBuilder,
+)]
 pub struct ForgeWork {
+    #[builder(default)]
     pub work: Option<ItemStack>,
     /// Rounded, so that it changes only now and then.
     pub degrees: u16,
+    /// How hot these coals get.
+    #[builder(default)]
+    pub embers: Embers,
+    /// Whether bellows blow right now.
+    #[builder(default)]
+    pub blown: bool,
 }
 
 /// Only the stack and centre are public; motion and timers stay authoritative.

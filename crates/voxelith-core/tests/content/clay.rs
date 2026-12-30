@@ -308,7 +308,7 @@ fn blocks_look_like_the_finished_work() {
     let base = Fixtures::bundled();
     let mut rng = fastrand::Rng::with_seed(3);
     for (content, lump, count) in
-        [(&test, "test:lump", 1), (&base, "base:clay-lump", 17)]
+        [(&test, "test:lump", 1), (&base, "base:clay-lump", 18)]
     {
         let lump = content.blocks.id(lump).unwrap();
         let patterns: Vec<_> = content.patterns.of(lump).collect();
@@ -399,6 +399,7 @@ fn every_shipped_pot_can_be_built() {
             "mould-axe",
             "mould-bell",
             "mould-hammer",
+            "mould-helve-head",
             "mould-hoe",
             "mould-ingot",
             "mould-knife",

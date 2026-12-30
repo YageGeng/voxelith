@@ -27,7 +27,16 @@
     "portion_hours": 0.1,
     "brine": {"pot": "cooking-pot-brine", "salt": "salt", "count": 2, "hours": 1}
   },
-  "forge": {"cold": "forge", "lit": "forge-lit", "batch": 4, "degrees": 1300, "fuel_hours": 8},
+  "forge": {"cold": "forge", "lit": "forge-lit", "batch": 4, "fuel_hours": 8, "bellows": "hide-bellows"},
+  "bloomery": {
+    "cold": "bloomery",
+    "lit": "bloomery-lit",
+    "chimney": "bloomery-chimney",
+    "batch": 6,
+    "hours": 10,
+    "needs": 1200,
+    "degrees": 900
+  },
   "charcoal": {
     "piles": ["firewood-pile-1", "firewood-pile-2", "firewood-pile-3", "firewood-pile-4"],
     "lit": "firewood-pile-lit",

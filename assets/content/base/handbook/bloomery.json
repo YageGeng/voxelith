@@ -1,0 +1,24 @@
+{
+  "code": "bloomery",
+  "order": 47,
+  "icon": "bloomery",
+  "about": [
+    "bloomery",
+    "bloomery-lit",
+    "bloomery-chimney",
+    "iron-nugget",
+    "iron-bloom",
+    "chunk-hematite-poor",
+    "chunk-magnetite-poor"
+  ],
+  "goals": [
+    {
+      "code": "smelt",
+      "feat": "smelt"
+    },
+    {
+      "code": "bloom",
+      "feat": "bloom"
+    }
+  ]
+}

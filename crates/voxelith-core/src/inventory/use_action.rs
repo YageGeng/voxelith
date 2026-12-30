@@ -175,6 +175,7 @@ impl UseAction {
             | BlockRole::Cutting
             | BlockRole::Column
             | BlockRole::Rope
+            | BlockRole::Bellows
             | BlockRole::Plain => None,
         }
     }

@@ -6,8 +6,8 @@ use tempfile::TempDir;
 use voxelith_core::{
     BlockDef, BlockId, BlockRegistry, Charring, Content, ContentError, Deeds,
     Feat, FireContent, Gear, GuideText, GuideWriter, Hearth, Ingredient,
-    ItemId, Page, Process, Smoulder, Step, ToolKind, Translations, Way, Ways,
-    Yield,
+    ItemId, Page, Process, Smithing, Smoulder, Step, ToolKind, Translations,
+    Way, Ways, Yield,
 };
 
 use crate::Fixtures;
@@ -274,7 +274,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 67);
+        assert_eq!(texts.len(), 71);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -780,6 +780,17 @@ fn ways_follow_the_rules() {
     assert_eq!(picked.step, Step::Pick { months: 5..=6 });
     assert_eq!(picked.output, Some((base.item("strawberry"), 2..=4)));
     assert!(sources("torch").iter().all(|way| way.step == Step::Light));
+    // Whoever looks at a workplace of iron finds the work there.
+    for (code, wanted) in [
+        ("bloomery", Step::Smelt { hours: 10. }),
+        ("bloomery-chimney", Step::Smelt { hours: 10. }),
+        ("helve-hammer", Step::Beat),
+        ("tin-bronze-anvil", Step::Refine),
+        ("iron-anvil", Step::Refine),
+    ] {
+        let used = uses(code).iter().any(|way| way.step == wanted);
+        assert!(used, "{code}");
+    }
     // A vegetable goes over the fire, or into the three meals that begin with one.
     let [roast, bake, meals @ ..] = &uses("bolete")[..] else {
         panic!("expected both fires first");
@@ -846,7 +857,11 @@ fn ways_follow_the_rules() {
     let smithing = &base.content.smithing;
     let shapes = smithing.of(base.item("copper-ingot")).count();
     // The softest anvil that people cast is good for five metals, a hammer as well.
-    let all = smithing.all().len() + 5;
+    let soft = |it: &&Smithing| {
+        let metal = base.content.metals.get(it.metal).unwrap();
+        metal.anvil <= 2
+    };
+    let all = smithing.all().iter().filter(soft).count() + 5;
     for (code, step, count) in [
         ("copper-ingot", Step::Forge, shapes + 1),
         ("copper-anvil", Step::Forge, all),
@@ -908,6 +923,10 @@ fn sources_keep_their_word() {
                     panic!("{code}: expected an item in {way:?}");
                 };
                 items.def(item).expect(code)
+            };
+            let only = |input: &voxelith_core::RecipeInput| match input.item {
+                Ingredient::Item(item) => item,
+                _ => panic!("{code}: expected items in {way:?}"),
             };
             let kept = match &way.step {
                 Step::Mine { chance, faster, .. } => {
@@ -995,6 +1014,24 @@ fn sources_keep_their_word() {
                     let blank = input().placed().expect(code);
                     let pattern = content.patterns.get(blank, id).expect(code);
                     pattern.work == *work && pattern.cost() == inputs[0].count
+                },
+                Step::Smelt { hours } => {
+                    let fire = content.fire.expect(code);
+                    let furnace = fire.bloomery.expect(code);
+                    let [ore, coal] = [0, 1].map(|at| only(inputs[at]));
+                    let (metal, bloom) =
+                        content.metals.blooming(ore).expect(code);
+                    let coal =
+                        items.def(coal).and_then(|it| it.coal).expect(code);
+                    bloom == id
+                        && inputs[0].count == metal.charge()
+                        && coal.embers.burns >= furnace.needs
+                        && hours.to_bits() == furnace.hours.to_bits()
+                },
+                Step::Refine | Step::Beat => {
+                    let metal = content.metals.get(id).expect(code);
+                    let bloom = only(inputs[0]);
+                    metal.is_bloom(bloom) && !way.blocks.is_empty()
                 },
                 Step::Forge => content.metals.all().iter().any(|metal| {
                     let shapes = content.smithing.of(metal.ingot);
@@ -1111,10 +1148,12 @@ fn sources_keep_their_word() {
                 Step::Mill { seconds } => {
                     let machine = content.power.machine(way.blocks[0]);
                     let machine = machine.expect(code);
-                    let mut all = content.processing.at(machine.station);
+                    let mut all =
+                        content.processing.at(machine.station().expect(code));
                     let process = all.find(|it| it.input == Some(*inputs[0]));
                     let process = process.expect(code);
-                    let batch = process.duration.as_secs_f32() / machine.pace;
+                    let batch = process.duration.as_secs_f32()
+                        / machine.speed(machine.rated_rpm);
                     (seconds - batch).abs() < 1e-4
                         && process.outputs.contains(&(id, *count.start()))
                 },
@@ -1444,16 +1483,23 @@ fn ore_waits_for_a_better_pickaxe() {
         ("items/copper-pickaxe", "tool.tier", json!(1)),
         ("items/bronze-pickaxe", "tool.tier", json!(1)),
         ("items/bronze-pickaxe", "variants.poor", json!({})),
+        ("items/iron-pickaxe", "tool.tier", json!(1)),
     ];
     let worse = Fixtures::shipped_with(&worse).unwrap();
     assert!(mined(&worse, "chunk-malachite-poor").is_empty());
-    assert!(mined(&worse, "coal").len() > 16);
+    // Two looks of the vein, and the stones above it.
+    assert_eq!(mined(&worse, "quartz-shard").len(), 3);
     let shipped = Fixtures::bundled();
     // Two rocks hold it, with crystals and without.
     assert_eq!(mined(&shipped, "chunk-malachite-poor").len(), 4);
     // Iron is harder than copper and silver, but not than bronze.
     assert_eq!(mined(&shipped, "chunk-hematite-poor").len(), 4);
-    let soft = [("items/bronze-pickaxe", "tool.tier", json!(2))];
+    // Only the coal near the ground waits for no iron.
+    assert_eq!(mined(&shipped, "anthracite").len(), 24);
+    let soft = [
+        ("items/bronze-pickaxe", "tool.tier", json!(2)),
+        ("items/iron-pickaxe", "tool.tier", json!(2)),
+    ];
     let soft = Fixtures::shipped_with(&soft).unwrap();
     assert!(mined(&soft, "chunk-hematite-poor").is_empty());
     for nugget in ["copper-nugget", "iron-nugget"] {

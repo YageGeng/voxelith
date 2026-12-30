@@ -1,0 +1,53 @@
+{
+  "code": "iron-hoe-head",
+  "tags": [
+    "iron-heads"
+  ],
+  "texture": "item/iron_hoe_head",
+  "model": {
+    "boxes": [
+      [
+        7,
+        4,
+        7,
+        9,
+        7,
+        9
+      ],
+      [
+        6,
+        2,
+        7,
+        10,
+        4,
+        8
+      ],
+      [
+        4,
+        1,
+        7,
+        12,
+        2,
+        8
+      ],
+      {
+        "box": [
+          4,
+          0,
+          7,
+          12,
+          1,
+          8
+        ],
+        "texture": "item3d/tool_iron_edge"
+      }
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_iron"
+  },
+  "contains": {
+    "item": "iron-bits",
+    "count": 20
+  }
+}

@@ -57,7 +57,15 @@ fn ores_hold_fixed_counts() {
             &["sandstone", "limestone"],
         ),
         ("magnetite", "iron-nugget", 3, COMMON, &["slate", "granite"]),
-        ("coal", "coal", 1, COMMON, &["sandstone", "limestone"]),
+        ("lignite", "lignite", 3, COMMON, &["sandstone", "limestone"]),
+        ("coal", "coal", 4, COMMON, &["sandstone", "limestone"]),
+        (
+            "anthracite",
+            "anthracite",
+            4,
+            COMMON,
+            &["sandstone", "limestone", "slate"],
+        ),
     ] {
         let grades = ["poor", "medium", "rich", "bountiful"];
         for (grade, whole) in grades.into_iter().zip(counts) {
@@ -72,7 +80,7 @@ fn ores_hold_fixed_counts() {
                         content.items.id(&format!("base:{code}")).expect(code)
                     };
                     // Nobody has to crush coal.
-                    let chunk = (ore != "coal")
+                    let chunk = (ore != item)
                         .then(|| id(&format!("chunk-{ore}-{grade}")));
                     let pieces = chunk.map_or(count, |_| count / whole);
                     assert_eq!(
@@ -99,13 +107,13 @@ fn ores_hold_fixed_counts() {
     assert_eq!(seen, all);
 }
 
-/// A stone pickaxe breaks coal and quartz. Everything else in the rock has to wait.
+/// A stone pickaxe breaks nothing but quartz. Everything else in the rock has to wait.
 #[test]
 fn stone_only_breaks_the_softest_ores() {
     let content = Fixtures::bundled();
     let pickaxe = Fixtures::item(&content.items, "base:stone-pickaxe");
     for (code, breaks) in [
-        ("ore-coal-poor-sandstone", true),
+        ("ore-lignite-poor-sandstone", false),
         ("quartz-vein-crystal", true),
         ("ore-native-copper-poor-granite", false),
         ("ore-magnetite-poor-slate", false),

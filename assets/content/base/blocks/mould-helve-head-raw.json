@@ -1,0 +1,9 @@
+{
+  "code": "mould-helve-head-raw",
+  "craft": {"fires_into": "mould-helve-head"},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-helve-head"},
+  "textures": {"all": "block/clay_raw"}
+}

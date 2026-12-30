@@ -1,0 +1,12 @@
+{
+  "ingredients": [
+    {
+      "item": "fire-clay",
+      "count": 4
+    }
+  ],
+  "output": {
+    "item": "fire-bricks-raw",
+    "count": 1
+  }
+}

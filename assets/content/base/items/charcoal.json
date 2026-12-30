@@ -2,7 +2,7 @@
   "code": "charcoal",
   "texture": "item/charcoal",
   "fuel_hours": 3,
-  "forge_hours": 0.5,
+  "coal": {"hours": 0.5, "burns": 1300, "rests": 750, "blown": 1232},
   "display_size": 0.24,
   "model": {"boxes": [
     [3, 0, 5, 13, 3, 10],

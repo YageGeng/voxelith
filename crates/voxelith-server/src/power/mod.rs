@@ -13,9 +13,9 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Balance, BlockId, BlockPos, ColumnPos, Container, Content, ItemId, Machine,
-    PartKind, PowerBook, PowerNetwork, PowerNode, PowerPart, ProcessId,
-    Trouble, WindSite, Windmill,
+    Balance, BlockId, BlockPos, ColumnPos, Container, Content, Face, ItemId,
+    Machine, PartKind, PowerBook, PowerNetwork, PowerNode, PowerPart,
+    ProcessId, Trouble, WindSite, Windmill,
 };
 use voxelith_protocol::EngineState;
 
@@ -108,8 +108,14 @@ struct Engine {
     node: usize,
     pos: BlockPos,
     kind: Machine,
-    layout: Container,
-    /// What the present batch is, and the seconds of handwork that have gone into it.
+    /// The slots of a machine that has any.
+    #[builder(default)]
+    layout: Option<Container>,
+    /// Where the anvil of a hammer belongs.
+    #[builder(default)]
+    anvil: Option<BlockPos>,
+    /// What the present batch is, and the seconds of handwork that have gone into it. A hammer
+    /// counts its blows instead.
     #[builder(default)]
     batch: Option<(ProcessId, ItemId)>,
     #[builder(default)]
@@ -261,7 +267,9 @@ impl Machinery {
         // Wherever a part belongs from now on, it stays as weak as it was.
         for node in &network.shafts.nodes {
             let borne = before.strained.get(&node.pos);
-            if let Some((_, borne)) = borne.filter(|it| it.0 == node.part) {
+            if let Some((_, borne)) =
+                borne.filter(|it| it.0.is_same_piece(&node.part))
+            {
                 network.strained.insert(node.pos, *borne);
             }
         }
@@ -272,7 +280,11 @@ impl Machinery {
             }
         }
         for engine in &mut network.engines {
-            if let Some(old) = before.engines.get(&engine.pos) {
+            // Another machine in the same place counts something else.
+            let old = before.engines.get(&engine.pos).filter(|old| {
+                (old.kind, old.anvil) == (engine.kind, engine.anvil)
+            });
+            if let Some(old) = old {
                 (engine.done, engine.state) = (old.done, old.state);
                 engine.batch = old.batch;
             }
@@ -326,11 +338,15 @@ impl Network {
                 },
                 PartKind::Machine(kind) => {
                     let def = content.blocks.def(block);
-                    let layout = def.and_then(|def| def.container);
-                    engines.extend(layout.map(|layout| {
-                        let engine = Engine::builder().node(node).pos(pos);
-                        engine.kind(kind).layout(layout).build()
-                    }));
+                    let ahead = def.and_then(|def| def.facing());
+                    let ahead = ahead.map(|it| Face::from(it).normal());
+                    let engine = Engine::builder()
+                        .node(node)
+                        .pos(pos)
+                        .kind(kind)
+                        .layout(def.and_then(|def| def.container))
+                        .anvil(ahead.map(|way| BlockPos(pos.0 + way)));
+                    engines.push(engine.build());
                 },
                 _ => {},
             }

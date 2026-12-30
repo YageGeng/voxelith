@@ -2,7 +2,7 @@
 use std::{collections::BTreeSet, fmt::Display, ops::RangeInclusive};
 
 use voxelith_core::{
-    AnimalId, BlockDef, BlockId, BlockRegistry, BlockSupport, Content,
+    AnimalId, BlockDef, BlockId, BlockRegistry, BlockSupport, Content, Embers,
     FireContent, FishSize, Flow, FoodCategory, FoodDef, Furniture, Gear,
     GuideWriter, Hearth, Ingredient, ItemDef, ItemId, Nutrient, Step, ToolKind,
     Way, Work,
@@ -196,6 +196,12 @@ impl<'a> Scribe<'a> {
             Step::Work(Work::Clay) => plain("handbook.mold"),
             Step::Forge => plain("handbook.forge"),
             Step::Reforge => plain("handbook.forges"),
+            Step::Smelt { hours } => {
+                let time = ("hours", hours.to_string());
+                self.words.format("handbook.smelt", &[blocks(), time])
+            },
+            Step::Refine => plain("handbook.refine"),
+            Step::Beat => self.words.format("handbook.beat", &[blocks()]),
             Step::Fire { hours } => timed("handbook.fire", *hours),
             Step::Char { hours } => timed("handbook.char", *hours as f32),
             Step::Melt { degrees } => {
@@ -223,7 +229,7 @@ impl<'a> Scribe<'a> {
                     Hearth::Pit => "handbook.cook",
                     Hearth::Oven => "handbook.bake",
                     // Nothing cooks between the coals.
-                    Hearth::Forge => "handbook.useless",
+                    Hearth::Forge | Hearth::Bloomery => "handbook.useless",
                 };
                 timed(key, *hours)
             },
@@ -340,6 +346,9 @@ impl<'a> Scribe<'a> {
             | Step::Work(_)
             | Step::Forge
             | Step::Reforge
+            | Step::Smelt { .. }
+            | Step::Refine
+            | Step::Beat
             | Step::Mill { .. }
             | Step::Fire { .. } => {
                 details.push(self.inputs(way));
@@ -530,7 +539,7 @@ impl<'a> Scribe<'a> {
             (
                 "handbook.coal",
                 "hours",
-                def.forge_hours.map(|it| it.to_string()),
+                def.coal.map(|it| it.hours.to_string()),
             ),
             (
                 "handbook.crucible",
@@ -542,6 +551,19 @@ impl<'a> Scribe<'a> {
             let value = value.map(|value| [(name, value)]);
             facts.extend(value.map(|args| self.words.format(key, &args)));
         }
+        facts.extend(def.coal.map(|coal| {
+            let Embers {
+                burns,
+                rests,
+                blown,
+            } = coal.embers;
+            let args = [
+                ("burns", burns.to_string()),
+                ("rests", rests.to_string()),
+                ("blown", blown.to_string()),
+            ];
+            self.words.format("handbook.embers", &args)
+        }));
         for (key, bits) in [
             ("handbook.salvage", self.content.recipes.salvage(id)),
             ("handbook.patch", def.patch()),
@@ -694,7 +716,7 @@ impl<'a> Scribe<'a> {
                 "handbook.prospects"
             } else if let Some(Gear::Shield(_)) = gear {
                 "handbook.protects"
-            } else if def.forge_hours.is_some() {
+            } else if def.coal.is_some() {
                 "handbook.burns"
             } else if self.content.items.is_tongs(def) {
                 "handbook.tongs"

@@ -1,0 +1,95 @@
+{
+  "code": "iron-prospecting-pick",
+  "tags": [
+    "iron-tools",
+    "prospecting-picks"
+  ],
+  "texture": "item/iron_prospecting_pick",
+  "grip": "handle",
+  "model": {
+    "boxes": [
+      {
+        "box": [
+          7,
+          0,
+          7,
+          8,
+          12,
+          9
+        ],
+        "texture": "item3d/tool_handle"
+      },
+      [
+        6,
+        12,
+        7,
+        9,
+        14,
+        9
+      ],
+      [
+        6,
+        12,
+        9,
+        9,
+        14,
+        11
+      ],
+      {
+        "box": [
+          6,
+          12,
+          11,
+          9,
+          14,
+          12
+        ],
+        "texture": "item3d/tool_iron_edge"
+      },
+      [
+        7,
+        12,
+        4,
+        8,
+        13,
+        7
+      ],
+      {
+        "box": [
+          7,
+          11,
+          2,
+          8,
+          12,
+          4
+        ],
+        "texture": "item3d/tool_iron_edge"
+      },
+      {
+        "box": [
+          7,
+          10,
+          1,
+          8,
+          11,
+          2
+        ],
+        "texture": "item3d/tool_iron_edge"
+      }
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_iron"
+  },
+  "max_stack": 1,
+  "tool": {
+    "kind": "prospector",
+    "tier": 4,
+    "speed": 4.8,
+    "durability": 1200
+  },
+  "contains": {
+    "item": "iron-bits",
+    "count": 20
+  }
+}

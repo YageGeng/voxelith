@@ -1,0 +1,19 @@
+{
+  "shape": ["HLL", "PAP", "P P"],
+  "keys": {
+    "H": {
+      "tag": "helve-heads"
+    },
+    "L": {
+      "tag": "logs"
+    },
+    "P": {
+      "tag": "planks"
+    },
+    "A": "axle"
+  },
+  "output": {
+    "item": "helve-hammer",
+    "count": 1
+  }
+}

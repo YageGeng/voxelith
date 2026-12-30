@@ -1,0 +1,83 @@
+{
+  "code": "iron-shovel",
+  "tags": [
+    "iron-tools"
+  ],
+  "texture": "item/iron_shovel",
+  "grip": "handle",
+  "model": {
+    "boxes": [
+      {
+        "box": [
+          7,
+          0,
+          7,
+          9,
+          10,
+          9
+        ],
+        "texture": "item3d/tool_handle"
+      },
+      [
+        7,
+        10,
+        7,
+        9,
+        11,
+        8
+      ],
+      [
+        6,
+        11,
+        7,
+        10,
+        12,
+        8
+      ],
+      [
+        5,
+        12,
+        7,
+        11,
+        14,
+        8
+      ],
+      {
+        "box": [
+          5,
+          14,
+          7,
+          11,
+          15,
+          8
+        ],
+        "texture": "item3d/tool_iron_edge"
+      },
+      {
+        "box": [
+          6,
+          15,
+          7,
+          10,
+          16,
+          8
+        ],
+        "texture": "item3d/tool_iron_edge"
+      }
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_iron"
+  },
+  "max_stack": 1,
+  "tool": {
+    "kind": "shovel",
+    "tier": 4,
+    "speed": 8.0,
+    "durability": 1600
+  },
+  "contains": {
+    "item": "iron-bits",
+    "count": 20
+  }
+}

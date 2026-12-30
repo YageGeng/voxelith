@@ -116,6 +116,8 @@ struct AnvilMesher<'w> {
 impl AnvilMesher<'_> {
     /// The darker one of two tones, which make the voxels countable.
     const TONE: f32 = 0.82;
+    /// How much of its color is left to slag.
+    const SLAG: f32 = 0.16;
     /// Where metal is missing, and where there is too much of it.
     const FRAMES: [Color; 2] =
         [Color::srgb(0.16, 0.95, 0.3), Color::srgb(0.5, 0., 0.85)];
@@ -139,10 +141,22 @@ impl AnvilMesher<'_> {
         let (color, uvs) = shown.glow.shade(atlas.white(), picture);
         let light = shown.glow.level(shown.light);
         let bar = piece.bar();
+        let slag = piece.shape.map(|(shape, _)| shape.slag(&bar));
+        let is_slag = |(x, z): (u8, u8), height| {
+            let row = slag.and_then(|slag| slag.get(usize::from(z)).copied());
+            bar.height((x, z)) == height
+                && row.is_some_and(|row| row >> x & 1 != 0)
+        };
         let face = anvil.working_face();
         let sides = Self::sides(&bar).map(|(side, at, height)| {
             let odd = (at.0 + at.1 + height) % 2 == 1;
             let tone = if odd { Self::TONE } else { 1. };
+            // Slag stays black in any heat.
+            let tone = if is_slag(at, height) {
+                Self::SLAG
+            } else {
+                tone
+            };
             let tint = PackedTint::from((color * tone).to_array());
             let bounds = Bar::voxel(face, at, height);
             (VoxelFace { face: side, bounds }, tint)
@@ -305,7 +319,11 @@ impl Sparks {
         mut gizmos: Gizmos<'_, '_, Glint>,
     ) {
         for noise in noises.read() {
-            if noise.noise == Noise::Hammer {
+            let glows = matches!(
+                noise.noise,
+                Noise::Hammer | Noise::Helve | Noise::Slag | Noise::Bellows
+            );
+            if glows {
                 sparks.burst(noise.position);
             }
         }

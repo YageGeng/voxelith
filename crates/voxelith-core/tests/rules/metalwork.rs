@@ -10,7 +10,7 @@ use std::{
 use glam::{IVec3, ivec3};
 use voxelith_core::{
     BlockId, BlockPos, Cast, CastStop, Casting, CellNote, CharStage, Charring,
-    Chunk, ChunkCells, ChunkPos, ChunkStorage, ColumnPos, Content, Cover,
+    Chunk, ChunkCells, ChunkPos, ChunkStorage, Coal, ColumnPos, Content, Cover,
     CoverFlaw, Face, FireContent, FireState, Firmness, Forge, ForgeAction,
     ForgeStop, Hot, Inventory, ItemStack, Load, LocalIndex, Melt, PourStop,
     Rooms, SavedStack, Smoulder,
@@ -56,6 +56,20 @@ impl Smithy {
     fn casting(&self, shape: &str) -> &Casting {
         let mould = self.block(&format!("mould-{shape}"));
         self.0.castings.get(mould).expect(shape)
+    }
+
+    /// Look up what a kind of coal does.
+    fn coal(&self, code: &str) -> Coal {
+        let item = self.stack(code, 1).item;
+        let def = self.0.items.def(item);
+        def.and_then(|def| def.coal).expect(code)
+    }
+
+    /// Fill a forge with charcoal for so many hours.
+    fn forge(&self, fuel_hours: f32) -> Forge {
+        let embers = self.coal("charcoal").embers;
+        let forge = Forge::builder().fuel_hours(fuel_hours);
+        forge.embers(embers).build()
     }
 
     /// Resolve the fires.
@@ -388,7 +402,7 @@ fn a_flame_takes_the_nearest_piles() {
 fn heat_follows_the_weight() {
     let smithy = Smithy::load();
     let burn = |work: ItemStack, hours: f64, steps: u32| {
-        let mut forge = Forge::builder().fuel_hours(8.).build();
+        let mut forge = smithy.forge(8.);
         forge.put(work, true, 0.).unwrap();
         let mut state = FireState::Forge(forge);
         for _ in 0..steps {
@@ -413,10 +427,10 @@ fn heat_follows_the_weight() {
         (copper(5), 0.1, 500.),
         (copper(0), 0.1, 620.),
         (copper(100), 5., 1300.),
-        // Ingots glow after 24 minutes and never melt.
-        (smithy.stack("copper-ingot", 4), 0.2, 527.),
-        (smithy.stack("copper-ingot", 1), 0.4, 1034.),
-        (smithy.stack("copper-ingot", 1), 6., 1034.),
+        // Ingots lie on top, where it is less hot. They get there within 24 minutes.
+        (smithy.stack("copper-ingot", 4), 0.2, 385.),
+        (smithy.stack("copper-ingot", 1), 0.4, 750.),
+        (smithy.stack("copper-ingot", 1), 6., 750.),
     ] {
         for steps in [1, 7, 480] {
             let heat = burn(work, hours, steps);
@@ -424,7 +438,7 @@ fn heat_follows_the_weight() {
         }
     }
     // The fuel ends the heat, and then the clock cools it.
-    let mut forge = FireState::Forge(Forge::builder().fuel_hours(0.5).build());
+    let mut forge = FireState::Forge(smithy.forge(0.5));
     if let FireState::Forge(forge) = &mut forge {
         forge.put(copper(100), true, 10.).unwrap();
     }
@@ -498,7 +512,7 @@ fn small_batches_save_no_coal() {
     let content = &smithy.0;
     let metal = smithy.stack("copper-ingot", 1).item;
     let hours = |batch: u16| {
-        let mut forge = Forge::builder().fuel_hours(8.).build();
+        let mut forge = smithy.forge(8.);
         forge.put(smithy.crucible(0, 20, 0.), true, 0.).unwrap();
         let mut state = FireState::Forge(forge);
         let (mut left, mut spent) = (300, 0);
@@ -594,8 +608,16 @@ fn a_forge_answers_every_hand() {
     assert_eq!(smithy.click((&unlit, false), Some(&torch), false), None);
     let two = |count| Some(with("copper-ingot", count));
     for (forge, held, expected) in [
-        (empty, with("charcoal", 3), Ok(ForgeAction::AddFuel(0.5))),
-        (empty, with("coal", 3), Ok(ForgeAction::AddFuel(1.))),
+        (
+            empty,
+            with("charcoal", 3),
+            Ok(ForgeAction::AddFuel(smithy.coal("charcoal"))),
+        ),
+        (
+            empty,
+            with("coal", 3),
+            Ok(ForgeAction::AddFuel(smithy.coal("coal"))),
+        ),
         (
             filled(None, 7.6, 20.),
             with("charcoal", 3),
@@ -757,7 +779,7 @@ fn metal_moves_without_a_loss() {
 fn hollows_follow_the_clay() {
     let smithy = Smithy::load();
     let castings = smithy.0.castings.all();
-    assert_eq!(castings.len(), 11);
+    assert_eq!(castings.len(), 12);
     for casting in castings {
         let hollow: &Arc<[_]> = &casting.hollow;
         assert!(hollow[0].is_empty(), "the metal would run out below");

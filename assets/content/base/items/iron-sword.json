@@ -1,0 +1,92 @@
+{
+  "code": "iron-sword",
+  "tags": [
+    "iron-tools"
+  ],
+  "texture": "item/iron_sword",
+  "grip": "handle",
+  "model": {
+    "boxes": [
+      {
+        "box": [
+          7,
+          0,
+          7,
+          8,
+          1,
+          9
+        ],
+        "texture": "item3d/tool_iron"
+      },
+      {
+        "box": [
+          7,
+          1,
+          7,
+          8,
+          4,
+          9
+        ],
+        "texture": "item3d/tool_handle"
+      },
+      [
+        7,
+        4,
+        5,
+        8,
+        5,
+        11
+      ],
+      [
+        7,
+        5,
+        7,
+        8,
+        14,
+        8
+      ],
+      {
+        "box": [
+          7,
+          5,
+          8,
+          8,
+          15,
+          9
+        ],
+        "texture": "item3d/tool_iron_edge"
+      },
+      {
+        "box": [
+          7,
+          14,
+          7,
+          8,
+          16,
+          8
+        ],
+        "texture": "item3d/tool_iron_edge"
+      }
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_iron"
+  },
+  "max_stack": 1,
+  "tool": {
+    "kind": "sword",
+    "tier": 4,
+    "speed": 1.0,
+    "durability": 1400
+  },
+  "sword": {
+    "stab": 6.0,
+    "reach": 3.0,
+    "seconds": 0.5,
+    "level": 5
+  },
+  "contains": {
+    "item": "iron-bits",
+    "count": 20
+  }
+}

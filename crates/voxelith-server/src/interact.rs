@@ -1,11 +1,11 @@
 //! Resolve instant actions serially so the next request sees every previous transfer.
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, BlockRole, Feat, Hearth, HeldSlot, ItemStack,
     Trap,
 };
-use voxelith_protocol::{Interact, PlayerPose};
+use voxelith_protocol::{Interact, Noise, PlayerPose};
 
 use crate::reports::Why;
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
     luck::Luck,
     sleep::Beds,
     trading::Market,
-    wildlife::{Hands, Lifting},
+    wildlife::{Hands, Lifting, Voices},
     world::Half,
 };
 
@@ -26,6 +26,7 @@ pub(crate) struct Interactions<'w, 's> {
     beds: Beds<'w, 's>,
     lifting: Lifting<'w, 's>,
     market: Market<'w>,
+    voices: Voices<'w, 's>,
     rng: Local<'s, Luck>,
     // What the tools have changed in this tick, where a second one comes too late.
     worked: Local<'s, Vec<BlockPos>>,
@@ -176,6 +177,17 @@ impl Interactions<'_, '_> {
             },
             BlockRole::Hearth(Hearth::Forge, _) => {
                 self.edits.forge(id, pos, player, pose, (slot, careful));
+            },
+            BlockRole::Hearth(Hearth::Bloomery, _) => {
+                let done = self.edits.bloomery(id, pos, player, pose, slot);
+                done.map_err(|reason| ("bloomery", reason))?;
+            },
+            BlockRole::Bellows => {
+                let blown = self.edits.blow(id, pos);
+                let forge = blown.map_err(|reason| ("blow", reason))?;
+                // Sparks fly out of the coals on top.
+                let at = forge.0.as_dvec3() + DVec3::new(0.5, 1., 0.5);
+                self.voices.noise(Noise::Bellows, at);
             },
             BlockRole::Pile => self.edits.tend_pile(id, pos, slot, player),
             BlockRole::Mould => {

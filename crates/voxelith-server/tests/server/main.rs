@@ -71,6 +71,7 @@ mod trading;
 // Mine and place out of a private inventory, which the server alone counts.
 mod inventory;
 // Exercise the authoritative drop lifecycle over the local transport.
+mod iron;
 mod items;
 // Fire raw pots in their pits, through rain, restarts and careless diggers.
 mod kiln;

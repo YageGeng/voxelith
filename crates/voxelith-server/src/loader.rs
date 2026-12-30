@@ -223,6 +223,7 @@ impl ColumnJob {
         // Food and fires can have a whole year to catch up on. What little time passes
         // before the publication follows there.
         let catch_up = ChunkCatchUp::until(time, &simulation, fires);
+        catch_up.stifle(column, &mut layers);
         for (pos, layer) in ChunkPos::column_layers(column).zip(&mut layers) {
             if let Ok(chunk) = layer {
                 // Remember even torches that expire before the first snapshot.
@@ -488,7 +489,7 @@ impl ColumnRequests<'_> {
 #[cfg(test)]
 mod tests {
     use bevy::{ecs::system::RunSystemOnce, tasks::block_on};
-    use voxelith_core::CellState;
+    use voxelith_core::{Bloomery, CellState, FireState, ItemStack};
 
     use super::*;
     use crate::{ChunkMap, tests::Harness};
@@ -876,5 +877,69 @@ mod tests {
         assert_eq!(disk.as_ref().unwrap().cells, saved.cells);
         // Unknown terrain has no surface for snow or ice.
         assert!(column.potentials.is_none());
+    }
+
+    /// A pack can make another block of a chimney. What burnt below the old one goes out with
+    /// all that is in there, and does not smelt while nobody looks.
+    #[test]
+    fn furnaces_without_a_chimney_do_not_catch_up() {
+        let mut h = Harness::new("chimney");
+        let content = Harness::pack();
+        let fires = content.fire.unwrap();
+        let def = fires.bloomery.unwrap();
+        let stack = |code: &str, count| {
+            let item = content.items.id(code).unwrap();
+            ItemStack::fresh(item, count, &content)
+        };
+        let world = h.app.world_mut();
+        let now = world.resource::<WorldClock>().time().total_hours;
+        let begun = now - 2.;
+        let mut inside = Bloomery::builder()
+            .ore(stack("base:iron-nugget", 20))
+            .coal(stack("base:charcoal", 1))
+            .build();
+        inside.light(&def, begun);
+        inside.hours_left = 1.;
+        let mut layers = [(); 2].map(|()| {
+            let mut layer = Chunk::uniform(BlockId::AIR);
+            layer.saved_time = begun;
+            layer
+        });
+        let [low, high] = &mut layers;
+        // Both chimneys are in the layer above their furnaces, but only one is good.
+        for (x, chimney) in [(3, def.chimney), (9, BlockId(1))] {
+            let index = LocalIndex::new(x, 31, 4);
+            low.set_edited(index, def.lit);
+            low.fires.insert(index, FireState::Bloomery(inside));
+            high.set_edited(LocalIndex::new(x, 0, 4), chimney);
+        }
+        for (y, layer) in (0..).zip(&layers) {
+            h.write_chunk(ChunkPos(IVec3::Y * y), layer);
+        }
+        let column = h.load(ColumnPos::default());
+        // Nobody can tell what stands on a furnace below a damaged layer.
+        let name = h.dir.join("chunks/0_1_0.bin");
+        std::fs::write(name, b"damaged").unwrap();
+        let blind = h.load(ColumnPos::default());
+        let low = blind.layers[0].as_ref().unwrap();
+        for x in [3, 9] {
+            let FireState::Bloomery(left) =
+                low.fires[&LocalIndex::new(x, 31, 4)]
+            else {
+                unreachable!("a furnace")
+            };
+            assert!(left.ore.is_some() && left.hours_left > 0.);
+        }
+        let low = column.layers[0].as_ref().unwrap();
+        for (x, made) in [(3, 1), (9, 0)] {
+            let index = LocalIndex::new(x, 31, 4);
+            assert_eq!(low.get(index), def.cold);
+            let FireState::Bloomery(left) = low.fires[&index] else {
+                unreachable!("a furnace")
+            };
+            assert_eq!(left.blooms.map_or(0, |it| it.count), made);
+            assert_eq!(left.ore.is_some(), made == 0);
+            assert_eq!(left.hours_left > 0., made == 0);
+        }
     }
 }

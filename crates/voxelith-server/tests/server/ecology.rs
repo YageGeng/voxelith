@@ -715,7 +715,9 @@ fn herds_of_a_cave_keep_to_its_floor() {
     // Nobody is in sight, and the land stays loaded.
     let watch = home.as_dvec3() + DVec3::Y * 60.;
     h.pose(0).position = watch;
-    let rim = [-15, 15].map(|away| home + IVec3::new(away, 0, away));
+    // Up to four columns share it, and they come in any order.
+    let rim = [(-15, -15), (-15, 15), (15, -15), (15, 15)]
+        .map(|(x, z)| home + IVec3::new(x, 0, z));
     h.pump_until(|h| rim.iter().all(|&at| h.is_loaded(BlockPos(at))), 600);
     // Dig cellars everywhere around, with a wall of rock between them and the cave.
     let planks = h.id("base:planks");

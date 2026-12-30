@@ -47,6 +47,14 @@ pub enum Step {
     Forge,
     /// Go on with a piece that is not finished yet.
     Reforge,
+    /// Smelt ore in a furnace.
+    Smelt {
+        hours: f32,
+    },
+    /// Hammer the slag out of a bloom on an anvil.
+    Refine,
+    /// Let a helve hammer do that, on an anvil in front of it.
+    Beat,
     /// Fire a raw piece in a kiln, which takes all materials at once.
     Fire {
         hours: f32,
@@ -303,11 +311,17 @@ impl Ways {
             let hammer = Ingredient::Tool(ToolKind::Hammer, metal.anvil);
             let hammer = RecipeInput::from(hammer);
             let shapes = content.smithing.of(metal.ingot).map(|shape| {
-                let split = Bar::INGOT - shape.goal.count();
-                (shape.output, shape.count, metal.scrap(split as u8))
+                let whole = u32::from(shape.ingots) * Bar::INGOT;
+                let scrap = metal.scrap((whole - shape.goal.count()) as u8);
+                ((shape.output, shape.count), scrap, shape.ingots)
             });
-            for (item, count, scrap) in shapes.chain([(billet, 1, 0)]) {
-                let ingot = Ingredient::Item(metal.ingot).into();
+            for ((item, count), scrap, ingots) in
+                shapes.chain([((billet, 1), 0, 1)])
+            {
+                let ingot = RecipeInput {
+                    item: Ingredient::Item(metal.ingot),
+                    count: ingots.into(),
+                };
                 let inputs = [ingot, hammer];
                 let scrap = (scrap > 0).then_some((metal.bits, scrap));
                 self.all.push(
@@ -319,6 +333,27 @@ impl Ways {
                         .also(scrap.into_iter().collect())
                         .build(),
                 );
+            }
+            if let Some(bloom) = &metal.bloom {
+                let bloom = Ingredient::Item(bloom.item).into();
+                let hands = (Step::Refine, anvils.clone());
+                let helves = content.power.hammers_for(metal);
+                let helves = (Step::Beat, helves.collect());
+                for (step, blocks) in [hands, helves] {
+                    let tool = (step == Step::Refine).then_some(hammer);
+                    if blocks.is_empty() {
+                        continue;
+                    }
+                    let inputs = [Some(bloom), tool].into_iter().flatten();
+                    self.all.push(
+                        Way::builder()
+                            .step(step)
+                            .blocks(blocks)
+                            .inputs(inputs.map(Some).collect())
+                            .output((metal.ingot, 1..=1))
+                            .build(),
+                    );
+                }
             }
             let billet = Ingredient::Item(billet).into();
             self.all.push(
@@ -351,7 +386,7 @@ impl Ways {
             };
             let machines = content.power.machines_for(process);
             let machines = machines.map(|(block, machine)| {
-                let seconds = seconds / machine.pace;
+                let seconds = seconds / machine.speed(machine.rated_rpm);
                 (Step::Mill { seconds }, block)
             });
             // Hands do nothing at the machine itself.
@@ -505,9 +540,11 @@ impl Ways {
                     .build(),
             );
         }
+        self.smelt(content, fire);
         let Some(forge) = fire.forge else {
             return;
         };
+        let hottest = content.hottest();
         let Some((crucible, _)) = content.items.crucible() else {
             return;
         };
@@ -528,6 +565,9 @@ impl Ways {
                         .output((metal.ingot, 1..=1))
                         .build(),
                 );
+            }
+            if metal.melts > hottest {
+                continue;
             }
             // Nothing comes out of the crucible but into a mould.
             for &(raw, _) in metal.smelts.iter() {
@@ -565,6 +605,39 @@ impl Ways {
                         .build(),
                 );
             }
+        }
+    }
+
+    /// Follow ore into a furnace, with every kind of coal that is hot enough for it.
+    fn smelt(&mut self, content: &Content, fire: &FireContent) {
+        let Some(def) = fire.bloomery else {
+            return;
+        };
+        let coals = content.items.iter().filter(|(_, item)| {
+            item.coal.is_some_and(|coal| coal.embers.burns >= def.needs)
+        });
+        let coals: Vec<_> = coals.map(|(id, _)| id).collect();
+        for metal in content.metals.all() {
+            let Some(bloom) = &metal.bloom else {
+                continue;
+            };
+            let ores = bloom
+                .ores
+                .iter()
+                .flat_map(|&ore| coals.iter().map(move |&coal| (ore, coal)));
+            self.all.extend(ores.map(|(ore, coal)| {
+                let ore = RecipeInput {
+                    item: Ingredient::Item(ore),
+                    count: metal.charge(),
+                };
+                let coal = Ingredient::Item(coal).into();
+                Way::builder()
+                    .step(Step::Smelt { hours: def.hours })
+                    .blocks(vec![def.cold])
+                    .inputs(vec![Some(ore), Some(coal)])
+                    .output((bloom.item, 1..=1))
+                    .build()
+            }));
         }
     }
 
@@ -1010,6 +1083,9 @@ impl Ways {
                             | Step::Alloy { .. }
                             | Step::Forge
                             | Step::Reforge
+                            | Step::Smelt { .. }
+                            | Step::Refine
+                            | Step::Beat
                             | Step::Ash { .. }
                             | Step::Reduce { .. }
                             | Step::Stew { .. }
@@ -1029,7 +1105,14 @@ impl Ways {
                     matches!((&way.step, group), (Step::Stew { base, .. }, Some(group))
                         if base.contains(&group))
                 };
-                if !outputs.contains(&id) && (at_block() || taken() || stewed())
+                // No furnace burns without its chimney.
+                let chimney = content.fire.and_then(|it| it.bloomery);
+                let chimney = chimney.map(|it| it.chimney);
+                let below = def.block.is_some()
+                    && def.block == chimney
+                    && matches!(way.step, Step::Smelt { .. });
+                if !outputs.contains(&id)
+                    && (at_block() || taken() || stewed() || below)
                 {
                     self.uses.entry(id).or_default().push(index);
                 }

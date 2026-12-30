@@ -13,7 +13,7 @@
   "code": "ore-coal-{variant}-{rock}",
   "hardness": 6.0,
   "tool": "pickaxe",
-  "tier": 1,
+  "tier": 4,
   "drops": [{"item": "coal", "count": [3, 3], "chance": 1.0}],
   "no_item": true,
   "solid": true,

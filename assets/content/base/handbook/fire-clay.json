@@ -1,0 +1,13 @@
+{
+  "code": "fire-clay",
+  "order": 46,
+  "icon": "fire-bricks",
+  "about": [
+    "lignite",
+    "anthracite",
+    "fire-clay-bed",
+    "fire-clay",
+    "fire-bricks-raw",
+    "fire-bricks"
+  ]
+}

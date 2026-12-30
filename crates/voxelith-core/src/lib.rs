@@ -3,6 +3,8 @@ mod aabb;
 mod abundance;
 // Let a hive fill by the same steps, whether or not anybody is near.
 mod bees;
+// Smelt ore by the same steps, live and after an absence.
+mod bloomery;
 // Share the work on a blank between the server, saves and the prediction of a client.
 mod blank;
 mod block;
@@ -62,6 +64,9 @@ pub use abundance::Abundance;
 pub use bees::{Apiary, Hive, HiveStage, Meadow};
 pub use blank::{Blank, Pattern, Work};
 pub use block::{BlockId, Face, Facing};
+pub use bloomery::{
+    Bloomery, BloomeryAction, BloomeryDef, BloomeryStop, BloomeryView,
+};
 pub use cast::{Cast, CastStop, Casting, Firmness, PourStop};
 pub use charcoal::{
     CharStage, Charring, Cover, CoverFlaw, PileAction, Smoulder,
@@ -109,7 +114,7 @@ pub use fire::{
     ForgeDef, Hearth, HearthDef, HearthView, KilnFire, Lamp, Lighter,
     PitAction, PitTop, Pot, Rack,
 };
-pub use forge::{Forge, ForgeAction, ForgeStop, ForgeView};
+pub use forge::{Coal, Embers, Forge, ForgeAction, ForgeStop, ForgeView};
 pub use herd::{
     Care, Herd, Individual, Kin, Plight, Pregnancy, Sex, Sire, Traits,
 };
@@ -130,7 +135,7 @@ pub use night::Night;
 pub use pen::{Neighbour, Outcome, Pen, Spell, Store};
 pub use power::{
     Balance, Drive, Labor, Machine, PartKind, PowerNetwork, PowerNode,
-    PowerPart, Pull, SiteFlaw, Trouble, WindSite, Windmill,
+    PowerPart, Pull, SiteFlaw, Task, Trouble, WindSite, Windmill,
 };
 // Sample rock by the same rules that the handbook quotes.
 pub use prospect::{Amount, Findings, ProspectMode, SampleFit, Samples};

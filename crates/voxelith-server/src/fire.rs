@@ -7,9 +7,10 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Chunk, ChunkPos, ColumnPos, Content,
-    ContentError, Feat, FireContent, FireState, ForgeAction, ItemStack,
-    KilnAction, Lighter, PileAction, PitAction, Span,
+    BlockId, BlockPos, Bloomery, BloomeryAction, CellState, Chunk, ChunkPos,
+    ColumnPos, Content, ContentError, Feat, FireContent, FireState, Forge,
+    ForgeAction, Hearth, ItemStack, KilnAction, Lighter, PileAction, PitAction,
+    Span,
 };
 use voxelith_protocol::{FirePit, ForgeWork};
 
@@ -173,11 +174,15 @@ impl Fires {
             let due = hours + *error;
             let events = fire.burn(due as f32, &terrain.registry.0);
             *error = due - f64::from(before - fire.hours_left(&blocks));
-            if let FireState::Forge(forge) = fire
-                && !events.went_out
-            {
+            match fire {
                 // The steps can fall short of the clock by their rounding.
-                forge.at = now;
+                FireState::Forge(Forge { at, .. })
+                | FireState::Bloomery(Bloomery { at, .. })
+                    if !events.went_out =>
+                {
+                    *at = now;
+                },
+                _ => {},
             }
             if events.cooked && fire.pot().is_some() {
                 tracing::debug!("the pot at {pos:?} is ready");
@@ -205,7 +210,9 @@ impl Fires {
         terrain.apply_transitions(swaps, &mut environment);
     }
 
-    /// Sample the same quantized climate grid and snow boundary as the client once per minute.
+    /// Put out what the weather puts out, once per minute.
+    ///
+    /// Sample the same quantized climate grid and snow boundary as the client for that.
     pub(crate) fn rain(
         mut terrain: TerrainWriter<'_, '_>,
         mut environment: ResMut<'_, Environment>,
@@ -250,6 +257,7 @@ impl Fires {
         mut commands: Commands<'_, '_>,
     ) {
         let now = clock.time().total_hours;
+        let chimney = fires.blocks.bloomery.map(|def| def.chimney);
         for (&pos, &entity) in &fires.pits {
             let Some(fire) = chunks.fire(pos) else {
                 continue;
@@ -269,13 +277,23 @@ impl Fires {
                         let block = chunks.block(pos);
                         let lit = block.and_then(|id| rules.is_lit(id));
                         let lit = lit == Some(true);
-                        Some(ForgeWork {
-                            work: forge.work,
-                            degrees: forge.shown(lit, now, &registry.0),
-                        })
+                        let work = ForgeWork::builder()
+                            .work(forge.work)
+                            .degrees(forge.shown(lit, now, &registry.0))
+                            .embers(forge.embers)
+                            .blown(lit && forge.is_blown(now));
+                        Some(work.build())
                     },
                     _ => None,
                 })
+                .bloomery(match fire {
+                    FireState::Bloomery(bloomery) => Some(bloomery.rounded()),
+                    _ => None,
+                })
+                .chimney(
+                    matches!(fire, FireState::Bloomery(_))
+                        && chunks.block(BlockPos(pos.0 + IVec3::Y)) == chimney,
+                )
                 .pile(match fire {
                     FireState::Pile(pile) => Some(pile.rounded()),
                     _ => None,
@@ -319,6 +337,13 @@ impl Edits<'_, '_> {
                     Some(Ok(ForgeAction::Light(Lighter::Drill(_))))
                 );
             }
+            if let Some(FireState::Bloomery(_)) = fire {
+                let action = self.bloomery_action(pos, Some(drill), false);
+                return matches!(
+                    action,
+                    Some(Ok(BloomeryAction::Light(Lighter::Drill(_))))
+                );
+            }
             let Some(view) = fire.and_then(|fire| fire.view(lit, &blocks))
             else {
                 return false;
@@ -352,18 +377,24 @@ impl Edits<'_, '_> {
         {
             return self.light_piles(player, pos, charring);
         }
-        // Whatever lies in the coals has cooled down since the last fire.
         let hours = self.clock.time().total_hours;
-        if let Some((FireState::Forge(forge), _)) =
-            self.terrain.chunks.fire_mut(pos)
-        {
-            forge.settle(false, hours);
+        match self.terrain.chunks.fire_mut(pos) {
+            // Whatever lies in the coals has cooled down since the last fire.
+            Some((FireState::Forge(forge), _)) => forge.settle(false, hours),
+            Some((FireState::Bloomery(bloomery), _)) => {
+                if let Some(def) = &blocks.bloomery {
+                    bloomery.light(def, hours);
+                }
+                self.reports.did(player, Feat::Smelt);
+            },
+            _ => {},
         }
         let lit = cell.and_then(|cell| blocks.kindled(cell));
         if let Some(lit) = lit {
             tracing::debug!("{player} lit the fire at {pos:?}");
-            // A kiln needs a flame that somebody has made before.
-            if blocks.hearth(lit.block).is_some() {
+            // All others need a flame that somebody has made before.
+            let hearth = blocks.hearth(lit.block).map(|(kind, _)| kind);
+            if matches!(hearth, Some(Hearth::Pit | Hearth::Oven)) {
                 self.reports.did(player, Feat::Fire);
             }
             self.apply(pos, lit);
@@ -373,6 +404,30 @@ impl Edits<'_, '_> {
 }
 
 impl TerrainWriter<'_, '_> {
+    /// Tell whether the chimney of a furnace stands on this cell.
+    pub(crate) fn has_chimney(&self, pos: BlockPos) -> bool {
+        let above = self.block(BlockPos(pos.0 + IVec3::Y));
+        let def = self.fires.blocks.bloomery;
+        def.is_some_and(|def| above == Some(def.chimney))
+    }
+
+    /// Put out the furnace below a chimney that has just gone. So none ever burns without one,
+    /// not even in a save.
+    pub(crate) fn stifle(&mut self, chimney: BlockPos) {
+        let pos = BlockPos(chimney.0 - IVec3::Y);
+        let Some((def, cell)) = self.fires.blocks.bloomery.zip(self.cell(pos))
+        else {
+            return;
+        };
+        if cell.block == def.lit
+            && !self.has_chimney(pos)
+            && let Some(out) = self.fires.blocks.extinguished(cell)
+        {
+            tracing::debug!("the furnace at {pos:?} has lost its chimney");
+            self.write(pos, out);
+        }
+    }
+
     /// Resolve what the rain leaves of a fire under the open sky.
     fn rain_target(&self, pos: BlockPos) -> Option<CellState> {
         // An oven never gets wet, so nobody has to look for a roof above it.

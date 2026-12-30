@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 )]
 #[serde(rename_all = "lowercase")]
 pub enum Feat {
-    /// Lit a fire pit or a kiln.
+    /// Lit a fire pit or an oven.
     Fire,
     /// Stood under a roof in the dark.
     Roof,
@@ -83,6 +83,16 @@ pub enum Feat {
     Grind,
     /// Was near when a mill sawed a log.
     Saw,
+    /// Lit a furnace with ore in it.
+    Smelt,
+    /// Took the first blooms out of a furnace.
+    Bloom,
+    /// Hammered a bloom into an ingot by hand.
+    Refine,
+    /// Was near when a helve hammer did that.
+    Helve,
+    /// Pushed the bellows of a burning forge down.
+    Blow,
 }
 
 /// Everything that a player has done for the first time in survival mode.

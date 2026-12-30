@@ -123,6 +123,7 @@ impl Ores {
                 .deepening(ore.deepening)
                 .field(OreField { seed, patch, shift })
                 .stones(ore.stones)
+                .floor(ore.floor)
                 .formations(ore.formations)
                 .inclusion(ore.inclusion)
                 .strike(ore.strike)
@@ -590,6 +591,35 @@ impl ColumnPass<'_> {
                     }
                 }
             }
+            if let Some(ore) = ores.get(lode.ore) {
+                self.lay_floor(lode, ore, cells);
+            }
+        }
+    }
+
+    /// Turn the rock right below the ore of a lode into whatever belongs there.
+    fn lay_floor(
+        &self,
+        lode: &Lode,
+        ore: &Ore<OreField>,
+        cells: &mut ColumnCells,
+    ) {
+        let Some(floor) = ore.floor else {
+            return;
+        };
+        let area = self.area();
+        // Whatever kind of rock it is, and whether the ore can be in there or not.
+        let strata = &self.world.rules().strata;
+        for p in lode.cells.iter().map(|p| p + lode.center) {
+            if !area.contains(p.xz()) || !(2..WORLD_HEIGHT).contains(&p.y) {
+                continue;
+            }
+            let above = cells.at(ColumnCells::of(BlockPos(p)));
+            let below = ColumnCells::of(BlockPos(p - IVec3::Y));
+            // This also fills the gaps between two layers of ore.
+            if ore.owns(above) && strata.has(cells.at(below)) {
+                cells.put(below, floor);
+            }
         }
     }
 
@@ -1001,15 +1031,15 @@ mod tests {
             own.chain([(IVec3::ZERO, Box::default())]).collect()
         };
         let world = pack.world(4);
-        let before = ["malachite", "coal"].map(|code| list(&world, code));
+        let before = ["malachite", "lignite"].map(|code| list(&world, code));
         let kinds = &mut pack.config.ores.as_mut().unwrap().kinds;
         let mut left = std::mem::take(kinds).into_vec();
-        left.retain(|ore| ["malachite", "coal"].contains(&&*ore.code));
+        left.retain(|ore| ["malachite", "lignite"].contains(&&*ore.code));
         left.reverse();
         *kinds = left.into();
         let world = pack.world(4);
         assert_eq!(world.ores().count(), 2);
-        let after = ["malachite", "coal"].map(|code| list(&world, code));
+        let after = ["malachite", "lignite"].map(|code| list(&world, code));
         assert!(before == after && before.iter().all(|it| it.len() > 5));
     }
 
@@ -1058,6 +1088,37 @@ mod tests {
         for code in ["gold", "silver"] {
             assert_eq!(counts[usize::from(world.ore(code).0)], 0);
         }
+    }
+
+    /// Right below coal there is never bare rock, but fire clay, whichever kind of rock was
+    /// there before.
+    #[test]
+    fn coal_seams_lie_on_fire_clay() {
+        let pack = Bundled::load();
+        let world = pack.world(9);
+        let ores = world.kinds();
+        let strata: &RockStrata<_> = &world.rules().strata;
+        let clay = pack.id("fire-clay-bed");
+        let mut beds = 0;
+        for code in ["lignite", "coal", "anthracite"] {
+            let id = world.ore(code);
+            let ore = ores.get(id).unwrap();
+            let lodes = world.lodes_near(IRect::near(IVec2::ZERO, 1500));
+            for lode in lodes.filter(|lode| lode.ore == id).take(8) {
+                let column = BlockPos(lode.center).column();
+                let finished = Finished::of(&world, column);
+                let area = IRect::column(column);
+                let places = lode.cells.iter().map(|p| p + lode.center);
+                for p in places.filter(|p| area.contains(p.xz()) && p.y > 2) {
+                    let below = finished.at(p - IVec3::Y).block;
+                    if ore.owns(finished.at(p).block) {
+                        assert!(!strata.has(below), "{code} at {p}");
+                        beds += usize::from(below == clay);
+                    }
+                }
+            }
+        }
+        assert!(beds > 100, "{beds}");
     }
 
     /// Whoever digs a hole through the ore, such as a cave, takes the stones above it along.
@@ -1161,6 +1222,8 @@ mod tests {
             ("hematite", [0, 0, 0]),
             ("magnetite", [0, 441, 223]),
             ("coal", [0, 139, 556]),
+            ("lignite", [929, 0, 405]),
+            ("anthracite", [156, 0, 46]),
         ];
         assert_eq!(readings, expected);
         let lodes = world.lodes_near(IRect::near(IVec2::new(-1500, 2100), 90));
@@ -1194,7 +1257,15 @@ mod tests {
         let pack = Bundled::load();
         let world = pack.world(9);
         let kinds = world.kinds();
-        let codes = ["native-copper", "malachite", "hematite", "coal"];
+        let codes = [
+            "native-copper",
+            "malachite",
+            "hematite",
+            "magnetite",
+            "lignite",
+            "coal",
+            "anthracite",
+        ];
         for code in codes {
             let id = world.ore(code);
             let ore = kinds.get(id).unwrap();

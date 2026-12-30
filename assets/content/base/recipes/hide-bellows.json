@@ -1,0 +1,14 @@
+{
+  "shape": ["PRP", "HHH", " P "],
+  "keys": {
+    "P": {
+      "tag": "planks"
+    },
+    "R": "rope",
+    "H": "raw-hide"
+  },
+  "output": {
+    "item": "hide-bellows",
+    "count": 1
+  }
+}

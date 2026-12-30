@@ -20,11 +20,19 @@ struct SmithingFile {
     outputs: BTreeMap<String, String>,
     #[serde(default = "SmithingFile::one")]
     count: u16,
+    /// How many ingots go into one shape.
+    #[serde(default = "SmithingFile::single")]
+    ingots: u8,
 }
 
 impl SmithingFile {
     /// Most ingots become a single piece.
     fn one() -> u16 {
+        1
+    }
+
+    /// Most pieces are made of a single ingot.
+    fn single() -> u8 {
         1
     }
 }
@@ -45,6 +53,8 @@ impl Entry for Smithing {
             metal,
             output,
             count: _,
+            ingots: _,
+            refines: _,
             goal: _,
         } = &mut shape;
         for item in [metal, output] {
@@ -56,7 +66,11 @@ impl Entry for Smithing {
 
 impl PackFile<'_> {
     /// Read the rows of all layers, the first of them at the northern edge of the anvil.
-    fn bar(&self, layers: &[Vec<String>]) -> Result<Bar, ContentError> {
+    fn bar(
+        &self,
+        layers: &[Vec<String>],
+        ingots: u8,
+    ) -> Result<Bar, ContentError> {
         let mut voxels = [[0; Bar::ROWS]; Bar::HEIGHT];
         let high = format!("expected 1 to {} layers", Bar::HEIGHT);
         let low = (1..=Bar::HEIGHT).contains(&layers.len());
@@ -100,15 +114,21 @@ impl PackFile<'_> {
                 "the voxels on the anvil must share edges with each other",
             ),
             (
-                bar.count() <= Bar::INGOT,
+                bar.count() <= u32::from(ingots) * Bar::INGOT,
                 "layers",
-                "one ingot does not have so many voxels",
+                "the ingots do not have so many voxels",
+            ),
+            // Otherwise somebody finishes it before the last one has joined.
+            (
+                bar.count() > (u32::from(ingots) - 1) * Bar::INGOT,
+                "ingots",
+                "fewer ingots are enough for this shape",
             ),
             // Only a blow finishes a piece, and none would help here.
             (
-                bar != Bar::WHOLE,
+                bar != Bar::ingots(ingots.into()),
                 "layers",
-                "a new ingot has this shape already",
+                "new ingots have this shape already",
             ),
         ])?;
         Ok(bar)
@@ -117,6 +137,8 @@ impl PackFile<'_> {
 
 impl SmithingBook {
     pub(super) const DIRECTORY: &'static str = "smithing";
+    /// The voxels of so many ingots still fit into their number.
+    const MOST: u8 = 6;
 
     /// Read every shape once the metals are known.
     pub(super) fn load(
@@ -125,11 +147,27 @@ impl SmithingBook {
         metals: &MetalBook,
     ) -> Result<Self, ContentError> {
         let mut book = Self::default();
+        for metal in metals.all().iter().filter(|it| it.bloom.is_some()) {
+            book.push(
+                Smithing::builder()
+                    .metal(metal.ingot)
+                    .output(metal.ingot)
+                    .count(1)
+                    .refines(true)
+                    .goal(Bar::WHOLE)
+                    .build(),
+            );
+        }
         for file in PackLoader::files(packs, Self::DIRECTORY)? {
             let raw: SmithingFile = file.read()?;
             let reason = "expected a finished piece for some metal";
             file.check([(!raw.outputs.is_empty(), "outputs", reason)])?;
-            let goal = file.bar(&raw.layers)?;
+            file.check([(
+                (1..=SmithingBook::MOST).contains(&raw.ingots),
+                "ingots",
+                "expected 1 to 6 ingots",
+            )])?;
+            let goal = file.bar(&raw.layers, raw.ingots)?;
             for (metal, output) in &raw.outputs {
                 let key = format!("outputs.{metal}");
                 let metal = file.item(key.clone(), metal, items)?;
@@ -140,6 +178,14 @@ impl SmithingBook {
                         metals.get(metal).is_some_and(|it| it.billet.is_some()),
                         &*key,
                         "expected the ingot of a metal that a hammer moves",
+                    ),
+                    // It would have more metal than went into it.
+                    (
+                        metals
+                            .of_piece(output)
+                            .is_none_or(|it| !it.is_bloom(output)),
+                        &*key,
+                        "only a furnace makes blooms",
                     ),
                     // The output names the shape in messages and saves.
                     (
@@ -158,6 +204,7 @@ impl SmithingBook {
                         .metal(metal)
                         .output(output)
                         .count(raw.count)
+                        .ingots(raw.ingots)
                         .goal(goal)
                         .build(),
                 );
@@ -168,7 +215,12 @@ impl SmithingBook {
 
     /// List the shapes that the ingot of a metal can take.
     pub fn of(&self, metal: ItemId) -> impl Iterator<Item = &Smithing> {
-        self.about(metal.0)
+        self.about(metal.0).filter(|shape| !shape.refines)
+    }
+
+    /// Find out how a bloom of a metal becomes an ingot.
+    pub fn refining(&self, metal: ItemId) -> Option<&Smithing> {
+        self.about(metal.0).find(|shape| shape.refines)
     }
 
     /// Find a shape by its metal and its finished piece.

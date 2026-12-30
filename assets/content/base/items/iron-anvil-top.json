@@ -1,0 +1,46 @@
+{
+  "code": "iron-anvil-top",
+  "texture": "item/iron_anvil_top",
+  "display_size": 0.5,
+  "model": {
+    "boxes": [
+      [
+        3,
+        0,
+        4,
+        13,
+        1,
+        12
+      ],
+      [
+        1,
+        0,
+        6,
+        3,
+        1,
+        10
+      ],
+      [
+        13,
+        0,
+        5,
+        15,
+        1,
+        11
+      ],
+      [
+        0,
+        1,
+        4,
+        16,
+        3,
+        12
+      ]
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_iron",
+    "up": "item3d/tool_iron_edge"
+  },
+  "max_stack": 1
+}

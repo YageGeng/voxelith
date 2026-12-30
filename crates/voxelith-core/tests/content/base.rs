@@ -397,6 +397,11 @@ fn only_rooted_blocks_need_support() {
                 "base:poor-bronze-anvil",
                 "base:firewood-pile-",
                 "base:forge",
+                "base:bloomery",
+                "base:hide-bellows",
+                "base:fire-bricks",
+                "base:helve-hammer",
+                "base:iron-anvil",
                 "base:crushing-stone",
                 "base:crucible-",
                 "base:mould-",
@@ -420,10 +425,15 @@ fn only_rooted_blocks_need_support() {
             .map_or(BlockSupport::Below, |lower| {
                 BlockSupport::BelowAny(Box::new([lower]))
             });
+        let furnace = ["base:bloomery", "base:bloomery-lit"];
+        let furnace = furnace.map(|code| blocks.id(code).unwrap());
         // The only thing from the wild that hangs in a tree.
         let support = match block.family() {
             "base:wild-beehive" | "base:lantern-hanging" => BlockSupport::Above,
             "base:ladder" => BlockSupport::Wall,
+            "base:bloomery-chimney" => {
+                BlockSupport::BelowAny(Box::new(furnace))
+            },
             "base:rope-hanging" => BlockSupport::Hang,
             _ => support,
         };
@@ -698,6 +708,7 @@ fn random_rotation_and_overlay_parse() {
                     | "base:peat"
                     | "base:sand-coral"
                     | "base:clay-soil"
+                    | "base:fire-clay-bed"
             )
             || def.code.starts_with("base:reef-rock-");
         assert_eq!(def.art.random_rotation, rotates, "{}", def.code);

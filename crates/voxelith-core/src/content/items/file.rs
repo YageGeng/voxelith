@@ -14,10 +14,10 @@ use super::{
     panning::{PanFile, PanfulFile},
 };
 use crate::{
-    BlockRegistry, Fertilizer, Pot, ShapeBox,
+    BlockRegistry, Coal, Embers, Fertilizer, Pot, ShapeBox,
     content::{
         BlockModel, ContentError, DisplayScale, DisplaySize, ItemDisplay,
-        ItemModel,
+        ItemModel, Metal,
         blocks::Hours,
         card::ModelLimits,
         model::{ModelFile, Textures},
@@ -27,6 +27,53 @@ use crate::{
     },
     shape::{ModelKind, ShapeFile},
 };
+
+/// What a fuel for metal does in a forge or in a furnace.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CoalFile {
+    hours: Hours,
+    burns: u16,
+    rests: u16,
+    blown: u16,
+}
+
+impl CoalFile {
+    /// Refuse temperatures that make no sense together.
+    fn resolve(self, file: &PackFile<'_>) -> Result<Coal, ContentError> {
+        let Self {
+            hours,
+            burns,
+            rests,
+            blown,
+        } = self;
+        file.check([
+            (
+                Metal::DEGREES.contains(&burns),
+                "coal.burns",
+                "expected 100 to 3000 degrees",
+            ),
+            (
+                (*Metal::DEGREES.start()..=burns).contains(&rests),
+                "coal.rests",
+                "expected 100 degrees up to the heat of a crucible",
+            ),
+            (
+                (rests..=burns).contains(&blown),
+                "coal.blown",
+                "expected a heat between that at rest and that of a crucible",
+            ),
+        ])?;
+        Ok(Coal {
+            hours: hours.0,
+            embers: Embers {
+                burns,
+                rests,
+                blown,
+            },
+        })
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,7 +109,7 @@ pub(super) struct ItemFile {
     food: Option<FoodFile>,
     garment: Option<GarmentFile>,
     fuel_hours: Option<Hours>,
-    forge_hours: Option<Hours>,
+    coal: Option<CoalFile>,
     crucible: Option<u16>,
     // The corners of a box in the cell of the model, like those of the model itself.
     metal: Option<[u8; 6]>,
@@ -308,7 +355,7 @@ impl ItemLoader<'_> {
             .food(food)
             .garment(raw.garment.map(|it| it.resolve(file)).transpose()?)
             .fuel_hours(raw.fuel_hours.map(|hours| hours.0))
-            .forge_hours(raw.forge_hours.map(|hours| hours.0))
+            .coal(raw.coal.map(|it| it.resolve(file)).transpose()?)
             .crucible(raw.crucible.map(|units| Crucible {
                 units,
                 metal: raw.metal.map(|[x, y, z, u, v, w]| ShapeBox {
@@ -603,6 +650,11 @@ impl ItemDef {
         if let Some(food) = &self.food {
             self.check_rot(food, file, blocks, items)?;
         }
+        file.check([(
+            self.coal.is_none() || self.is_uniform(),
+            "coal",
+            "expected no food and nothing that wears out or holds metal",
+        )])?;
         if let Some(MealVessel { meal, portions }) = self.holds {
             // The empty vessel has to come back in the end.
             let meal = items.def(meal).and_then(|it| it.food);

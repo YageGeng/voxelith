@@ -1,0 +1,126 @@
+{
+  "code": "iron-shears",
+  "tags": [
+    "iron-tools"
+  ],
+  "texture": "item/iron_shears",
+  "grip": "handle",
+  "model": {
+    "boxes": [
+      [
+        6,
+        0,
+        7,
+        10,
+        1,
+        8
+      ],
+      [
+        5,
+        1,
+        7,
+        6,
+        4,
+        8
+      ],
+      [
+        10,
+        1,
+        7,
+        11,
+        4,
+        8
+      ],
+      [
+        6,
+        4,
+        7,
+        7,
+        7,
+        8
+      ],
+      [
+        9,
+        4,
+        7,
+        10,
+        7,
+        8
+      ],
+      [
+        5,
+        7,
+        7,
+        6,
+        12,
+        8
+      ],
+      {
+        "box": [
+          6,
+          7,
+          7,
+          7,
+          12,
+          8
+        ],
+        "texture": "item3d/tool_iron_edge"
+      },
+      {
+        "box": [
+          5,
+          12,
+          7,
+          6,
+          14,
+          8
+        ],
+        "texture": "item3d/tool_iron_edge"
+      },
+      [
+        10,
+        7,
+        7,
+        11,
+        12,
+        8
+      ],
+      {
+        "box": [
+          9,
+          7,
+          7,
+          10,
+          12,
+          8
+        ],
+        "texture": "item3d/tool_iron_edge"
+      },
+      {
+        "box": [
+          10,
+          12,
+          7,
+          11,
+          14,
+          8
+        ],
+        "texture": "item3d/tool_iron_edge"
+      }
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_iron"
+  },
+  "max_stack": 1,
+  "tool": {
+    "kind": "shears",
+    "tier": 4,
+    "speed": 1.0,
+    "durability": 800
+  },
+  "contains": {
+    "item": "iron-bits",
+    "count": 10
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "code": "fire-bricks-raw",
+  "craft": {"fires_into": "fire-bricks"},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [1, 0, 1, 7, 4, 14],
+      [9, 0, 2, 15, 4, 15],
+      [2, 4, 1, 15, 8, 7],
+      [1, 4, 9, 14, 8, 15]
+    ]
+  },
+  "textures": {"all": "block/fire_brick_raw"}
+}

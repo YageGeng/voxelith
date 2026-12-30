@@ -74,7 +74,7 @@ impl Harness {
     }
 
     /// Look at a forge.
-    fn coals(&self, pos: BlockPos) -> Forge {
+    pub(crate) fn coals(&self, pos: BlockPos) -> Forge {
         match self.layer(pos).fires.get(&pos.local()) {
             Some(FireState::Forge(forge)) => *forge,
             other => unreachable!("{other:?} at {pos:?}"),
@@ -562,14 +562,14 @@ fn a_forge_keeps_its_heat_to_itself() {
     assert_eq!(h.click_with(forge, "base:copper-ingot", 4), 0);
     h.click_with(forge, "base:torch", 1);
     h.pass(0.5);
-    assert_eq!(h.coals(forge).heat, 1034.);
+    assert_eq!(h.coals(forge).heat, 700.);
     assert_eq!(h.grab(forge), None);
     assert!(h.coals(forge).work.is_some());
     // The coal runs out after an hour, and from there on everything cools.
     h.pass(0.75);
     assert_eq!(h.code(forge), "forge");
     let warm = h.coals(forge).degrees(false, h.hours());
-    assert!((830. ..1034.).contains(&warm), "{warm}");
+    assert!((500. ..700.).contains(&warm), "{warm}");
     // A break and a pause change nothing about that.
     let left = h.coals(forge);
     let mut h = h.restart();
@@ -585,7 +585,7 @@ fn a_forge_keeps_its_heat_to_itself() {
     let tongs = h.stack("base:wooden-tongs", 1);
     h.player(0).inventory.offhand = Some(tongs);
     let hot = h.grab(forge).expect("some hot ingots");
-    assert!(hot.degrees(h.hours()) > 500. && hot.count == 4);
+    assert!(hot.degrees(h.hours()) > 300. && hot.count == 4);
     // In a bag the heat is gone after a while, and then it stacks with any other ingot.
     h.player(0).inventory.backpack[3] = Some(hot);
     h.pass(2.);

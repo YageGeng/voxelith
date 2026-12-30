@@ -8,6 +8,7 @@
     "hematite": {"drops[0].item": "iron-nugget", "textures.all": "block/ore_stones_hematite", "textures.up": "block/ore_stones_hematite_top"},
     "magnetite": {"drops[0].item": "iron-nugget", "textures.all": "block/ore_stones_magnetite", "textures.up": "block/ore_stones_magnetite_top"},
     "coal": {"drops[0].item": "coal", "textures.all": "block/ore_stones_coal", "textures.up": "block/ore_stones_coal_top"},
+    "lignite": {"drops[0].item": "lignite", "textures.all": "block/ore_stones_lignite", "textures.up": "block/ore_stones_lignite_top"},
     "quartz": {"drops[0].item": "quartz-shard", "textures.all": "block/ore_stones_quartz", "textures.up": "block/ore_stones_quartz_top"}
   },
   "code": "ore-stones-{variant}",

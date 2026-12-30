@@ -56,7 +56,8 @@ fn every_block_has_its_role() {
         ),
         (
             "Hearth",
-            "fire-pit fire-pit-lit forge forge-lit oven oven-lit",
+            "bloomery bloomery-lit fire-pit fire-pit-lit forge forge-lit oven \
+             oven-lit",
         ),
         (
             "Pile",
@@ -65,7 +66,7 @@ fn every_block_has_its_role() {
         ),
         (
             "Mould",
-            "mould-anvil mould-axe mould-bell mould-hammer mould-hoe mould-ingot mould-knife mould-pickaxe mould-prospecting-pick mould-shovel mould-sword",
+            "mould-anvil mould-axe mould-bell mould-hammer mould-helve-head mould-hoe mould-ingot mould-knife mould-pickaxe mould-prospecting-pick mould-shovel mould-sword",
         ),
         (
             "Station",
@@ -98,12 +99,13 @@ fn every_block_has_its_role() {
         (
             "Anvil",
             "copper-anvil tin-bronze-anvil bismuth-bronze-anvil \
-             black-bronze-anvil poor-bronze-anvil",
+             black-bronze-anvil poor-bronze-anvil iron-anvil",
         ),
+        ("Bellows", "hide-bellows"),
         (
             "Kiln",
             "bowl-raw cooking-pot-raw crock-raw crucible-raw flowerpot-raw \
-             mould-anvil-raw mould-axe-raw mould-bell-raw mould-hammer-raw mould-hoe-raw mould-ingot-raw mould-knife-raw mould-pickaxe-raw mould-prospecting-pick-raw mould-shovel-raw mould-sword-raw kiln-grass \
+             mould-anvil-raw mould-axe-raw mould-bell-raw mould-hammer-raw mould-helve-head-raw fire-bricks-raw mould-hoe-raw mould-ingot-raw mould-knife-raw mould-pickaxe-raw mould-prospecting-pick-raw mould-shovel-raw mould-sword-raw kiln-grass \
              kiln-lit kiln-logs kiln-sticks storage-vessel-raw",
         ),
         (
@@ -140,6 +142,8 @@ fn every_block_has_its_role() {
 fn no_block_has_two_roles() {
     let content = Fixtures::bundled();
     let fires = FireContent::try_from(&content).unwrap();
+    let bellows = fires.forge.and_then(|forge| forge.bellows);
+    let bellows = bellows.map(|it| content.blocks.kind(it));
     for (id, def) in content.blocks.iter() {
         let store = content.stables.at(id).next();
         let claims = [
@@ -158,6 +162,7 @@ fn no_block_has_two_roles() {
             def.fertility().is_some() || !def.worked().is_empty(),
             def.work().is_some(),
             def.is_kiln(),
+            bellows == Some(content.blocks.kind(id)),
         ];
         let claims = claims.into_iter().filter(|&claim| claim).count();
         let plain = content.role(id) == BlockRole::Plain;

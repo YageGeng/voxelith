@@ -1,4 +1,6 @@
 //! Follow the wind and the work of every network, step by step.
+use std::sync::Arc;
+
 use bevy::{
     ecs::system::SystemParam,
     math::{DVec3, Vec3Swizzles},
@@ -8,14 +10,15 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::{GameTime, Latitude, Season, WeatherInstant};
 use voxelith_core::{
-    Balance, BlockId, BlockPos, ChestSlots, Content, Drive, Feat, Machine,
-    PartKind, PowerNode, Pull, Trouble, WindSite, Windmill, approach,
+    AnvilView, Balance, BlockId, BlockPos, ChestSlots, Content, Drive, Feat,
+    ItemStack, Load, Machine, PartKind, PowerNode, Pull, Task, Trouble,
+    WindSite, Windmill, approach,
 };
 use voxelith_protocol::{EngineState, Noise, PlayerPose};
 
 use super::{Engine, Machinery, Network};
 use crate::{
-    ChunkMap, ColumnLoader, PlayerInventory, WorldClock,
+    ChunkMap, ColumnLoader, DropSpawn, PlayerInventory, WorldClock,
     environment::Environment, reports::Reports, terrain::TerrainWriter,
     wildlife::Voices,
 };
@@ -46,12 +49,26 @@ struct Land<'a> {
 }
 
 /// What a machine has got done.
-struct Batch {
-    pos: BlockPos,
-    /// All that is in the machine now.
-    slots: ChestSlots,
-    /// What players learn from it.
-    feat: Feat,
+#[expect(
+    clippy::large_enum_variant,
+    reason = "it only lives until the end of the step"
+)]
+enum Done {
+    Batch {
+        pos: BlockPos,
+        /// All that is in the machine now.
+        slots: ChestSlots,
+        /// What players learn from it.
+        feat: Feat,
+    },
+    /// A hammer has come down on an anvil so many times.
+    Blows {
+        pos: BlockPos,
+        /// Where the hammer itself is.
+        from: BlockPos,
+        hammer: Machine,
+        count: u32,
+    },
 }
 
 impl Machinery {
@@ -113,9 +130,41 @@ impl Machinery {
                 worked.extend(network.work(seconds, &land));
             }
         }
-        for Batch { pos, slots, feat } in worked {
-            chunks.set_chest(pos, slots, &registry.0);
-            around.notice(pos, feat);
+        for done in worked {
+            match done {
+                Done::Batch { pos, slots, feat } => {
+                    terrain.chunks.set_chest(pos, slots, &terrain.registry.0);
+                    around.notice(pos, feat);
+                },
+                Done::Blows {
+                    pos,
+                    from,
+                    hammer,
+                    count,
+                } => {
+                    let Some(made) = terrain.beat(pos, &hammer, count) else {
+                        continue;
+                    };
+                    let above = BlockPos(pos.0 + IVec3::Y);
+                    let top = above.0.as_dvec3() + DVec3::new(0.5, 0., 0.5);
+                    // The side of the anvil tells which one of two hammers it was.
+                    let side = (from.0 - pos.0).as_dvec3() * Noise::SIDE;
+                    around.voices.noise(Noise::Helve, top + side);
+                    if let Some(made) = made {
+                        // The last blow knocks it to the feet of whoever stands ahead.
+                        // On a raised anvil it would lie out of reach.
+                        let ahead = BlockPos(pos.0 * 2 - from.0);
+                        let blocks = &terrain.registry.0.blocks;
+                        let free = terrain.block(ahead).is_some_and(|it| {
+                            !blocks.def(it).is_some_and(|def| def.solid)
+                        });
+                        let at = if free { ahead } else { above };
+                        let drop = DropSpawn::at_block(at, made);
+                        terrain.drops.writer.write(drop);
+                        around.notice(pos, Feat::Helve);
+                    }
+                },
+            }
         }
         for pos in breaks {
             around.voices.noise(Noise::Snap, pos.0.as_dvec3() + 0.5);
@@ -162,6 +211,39 @@ impl Machinery {
     }
 }
 
+impl TerrainWriter<'_, '_> {
+    /// Let a helve hammer come down so often on whatever lies on an anvil now, because another
+    /// one can have been faster. Return the ingot that this has finished, or nothing if no blow
+    /// has met a bloom.
+    fn beat(
+        &mut self,
+        pos: BlockPos,
+        hammer: &Machine,
+        count: u32,
+    ) -> Option<Option<ItemStack>> {
+        let content = Arc::clone(&self.registry.0);
+        let metal = self.chunks.anvil(pos).copied();
+        let anvil = content.anvil(self.block(pos)?, metal)?;
+        let (_, shape, begun) = hammer.bloom(&anvil)?;
+        let blows = (0..count).try_fold(begun, |billet, _| {
+            let next = shape.beat(&billet);
+            next.filter(|it| it.bar != shape.goal).ok_or(next)
+        });
+        let billet = match blows {
+            Ok(billet) | Err(Some(billet)) => billet,
+            Err(None) => return None,
+        };
+        let is_done = billet.bar == shape.goal;
+        let rest = metal.filter(|_| !is_done).map(|metal| ItemStack {
+            load: Some(Load::Billet(billet)),
+            ..metal
+        });
+        self.set_anvil(pos, rest);
+        let made = || ItemStack::fresh(shape.output, shape.count, &content);
+        Some(is_done.then(made).flatten())
+    }
+}
+
 impl Bystanders<'_, '_> {
     /// Refresh the screens of those who look into a machine, and tell its work to everybody
     /// around. Only the first time counts for each of them.
@@ -204,6 +286,27 @@ impl TerrainWriter<'_, '_> {
 }
 
 impl Land<'_> {
+    /// Look at the anvil in front of a hammer.
+    fn anvil(&self, engine: &Engine) -> Option<AnvilView<'_>> {
+        let at = engine.anvil?;
+        let metal = self.chunks.anvil(at).copied();
+        self.content.anvil(self.chunks.block(at)?, metal)
+    }
+
+    /// Tell whether a hammer finds a bloom that it can work on.
+    fn hammered(&self, engine: &Engine) -> EngineState {
+        let anvil = self.anvil(engine);
+        let bloom = anvil.and_then(|it| {
+            let (metal, ..) = engine.kind.bloom(&it)?;
+            Some(metal.is_soft(&it.metal?, self.time.total_hours))
+        });
+        match bloom {
+            Some(true) => EngineState::Working,
+            Some(false) => EngineState::Cold,
+            None => EngineState::Idle,
+        }
+    }
+
     /// Tell whether something solid or wet fills a cell. Nobody knows about land that is not
     /// in memory.
     fn fills(&self, pos: BlockPos) -> bool {
@@ -278,8 +381,18 @@ impl Network {
             mill.wind = site.map_or(0., |it| land.wind(mill.pos, &it));
         }
         for engine in &mut self.engines {
+            if let Task::Beats { .. } = engine.kind.task {
+                engine.state = land.hammered(engine);
+                if engine.state == EngineState::Idle {
+                    engine.done = 0.;
+                }
+                continue;
+            }
+            let Some(layout) = engine.layout else {
+                continue;
+            };
             let slots = land.chunks.chest(engine.pos);
-            let batch = engine.kind.batch(&slots, engine.layout, land.content);
+            let batch = engine.kind.batch(&slots, layout, land.content);
             // Work on other material begins anew.
             let batch = batch.and_then(|(slot, process)| {
                 let material = slots.0.get(slot)?.as_ref()?;
@@ -360,10 +473,17 @@ impl Network {
         balance
     }
 
-    /// Tell how fast the clock of a part runs, which is faster under a heavy load.
+    /// Tell how fast the clock of a part runs. A heavy load makes it faster, and without too
+    /// much of it the part recovers, but no faster after a heavy one.
     fn wear(share: f32) -> f32 {
         let [patience, short] = Self::PATIENCE;
-        if share > 1.5 { patience / short } else { 1. }
+        if share > 1.5 {
+            patience / short
+        } else if share > 1. {
+            1.
+        } else {
+            -1.
+        }
     }
 
     /// Add what the parts have borne and done since the last look, before somebody searches the
@@ -371,12 +491,13 @@ impl Network {
     pub(super) fn close(&mut self) {
         let seconds = std::mem::take(&mut self.waited);
         if self.trouble.is_some_and(Trouble::holds) {
+            self.recover(seconds);
             return;
         }
         let nodes = &self.shafts.nodes;
         for (node, &share) in nodes.iter().zip(&self.balance.strain) {
             if let Some(borne) = self.strained.get_mut(&node.pos) {
-                *borne += seconds * Self::wear(share);
+                *borne = (*borne + seconds * Self::wear(share)).max(0.);
             }
         }
         for engine in &mut self.engines {
@@ -389,10 +510,18 @@ impl Network {
         }
     }
 
+    /// Let everything recover for some seconds in which nothing turns.
+    fn recover(&mut self, seconds: f32) {
+        self.strained.retain(|_, borne| {
+            *borne -= seconds;
+            *borne > 0.
+        });
+    }
+
     /// Count how long something has borne too much, and name what gives way now.
     fn weaken(&mut self, seconds: f32) -> Option<BlockPos> {
         if self.trouble.is_some_and(Trouble::holds) {
-            self.strained.clear();
+            self.recover(seconds);
             for mill in &mut self.mills {
                 mill.torn = 0.;
             }
@@ -404,13 +533,17 @@ impl Network {
         let mut first: Option<(f32, f32, BlockPos)> = None;
         for (&share, node) in self.balance.strain.iter().zip(&self.shafts.nodes)
         {
-            if share <= 1. {
-                continue;
-            }
             let pace = Self::wear(share);
             let borne = self.strained.get(&node.pos).copied();
             let borne = borne.unwrap_or_default();
-            strained.insert(node.pos, borne + seconds * pace);
+            let worn = borne + seconds * pace;
+            if worn > 0. {
+                strained.insert(node.pos, worn);
+            }
+            // A short rest between two loads does not make up for them.
+            if pace < 0. {
+                continue;
+            }
             // Whoever gives way first goes, however long the step is. Among equals that is
             // the heaviest load, and then the nearest one to the mill, which is rather a
             // shaft than a gear.
@@ -445,7 +578,7 @@ impl Network {
     }
 
     /// Let every machine go on, and list those that have finished a batch.
-    fn work(&mut self, seconds: f32, land: &Land<'_>) -> Vec<Batch> {
+    fn work(&mut self, seconds: f32, land: &Land<'_>) -> Vec<Done> {
         let rpm = self.rpm;
         let nodes = &self.shafts.nodes;
         let engines = self.engines.iter_mut();
@@ -465,27 +598,40 @@ impl Engine {
         rpm: f32,
         seconds: f32,
         land: &Land<'_>,
-    ) -> Option<Batch> {
+    ) -> Option<Done> {
         // Whatever is half done waits for the shaft.
         if self.state != EngineState::Working {
             return None;
         }
         self.done += self.kind.speed(rpm) * seconds;
+        if let Task::Beats { .. } = self.kind.task {
+            let count = self.done.floor();
+            self.done -= count;
+            #[expect(clippy::cast_sign_loss, reason = "no work goes backwards")]
+            let count = count as u32;
+            let (pos, hammer) = (self.anvil?, self.kind);
+            let blows = Done::Blows {
+                pos,
+                from: self.pos,
+                hammer,
+                count,
+            };
+            return (count > 0).then_some(blows);
+        }
+        let layout = self.layout?;
         let mut slots = land.chunks.chest(self.pos);
         let mut finished = false;
-        while let Some(batch) =
-            self.kind.batch(&slots, self.layout, land.content)
-        {
+        while let Some(batch) = self.kind.batch(&slots, layout, land.content) {
             let takes = batch.1.duration.as_secs_f32();
             if self.done < takes {
                 break;
             }
             self.done -= takes;
-            Machine::carry_out(&mut slots, self.layout, batch, land.content);
+            Machine::carry_out(&mut slots, layout, batch, land.content);
             finished = true;
         }
         let (pos, feat) = (self.pos, self.kind.labor.feat());
-        finished.then_some(Batch { pos, slots, feat })
+        finished.then_some(Done::Batch { pos, slots, feat })
     }
 }
 
@@ -650,6 +796,47 @@ mod tests {
         assert_eq!(searches, 0);
         let (second, at) = broken.expect("something breaks");
         assert_eq!((second, at.0.z), (12, hub.0.z - 1));
+    }
+
+    /// A lever mends nothing. While the brake holds, everything recovers by the second.
+    #[test]
+    fn levers_mend_nothing() {
+        for code in ["brake", "clutch"] {
+            let mut shop = Shop::new();
+            let hub = BlockPos(IVec3::new(8, 200, 8));
+            let at = BlockPos(hub.0 - IVec3::Z);
+            let id = |shop: &Shop, code: &str| {
+                shop.content.blocks.id(&format!("base:{code}")).unwrap()
+            };
+            let mut machinery = Machinery::default();
+            let moved = match code {
+                "brake" => "brake-set",
+                _ => "clutch-open",
+            };
+            for (pos, old, new) in [
+                (hub, None, "windmill-rotor-8"),
+                (at, None, code),
+                (at, Some(code), moved),
+            ] {
+                shop.put(pos, new);
+                let old = old.map_or(BlockId::AIR, |old| id(&shop, old));
+                let looks = [old, id(&shop, new)];
+                machinery.note(pos, looks, &shop.content.power);
+                machinery.rebuild(&shop.chunks, &shop.content);
+                if new == code {
+                    let number = machinery.owners[&at];
+                    let network = machinery.networks.get_mut(&number);
+                    network.unwrap().strained.insert(at, 8.);
+                }
+            }
+            let number = machinery.owners[&at];
+            let network = machinery.networks.get_mut(&number).unwrap();
+            assert_eq!(network.strained.get(&at), Some(&8.), "{code}");
+            network.trouble = Some(Trouble::Braked);
+            network.waited = 0.5;
+            network.close();
+            assert_eq!(network.strained.get(&at), Some(&7.5));
+        }
     }
 
     /// A part that bears too much stays weak, whichever mill it belongs to at the moment.

@@ -3,27 +3,37 @@ mod effects;
 mod flames;
 mod pot;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
-use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
+use bevy::{
+    ecs::system::SystemParam, math::DVec3, prelude::*,
+    time::common_conditions::on_timer,
+};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockPos, BlockShape, Content, ContentError, FireContent, ItemId, PitTop,
     Pot, ShapeBox,
 };
-use voxelith_protocol::{FirePit, ItemPosition};
+use voxelith_protocol::{FirePit, ItemPosition, Noise};
 
 pub(crate) use effects::ParticleSheet;
 pub(crate) use flames::FlamePlugin;
 pub(crate) use pot::PotNews;
 
 use crate::{
-    ClientContent, ClientSet, ClientState,
+    ClientContent, ClientSet, ClientState, Motion, Paused,
+    chunks::TerrainQuery,
     items::{ItemLook, ItemRenderer, RestingItem, RestingPlace},
     session::SessionResources,
+    shafts::Rumble,
 };
 
 pub(crate) struct FirePlugin;
+
+impl FirePlugin {
+    /// A little shorter than the recording of a furnace, so that it never stops.
+    const ROAR: Duration = Duration::from_millis(2850);
+}
 
 impl Plugin for FirePlugin {
     /// Lay the food down before the item renderer looks for new items in the same frame.
@@ -36,9 +46,14 @@ impl Plugin for FirePlugin {
             .add_observer(PitIndex::remove)
             .add_systems(
                 Update,
-                RackDisplay::sync
-                    .after(ClientSet::Present)
-                    .before(ItemRenderer::attach)
+                (
+                    RackDisplay::sync
+                        .after(ClientSet::Present)
+                        .before(ItemRenderer::attach),
+                    Pits::roar
+                        .run_if(not(Paused::is_paused))
+                        .run_if(on_timer(Self::ROAR)),
+                )
                     .run_if(in_state(ClientState::Playing)),
             );
     }
@@ -235,6 +250,29 @@ impl Pits<'_, '_> {
     /// arrive in different frames.
     pub(crate) fn at(&self, pos: BlockPos) -> Option<FirePit> {
         self.pits.get(*self.index.0.get(&pos)?).ok().copied()
+    }
+
+    /// Let the nearest burning furnace be heard.
+    fn roar(
+        pits: Pits<'_, '_>,
+        (fire, terrain): (Res<'_, ClientFire>, TerrainQuery<'_>),
+        motion: Res<'_, Motion>,
+        mut rumbles: MessageWriter<'_, Rumble>,
+    ) {
+        let Some(def) = fire.content.bloomery else {
+            return;
+        };
+        let ear = motion.pose.eye();
+        let middle = |pit: &FirePit| pit.pos.0.as_dvec3() + 0.5;
+        let burning = pits.pits.iter().filter(|pit| {
+            pit.bloomery.is_some() && terrain.target(pit.pos) == Some(def.lit)
+        });
+        let nearest = burning.map(middle).min_by(|a, b| {
+            a.distance_squared(ear).total_cmp(&b.distance_squared(ear))
+        });
+        let at = nearest.filter(|at| at.distance(ear) < Noise::REACH);
+        let sound = Rumble::ROAR;
+        rumbles.write_batch(at.map(|at| Rumble { sound, at }));
     }
 }
 
@@ -453,10 +491,12 @@ mod tests {
         session.block(ChunkPos(IVec3::ZERO), lit);
         for degrees in [20, 1000] {
             let world = session.0.world_mut();
-            world.get_mut::<FirePit>(pit).unwrap().forge = Some(ForgeWork {
-                work: Some(stack),
-                degrees,
-            });
+            world.get_mut::<FirePit>(pit).unwrap().forge = Some(
+                ForgeWork::builder()
+                    .work(Some(stack))
+                    .degrees(degrees)
+                    .build(),
+            );
             session.0.update();
             let world = session.0.world_mut();
             let mut items = world.query::<&RestingItem>();

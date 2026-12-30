@@ -73,3 +73,7 @@ Only **Public Domain**, **CC0**, and **procedurally synthesized** sounds are inc
 | `mill-turn.ogg` | Procedurally synthesized slow wooden wheel creak and soft canvas sail wind whoosh | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `shaft-creak.ogg` | Procedurally synthesized urgent heavy wooden shaft creaks with warning micro-splinters | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `shaft-snap.ogg` | Procedurally synthesized crisp wooden shaft snap followed by falling wood pieces hitting the ground | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `bellows-puff.ogg` | Procedurally synthesized hide-bellows press thud + long rushing air jet flaring charcoal fire | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `helve-thud.ogg` | Procedurally synthesized heavy helve hammer drop on hot iron with wooden frame shudder and dull muffled metal clunk | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `bloomery-roar.ogg` | Procedurally synthesized calm low bloomery draft-and-fire roar with occasional ember pops (loop-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `slag-crack.ogg` | Procedurally synthesized dry brittle slag cleavage with tiny glassy shard ticks | `tools/soundgen.py` | CC0 / Public Domain (self-made) |

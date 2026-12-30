@@ -35,9 +35,13 @@ impl Label<'_> {
         let output = content.items.def(shape.output)?;
         let mut parts = vec![locale.item(output).to_owned()];
         let (missing, extra) = shape.left(&billet.bar);
-        for (key, count) in
-            [("smithing.missing", missing), ("smithing.extra", extra)]
-        {
+        let extra = if shape.refines {
+            ("smithing.slag", extra)
+        } else {
+            ("smithing.extra", extra)
+        };
+        let wants = ("smithing.wants", shape.wants(&billet).into());
+        for (key, count) in [("smithing.missing", missing), extra, wants] {
             if count > 0 {
                 parts.push(locale.format(key, &[("count", count.to_string())]));
             }

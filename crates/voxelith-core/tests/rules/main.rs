@@ -3,6 +3,7 @@ mod alloys;
 mod bees;
 mod fire;
 mod herd;
+mod ironwork;
 mod metalwork;
 mod pen;
 mod pot;

@@ -1,0 +1,10 @@
+{
+  "mould": "mould-helve-head",
+  "outputs": {
+    "tin-bronze-ingot": "tin-bronze-helve-head",
+    "bismuth-bronze-ingot": "bismuth-bronze-helve-head",
+    "black-bronze-ingot": "black-bronze-helve-head"
+  },
+  "units": 100,
+  "uses": 5
+}

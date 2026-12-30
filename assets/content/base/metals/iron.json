@@ -1,0 +1,15 @@
+{
+  "ingot": "iron-ingot",
+  "bits": "iron-bits",
+  "billet": "iron-billet",
+  "melts": 1482,
+  "anvil": 3,
+  "bloom": {
+    "item": "iron-bloom",
+    "ores": ["iron-nugget", "iron-bits"]
+  },
+  "smelts": {
+    "iron-bits": 5,
+    "iron-ingot": 100
+  }
+}

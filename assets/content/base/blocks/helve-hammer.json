@@ -1,0 +1,29 @@
+{
+  "code": "helve-hammer",
+  "hardness": 2.5,
+  "tool": "axe",
+  "support": "below",
+  "solid": true,
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      {"box": [0, 0, 0, 16, 1, 16], "texture": "block/power_oak_dark"},
+      [2, 1, 12, 5, 15, 16],
+      [11, 1, 12, 14, 15, 16],
+      {"box": [2, 15, 12, 5, 16, 16], "texture": "block/power_bearing_face"},
+      {"box": [11, 15, 12, 14, 16, 16], "texture": "block/power_bearing_face"},
+      {"box": [5, 1, 12, 11, 4, 15], "texture": "block/power_oak_dark"},
+      [0, 1, 4, 3, 6, 12],
+      {"box": [0, 6, 4, 3, 10, 6], "texture": "block/power_bearing_face"},
+      {"box": [0, 6, 10, 3, 10, 12], "texture": "block/power_bearing_face"},
+      {"box": [0, 10, 4, 3, 12, 12], "texture": "block/power_oak_dark"},
+      [13, 1, 4, 16, 6, 12],
+      {"box": [13, 6, 4, 16, 10, 6], "texture": "block/power_bearing_face"},
+      {"box": [13, 6, 10, 16, 10, 12], "texture": "block/power_bearing_face"},
+      {"box": [13, 10, 4, 16, 12, 12], "texture": "block/power_oak_dark"},
+      {"box": [3, 1, 10, 5, 11, 12], "texture": "block/power_oak_dark"},
+      {"box": [11, 1, 10, 13, 11, 12], "texture": "block/power_oak_dark"}
+    ]
+  },
+  "textures": {"all": "block/power_oak"}
+}

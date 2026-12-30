@@ -87,6 +87,12 @@ impl Hot {
         Self { degrees, at }
     }
 
+    /// Remember a temperature with a fraction at this world hour, which rounds down.
+    #[expect(clippy::cast_sign_loss, reason = "no temperature is negative")]
+    pub fn rounded(degrees: f64, hours: f64) -> Self {
+        Self::new(degrees as u16, hours)
+    }
+
     /// Tell what is left of a temperature after so many minutes of world time away from a
     /// fire. No clock that somebody has set back makes anything hotter.
     pub(crate) fn cooled(degrees: f64, minutes: f64) -> f64 {
@@ -311,7 +317,8 @@ pub struct Billet<I> {
     /// The finished piece, which also names the pattern.
     pub output: I,
     pub bar: Bar,
-    /// How many voxels somebody has split off. They come back as bits in the end.
+    /// How many voxels somebody has split off. They come back as bits in the end, unless they
+    /// are slag.
     pub split: u8,
     /// Somebody has hit it, which settles the shape. The voxels alone do not tell, because
     /// two pushes can bring all of them back.
@@ -325,6 +332,13 @@ pub enum Load<I> {
     Melt(Blend<I>),
     /// The stack itself, as far as somebody has come with it.
     Billet(Billet<I>),
+}
+
+impl<I> Billet<I> {
+    /// Count the voxels that all ingots in it had together, or the whole bloom.
+    pub fn voxels(&self) -> u32 {
+        self.bar.count() + u32::from(self.split)
+    }
 }
 
 impl<I> Load<I> {
@@ -358,12 +372,16 @@ impl<I> Load<I> {
     {
         match self {
             Self::Melt(blend) => blend.is_valid(),
-            Self::Billet(Billet {
-                bar, split, struck, ..
-            }) => {
-                (*struck || *bar == Bar::WHOLE)
-                    && bar.count() > 0
-                    && bar.count() + u32::from(*split) == Bar::INGOT
+            Self::Billet(billet) => {
+                let voxels = billet.voxels();
+                let whole = if voxels == Bar::BLOOM.count() {
+                    Bar::BLOOM
+                } else {
+                    Bar::ingots(voxels / Bar::INGOT)
+                };
+                (billet.struck || billet.bar == whole)
+                    && billet.bar.count() > 0
+                    && voxels == whole.count()
             },
         }
     }
@@ -371,39 +389,41 @@ impl<I> Load<I> {
 
 impl Load<ItemId> {
     /// Check whether a stack can have this with it: a single crucible with room for a real
-    /// metal, or a piece of the metal that this shape belongs to.
+    /// metal, or pieces of the metal that this shape belongs to.
     pub(crate) fn fits(
         &self,
         item: ItemId,
         count: u16,
         content: &Content,
     ) -> bool {
-        let Content {
-            items,
-            metals,
-            smithing,
-            ..
-        } = content;
-        let known = match self {
+        let Content { items, metals, .. } = content;
+        match self {
             Self::Melt(blend) => {
                 let room = items.def(item).and_then(|def| def.crucible);
                 let mut parts = blend.parts();
                 let units = blend.parts().map(|it| u32::from(it.units));
                 let units: u32 = units.sum();
                 // A crucible only ever holds what whole bits have left in there.
-                parts.all(|part| {
-                    let metal = metals.get(part.metal);
-                    metal.is_some_and(|it| part.units % it.bit() == 0)
-                }) && room.is_some_and(|room| units <= room.units.into())
+                count == 1
+                    && parts.all(|part| {
+                        let metal = metals.get(part.metal);
+                        metal.is_some_and(|it| part.units % it.bit() == 0)
+                    })
+                    && room.is_some_and(|room| units <= room.units.into())
             },
             Self::Billet(billet) => {
                 metals.of_piece(item).is_some_and(|metal| {
-                    metal.billet == Some(item)
-                        && smithing.get(metal.ingot, billet.output).is_some()
+                    if metal.is_bloom(item) {
+                        billet.output == metal.ingot
+                            && billet.voxels() == Bar::BLOOM.count()
+                    } else {
+                        // A pack can lose the shape, but never the ingots that
+                        // have joined for it.
+                        metal.billet == Some(item)
+                    }
                 })
             },
-        };
-        count == 1 && known
+        }
     }
 }
 

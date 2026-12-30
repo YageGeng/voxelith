@@ -62,6 +62,9 @@ impl Label<'_> {
             Aim::Wild { name, ripe, .. } => {
                 hint(name, if ripe { "wild.ripe" } else { "wild.young" })
             },
+            Aim::Bellows { block, flaw, .. } => {
+                hint(block, flaw.unwrap_or("bellows.push"))
+            },
             Aim::Column(block) => hint(block, "column.use"),
             Aim::Rope(block) => hint(block, "rope.use"),
             Aim::Sign { block, .. } => hint(block, "sign.use"),

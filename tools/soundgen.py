@@ -885,6 +885,257 @@ def shaft_snap() -> np.ndarray:
     return one_pole_hp(y, 90.0)
 
 
+def bellows_puff() -> np.ndarray:
+    """Synthesize one hide-bellows stroke: leather/wood press followed by air flaring coals."""
+    rng = np.random.default_rng(710)
+    dur = 1.02
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+
+    # Distinct muffled press of wooden paddle and folded leather hide at the stroke start.
+    board_f = 132.0 * np.exp(-t * 24.0) + 56.0
+    board_thump = np.sin(2.0 * np.pi * np.cumsum(board_f) / SR) * np.exp(-t * 26.0)
+    hide_noise = rng.standard_normal(n).astype(np.float32)
+    hide_flex = (
+        biquad_bandpass(hide_noise, 240.0, q=1.6) * 0.90
+        + biquad_bandpass(hide_noise, 520.0, q=1.9) * 0.48
+    )
+    hide_env = np.clip(t / 0.012, 0.0, 1.0) * np.exp(-(((t - 0.038) / 0.042) ** 2))
+    y += 0.78 * board_thump + 0.85 * hide_flex * hide_env
+
+    # Long pressurized air jet rushing through the tuyere into hot charcoal.
+    jet_env = (
+        np.clip((t - 0.035) / 0.08, 0.0, 1.0)
+        * np.exp(-(((np.maximum(t - 0.25, 0.0)) / 0.50) ** 1.45))
+        * (0.91 + 0.09 * np.sin(2.0 * np.pi * 5.0 * t))
+    )
+    jet_noise = rng.standard_normal(n).astype(np.float32)
+    jet_core = biquad_bandpass(jet_noise, 430.0, q=0.95) * 0.95
+    jet_body = biquad_bandpass(jet_noise, 860.0, q=1.05) * 0.48
+    jet_hiss = (
+        biquad_bandpass(rng.standard_normal(n).astype(np.float32), 1650.0, q=0.85)
+        * 0.16
+    )
+    y += (jet_core + jet_body + jet_hiss) * jet_env
+
+    # Delayed warm charcoal roar flaring up as the draft feeds the fire ("whoosh").
+    fire_env = (
+        np.clip((t - 0.11) / 0.17, 0.0, 1.0)
+        * np.exp(-(((np.maximum(t - 0.40, 0.0)) / 0.46) ** 1.4))
+        * (0.82 + 0.18 * np.sin(2.0 * np.pi * 10.5 * t + 0.6))
+    )
+    fire_noise = rng.standard_normal(n).astype(np.float32)
+    fire_low = biquad_bandpass(fire_noise, 185.0, q=1.05) * 1.40
+    fire_mid = biquad_bandpass(fire_noise, 340.0, q=1.15) * 0.88
+    y += (fire_low + fire_mid) * fire_env
+
+    # Sparse small ember crackles awakened inside the rising draft.
+    for t0, amp, freq in (
+        (0.28, 0.15, 1950.0),
+        (0.46, 0.19, 2550.0),
+        (0.67, 0.13, 2150.0),
+        (0.84, 0.11, 2400.0),
+    ):
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.016 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        tick = biquad_bandpass(rng.standard_normal(m).astype(np.float32), freq, q=2.5)
+        y[i0 : i0 + m] += amp * tick * np.exp(-s * 240.0)
+
+    return one_pole_hp(one_pole_lp(one_pole_lp(y, 2900.0), 3600.0), 75.0)
+
+
+def helve_thud() -> np.ndarray:
+    """Synthesize a heavy helve hammer striking hot iron on a wooden frame (non-harsh)."""
+    rng = np.random.default_rng(711)
+    dur = 0.72
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+
+    # Massive low impact body carrying physical weight well below the hand hammer.
+    body_f = 128.0 * np.exp(-t * 15.0) + 56.0
+    body = np.sin(2.0 * np.pi * np.cumsum(body_f) / SR) * np.exp(-t * 4.4)
+    mass_f = 178.0 * np.exp(-t * 17.0) + 92.0
+    mass = np.sin(2.0 * np.pi * np.cumsum(mass_f) / SR) * np.exp(-t * 5.2)
+    y += 0.90 * body + 0.72 * mass
+
+    # Wooden frame and heavy beam shuddering through the full ~0.7 s decay.
+    shudder_mod = 0.86 + 0.14 * np.sin(2.0 * np.pi * 13.5 * t)
+    wood_res = (
+        (
+            0.52 * np.sin(2.0 * np.pi * 142.0 * t + 0.3)
+            + 0.34 * np.sin(2.0 * np.pi * 218.0 * t + 1.1)
+            + 0.16 * np.sin(2.0 * np.pi * 296.0 * t + 0.7)
+        )
+        * np.exp(-t * 2.8)
+        * shudder_mod
+    )
+    noise = rng.standard_normal(n).astype(np.float32)
+    wood_body = biquad_bandpass(noise, 240.0, q=1.2) * np.exp(-t * 4.8) * 0.95
+    frame_thump = biquad_bandpass(noise, 460.0, q=1.3) * np.exp(-t * 10.5) * 0.78
+    y += wood_res + wood_body + frame_thump
+
+    # Subtle secondary timber settle around 0.22 s as the heavy beam rebounds slightly.
+    i_reb = int(0.22 * SR)
+    m_reb = n - i_reb
+    s_reb = np.arange(m_reb, dtype=np.float32) / SR
+    reb_f = 108.0 * np.exp(-s_reb * 9.0) + 60.0
+    rebound = np.sin(2.0 * np.pi * np.cumsum(reb_f) / SR) * np.exp(-s_reb * 4.5)
+    reb_wood = biquad_bandpass(
+        rng.standard_normal(m_reb).astype(np.float32), 210.0, q=1.45
+    ) * np.exp(-s_reb * 7.5)
+    y[i_reb:] += 0.30 * rebound + 0.28 * reb_wood
+
+    # Muffled dark metal clunk on soft hot iron: strictly low-mid and heavily damped.
+    for freq, amp, decay in (
+        (312.0, 0.52, 11.5),
+        (468.0, 0.38, 15.0),
+        (692.0, 0.20, 22.0),
+    ):
+        for detune in (0.9965, 1.0035):
+            y += (
+                0.5 * amp * np.sin(2.0 * np.pi * freq * detune * t) * np.exp(-t * decay)
+            )
+    contact = biquad_bandpass(noise, 560.0, q=1.05) * np.exp(-t * 36.0) * 0.85
+    y += contact
+
+    # Gentle high roll-off keeps repeating every-two-seconds blows warm and non-fatiguing.
+    return one_pole_hp(one_pole_lp(one_pole_lp(y, 1300.0), 1750.0), 52.0)
+
+
+def bloomery_roar() -> np.ndarray:
+    """Synthesize a calm low bloomery draft-and-fire roar with occasional ember pops (loopable)."""
+    rng = np.random.default_rng(712)
+    dur = 3.00
+    xfade = 0.30
+    n = int(dur * SR)
+    n_xf = int(xfade * SR)
+    n_ext = n + n_xf
+
+    # Build an extended continuous noise bed so wrapping the tail produces a seamless loop.
+    raw = rng.standard_normal(n_ext).astype(np.float32)
+    raw2 = rng.standard_normal(n_ext).astype(np.float32)
+    sub_rumble = biquad_bandpass(raw, 115.0, q=1.15) * 1.10
+    fire_core = biquad_bandpass(raw, 215.0, q=0.95) * 1.08
+    draft_mid = biquad_bandpass(raw2, 420.0, q=0.95) * 0.62
+    flame_air = biquad_bandpass(raw2, 820.0, q=0.90) * 0.22
+    bed_ext = one_pole_hp(
+        one_pole_lp(
+            one_pole_lp(sub_rumble + fire_core + draft_mid + flame_air, 1650.0),
+            2050.0,
+        ),
+        68.0,
+    )
+
+    # Equal-power circular crossfade joins the tail cleanly back into the opening.
+    w_in = np.sin(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    w_out = np.cos(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    bed = bed_ext[:n].copy()
+    bed[:n_xf] = bed_ext[:n_xf] * w_in + bed_ext[n : n + n_xf] * w_out
+
+    # Gentle periodic chimney draft swell (integer cycles across 3.0 s) preserves the seam.
+    t = np.arange(n, dtype=np.float32) / SR
+    u = t / dur
+    draft_swell = (
+        0.92 - 0.06 * np.cos(2.0 * np.pi * u) + 0.025 * np.cos(2.0 * np.pi * 3.0 * u)
+    )
+    draft_swell *= 0.96 + 0.04 * np.cos(2.0 * np.pi * 7.0 * u)
+    y = bed * draft_swell
+
+    # Occasional modest charcoal crackles placed irregularly away from the loop seam.
+    for t0, amp, freq in (
+        (0.38, 0.30, 1850.0),
+        (1.19, 0.38, 2450.0),
+        (2.11, 0.28, 2050.0),
+        (2.19, 0.40, 2900.0),
+    ):
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.022 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        pop = biquad_bandpass(rng.standard_normal(m).astype(np.float32), freq, q=2.3)
+        y[i0 : i0 + m] += amp * pop * np.exp(-s * 195.0)
+        # Subtle dry woody resonance beneath each coal pop.
+        snap = np.sin(2.0 * np.pi * (freq * 0.28) * s) * np.exp(-s * 170.0)
+        y[i0 : i0 + m] += amp * 0.14 * snap
+
+    return y
+
+
+def slag_crack() -> np.ndarray:
+    """Synthesize dry brittle slag cleaving off hot iron with tiny glassy shards."""
+    rng = np.random.default_rng(713)
+    dur = 0.36
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+
+    # Tight, dry iron-backed tap with fast decay so it never sounds heavy or boomy.
+    tap_f = 260.0 * np.exp(-t * 36.0) + 125.0
+    tap = np.sin(2.0 * np.pi * np.cumsum(tap_f) / SR) * np.exp(-t * 70.0)
+    y += 0.36 * tap
+
+    # Crisp primary brittle fracture snap with balanced upper-mid cleavage bite.
+    noise = rng.standard_normal(n).astype(np.float32)
+    y += 1.05 * biquad_bandpass(noise, 1320.0, q=1.15) * np.exp(-t * 80.0)
+    y += 1.18 * biquad_bandpass(noise, 2750.0, q=1.25) * np.exp(-t * 102.0)
+    y += 0.78 * biquad_bandpass(noise, 4950.0, q=1.40) * np.exp(-t * 148.0)
+
+    # Quick staggered cleavage tears bridging the main snap smoothly into the shard tail.
+    for t0, amp, center_hz in (
+        (0.019, 0.62, 3650.0),
+        (0.036, 0.46, 2150.0),
+        (0.059, 0.34, 4450.0),
+    ):
+        i_tear = int(t0 * SR)
+        m_tear = min(n - i_tear, int(0.036 * SR))
+        s_tear = np.arange(m_tear, dtype=np.float32) / SR
+        tear = biquad_bandpass(
+            rng.standard_normal(m_tear).astype(np.float32), center_hz, q=1.7
+        )
+        y[i_tear : i_tear + m_tear] += amp * tear * np.exp(-s_tear * 124.0)
+
+    # Very short vitreous (glass-like) fracture pings characterizing silicate slag.
+    for freq, amp, decay in (
+        (2340.0, 0.24, 92.0),
+        (3190.0, 0.26, 106.0),
+        (4270.0, 0.20, 126.0),
+        (5820.0, 0.14, 152.0),
+    ):
+        y += amp * np.sin(2.0 * np.pi * freq * t) * np.exp(-t * decay)
+
+    # Irregular, organically clustered glassy slag shards tapering off after the crack.
+    shard_events = (
+        (0.074, 0.42, 3300.0, 3920.0),
+        (0.089, 0.24, 5100.0, 5620.0),
+        (0.118, 0.35, 2850.0, 3110.0),
+        (0.131, 0.19, 6100.0, 4880.0),
+        (0.173, 0.29, 3950.0, 2680.0),
+        (0.191, 0.16, 4700.0, 6240.0),
+        (0.242, 0.24, 3250.0, 3670.0),
+        (0.293, 0.19, 5400.0, 4520.0),
+        (0.329, 0.21, 3850.0, 3340.0),
+    )
+    for t0, amp, noise_hz, ping_hz in shard_events:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.025 * SR))
+        if m <= 0:
+            continue
+        s = np.arange(m, dtype=np.float32) / SR
+        chip_noise = biquad_bandpass(
+            rng.standard_normal(m).astype(np.float32), noise_hz, q=3.1
+        )
+        # Dual inharmonic micro-partials give each chip a brittle glassy tick, not a pure beep.
+        ping = (
+            0.65 * np.sin(2.0 * np.pi * ping_hz * s)
+            + 0.35 * np.sin(2.0 * np.pi * (ping_hz * 1.43) * s)
+        ) * np.exp(-s * 160.0)
+        y[i0 : i0 + m] += amp * (chip_noise * np.exp(-s * 175.0) + 0.44 * ping)
+
+    return one_pole_hp(y, 200.0)
+
+
 # Every sound, with the length of its fade-out in milliseconds
 SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "rabbit-alarm": (rabbit_alarm, 40.0),
@@ -914,6 +1165,10 @@ SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "mill-turn": (mill_turn, 140.0),
     "shaft-creak": (shaft_creak, 60.0),
     "shaft-snap": (shaft_snap, 40.0),
+    "bellows-puff": (bellows_puff, 140.0),
+    "helve-thud": (helve_thud, 140.0),
+    "bloomery-roar": (bloomery_roar, 12.0),
+    "slag-crack": (slag_crack, 45.0),
 }
 
 

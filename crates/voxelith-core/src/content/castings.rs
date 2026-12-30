@@ -172,12 +172,17 @@ impl PackFile<'_> {
             ),
             // Nobody would have to hammer it, however little metal it took.
             (
-                piece.is_none_or(|it| it.billet != Some(output)),
+                piece.is_none_or(|it| {
+                    it.billet != Some(output) && !it.is_bloom(output)
+                }),
                 key,
                 "makes something that only a hammer can begin",
             ),
             (
-                melts.is_none_or(|(of, _)| of.ingot == metal.ingot),
+                melts
+                    .map(|(of, _)| of)
+                    .or(metals.blooming(output).map(|(of, _)| of))
+                    .is_none_or(|of| of.ingot == metal.ingot),
                 key,
                 "turns one metal into another",
             ),

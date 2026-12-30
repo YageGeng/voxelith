@@ -1,0 +1,13 @@
+{
+  "ingredients": [
+    {
+      "item": "clay",
+      "count": 4
+    },
+    "quartz-shard"
+  ],
+  "output": {
+    "item": "fire-clay",
+    "count": 4
+  }
+}

@@ -33,6 +33,10 @@ pub struct Metal {
     /// The least tier of an anvil on which it can be forged.
     #[builder(default)]
     pub anvil: u8,
+    /// What a furnace makes of its ore, and an anvil an ingot. Only metal that no crucible
+    /// melts has one.
+    #[builder(default)]
+    pub bloom: Option<Bloom>,
     /// What a crucible takes, and how many units one piece gives.
     pub smelts: Box<[(ItemId, u16)]>,
     /// The pure metals of an alloy, with the least and the most percent of each.
@@ -47,6 +51,14 @@ pub struct Metal {
     /// The percent of every pure metal that counts when this one melts again. The main one
     /// comes last.
     pure: Box<[(ItemId, u8)]>,
+}
+
+/// A lump of metal and slag out of a furnace.
+#[derive(Debug, Clone)]
+pub struct Bloom {
+    pub item: ItemId,
+    /// What the furnace takes. Each piece counts like a bit.
+    pub ores: Box<[ItemId]>,
 }
 
 /// What would run out of a crucible, whether it is hot enough or not.
@@ -69,9 +81,17 @@ struct MetalFile {
     billet: Option<String>,
     melts: u16,
     anvil: Option<u8>,
+    bloom: Option<BloomFile>,
     smelts: BTreeMap<String, u16>,
     alloy: Option<BTreeMap<String, [u8; 2]>>,
     spoils: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BloomFile {
+    item: String,
+    ores: Vec<String>,
 }
 
 impl Quotable for Metal {
@@ -83,6 +103,7 @@ impl Quotable for Metal {
             "forges" => self.forges().to_string(),
             "nuggets" => (Self::INGOT / nugget).to_string(),
             "anvil" => self.anvil.to_string(),
+            "charge" => self.bloom.as_ref().map(|_| self.charge())?.to_string(),
             _ => return None,
         })
     }
@@ -92,7 +113,12 @@ impl Metal {
     /// The units in one ingot.
     pub const INGOT: u16 = 100;
     /// The degrees that anything about metal and fire can have.
-    pub(super) const DEGREES: RangeInclusive<u16> = 100..=3000;
+    pub(in crate::content) const DEGREES: RangeInclusive<u16> = 100..=3000;
+
+    /// Tell whether this is the metal as it comes out of a furnace.
+    pub fn is_bloom(&self, item: ItemId) -> bool {
+        self.bloom.as_ref().is_some_and(|bloom| bloom.item == item)
+    }
 
     /// Tell from how many degrees on a hammer moves it.
     pub fn forges(&self) -> u16 {
@@ -102,6 +128,11 @@ impl Metal {
     /// Tell how many units one bit has. Every other amount of metal is made of whole bits.
     pub fn bit(&self) -> u16 {
         self.bit
+    }
+
+    /// Count the pieces of ore that make a bloom, and later an ingot.
+    pub fn charge(&self) -> u16 {
+        self.bits_in(Self::INGOT)
     }
 
     /// Count the bits in some metal, which rounds down.
@@ -211,11 +242,15 @@ impl Metal {
 }
 
 impl Entry for Metal {
-    /// Finds the only metal of an ingot, a bit, a billet or anything else that melts.
+    /// Finds the only metal of an ingot, a bit, a billet, a bloom, its ore or anything else
+    /// that melts.
     fn keys(&self) -> impl Iterator<Item = u16> {
         let forms = [self.ingot, self.bits].into_iter().chain(self.billet);
         let smelted = self.smelts.iter().map(|it| it.0);
-        forms.chain(smelted).map(|item| item.0)
+        let bloom = self.bloom.iter();
+        let bloom =
+            bloom.flat_map(|it| it.ores.iter().copied().chain([it.item]));
+        forms.chain(smelted).chain(bloom).map(|item| item.0)
     }
 
     /// Translate every form.
@@ -225,6 +260,7 @@ impl Entry for Metal {
             ingot,
             bits,
             billet,
+            bloom,
             smelts,
             alloy,
             spoils,
@@ -237,6 +273,10 @@ impl Entry for Metal {
         let mixed = alloy.iter_mut().map(|(item, _)| item);
         let mixed = mixed.chain(pure.iter_mut().map(|(item, _)| item));
         let forms = [ingot, bits].into_iter().chain(billet).chain(spoils);
+        let bloom = bloom.iter_mut();
+        let bloom =
+            bloom.flat_map(|it| it.ores.iter_mut().chain([&mut it.item]));
+        let forms = forms.chain(bloom);
         for item in forms.chain(smelted).chain(mixed) {
             *item = (ids.item)(*item)?;
         }
@@ -293,7 +333,47 @@ impl PackBook for MetalBook {
             .transpose()?;
         let billet = raw.billet.as_ref();
         let billet = billet.map(|name| item("billet", name)).transpose()?;
+        let ingot = item("ingot", &raw.ingot)?;
+        let bloom = raw.bloom.as_ref().map(|bloom| {
+            let ores = bloom.ores.iter().enumerate().map(|(index, name)| {
+                let key = format!("bloom.ores[{index}]");
+                let ore = file.item(key.clone(), name, known.items)?;
+                // Bits can go back into the furnace.
+                let free = self.of(ore).is_none();
+                let formed = Some(ore) == billet || ore == ingot;
+                let def = known.items.def(ore);
+                // A click with coal would never tell which of both it is.
+                let uniform =
+                    def.is_some_and(|it| it.is_uniform() && it.coal.is_none());
+                file.check([
+                    (free, &key, "another metal has this item"),
+                    (!formed && uniform, &key, "expected ore or bits"),
+                ])?;
+                Ok(ore)
+            });
+            let ores = ores.collect::<Result<Box<[_]>, ContentError>>()?;
+            file.check_unique("bloom.ores", ores.iter().copied())?;
+            let item = item("bloom.item", &bloom.item)?;
+            file.check_product("bloom.item", item, known.items)?;
+            file.check([
+                (!ores.is_empty(), "bloom.ores", "expected some ore"),
+                (
+                    !ores.contains(&item)
+                        && Some(item) != billet
+                        && smelts.iter().all(|it| it.0 != item),
+                    "bloom.item",
+                    "expected something that nobody melts",
+                ),
+            ])?;
+            Ok::<_, ContentError>(Bloom { item, ores })
+        });
+        let bloom = bloom.transpose()?;
         file.check([
+            (
+                bloom.is_none() || raw.billet.is_some(),
+                "bloom",
+                "expected a metal that a hammer moves",
+            ),
             (
                 raw.alloy.is_none() || (2..=Self::KINDS).contains(&alloy.len()),
                 "alloy",
@@ -318,7 +398,6 @@ impl PackBook for MetalBook {
                 "expected a tier that some anvil has",
             ),
         ])?;
-        let ingot = item("ingot", &raw.ingot)?;
         let bits = item("bits", &raw.bits)?;
         // A metal whose bits never melt is refused below, whatever one of them counts.
         let bit = smelts.iter().find(|(item, _)| *item == bits);
@@ -328,6 +407,7 @@ impl PackBook for MetalBook {
             .bit(bit.map_or(Metal::INGOT, |&(_, units)| units))
             .pure(Metal::shares(&alloy, spoils.unwrap_or(ingot)))
             .billet(billet)
+            .bloom(bloom)
             .melts(raw.melts)
             .anvil(raw.anvil.unwrap_or_default())
             .smelts(smelts)
@@ -406,10 +486,18 @@ impl MetalBook {
         self.of(ingot).filter(|metal| metal.ingot == ingot)
     }
 
-    /// Find the metal of an ingot, or of a piece that somebody works on.
+    /// Find the metal of an ingot, of a bloom, or of a piece that somebody works on.
     pub fn of_piece(&self, item: ItemId) -> Option<&Metal> {
-        self.of(item)
-            .filter(|it| it.ingot == item || it.billet == Some(item))
+        self.of(item).filter(|it| {
+            it.ingot == item || it.billet == Some(item) || it.is_bloom(item)
+        })
+    }
+
+    /// Find the metal that a furnace gets out of this ore, and the bloom that it makes.
+    pub fn blooming(&self, ore: ItemId) -> Option<(&Metal, ItemId)> {
+        let metal = self.of(ore)?;
+        let bloom = metal.bloom.as_ref()?;
+        bloom.ores.contains(&ore).then_some((metal, bloom.item))
     }
 
     /// Tell what one piece of an item gives in a crucible, and how many units of it.

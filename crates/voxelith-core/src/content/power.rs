@@ -5,15 +5,16 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockDef, BlockModel, BlockRegistry, Container, ContentError, Process,
-    ProcessBook, Quotable,
+    BlockDef, BlockModel, BlockRegistry, Container, ContentError, Metal,
+    Process, ProcessBook, Quotable,
     card::ModelLimits,
     def::Remap,
     index::{Book, Entry},
     pack::{Known, PackFile, PackLoader},
 };
 use crate::{
-    BlockId, Face, Labor, Machine, PartKind, PowerPart, WindSite, Windmill,
+    BlockId, Face, Labor, Machine, PartKind, PowerPart, Task, WindSite,
+    Windmill,
 };
 
 /// One block of a file, whichever way it lies, with whatever turns inside of it.
@@ -25,6 +26,9 @@ pub struct Powered {
     part: PowerPart,
     #[builder(default)]
     model: Option<Arc<BlockModel>>,
+    /// The hammer of a machine, which the shaft lifts and lets go.
+    #[builder(default)]
+    arm: Option<Arc<BlockModel>>,
 }
 
 /// Everything that turns, by its block. Packs can do without any.
@@ -43,10 +47,15 @@ impl Entry for Powered {
             first,
             part,
             model,
+            arm,
         } = self;
         let mut part = *part;
-        if let PartKind::Machine(machine) = &mut part.kind {
-            machine.station = (ids.block)(machine.station)?;
+        if let PartKind::Machine(Machine {
+            task: Task::Batches { station, .. },
+            ..
+        }) = &mut part.kind
+        {
+            *station = (ids.block)(*station)?;
         }
         Some(
             Self::builder()
@@ -54,6 +63,7 @@ impl Entry for Powered {
                 .first(*first)
                 .part(part)
                 .model(model.clone())
+                .arm(arm.clone())
                 .build(),
         )
     }
@@ -101,6 +111,8 @@ struct PowerFile {
     limit: Option<f32>,
     /// What turns inside. It shows a shaft from the north to the south.
     model: Option<String>,
+    /// What goes up and down in front of the block. It shows the block looking north.
+    arm: Option<String>,
     windmill: Option<WindmillFile>,
     machine: Option<MachineFile>,
 }
@@ -122,8 +134,11 @@ struct MachineFile {
     rated_rpm: f32,
     least_rpm: f32,
     /// The block at which hands do the same, or the machine itself.
-    station: String,
-    pace: f32,
+    station: Option<String>,
+    pace: Option<f32>,
+    /// What a hammer has instead.
+    tier: Option<u8>,
+    cams: Option<f32>,
 }
 
 impl WindmillFile {
@@ -181,19 +196,44 @@ impl MachineFile {
                 "expected a speed above zero up to the rated one",
             ),
             (
-                (0.01..=100.).contains(&self.pace),
+                self.pace.is_none_or(|it| (0.01..=100.).contains(&it)),
                 "machine.pace",
                 "expected 0.01 to 100",
             ),
+            (self.tier != Some(0), "machine.tier", "expected 1 or more"),
+            (
+                self.cams.is_none_or(|it| (0.1..=20.).contains(&it)),
+                "machine.cams",
+                "expected 0.1 to 20",
+            ),
         ])?;
-        let station = file.block("machine.station", &self.station, blocks)?;
+        let station = self.station.as_ref();
+        let station = station
+            .map(|it| file.block("machine.station", it, blocks))
+            .transpose()?;
+        let task = match (station, self.pace, self.tier, self.cams) {
+            (Some(station), Some(pace), None, None)
+                if self.labor != Labor::Hammer =>
+            {
+                Task::Batches { station, pace }
+            },
+            (None, None, Some(tier), Some(cams))
+                if self.labor == Labor::Hammer =>
+            {
+                Task::Beats { tier, cams }
+            },
+            _ => {
+                let reason = "expected a tier and cams for a hammer, and a \
+                              station and a pace for anything else";
+                return Err(file.invalid("machine", reason));
+            },
+        };
         Ok(Machine::builder()
             .labor(self.labor)
             .kw(self.kw)
             .rated_rpm(self.rated_rpm)
             .least_rpm(self.least_rpm)
-            .station(station)
-            .pace(self.pace)
+            .task(task)
             .build())
     }
 }
@@ -211,7 +251,9 @@ impl Machine {
         const KEY: &str = "machine.station";
         let half = usize::from(layout.slots) / 2;
         let mut idle = true;
-        let work = processing.at(self.station).filter(|it| it.is_automatic());
+        let station = self.station().into_iter();
+        let work = station.flat_map(|it| processing.at(it));
+        let work = work.filter(|it| it.is_automatic());
         for process in work {
             idle = false;
             let input = process.input.map(|input| input.item);
@@ -363,14 +405,16 @@ impl PowerBook {
                 "expected a torque above zero",
             ),
         ])?;
-        let model = raw
-            .model
-            .as_ref()
-            .map(|name| {
-                let file = file.model("model", name)?;
-                BlockModel::load(&file, ModelLimits::MOVING).map(Arc::new)
-            })
-            .transpose()?;
+        let [model, arm] =
+            [("model", &raw.model), ("arm", &raw.arm)].map(|(key, name)| {
+                let name = name.as_ref();
+                name.map(|name| {
+                    let file = file.model(key, name)?;
+                    BlockModel::load(&file, ModelLimits::MOVING).map(Arc::new)
+                })
+                .transpose()
+            });
+        let (model, arm) = (model?, arm?);
         for (index, name) in raw.blocks.iter().enumerate() {
             let key = format!("blocks[{index}]");
             let id = file.block(key.clone(), name, blocks)?;
@@ -393,7 +437,22 @@ impl PowerBook {
                         "only a block with a facing has sides",
                     ),
                 ])?;
-                if let PartKind::Machine(machine) = &kind {
+                let beats = matches!(
+                    kind,
+                    PartKind::Machine(Machine {
+                        task: Task::Beats { .. },
+                        ..
+                    })
+                );
+                file.check([(
+                    raw.arm.is_some() == beats
+                        && (!beats || def.facing().is_some()),
+                    "arm",
+                    "expected the hammer of a machine with cams and a facing",
+                )])?;
+                if let PartKind::Machine(machine) = &kind
+                    && !beats
+                {
                     let sorted =
                         def.container.filter(|it| it.sections.is_some());
                     let layout = sorted.ok_or_else(|| {
@@ -408,6 +467,7 @@ impl PowerBook {
                         .first(block == id)
                         .part(raw.part(kind, def))
                         .model(model.clone())
+                        .arm(arm.clone())
                         .build(),
                 );
             }
@@ -429,10 +489,20 @@ impl PowerBook {
         self.entry(block)?.model.as_ref()
     }
 
-    /// List all blocks with something that turns.
+    /// Lend the hammer in front of a block.
+    pub fn arm(&self, block: BlockId) -> Option<&Arc<BlockModel>> {
+        self.entry(block)?.arm.as_ref()
+    }
+
+    /// List all blocks with something that moves, once for each model.
     pub fn models(&self) -> impl Iterator<Item = (BlockId, &Arc<BlockModel>)> {
         let entries = self.all().iter();
-        entries.filter_map(|it| Some((it.block, it.model.as_ref()?)))
+        entries.flat_map(|it| {
+            it.model
+                .iter()
+                .chain(&it.arm)
+                .map(|model| (it.block, model))
+        })
     }
 
     /// Tell what a machine does, whichever way it stands.
@@ -441,6 +511,21 @@ impl PowerBook {
             PartKind::Machine(machine) => Some(machine),
             _ => None,
         }
+    }
+
+    /// List the hammers that beat blooms of a metal, each of them only once.
+    pub(super) fn hammers_for(
+        &self,
+        metal: &Metal,
+    ) -> impl Iterator<Item = BlockId> {
+        let entries = self.all().iter().filter(|it| it.first);
+        entries.filter_map(|it| match it.part.kind {
+            PartKind::Machine(Machine {
+                task: Task::Beats { tier, .. },
+                ..
+            }) => metal.yields_to(tier).then_some(it.block),
+            _ => None,
+        })
     }
 
     /// List the machines that do some work of hands by themselves, each of them only once.
@@ -452,7 +537,7 @@ impl PowerBook {
         let entries = entries.filter(|_| process.is_automatic());
         entries.filter_map(move |it| match &it.part.kind {
             PartKind::Machine(machine) => process
-                .is_at(machine.station)
+                .is_at(machine.station()?)
                 .then_some((it.block, machine)),
             _ => None,
         })

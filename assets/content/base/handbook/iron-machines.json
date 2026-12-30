@@ -40,6 +40,26 @@
         "clutch",
         "brake"
       ]
+    },
+    {
+      "code": "bloom",
+      "feat": "bloom"
+    },
+    {
+      "code": "iron",
+      "obtain": [
+        "iron-pickaxe"
+      ]
+    },
+    {
+      "code": "helve",
+      "feat": "helve"
+    },
+    {
+      "code": "iron-anvil",
+      "obtain": [
+        "iron-anvil"
+      ]
     }
   ]
 }

@@ -1,6 +1,6 @@
 //! Match a recipe for each batch and retain the exact cost of each occupied cell.
 use super::{Inventory, InventoryData, ItemStack, Slot, area::Area};
-use crate::{Content, Ingredient, RecipeInput, content::RecipeGrid};
+use crate::{Bar, Content, Ingredient, Load, RecipeInput, content::RecipeGrid};
 
 /// One batch of the recipe that fits the grid.
 struct Craft {
@@ -47,6 +47,16 @@ impl Craft {
         content.recipes.suited(cells).find_map(|recipe| {
             let costs = recipe.shape.costs(&content.items, &grid)?;
             let (item, count) = recipe.output;
+            // A recipe gives back what one ingot has. Whoever has joined more of them loses
+            // less by finishing the piece.
+            let spent = cells.iter().zip(&costs).filter(|(_, it)| it.is_some());
+            let mut loads = spent.filter_map(|(cell, _)| cell.as_ref()?.load);
+            if loads.any(|load| match load {
+                Load::Billet(it) => it.voxels() / Bar::INGOT > 1,
+                Load::Melt(_) => false,
+            }) {
+                return None;
+            }
             let used = cells.iter().zip(&costs);
             let used = used.filter_map(|(cell, cost)| {
                 cost.is_some().then_some(cell.as_ref()).flatten()

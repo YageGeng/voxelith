@@ -353,9 +353,17 @@ pub enum Noise {
     Crushing,
     /// A shaft breaks, or a storm takes sails away.
     Snap,
+    /// Air rushes out of bellows into the coals.
+    Bellows,
+    /// The head of a helve hammer comes down on a bloom.
+    Helve,
+    /// A piece of slag comes off a bloom.
+    Slag,
 }
 
 impl Noise {
     /// How many blocks away anybody can hear it.
     pub const REACH: f64 = 32.;
+    /// How far from the middle of its anvil a helve hammer sounds, on its own side.
+    pub const SIDE: f64 = 0.25;
 }

@@ -1,0 +1,11 @@
+{
+  "shape": ["C", "B"],
+  "keys": {
+    "B": "fire-bricks",
+    "C": "fire-clay"
+  },
+  "output": {
+    "item": "bloomery-chimney",
+    "count": 1
+  }
+}

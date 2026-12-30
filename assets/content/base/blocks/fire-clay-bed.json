@@ -1,0 +1,14 @@
+{
+  "code": "fire-clay-bed",
+  "tags": ["creative"],
+  "hardness": 1.2,
+  "tool": "shovel",
+  "tier": 0,
+  "drops": [{"item": "fire-clay", "count": [4, 4], "chance": 1.0}],
+  "solid": true,
+  "cellar_wall": true,
+  "random_rotation": true,
+  "textures": {
+    "all": "block/fire_clay_bed"
+  }
+}

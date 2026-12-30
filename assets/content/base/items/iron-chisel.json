@@ -1,0 +1,64 @@
+{
+  "code": "iron-chisel",
+  "tags": [
+    "iron-tools"
+  ],
+  "texture": "item/iron_chisel",
+  "grip": "handle",
+  "model": {
+    "boxes": [
+      {
+        "box": [
+          7,
+          0,
+          7,
+          9,
+          5,
+          9
+        ],
+        "texture": "item3d/tool_handle"
+      },
+      [
+        7,
+        5,
+        7,
+        9,
+        11,
+        8
+      ],
+      [
+        6,
+        11,
+        7,
+        10,
+        12,
+        8
+      ],
+      {
+        "box": [
+          6,
+          12,
+          7,
+          10,
+          13,
+          8
+        ],
+        "texture": "item3d/tool_iron_edge"
+      }
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_iron"
+  },
+  "max_stack": 1,
+  "tool": {
+    "kind": "chisel",
+    "tier": 4,
+    "speed": 1.0,
+    "durability": 1200
+  },
+  "contains": {
+    "item": "iron-bits",
+    "count": 20
+  }
+}

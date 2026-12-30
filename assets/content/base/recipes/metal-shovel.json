@@ -1,5 +1,5 @@
 {
-  "variants": ["copper", "tin-bronze", "bismuth-bronze", "black-bronze", "poor-bronze"],
+  "variants": ["copper", "tin-bronze", "bismuth-bronze", "black-bronze", "poor-bronze", "iron"],
   "shape": ["H", "S"],
   "keys": {"H": "{variant}-shovel-head", "S": "stick"},
   "output": {"item": "{variant}-shovel", "count": 1}

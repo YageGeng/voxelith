@@ -1,0 +1,40 @@
+{
+  "code": "iron-ingot",
+  "texture": "item/iron_ingot",
+  "display_size": 0.4,
+  "model": {
+    "boxes": [
+      [
+        3,
+        0,
+        5,
+        13,
+        1,
+        11
+      ],
+      [
+        4,
+        1,
+        6,
+        12,
+        2,
+        10
+      ],
+      {
+        "box": [
+          5,
+          2,
+          7,
+          11,
+          3,
+          9
+        ],
+        "texture": "item3d/tool_iron_edge"
+      }
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_iron"
+  },
+  "max_stack": 16
+}

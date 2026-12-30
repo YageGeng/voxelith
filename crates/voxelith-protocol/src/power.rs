@@ -74,5 +74,7 @@ pub enum EngineState {
     Slow,
     /// Something holds the whole network.
     Held,
+    /// The bloom on the anvil is too cold for the hammer.
+    Cold,
     Working,
 }

@@ -2,8 +2,8 @@
 use bevy::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, CharStage, Charring, CoverFlaw, Face, Firmness, Forge,
-    Hearth, Hot, Load, Melt, Smoulder,
+    BlockId, BlockPos, BloomeryStop, CharStage, Charring, CoverFlaw, Embers,
+    Face, Firmness, Forge, Hearth, Hot, ItemStack, Load, Melt, Smoulder,
 };
 use voxelith_protocol::FirePit;
 
@@ -179,11 +179,31 @@ impl Label<'_> {
             },
         };
         parts.push(locale.format("forge.degrees", &degrees));
+        if lit && forge.blown {
+            parts.push(locale.text("forge.blown").to_owned());
+        }
         let pours = wanted.saturating_add(Forge::TO_POUR);
-        if !melts && forge.degrees >= wanted {
+        // Whoever waits for more heat over still coals waits for nothing.
+        let Embers { burns, rests, .. } = forge.embers;
+        let scant = lit
+            && !melts
+            && !forge.blown
+            && rests < wanted + Self::SCANT
+            && forge.degrees.abs_diff(rests) <= Self::NEAR;
+        if scant {
+            let degrees = [("degrees", rests.to_string())];
+            parts.push(locale.format("forge.rest", &degrees));
+        } else if !melts && forge.degrees >= wanted {
             parts.push(locale.text("forge.glows").to_owned());
         } else if melts && forge.degrees >= pours {
             parts.push(locale.text("forge.liquid").to_owned());
+        } else if melts
+            && lit
+            && burns < pours
+            && forge.degrees.saturating_add(Self::NEAR) >= burns
+        {
+            let degrees = [("degrees", burns.to_string())];
+            parts.push(locale.format("forge.utmost", &degrees));
         } else if melts && forge.degrees >= wanted {
             let left = pours - forge.degrees;
             let left = [("degrees", left.to_string())];
@@ -194,6 +214,95 @@ impl Label<'_> {
             parts.push(locale.format("forge.needs", &left));
         }
         parts.extend(self.too_hot(forge.degrees));
+        Some(parts)
+    }
+
+    /// So few degrees more than a hammer needs are gone after a blow or two.
+    const SCANT: u16 = 100;
+    /// How far below its end the heat of a piece may look.
+    const NEAR: u16 = 5;
+
+    /// Tell what is in a furnace, and what to do there next.
+    pub(super) fn bloomery(
+        &self,
+        lit: bool,
+        pit: &FirePit,
+    ) -> Option<Vec<String>> {
+        let (content, locale) = (self.content, self.locale);
+        let text = |key| locale.text(key).to_owned();
+        let inside = pit.bloomery?;
+        let def = content.fire.as_ref()?.bloomery?;
+        let name =
+            |item| Some(locale.item(content.items.def(item)?).to_owned());
+        let mut parts = Vec::new();
+        if let Some(blooms) = inside.blooms {
+            let Insight::Blooms(degrees) = self.insight else {
+                return Some(parts);
+            };
+            let args = [
+                ("name", name(blooms.item)?),
+                ("count", blooms.count.to_string()),
+                ("degrees", degrees.to_string()),
+            ];
+            parts.push(locale.format("bloomery.ready", &args));
+            let warning = self.too_hot(degrees);
+            parts.push(warning.unwrap_or_else(|| text("bloomery.take")));
+            return Some(parts);
+        }
+        let batch = inside.batch(content);
+        if lit {
+            let hours = Self::hours(pit.fuel_minutes);
+            parts.push(locale.format("bloomery.left", &hours));
+            let count = [("count", batch.to_string())];
+            parts.push(locale.format("bloomery.makes", &count));
+            return Some(parts);
+        }
+        let charge = inside.ore.map_or(0, |ore| {
+            let metal = content.metals.blooming(ore.item);
+            metal.map_or(0, |(metal, _)| metal.charge())
+        });
+        for (stack, most) in
+            [(inside.ore, def.batch * charge), (inside.coal, def.batch)]
+        {
+            let Some(stack) = stack else {
+                continue;
+            };
+            let args = [
+                ("name", name(stack.item)?),
+                ("count", stack.count.to_string()),
+                ("most", most.to_string()),
+            ];
+            parts.push(locale.format("bloomery.holds", &args));
+        }
+        if batch > 0 {
+            let count = [("count", batch.to_string())];
+            parts.push(locale.format("bloomery.makes", &count));
+        }
+        let short = |ore: ItemStack| {
+            let count = charge.saturating_sub(ore.count);
+            let args =
+                [("name", name(ore.item)?), ("count", count.to_string())];
+            (count > 0).then(|| locale.format("bloomery.more", &args))
+        };
+        parts.push(if !pit.chimney {
+            text(BloomeryStop::Chimney.key())
+        } else if inside.hours_left > 0. {
+            text("bloomery.paused")
+        } else if batch > 0 {
+            text("kiln.light")
+        } else if let Some(ore) = inside.ore {
+            // Fuel that another pack has made too weak only comes out by hand.
+            let fuel = if inside.coal.is_some() {
+                "bloomery.unload"
+            } else {
+                "bloomery.fuel"
+            };
+            short(ore).unwrap_or_else(|| text(fuel))
+        } else if inside.coal.is_some() {
+            text("bloomery.ore")
+        } else {
+            text("bloomery.empty")
+        });
         Some(parts)
     }
 
@@ -277,7 +386,9 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use bevy::time::TimeUpdateStrategy;
-    use voxelith_core::{Cast, ChunkPos, HeldSlot, ItemId, ItemStack};
+    use voxelith_core::{
+        Bloomery, Cast, ChunkPos, Embers, HeldSlot, ItemId, ItemStack,
+    };
     use voxelith_protocol::{CastChanged, ForgeWork, TerrainEvent};
 
     use super::*;
@@ -291,6 +402,13 @@ mod tests {
 
     impl Workshop {
         const AT: BlockPos = BlockPos(IVec3::new(7, 7, 9));
+
+        /// Look up how hot some coal gets.
+        fn embers(&self, code: &str) -> Embers {
+            let content = &self.0.0.world().resource::<ClientContent>().0;
+            let def = content.items.def(self.item(code)).unwrap();
+            def.coal.expect(code).embers
+        }
 
         /// Stand in a layer of air.
         fn new() -> Self {
@@ -408,8 +526,10 @@ mod tests {
         };
         let [empty, full] = [0, 100].map(crucible);
         let ingots = ItemStack::builder().item(metal).count(2).build();
+        let embers = shop.embers("charcoal");
         let forge = |lit, fuel, work, degrees| {
-            let forge = Some(ForgeWork { work, degrees });
+            let forge = ForgeWork::builder().work(work).degrees(degrees);
+            let forge = Some(forge.embers(embers).build());
             let pit = FirePit::builder().pos(pos).fuel_minutes(fuel);
             Aim::Pit {
                 pos,
@@ -418,6 +538,11 @@ mod tests {
                 replica: Some(pit.forge(forge).build()),
             }
         };
+        // Over lignite copper melts, but never gets hot enough to pour at leisure.
+        let weak_work = ForgeWork::builder().work(Some(full)).degrees(1100);
+        let weak_work = weak_work.embers(shop.embers("lignite")).build();
+        let weak = FirePit::builder().pos(pos).fuel_minutes(60);
+        let weak = weak.forge(Some(weak_work)).build();
         for (aim, expected) in [
             (
                 forge(false, 0, None, 20),
@@ -438,6 +563,15 @@ mod tests {
             (
                 forge(true, 60, Some(full), 1184),
                 "炭还能烧 1.0 小时 · 铜 100 / 200 单位 · 1184°C · 化开了，用木钳夹出来 · 太烫了，副手拿木钳再夹",
+            ),
+            (
+                Aim::Pit {
+                    pos,
+                    kind: Hearth::Forge,
+                    lit: true,
+                    replica: Some(weak),
+                },
+                "炭还能烧 1.0 小时 · 铜 100 / 200 单位 · 1100°C · 这种燃料最多 1100°C，要更热就换木炭 · 太烫了，副手拿木钳再夹",
             ),
             (
                 forge(false, 0, Some(ingots), 45),
@@ -474,6 +608,144 @@ mod tests {
             let expected =
                 format!("{name} · 柴火只有 {degrees}°C，铜要 1084°C 才化");
             assert_eq!(shop.read(aim), expected);
+        }
+    }
+
+    /// Iron over still coals gets no hotter by waiting, which the label tells. Other metal is
+    /// hot enough as it is.
+    #[test]
+    fn still_coals_ask_for_bellows() {
+        let mut shop = Workshop::new();
+        let pos = Workshop::AT;
+        let embers = shop.embers("charcoal");
+        let mut read = |code: &str, degrees, blown| {
+            let ingot = ItemStack::builder().item(shop.item(code)).count(1);
+            let forge = ForgeWork::builder()
+                .work(Some(ingot.build()))
+                .degrees(degrees)
+                .embers(embers)
+                .blown(blown)
+                .build();
+            let pit = FirePit::builder().pos(pos).fuel_minutes(60);
+            shop.read(Aim::Pit {
+                pos,
+                kind: Hearth::Forge,
+                lit: true,
+                replica: Some(pit.forge(Some(forge)).build()),
+            })
+        };
+        let rest = "750°C 就是余火的头，压风箱才更热";
+        assert!(read("iron-ingot", 750, false).contains(rest));
+        assert!(!read("iron-ingot", 600, false).contains(rest));
+        let blown = read("iron-ingot", 1100, true);
+        assert!(blown.contains("正在鼓风 · 烧红了"), "{blown}");
+        assert!(read("copper-ingot", 750, false).contains("烧红了"));
+        // What the wind has heated stays hot, and asks for nothing but tongs.
+        let kept = read("iron-ingot", 1230, false);
+        assert!(!kept.contains(rest) && kept.contains("烧红了"), "{kept}");
+    }
+
+    /// A furnace tells what is in there and what it still needs, and in the end that the
+    /// blooms are ready.
+    #[test]
+    fn furnaces_tell_what_they_need() {
+        let mut shop = Workshop::new();
+        let pos = Workshop::AT;
+        let stack = |code: &str, count| {
+            Some(
+                ItemStack::builder()
+                    .item(shop.item(code))
+                    .count(count)
+                    .build(),
+            )
+        };
+        let [ore, coal, blooms, bits, weak] = [
+            ("iron-nugget", 45),
+            ("charcoal", 3),
+            ("iron-bloom", 2),
+            ("iron-bits", 19),
+            ("lignite", 3),
+        ]
+        .map(|(code, count)| stack(code, count));
+        let world = shop.0.0.world();
+        let now = world.resource::<ClientClock>().now().total_hours;
+        let load = Bloomery::builder().ore(ore).coal(coal);
+        let load = load.hours_left(0.).build();
+        let ready = Bloomery::builder().blooms(blooms).at(now).build();
+        let seven = Bloomery {
+            hours_left: 7.,
+            ..load
+        };
+        for (lit, chimney, inside, expected) in [
+            (
+                false,
+                true,
+                Bloomery::builder().build(),
+                "倒进铁矿粒，再加木炭",
+            ),
+            (
+                false,
+                false,
+                load,
+                "铁粒 45 / 120 · 木炭 3 / 6 · 能出 2 块 · 顶上要先放烟囱",
+            ),
+            (
+                false,
+                true,
+                load,
+                "铁粒 45 / 120 · 木炭 3 / 6 · 能出 2 块 · 用火把或弓钻点火",
+            ),
+            // What is short is told by its own name, because nothing else goes in with it.
+            (
+                false,
+                true,
+                Bloomery::builder().ore(bits).coal(coal).build(),
+                "铁碎块 19 / 120 · 木炭 3 / 6 · 再加 1 份铁碎块",
+            ),
+            (
+                false,
+                true,
+                Bloomery::builder().ore(ore).build(),
+                "铁粒 45 / 120 · 再加木炭、黑煤或无烟煤",
+            ),
+            (
+                false,
+                true,
+                Bloomery::builder().ore(ore).coal(weak).build(),
+                "铁粒 45 / 120 · 褐煤 3 / 6 · 这样炼不了，空手右键取回来",
+            ),
+            (
+                false,
+                true,
+                Bloomery::builder().coal(coal).build(),
+                "木炭 3 / 6 · 再倒进铁矿粒",
+            ),
+            (true, true, seven, "还要烧 7.0 小时 · 能出 2 块"),
+            (
+                false,
+                true,
+                seven,
+                "铁粒 45 / 120 · 木炭 3 / 6 · 能出 2 块 · 火灭了，再点接着烧",
+            ),
+            (
+                false,
+                true,
+                ready,
+                "铁块 ×2，900°C · 太烫了，副手拿木钳再夹",
+            ),
+        ] {
+            let pit = FirePit::builder()
+                .pos(pos)
+                .fuel_minutes(if lit { 420 } else { 0 })
+                .bloomery(Some(inside))
+                .chimney(chimney);
+            let text = shop.read(Aim::Pit {
+                pos,
+                kind: Hearth::Bloomery,
+                lit,
+                replica: Some(pit.build()),
+            });
+            assert_eq!(text, format!("块炼炉 · {expected}"));
         }
     }
 

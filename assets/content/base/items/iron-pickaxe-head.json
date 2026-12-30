@@ -1,0 +1,94 @@
+{
+  "code": "iron-pickaxe-head",
+  "tags": [
+    "iron-heads"
+  ],
+  "texture": "item/iron_pickaxe_head",
+  "model": {
+    "boxes": [
+      [
+        7,
+        3,
+        7,
+        9,
+        5,
+        9
+      ],
+      [
+        4,
+        3,
+        7,
+        12,
+        4,
+        8
+      ],
+      [
+        3,
+        2,
+        7,
+        5,
+        3,
+        8
+      ],
+      {
+        "box": [
+          2,
+          1,
+          7,
+          4,
+          2,
+          8
+        ],
+        "texture": "item3d/tool_iron_edge"
+      },
+      {
+        "box": [
+          1,
+          0,
+          7,
+          2,
+          2,
+          8
+        ],
+        "texture": "item3d/tool_iron_edge"
+      },
+      [
+        11,
+        2,
+        7,
+        13,
+        3,
+        8
+      ],
+      {
+        "box": [
+          12,
+          1,
+          7,
+          14,
+          2,
+          8
+        ],
+        "texture": "item3d/tool_iron_edge"
+      },
+      {
+        "box": [
+          14,
+          0,
+          7,
+          15,
+          2,
+          8
+        ],
+        "texture": "item3d/tool_iron_edge"
+      }
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_iron"
+  },
+  "contains": {
+    "item": "iron-bits",
+    "count": 20
+  }
+}

@@ -1,0 +1,78 @@
+{
+  "variants": [
+    "tin",
+    "bismuth",
+    "black"
+  ],
+  "code": "{variant}-bronze-helve-head",
+  "tags": [
+    "bronze-heads",
+    "helve-heads"
+  ],
+  "texture": "item/{variant}_bronze_helve_head",
+  "model": {
+    "boxes": [
+      [
+        2,
+        1,
+        4,
+        6,
+        9,
+        12
+      ],
+      [
+        10,
+        1,
+        4,
+        14,
+        9,
+        12
+      ],
+      [
+        6,
+        7,
+        4,
+        10,
+        9,
+        12
+      ],
+      [
+        6,
+        1,
+        4,
+        10,
+        3,
+        12
+      ],
+      {
+        "box": [
+          1,
+          1,
+          4,
+          2,
+          9,
+          12
+        ],
+        "texture": "item3d/tool_{variant}_bronze_edge"
+      },
+      {
+        "box": [
+          14,
+          2,
+          5,
+          15,
+          8,
+          11
+        ],
+        "texture": "item3d/tool_{variant}_bronze_edge"
+      }
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_{variant}_bronze"
+  },
+  "contains": {
+    "item": "{variant}-bronze-bits",
+    "count": 20
+  }
+}

@@ -1,5 +1,5 @@
 {
-  "variants": ["copper", "tin-bronze", "bismuth-bronze", "black-bronze", "poor-bronze"],
+  "variants": ["copper", "tin-bronze", "bismuth-bronze", "black-bronze", "poor-bronze", "iron"],
   "ingredients": ["{variant}-ingot", {"tool": "chisel"}],
   "output": {"item": "{variant}-bits", "count": 20}
 }

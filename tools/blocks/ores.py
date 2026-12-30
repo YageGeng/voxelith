@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 
@@ -276,38 +277,56 @@ QUARTZ_STONE_COLORS: tuple[RGB, RGB, RGB] = (
 )
 
 
-class OreOverlayPainter:
-    """Build deterministic seamless ore overlay masks and paint mineral textures."""
+# The middle of an ellipse, its radius, its stretch along both axes, and how far it is turned.
+type Blob = tuple[float, float, float, float, float, float, float]
+# The color of a pocket of ore at an offset from its middle, if it is not the usual one.
+type Shade = Callable[[int, int], RGB | None]
+
+
+class OverlayPainter:
+    """Grow ore out of a score field until it covers as much of the rock as its grade asks for."""
 
     def __init__(self, ore: str, grade: str, target_cover: float) -> None:
-        """Store ore styling and grade coverage target for one overlay variant."""
+        """Store what one overlay shows, and how much of it."""
         self.ore = ore
         self.grade = grade
         self.target_cover = target_cover
-        self.style = ORE_STYLES[ore]
-        # Share the underlying rock pattern seed per ore so grades visually grow in place.
-        # Fresh RNG instances are created on every paint() call so plain and crystal
-        # variants never share mutable random state.
-        self.seed_key = "gold_v2" if ore == "gold" else ore
-        self.rng = random.Random()
-        self.grade_rng = random.Random()
 
-    def _mask(self) -> list[list[bool]]:
-        """Generate a toroidal boolean ore-body mask whose dilated footprint hits target_cover."""
-        shape = self.style.shape
-        if shape == "filaments":
-            raw = self._filament_score()
-        elif shape == "needles":
-            raw = self._needle_score()
-        elif shape == "seams":
-            raw = self._seam_score()
-        elif shape == "banded":
-            raw = self._banded_score()
-        elif shape == "pockets":
-            raw = self._pocket_score()
-        else:
-            raw = self._chunky_score()
+    @staticmethod
+    def _scatter(
+        rng: random.Random,
+        count: int,
+        radius_range: tuple[float, float],
+        stretch_ranges: tuple[tuple[float, float], tuple[float, float]],
+        min_dist: float,
+        angle_range: tuple[float, float],
+        shrink: float,
+    ) -> list[Blob]:
+        """Place wrap-around ellipses by rejection, each a little smaller than the last."""
+        blobs: list[Blob] = []
+        attempts = 0
+        while len(blobs) < count and attempts < 400:
+            attempts += 1
+            cx = rng.uniform(0.0, SIZE)
+            cy = rng.uniform(0.0, SIZE)
+            if attempts < 220 and any(
+                math.hypot(
+                    min(abs(cx - bx), SIZE - abs(cx - bx)),
+                    min(abs(cy - by), SIZE - abs(cy - by)),
+                )
+                < min_dist
+                for bx, by, *_ in blobs
+            ):
+                continue
+            r = rng.uniform(*radius_range) - len(blobs) * shrink
+            sx = rng.uniform(*stretch_ranges[0])
+            sy = rng.uniform(*stretch_ranges[1])
+            rot = rng.uniform(*angle_range)
+            blobs.append((cx, cy, max(1.2, r), sx, sy, math.cos(rot), math.sin(rot)))
+        return blobs
 
+    def _grow(self, raw: list[list[float]]) -> list[list[bool]]:
+        """Cut the scores off where the ore and its dark rim cover the target."""
         # Reserve room for the 1-pixel dark seating edge around each contiguous patch.
         rim_factor = {
             "poor": 0.56,
@@ -342,6 +361,92 @@ class OreOverlayPainter:
             else:
                 hi = mid - 1
         return best_mask
+
+    def _blob_max(
+        self,
+        x: int,
+        y: int,
+        blobs: list[Blob],
+    ) -> float:
+        """Compute toroidal soft-max closeness to a list of individually rotated ellipses."""
+        best = -2.0
+        for cx, cy, r, sx, sy, ca, sa in blobs:
+            dx = x - cx
+            dy = y - cy
+            if dx > SIZE / 2:
+                dx -= SIZE
+            elif dx < -SIZE / 2:
+                dx += SIZE
+            if dy > SIZE / 2:
+                dy -= SIZE
+            elif dy < -SIZE / 2:
+                dy += SIZE
+            rx = (dx * ca + dy * sa) / max(0.7, sx)
+            ry = (-dx * sa + dy * ca) / max(0.7, sy)
+            val = 1.0 - math.hypot(rx, ry) / max(1.0, r)
+            best = max(best, val)
+        return best
+
+    @staticmethod
+    def _prune_singletons(mask: list[list[bool]]) -> list[list[bool]]:
+        """Drop isolated 1-pixel specks so veins stay cohesive and chunky."""
+        out = [row[:] for row in mask]
+        for y in range(SIZE):
+            for x in range(SIZE):
+                if not mask[y][x]:
+                    continue
+                n = sum(
+                    mask[(y + dy) % SIZE][(x + dx) % SIZE]
+                    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                )
+                if n == 0:
+                    out[y][x] = False
+        return out
+
+    @staticmethod
+    def _opaque_fraction(mask: list[list[bool]]) -> float:
+        """Measure the fraction of pixels covered by ore body or its 4-neighbour dark edge."""
+        total = 0
+        for y in range(SIZE):
+            for x in range(SIZE):
+                if mask[y][x] or any(
+                    mask[(y + dy) % SIZE][(x + dx) % SIZE]
+                    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                ):
+                    total += 1
+        return total / (SIZE * SIZE)
+
+
+class OreOverlayPainter(OverlayPainter):
+    """Build deterministic seamless ore overlay masks and paint mineral textures."""
+
+    def __init__(self, ore: str, grade: str, target_cover: float) -> None:
+        """Store ore styling and grade coverage target for one overlay variant."""
+        super().__init__(ore, grade, target_cover)
+        self.style = ORE_STYLES[ore]
+        # Share the underlying rock pattern seed per ore so grades visually grow in place.
+        # Fresh RNG instances are created on every paint() call so plain and crystal
+        # variants never share mutable random state.
+        self.seed_key = "gold_v2" if ore == "gold" else ore
+        self.rng = random.Random()
+        self.grade_rng = random.Random()
+
+    def _mask(self) -> list[list[bool]]:
+        """Generate a toroidal boolean ore-body mask whose dilated footprint hits target_cover."""
+        shape = self.style.shape
+        if shape == "filaments":
+            raw = self._filament_score()
+        elif shape == "needles":
+            raw = self._needle_score()
+        elif shape == "seams":
+            raw = self._seam_score()
+        elif shape == "banded":
+            raw = self._banded_score()
+        elif shape == "pockets":
+            raw = self._pocket_score()
+        else:
+            raw = self._chunky_score()
+        return self._grow(raw)
 
     def _chunky_score(self) -> list[list[float]]:
         """Score irregular clustered mineral lobes without diagonal or grid repetition."""
@@ -512,83 +617,17 @@ class OreOverlayPainter:
         stretch_range: tuple[float, float],
         min_dist: float,
         angle_range: tuple[float, float] = (0.0, math.pi),
-    ) -> list[tuple[float, float, float, float, float, float, float]]:
-        """Place wrap-around anisotropic ellipses using rejection sampling to avoid linear patterns."""
-        blobs: list[tuple[float, float, float, float, float, float, float]] = []
-        attempts = 0
-        while len(blobs) < count and attempts < 400:
-            attempts += 1
-            cx = self.rng.uniform(0.0, SIZE)
-            cy = self.rng.uniform(0.0, SIZE)
-            if attempts < 220 and any(
-                math.hypot(
-                    min(abs(cx - bx), SIZE - abs(cx - bx)),
-                    min(abs(cy - by), SIZE - abs(cy - by)),
-                )
-                < min_dist
-                for bx, by, *_ in blobs
-            ):
-                continue
-            r = self.rng.uniform(*radius_range) - len(blobs) * 0.05
-            sx = self.rng.uniform(*stretch_range)
-            sy = self.rng.uniform(0.68, 1.08)
-            rot = self.rng.uniform(*angle_range)
-            blobs.append((cx, cy, max(1.2, r), sx, sy, math.cos(rot), math.sin(rot)))
-        return blobs
-
-    def _blob_max(
-        self,
-        x: int,
-        y: int,
-        blobs: list[tuple[float, float, float, float, float, float, float]],
-    ) -> float:
-        """Compute toroidal soft-max closeness to a list of individually rotated ellipses."""
-        best = -2.0
-        for cx, cy, r, sx, sy, ca, sa in blobs:
-            dx = x - cx
-            dy = y - cy
-            if dx > SIZE / 2:
-                dx -= SIZE
-            elif dx < -SIZE / 2:
-                dx += SIZE
-            if dy > SIZE / 2:
-                dy -= SIZE
-            elif dy < -SIZE / 2:
-                dy += SIZE
-            rx = (dx * ca + dy * sa) / max(0.7, sx)
-            ry = (-dx * sa + dy * ca) / max(0.7, sy)
-            val = 1.0 - math.hypot(rx, ry) / max(1.0, r)
-            best = max(best, val)
-        return best
-
-    @staticmethod
-    def _prune_singletons(mask: list[list[bool]]) -> list[list[bool]]:
-        """Drop isolated 1-pixel specks so veins stay cohesive and chunky."""
-        out = [row[:] for row in mask]
-        for y in range(SIZE):
-            for x in range(SIZE):
-                if not mask[y][x]:
-                    continue
-                n = sum(
-                    mask[(y + dy) % SIZE][(x + dx) % SIZE]
-                    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
-                )
-                if n == 0:
-                    out[y][x] = False
-        return out
-
-    @staticmethod
-    def _opaque_fraction(mask: list[list[bool]]) -> float:
-        """Measure the fraction of pixels covered by ore body or its 4-neighbour dark edge."""
-        total = 0
-        for y in range(SIZE):
-            for x in range(SIZE):
-                if mask[y][x] or any(
-                    mask[(y + dy) % SIZE][(x + dx) % SIZE]
-                    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
-                ):
-                    total += 1
-        return total / (SIZE * SIZE)
+    ) -> list[Blob]:
+        """Scatter wrap-around anisotropic ellipses that avoid linear patterns."""
+        return self._scatter(
+            self.rng,
+            count,
+            radius_range,
+            (stretch_range, (0.68, 1.08)),
+            min_dist,
+            angle_range,
+            shrink=0.05,
+        )
 
     def paint(self, *, crystal: bool) -> Grid:
         """Render the finished 32x32 transparent RGBA ore overlay."""
@@ -825,10 +864,19 @@ def ore_stone_colors(ore: str) -> tuple[RGB, RGB, RGB]:
     return st.stone_rim, st.stone_mid, st.stone_hi
 
 
-def ore_stones_side(ore: str, rng: random.Random) -> Grid:
+def ore_stone_shade(ore: str, dx: int, dy: int) -> RGB | None:
+    """Return the tarnish at one side of a pocket of ore that has any."""
+    if ore == "native_copper" and dx >= 1 and dy >= 0:
+        return (84, 168, 134)
+    if ore == "bismuthinite" and dx >= 1:
+        return (108, 168, 166)
+    return None
+
+
+def ore_stones_side(colors: tuple[RGB, RGB, RGB], rng: random.Random) -> Grid:
     """Paint loose stone sides embedded with clear ore patches in the lower 8-pixel band."""
     rows = loose_stones(random.Random("loose_stones"))
-    rim, mid, hi = ore_stone_colors(ore)
+    rim, mid, hi = colors
     # The loose-stones boxes sample rows 24..31 on vertical faces.
     centers = ((4, 26), (11, 28), (19, 26), (26, 28))
     for cx, cy in centers:
@@ -849,10 +897,12 @@ def ore_stones_side(ore: str, rng: random.Random) -> Grid:
     return rows
 
 
-def ore_stones_top(ore: str, rng: random.Random) -> Grid:
+def ore_stones_top(
+    colors: tuple[RGB, RGB, RGB], shade: Shade, rng: random.Random
+) -> Grid:
     """Paint loose stone tops with high-contrast ore veins clearly readable from 5+ blocks."""
     rows = loose_stones_top(random.Random("loose_stones_top"))
-    rim, mid, hi = ore_stone_colors(ore)
+    rim, mid, hi = colors
     # Place bold seated ore pockets right on each of the 4 actual stone top footprints.
     for idx, (x0, y0, x1, y1) in enumerate(LOOSE_STONE_REGIONS):
         w = x1 - x0
@@ -884,12 +934,8 @@ def ore_stones_top(ore: str, rng: random.Random) -> Grid:
                         # Top-left bright glint makes ore read vividly at distance.
                         if (dx <= -1 and dy <= 0) or (dx == 0 and dy == -1):
                             col = hi
-                        elif ore == "native_copper" and dx >= 1 and dy >= 0:
-                            col = (84, 168, 134)
-                        elif ore == "bismuthinite" and dx >= 1:
-                            col = (108, 168, 166)
                         else:
-                            col = mid
+                            col = shade(dx, dy) or mid
                         paint_pixel(rows, tx, ty, shift(col, rng.randint(-5, 5)))
     return rows
 
@@ -911,7 +957,9 @@ def build(out: Output) -> None:
     painters["quartz_vein_crystal"] = partial(quartz_vein, crystal=True)
 
     for ore in STONE_ORES:
-        painters[f"ore_stones_{ore}"] = partial(ore_stones_side, ore)
-        painters[f"ore_stones_{ore}_top"] = partial(ore_stones_top, ore)
+        painters[f"ore_stones_{ore}"] = partial(ore_stones_side, ore_stone_colors(ore))
+        painters[f"ore_stones_{ore}_top"] = partial(
+            ore_stones_top, ore_stone_colors(ore), partial(ore_stone_shade, ore)
+        )
 
     out.paint(f"{TEXTURES}/block", "ores", painters)

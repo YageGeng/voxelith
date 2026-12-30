@@ -135,10 +135,17 @@ impl Interaction<'_, '_> {
         // A click on a column names the column, not the cell beside it.
         let extends = is_same(hit.pos)
             && (rope || blocks.def(block).is_some_and(BlockDef::stacks));
+        // The shaft of a furnace is open, so a click on its middle meets a wall from inside.
+        let furnace = content.fire.and_then(|fire| fire.bloomery);
+        let crowns = furnace.is_some_and(|it| {
+            let below = terrain.target(hit.pos);
+            it.chimney == block && below == Some(it.cold)
+        });
+        let face = if crowns { Face::Up } else { hit.face };
         let pos = if extends || terrain.replaceable(hit.pos) {
             Some(hit.pos)
         } else {
-            hit.pos.0.checked_add(hit.face.normal()).map(BlockPos)
+            hit.pos.0.checked_add(face.normal()).map(BlockPos)
         };
         let landing = |pos| blocks.landing(block, pos, |at| terrain.cell(at));
         // The end of a rope can be out of reach, so the server looks for it by itself.
@@ -155,7 +162,7 @@ impl Interaction<'_, '_> {
         self.requests.edits.write(
             PlaceBlock::builder()
                 .pos(pos)
-                .face(hit.face)
+                .face(face)
                 .slot(slot)
                 .expected_item(Some(item))
                 .build(),
@@ -203,6 +210,8 @@ mod tests {
         let roof = id("granite").unwrap();
         let roof = Harness::edit(at(6, 7), roof);
         session.0.world_mut().write_message(roof);
+        let furnace = Harness::edit(at(12, 4), id("bloomery").unwrap());
+        session.0.world_mut().write_message(furnace);
         session.0.update();
         let world = session.0.world_mut();
         world.resource_mut::<Messages<PlaceBlock>>().clear();
@@ -215,6 +224,9 @@ mod tests {
             ("scaffold", 2, 5, Face::East, Some(at(3, 7))),
             ("scaffold", 6, 4, Face::South, None),
             ("scaffold", 9, 4, Face::South, None),
+            // The crosshair meets the open shaft of a furnace from inside.
+            ("bloomery-chimney", 12, 4, Face::North, Some(at(12, 5))),
+            ("bloomery-chimney", 12, 4, Face::Up, Some(at(12, 5))),
             // Other blocks go beside the part as usual.
             ("granite", 3, 5, Face::West, Some(at(2, 5))),
         ] {

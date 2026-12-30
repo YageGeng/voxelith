@@ -31,6 +31,10 @@ impl Label<'_> {
             parts.extend(self.forge(lit, &pit)?);
             return Some(parts);
         }
+        if kind == Hearth::Bloomery {
+            parts.extend(self.bloomery(lit, &pit)?);
+            return Some(parts);
+        }
         if let Some(warning) = self.too_cold(kind) {
             parts.push(warning);
             return Some(parts);

@@ -1,0 +1,19 @@
+{
+  "code": "helve-hammer",
+  "order": 49,
+  "icon": "helve-hammer",
+  "about": [
+    "helve-hammer",
+    "mould-helve-head-raw",
+    "mould-helve-head",
+    "tin-bronze-helve-head",
+    "bismuth-bronze-helve-head",
+    "black-bronze-helve-head"
+  ],
+  "goals": [
+    {
+      "code": "helve",
+      "feat": "helve"
+    }
+  ]
+}

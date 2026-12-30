@@ -24,6 +24,31 @@ pub struct Forge<S = ItemStack> {
     pub heat: f64,
     #[builder(default)]
     pub at: f64,
+    /// How hot the coals get, which can be a blend of several kinds.
+    #[builder(default)]
+    pub embers: Embers,
+    /// The hour up to which bellows blow into the coals.
+    #[builder(default)]
+    pub blown: f64,
+}
+
+/// How hot the fire of some coal gets, in degrees Celsius.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Embers {
+    /// Deep between the coals, where a crucible stands.
+    pub burns: u16,
+    /// On top of them, where ingots and pieces in work lie.
+    pub rests: u16,
+    /// The same while bellows blow.
+    pub blown: u16,
+}
+
+/// One piece of a fuel that is good enough for metal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Coal {
+    /// How long it keeps a forge hot.
+    pub hours: f32,
+    pub embers: Embers,
 }
 
 /// What a click on a forge depends on, for the server and for the clients.
@@ -42,7 +67,7 @@ pub struct ForgeView<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ForgeAction {
     Light(Lighter),
-    AddFuel(f32),
+    AddFuel(Coal),
     /// Lay so many pieces out of the hand into the coals.
     Put(u16),
     /// Let so many pieces fall into the crucible.
@@ -63,6 +88,64 @@ pub enum ForgeStop {
     Taken,
     /// There are too many metals in the crucible.
     Mixed,
+    /// No coal ever melts this metal.
+    Hard,
+}
+
+impl Default for Embers {
+    /// Nothing burns yet.
+    fn default() -> Self {
+        let cold = Hot::COLD;
+        Self {
+            burns: cold,
+            rests: cold,
+            blown: cold,
+        }
+    }
+}
+
+impl Embers {
+    /// Mix two kinds of coal by the hours that each of them still lasts.
+    fn mixed(self, hours: f32, more: Coal) -> Self {
+        let share = more.hours / (hours + more.hours).max(more.hours);
+        let mix = |old: u16, new: u16| {
+            let [old, new] = [old, new].map(f32::from);
+            // Between two temperatures there is always another one.
+            #[expect(
+                clippy::cast_sign_loss,
+                reason = "temperatures are never negative"
+            )]
+            let mixed = (old + (new - old) * share).round() as u16;
+            mixed
+        };
+        Self {
+            burns: mix(self.burns, more.embers.burns),
+            rests: mix(self.rests, more.embers.rests),
+            blown: mix(self.blown, more.embers.blown),
+        }
+    }
+
+    /// Tell how hot a piece right in the coals gets at most.
+    pub fn reach(self, is_blown: bool) -> u16 {
+        if is_blown {
+            self.blown.max(self.rests)
+        } else {
+            self.rests
+        }
+    }
+}
+
+impl Quotable for Coal {
+    /// Tell how long one piece burns in a forge, and how hot that gets.
+    fn quote(&self, field: &str) -> Option<String> {
+        Some(match field {
+            "coal" => self.hours.to_string(),
+            "burns" => self.embers.burns.to_string(),
+            "rests" => self.embers.rests.to_string(),
+            "blown" => self.embers.blown.to_string(),
+            _ => return None,
+        })
+    }
 }
 
 impl ForgeStop {
@@ -74,6 +157,7 @@ impl ForgeStop {
             Self::Stoked => "forge.stoked",
             Self::Taken => "forge.taken",
             Self::Mixed => "forge.mixed",
+            Self::Hard => "forge.hard",
         }
     }
 }
@@ -97,11 +181,14 @@ impl Inventory {
 }
 
 impl Quotable for Forge {
-    /// Tell when metal is too hot to touch, and how it cools.
+    /// Tell when metal is too hot to touch, how it cools, and for how many game minutes
+    /// bellows help.
     fn rule(field: &str) -> Option<f64> {
         Some(match field {
             "warm" => Hot::TOUCH,
             "cools" => Hot::COOLING,
+            "puff" => Self::PUFF * 60.,
+            "lungs" => Self::LUNGS * 60.,
             _ => return None,
         })
     }
@@ -122,6 +209,12 @@ impl Forge {
     const SOAKING: f64 = 0.4;
     /// So far below its melting point the coals stop, or an ingot would run away.
     const MARGIN: u16 = 50;
+    /// The hours for which the coals glow after one push at the bellows, and the most that
+    /// many of them add up to.
+    const PUFF: f64 = 0.025;
+    const LUNGS: f64 = 0.15;
+    /// So many times as fast a crucible gets hot in the wind.
+    const DRAFT: f64 = 2.;
 
     /// Tell how hot everything in there is at this hour.
     pub fn degrees(&self, lit: bool, hours: f64) -> f64 {
@@ -184,24 +277,43 @@ impl Forge {
         f64::from(units) + f64::from(Self::CRUCIBLE)
     }
 
-    /// Follow the heat of a piece for some hours in a fire of so many degrees.
+    /// Put another piece of coal on. The heat that is there already does not change.
+    pub fn stoke(&mut self, coal: Coal) {
+        self.embers = self.embers.mixed(self.fuel_hours, coal);
+        self.fuel_hours += coal.hours;
+    }
+
+    /// Push the bellows down once at this hour.
+    pub fn blow(&mut self, hours: f64) {
+        self.blown =
+            (self.blown.max(hours) + Self::PUFF).min(hours + Self::LUNGS);
+    }
+
+    /// Tell whether bellows still blow at this hour.
+    pub fn is_blown(&self, hours: f64) -> bool {
+        self.blown > hours
+    }
+
+    /// Follow the heat of a piece for some hours in the fire, with bellows or without.
     ///
     /// It rises at one pace up to its end, so one long step equals many short ones.
-    fn heated(&self, hours: f64, degrees: u16, content: &Content) -> f64 {
+    fn heated(&self, hours: f64, is_blown: bool, content: &Content) -> f64 {
         let Some(work) = &self.work else {
             return Hot::COLD.into();
         };
         let metals = &content.metals;
         let (end, pace) = match metals.of_piece(work.item) {
             Some(metal) => {
-                let end = degrees.min(metal.melts - Self::MARGIN);
-                let end = f64::from(end);
+                let end = self.embers.reach(is_blown);
+                let end = f64::from(end.min(metal.melts - Self::MARGIN));
                 (end, (end - f64::from(Hot::COLD)) / Self::SOAKING)
             },
             None => {
                 let units = work.blend().map_or(0, |blend| blend.units());
                 let pace = Self::HEATING * Self::mass(Metal::INGOT);
-                (degrees.into(), pace / Self::mass(units))
+                let draft = if is_blown { Self::DRAFT } else { 1. };
+                let end = f64::from(self.embers.burns);
+                (end, pace * draft / Self::mass(units))
             },
         };
         // Coals never cool anything that comes hotter out of another fire.
@@ -214,9 +326,9 @@ impl Forge {
         if spent <= 0. {
             return FireEvents::default();
         }
-        let def = content.fire.as_ref().and_then(|fire| fire.forge);
-        let degrees = def.map_or(Hot::COLD, |def| def.degrees);
-        self.heat = self.heated(spent, degrees, content);
+        let blown = (self.blown - self.at).clamp(0., spent);
+        self.heat = self.heated(blown, true, content);
+        self.heat = self.heated(spent - blown, false, content);
         self.at += spent;
         FireEvents {
             went_out: self.fuel_hours <= 0.,
@@ -232,7 +344,9 @@ impl Forge {
         lit: bool,
         hours: f64,
     ) -> Result<(), ForgeStop> {
-        if self.work.is_some_and(|work| work.item != stack.item) {
+        if self.work.is_some_and(|work| {
+            work.item != stack.item || work.load != stack.load
+        }) {
             return Err(ForgeStop::Taken);
         }
         self.settle(lit, hours);
@@ -321,12 +435,16 @@ impl<S> Forge<S> {
             work,
             heat,
             at,
+            embers,
+            blown,
         } = self;
         Forge::builder()
             .fuel_hours(fuel_hours)
             .work(work.and_then(convert))
             .heat(heat)
             .at(at)
+            .embers(embers)
+            .blown(blown)
             .build()
     }
 
@@ -336,6 +454,7 @@ impl<S> Forge<S> {
             && self.fuel_hours >= 0.
             && (0. ..=f64::from(u16::MAX)).contains(&self.heat)
             && crate::Chunk::HOURS.contains(&self.at)
+            && crate::Chunk::HOURS.contains(&self.blown)
     }
 }
 
@@ -371,12 +490,12 @@ impl FireContent {
         {
             return Some(Ok(ForgeAction::Light(lighter)));
         }
-        if let Some(hours) = def.forge_hours {
+        if let Some(coal) = def.coal {
             let most = self.forge.map_or(0., |forge| forge.fuel_hours);
-            return Some(if fuel + hours > most {
+            return Some(if fuel + coal.hours > most {
                 Err(ForgeStop::Stoked)
             } else {
-                Ok(ForgeAction::AddFuel(hours))
+                Ok(ForgeAction::AddFuel(coal))
             });
         }
         let batch = self.forge?.batch;
@@ -385,6 +504,9 @@ impl FireContent {
         if let (Some(work), Some(room), Some((metal, units))) =
             (work, room, metals.smelting(stack.item))
         {
+            if metal.melts > content.hottest() {
+                return Some(Err(ForgeStop::Hard));
+            }
             // Metal that falls into several at once would be there several times.
             if work.count != 1 {
                 return Some(Err(ForgeStop::Taken));
@@ -406,18 +528,14 @@ impl FireContent {
                 Ok(ForgeAction::Fill(count))
             });
         }
-        // What no hammer moves has no business in there without a crucible.
-        let piece = metals.of_piece(stack.item);
-        let forged = piece.and_then(|metal| metal.billet);
-        let most = if forged.is_some() && forged != Some(stack.item) {
-            batch
-        } else if def.crucible.is_some() || forged.is_some() {
-            1
-        } else {
+        let Some(most) = content.coals_hold(stack, batch) else {
             // Whoever brings wood mistakes it for a fire pit.
             return def.fuel_hours.map(|_| Err(ForgeStop::Wood));
         };
-        let known = work.is_none_or(|work| work.item == stack.item);
+        // A piece that somebody has begun with looks like no other one.
+        let known = work.is_none_or(|work| {
+            work.item == stack.item && work.load == stack.load
+        });
         let there = work.map_or(0, |work| work.count);
         let count = stack.count.min(most.saturating_sub(there));
         Some(if known && count > 0 {
@@ -425,5 +543,37 @@ impl FireContent {
         } else {
             Err(ForgeStop::Taken)
         })
+    }
+}
+
+impl Content {
+    /// Tell how hot a crucible gets over the best of all coals of which a piece fits into a
+    /// forge.
+    pub(crate) fn hottest(&self) -> u16 {
+        let forge = self.fire.and_then(|fire| fire.forge);
+        let room = forge.map_or(0., |forge| forge.fuel_hours);
+        let coals = self.items.iter().filter_map(|(_, def)| def.coal);
+        let coals = coals.filter(|coal| coal.hours <= room);
+        let burns = coals.map(|coal| coal.embers.burns);
+        burns.max().unwrap_or(Hot::COLD)
+    }
+
+    /// Tell how many pieces like this one lie in the coals of a forge at once: a whole batch
+    /// of what nobody has begun with, but a single crucible or piece in work. What no hammer
+    /// moves has no business in there.
+    pub(crate) fn coals_hold(
+        &self,
+        stack: &ItemStack,
+        batch: u16,
+    ) -> Option<u16> {
+        let def = self.items.def(stack.item)?;
+        let metal = self.metals.of_piece(stack.item);
+        let forged = metal.and_then(|metal| metal.billet);
+        let begun = forged == Some(stack.item) || stack.load.is_some();
+        if forged.is_some() && !begun {
+            Some(batch)
+        } else {
+            (def.crucible.is_some() || forged.is_some()).then_some(1)
+        }
     }
 }

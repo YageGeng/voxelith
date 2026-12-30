@@ -1,6 +1,6 @@
 {
   "code": "iron-nugget",
-  "tags": ["ore-goods", "later"],
+  "tags": ["ore-goods"],
   "texture": "item/iron_nugget",
   "display_size": 0.24,
   "model": {"boxes": [

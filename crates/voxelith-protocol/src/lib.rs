@@ -29,8 +29,8 @@ pub use session::*;
 pub use terrain::*;
 pub use trade::*;
 
-/// Version 42 tells how shafts turn.
-pub const PROTOCOL_VERSION: u32 = 42;
+/// Version 43 shows furnaces, the heat of every kind of coal, and bellows.
+pub const PROTOCOL_VERSION: u32 = 43;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

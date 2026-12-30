@@ -22,6 +22,7 @@ mod environment;
 mod felling;
 mod fields;
 // Fire simulation shares block transitions with edits and seasonal replay.
+mod bloomery;
 mod fire;
 // The coals take metal instead of food, and give it back hot.
 mod forge;

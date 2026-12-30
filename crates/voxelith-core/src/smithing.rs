@@ -1,5 +1,5 @@
 //! Hammer an ingot into another shape on an anvil, by the same rules on both ends.
-use std::time::Duration;
+use std::{cmp::Reverse, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
@@ -52,14 +52,21 @@ impl HammerBlow {
     pub const INTERVAL: Duration = Duration::from_millis(300);
 }
 
-/// A shape that a hammer can make of one ingot of some metal.
+/// A shape that a hammer can make of some ingots of a metal, or the ingot that it makes of a
+/// bloom.
 #[derive(Clone, Debug, PartialEq, Eq, TypedBuilder)]
 pub struct Smithing {
     /// The ingot, which names the metal.
     pub metal: ItemId,
     pub output: ItemId,
-    /// How many finished pieces come of one ingot.
+    /// How many finished pieces come of it.
     pub count: u16,
+    /// How many ingots it takes, of which the others join the first one on the anvil.
+    #[builder(default = 1)]
+    pub ingots: u8,
+    /// Whether it begins with a bloom, whose slag is no metal.
+    #[builder(default)]
+    pub refines: bool,
     /// Every voxel of the finished piece.
     pub goal: Bar,
 }
@@ -70,6 +77,31 @@ impl Bar {
         const ROW: u16 = 0x0fe0;
         Self([[0; Bar::ROWS], [0, 0, 0, ROW, ROW, ROW, 0, 0]])
     };
+    /// A bloom fresh out of the furnace: as much metal as in an ingot, and slag around it.
+    pub const BLOOM: Self = Self([
+        [0, 0x02c0, 0x0590, 0x1778, 0x1dd0, 0x0770, 0x00c0, 0],
+        [0, 0, 0x0260, 0x0da0, 0x0360, 0x02c0, 0, 0],
+    ]);
+
+    /// Heap up so many ingots that nobody has struck. There is always one of them.
+    pub(crate) fn ingots(count: u32) -> Self {
+        (1..count).fold(Self::WHOLE, |bar, _| bar.heaped())
+    }
+
+    /// Heap the voxels of another ingot around the middle, as close to it as they find room.
+    fn heaped(mut self) -> Self {
+        let far = |&(x, z): &(u8, u8)| Forging::distance((x, z), (8, 4));
+        let mut columns: Vec<_> = Self::columns().collect();
+        columns.sort_by_key(far);
+        let mut left = Self::INGOT;
+        for at in columns {
+            let height = self.height(at);
+            let more = left.min(Self::HEIGHT as u32 - u32::from(height));
+            self.set_height(at, height + more as u8);
+            left -= more;
+        }
+        self
+    }
 
     /// Count the voxels on top of each other in one column. There are none beyond the edge.
     pub fn height(&self, (x, z): (u8, u8)) -> u8 {
@@ -135,6 +167,8 @@ impl Bar {
 struct Forging<'a> {
     now: Bar,
     goal: &'a Bar,
+    /// The columns with slag on top, which no hammer moves, see [`Smithing::slag`].
+    slag: [u16; Bar::ROWS],
 }
 
 impl Forging<'_> {
@@ -146,6 +180,18 @@ impl Forging<'_> {
     /// Tell whether the highest voxel of a column has to go somewhere else.
     fn spare(&self, at: (u8, u8)) -> bool {
         self.now.height(at) > self.goal.height(at)
+    }
+
+    /// Tell whether the highest voxel of a column is slag.
+    fn is_slag(&self, (x, z): (u8, u8)) -> bool {
+        self.slag
+            .get(usize::from(z))
+            .is_some_and(|row| row >> x & 1 != 0)
+    }
+
+    /// Tell whether the highest voxel of a column is metal that has to go somewhere else.
+    fn moves(&self, at: (u8, u8)) -> bool {
+        self.spare(at) && !self.is_slag(at)
     }
 
     /// Tell whether a column still needs metal.
@@ -207,7 +253,7 @@ impl Forging<'_> {
                 && i32::from(at.1.abs_diff(center.1)) <= reach
         };
         let struck: Vec<_> = Bar::columns()
-            .filter(|&at| area(at, 1, (x, z)) && self.spare(at))
+            .filter(|&at| area(at, 1, (x, z)) && self.moves(at))
             .collect();
         let top = struck.iter().map(|&at| self.now.height(at)).max()?;
         // The lowest layer has nowhere to go but sideways.
@@ -249,7 +295,7 @@ impl Forging<'_> {
     /// the first free place behind it. Metal goes up only where it is needed or where nothing
     /// else gives way.
     fn push(&mut self, from: (u8, u8), way: Facing) -> Option<()> {
-        if !self.spare(from) {
+        if !self.moves(from) {
             return None;
         }
         let step = Face::from(way).normal();
@@ -273,9 +319,13 @@ impl Forging<'_> {
         Some(())
     }
 
-    /// Cut the highest voxel of the aimed column off, unless the piece needs every one.
-    fn split(&mut self, at: (u8, u8)) -> Option<()> {
-        if !self.spare(at) || self.now.count() <= self.goal.count() {
+    /// Cut the highest voxel of the aimed column off, unless the piece needs every one. A bloom
+    /// loses nothing but its slag.
+    fn split(&mut self, at: (u8, u8), refines: bool) -> Option<()> {
+        if !self.spare(at)
+            || self.now.count() <= self.goal.count()
+            || refines && !self.is_slag(at)
+        {
             return None;
         }
         self.now.set_height(at, self.now.height(at) - 1);
@@ -284,6 +334,94 @@ impl Forging<'_> {
 }
 
 impl Smithing {
+    /// How many voxels a helve hammer cuts off or moves at once.
+    const WEIGHT: usize = 3;
+
+    /// Look at some metal on its way to this shape.
+    fn forging(&self, now: Bar) -> Forging<'_> {
+        let (goal, slag) = (&self.goal, self.slag(&now));
+        Forging { now, goal, slag }
+    }
+
+    /// Mark the columns of a bloom that have slag on top. All other metal is clean.
+    ///
+    /// Slag is whatever is too much for an ingot, and most of all what is far from its place.
+    /// So nobody has to remember which voxel is what.
+    pub fn slag(&self, bar: &Bar) -> [u16; Bar::ROWS] {
+        let mut slag = [0; Bar::ROWS];
+        let mut left = bar.count().saturating_sub(self.goal.count());
+        if !self.refines || left == 0 {
+            return slag;
+        }
+        let mut loose: Vec<_> = self.loose(bar).collect();
+        loose.sort_by_key(|&(at, _)| Self::inward(at));
+        for (at, spare) in loose {
+            if let Some(row) = slag.get_mut(usize::from(at.1)) {
+                *row |= 1 << at.0;
+            }
+            left = left.saturating_sub(spare);
+            if left == 0 {
+                break;
+            }
+        }
+        slag
+    }
+
+    /// List the columns that are too high, with the number of voxels.
+    fn loose(&self, bar: &Bar) -> impl Iterator<Item = ((u8, u8), u32)> {
+        Bar::columns().filter_map(|at| {
+            let spare = bar.height(at).saturating_sub(self.goal.height(at));
+            (spare > 0).then_some((at, u32::from(spare)))
+        })
+    }
+
+    /// Order columns so that the farthest from the middle comes first.
+    fn inward(at: (u8, u8)) -> Reverse<u32> {
+        Reverse(Forging::distance(at, (8, 4)))
+    }
+
+    /// Let a helve hammer come down once on a bloom, which cuts off slag for as long as there
+    /// is any, and then drives the metal into place. Without an answer there is nothing to do.
+    pub fn beat(&self, billet: &Billet<ItemId>) -> Option<Billet<ItemId>> {
+        let mut work = *billet;
+        for _ in 0..Self::WEIGHT {
+            let mut forging = self.forging(work.bar);
+            let loose = self.loose(&work.bar).map(|(at, _)| at);
+            let Some(from) = loose.min_by_key(|&at| Self::inward(at)) else {
+                break;
+            };
+            if forging.split(from, self.refines).is_some() {
+                work.split += 1;
+            } else {
+                let gaps = Bar::columns().filter(|&at| forging.lacks(at));
+                let near = gaps.min_by_key(|&at| Forging::distance(at, from));
+                forging.shift(from, near?);
+            }
+            work.bar = forging.now;
+        }
+        work.struck = true;
+        (work.bar != billet.bar).then_some(work)
+    }
+
+    /// Count the ingots that still have to join the metal on the anvil.
+    pub fn wants(&self, billet: &Billet<ItemId>) -> u8 {
+        let there = billet.voxels() / Bar::INGOT;
+        // A bloom is no ingot and takes none.
+        if self.refines {
+            0
+        } else {
+            self.ingots.saturating_sub(there as u8)
+        }
+    }
+
+    /// Join another ingot with the metal on the anvil, if the shape takes one.
+    pub fn weld(&self, billet: &Billet<ItemId>) -> Option<Billet<ItemId>> {
+        (self.wants(billet) > 0).then(|| Billet {
+            bar: billet.bar.heaped(),
+            ..*billet
+        })
+    }
+
     /// Do one blow, or nothing where it would not help.
     ///
     /// The hammer has to come down on metal, which no place beside the anvil has. Every voxel
@@ -293,12 +431,11 @@ impl Smithing {
         if bar.height(blow.at) == 0 {
             return None;
         }
-        let goal = &self.goal;
-        let mut work = Forging { now: bar, goal };
+        let mut work = self.forging(bar);
         match blow.mode {
             HammerMode::Flatten => work.flatten(blow.at)?,
             HammerMode::Push => work.push(blow.at, blow.way)?,
-            HammerMode::Split => work.split(blow.at)?,
+            HammerMode::Split => work.split(blow.at, self.refines)?,
         }
         Some(work.now)
     }
@@ -329,11 +466,11 @@ impl Smithing {
             .reduce(ShapeBox::union)
     }
 
-    /// Lay a new ingot down for this shape.
+    /// Lay a new ingot or a bloom down for this shape.
     pub fn start(&self) -> Billet<ItemId> {
         Billet::builder()
             .output(self.output)
-            .bar(Bar::WHOLE)
+            .bar(if self.refines { Bar::BLOOM } else { Bar::WHOLE })
             .split(0)
             .struck(false)
             .build()
@@ -342,13 +479,22 @@ impl Smithing {
     /// Check that a blow can still finish this shape. The metal may be out of an old save, and
     /// another pack may have made it the very shape that no blow leads to any more.
     pub fn fits(&self, billet: &Billet<ItemId>) -> bool {
-        billet.bar.count() >= self.goal.count() && billet.bar != self.goal
+        let voxels = billet.voxels();
+        let known = if self.refines {
+            voxels == Bar::BLOOM.count()
+        } else {
+            voxels <= u32::from(self.ingots) * Bar::INGOT
+        };
+        let more = u32::from(self.wants(billet)) * Bar::INGOT;
+        known
+            && billet.bar.count() + more >= self.goal.count()
+            && billet.bar != self.goal
     }
 
     /// Count the voxels that are still missing, and those that nobody needs.
     pub fn left(&self, bar: &Bar) -> (u32, u32) {
         let goal = &self.goal;
-        let work = Forging { now: *bar, goal };
+        let work = self.forging(*bar);
         let missing = Bar::columns()
             .filter(|&at| work.lacks(at))
             .map(|at| u32::from(goal.height(at)) - u32::from(bar.height(at)));
@@ -367,9 +513,12 @@ pub struct Workpiece<'a> {
 }
 
 impl Workpiece<'_> {
-    /// Tell whether players can still choose, which ends with the first blow.
+    /// Tell whether players can still choose, which ends with the first blow and with the
+    /// second ingot. A bloom only ever becomes an ingot.
     pub fn is_open(&self) -> bool {
-        self.shape.is_none_or(|(_, billet)| !billet.struck)
+        self.shape.is_none_or(|(shape, billet)| {
+            !shape.refines && !billet.struck && billet.voxels() == Bar::INGOT
+        })
     }
 
     /// See the metal as it lies there. An ingot already looks like the blank that it becomes.
@@ -383,6 +532,18 @@ impl Content {
     pub fn workpiece(&self, stack: &ItemStack) -> Option<Workpiece<'_>> {
         let metal = self.metals.of_piece(stack.item)?;
         let billet = metal.billet?;
+        if metal.is_bloom(stack.item) {
+            let shape = self.smithing.refining(metal.ingot)?;
+            let begun = match stack.load {
+                Some(Load::Billet(billet)) if shape.fits(&billet) => billet,
+                _ => shape.start(),
+            };
+            return Some(Workpiece {
+                metal,
+                billet: stack.item,
+                shape: Some((shape, begun)),
+            });
+        }
         if stack.item != billet {
             let shape = None;
             return Some(Workpiece {
@@ -438,6 +599,8 @@ pub struct AnvilView<'a> {
 pub enum AnvilAction<'a> {
     /// Lay this piece out of the hand on the anvil.
     Lay(Workpiece<'a>),
+    /// Join the ingot in the hand with what lies there, which becomes this.
+    Weld(Billet<ItemId>),
     /// Take what lies there into the empty hand.
     Take,
 }
@@ -461,6 +624,8 @@ pub enum AnvilStop {
     Hammer(u8),
     /// No hammer moves it any more.
     Cold,
+    /// The ingot in the hand joins the metal there only while both of them glow.
+    Apart,
 }
 
 /// A piece in work together with its metal and what it has to become.
@@ -478,6 +643,7 @@ impl AnvilStop {
             Self::Shape => "knapping.choose",
             Self::Hammer(_) => "hammer.needed",
             Self::Cold => "smithing.cold",
+            Self::Apart => "smithing.apart",
         }
     }
 }
@@ -542,6 +708,23 @@ impl<'a> AnvilView<'a> {
         self.metal.filter(soft).map(|_| work).ok_or(AnvilStop::Cold)
     }
 
+    /// Find out what comes of the metal on the anvil if the ingot in the hand joins it, unless
+    /// it has no use for that. Both have to glow.
+    fn weld(
+        &self,
+        held: &ItemStack,
+        hours: f64,
+    ) -> Option<Result<Billet<ItemId>, AnvilStop>> {
+        let Workpiece { metal, shape, .. } = self.piece().ok()?;
+        let (shape, billet) = shape?;
+        let joined = shape.weld(&billet)?;
+        let both = [held, self.metal.as_ref()?];
+        (held.item == metal.ingot).then(|| {
+            let soft = both.iter().all(|it| metal.is_soft(it, hours));
+            soft.then_some(joined).ok_or(AnvilStop::Apart)
+        })
+    }
+
     /// Decide what a click with the main hand does, by the same rule on both ends. Without an
     /// answer the hand is there for something else.
     pub fn used_by(
@@ -559,7 +742,11 @@ impl<'a> AnvilView<'a> {
                 (*held, AnvilAction::Lay(piece))
             },
             (None, Some(metal)) => (metal, AnvilAction::Take),
-            (Some(_), Some(_)) => return Some(Err(AnvilStop::Taken)),
+            (Some(held), Some(metal)) => match self.weld(held, hours) {
+                Some(Ok(billet)) => (metal, AnvilAction::Weld(billet)),
+                Some(Err(stop)) => return Some(Err(stop)),
+                None => return Some(Err(AnvilStop::Taken)),
+            },
             (None, None) => return None,
         };
         let free = bags.can_touch(&moved, hours, items);
@@ -596,6 +783,13 @@ mod tests {
     use crate::BlockRegistry;
 
     impl Smithing {
+        /// Lay everything down that the piece takes, before the first blow.
+        fn laid(&self) -> Billet<ItemId> {
+            let next = |it: &Billet<_>| self.weld(it);
+            let all = std::iter::successors(Some(self.start()), next);
+            all.last().unwrap()
+        }
+
         /// List every blow that anybody could do.
         fn blows() -> impl Iterator<Item = HammerBlow> {
             Bar::columns().flat_map(|at| {
@@ -614,7 +808,7 @@ mod tests {
         /// not have its place yet.
         fn effort(&self, bar: Bar) -> u32 {
             let goal = &self.goal;
-            let open = Forging { now: bar, goal }.open();
+            let open = self.forging(bar).open();
             let ways = Bar::columns().map(|at| {
                 let spare = bar.height(at).saturating_sub(goal.height(at));
                 u32::from(spare) * Forging::gap(&open, at).unwrap_or(0)
@@ -730,7 +924,7 @@ mod tests {
         let content = Content::shipped();
         let shapes = content.smithing.all();
         // Every metal shares its shapes with the others, apart from a few pieces.
-        assert_eq!(shapes.len(), 71);
+        assert_eq!(shapes.len(), 91);
         let mut goals = Vec::new();
         let mut most = 0;
         for shape in shapes {
@@ -739,8 +933,9 @@ mod tests {
             }
             goals.push(shape.goal);
             let code = &content.items.def(shape.output).unwrap().code;
-            let blows = shape.solve(shape.start().bar);
-            let mut bar = Bar::WHOLE;
+            let mut bar = shape.laid().bar;
+            assert_eq!(bar.count() % Bar::INGOT, 18 * u32::from(shape.refines));
+            let blows = shape.solve(bar);
             for &blow in &blows {
                 bar = shape.checked(bar, blow).unwrap();
             }
@@ -754,9 +949,11 @@ mod tests {
                 blows.len(),
                 shape.picture()
             );
-            most = most.max(blows.len());
+            // Half an anvil takes about as long as two or three tools.
+            let share = if shape.ingots > 1 { 2 } else { 1 };
+            most = most.max(blows.len() / share);
         }
-        assert_eq!(goals.len(), 16);
+        assert_eq!(goals.len(), 21);
         assert!(most <= 80, "{most} blows for one piece");
     }
 
@@ -772,7 +969,7 @@ mod tests {
             }
             goals.push(shape.goal);
             for _ in 0..12 {
-                let mut bar = Bar::WHOLE;
+                let mut bar = shape.laid().bar;
                 for _ in 0..600 {
                     let blow = HammerBlow {
                         // Some of them miss the anvil.
@@ -786,6 +983,84 @@ mod tests {
                 // Whatever is left of it still becomes the piece.
                 shape.solve(bar);
             }
+        }
+    }
+
+    /// A hammer cuts nothing but slag off a bloom, and never moves it. In the end there is just
+    /// as much metal as in an ingot.
+    #[test]
+    fn blooms_lose_nothing_but_slag() {
+        let content = Content::shipped();
+        let iron = content.items.id("base:iron-ingot").unwrap();
+        let shape = content.smithing.refining(iron).unwrap();
+        let start = shape.start();
+        assert_eq!((start.bar.count(), shape.left(&start.bar)), (60, (10, 18)));
+        let marked = |bar: &Bar| {
+            let slag = shape.slag(bar);
+            let is_slag =
+                |&(x, z): &(u8, u8)| slag[usize::from(z)] >> x & 1 != 0;
+            Bar::columns().filter(is_slag).collect::<Vec<_>>()
+        };
+        let mut bar = start.bar;
+        for left in (0..18).rev() {
+            let slag = marked(&bar);
+            for at in Bar::columns() {
+                let blow = |mode| HammerBlow {
+                    at,
+                    mode,
+                    way: Facing::East,
+                };
+                let cut = shape.strike(bar, blow(HammerMode::Split));
+                assert_eq!(cut.is_some(), slag.contains(&at), "{at:?}");
+                if slag.contains(&at) {
+                    let push = shape.strike(bar, blow(HammerMode::Push));
+                    assert_eq!(push, None, "{at:?}");
+                }
+            }
+            let blow = HammerBlow {
+                at: slag[0],
+                mode: HammerMode::Split,
+                way: Facing::North,
+            };
+            bar = shape.strike(bar, blow).unwrap();
+            assert_eq!(shape.left(&bar).1, left);
+        }
+        assert_eq!(marked(&bar), []);
+        assert_eq!(bar.count(), Bar::INGOT);
+    }
+
+    /// The helve hammer finishes every bloom, also one that somebody has begun with, in a
+    /// few blows.
+    #[test]
+    fn helve_hammers_finish_any_bloom() {
+        let content = Content::shipped();
+        let iron = content.items.id("base:iron-ingot").unwrap();
+        let shape = content.smithing.refining(iron).unwrap();
+        let mut rng = fastrand::Rng::with_seed(3);
+        for careless in [0, 1, 5, 30, 200] {
+            let mut billet = shape.start();
+            for _ in 0..careless {
+                let blow = HammerBlow {
+                    at: (rng.u8(..16), rng.u8(..8)),
+                    mode: HammerMode::ALL[rng.usize(..3)],
+                    way: Facing::ALL[rng.usize(..4)],
+                };
+                if let Some(bar) = shape.strike(billet.bar, blow) {
+                    billet.split += (billet.bar.count() - bar.count()) as u8;
+                    billet.bar = bar;
+                }
+            }
+            let mut beats = 0;
+            while let Some(next) = shape.beat(&billet) {
+                assert!(shape.fits(&billet) && next.struck);
+                assert_eq!(next.voxels(), Bar::BLOOM.count());
+                billet = next;
+                beats += 1;
+            }
+            assert_eq!(billet.bar, Bar::WHOLE);
+            assert_eq!(billet.split, 18);
+            assert!(beats <= 12, "{beats} after {careless}");
+            println!("{beats} beats after {careless} careless blows");
         }
     }
 
@@ -1012,7 +1287,12 @@ mod tests {
                 bar
             };
             let (now, goal) = (bar(), bar());
-            let work = Forging { now, goal: &goal };
+            let slag = [0; Bar::ROWS];
+            let work = Forging {
+                now,
+                goal: &goal,
+                slag,
+            };
             let open = work.open();
             for at in Bar::columns() {
                 let lacking = Bar::columns().filter(|&it| work.lacks(it));

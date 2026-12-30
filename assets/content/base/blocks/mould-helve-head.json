@@ -1,0 +1,8 @@
+{
+  "code": "mould-helve-head",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "mould-helve-head"},
+  "textures": {"all": "block/mould_fired"}
+}

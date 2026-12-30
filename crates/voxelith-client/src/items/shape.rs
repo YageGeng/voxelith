@@ -420,7 +420,10 @@ mod tests {
                     pan if pan.starts_with("wooden-pan") => 0.5,
                     nugget if nugget.ends_with("-nugget") => 0.24,
                     chunk if chunk.starts_with("chunk-") => 0.32,
-                    "coal" | "charcoal" | "borax" | "copper-coin" => 0.24,
+                    "coal" | "lignite" | "anthracite" | "charcoal"
+                    | "borax" | "copper-coin" => 0.24,
+                    "iron-bloom" => 0.42,
+                    "iron-anvil-base" | "iron-anvil-top" => 0.5,
                     metal
                         if def.block.is_none()
                             && (metal.ends_with("-ingot")

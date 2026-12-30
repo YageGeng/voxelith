@@ -1,5 +1,5 @@
 //! Tell how something turns, and what keeps it from doing so.
-use voxelith_core::{PartKind, SEA_LEVEL, SiteFlaw};
+use voxelith_core::{PartKind, SEA_LEVEL, SiteFlaw, Task};
 use voxelith_protocol::{EngineState, MillView};
 
 use super::Label;
@@ -36,12 +36,25 @@ impl Label<'_> {
         }
         let part = self.content.power.part(news.block)?;
         match (part.kind, news.engine) {
+            // It has let go of a shaft that is fast enough without it.
+            (PartKind::Machine(machine), Some(EngineState::Slow))
+                if news.rpm >= machine.least_rpm =>
+            {
+                parts.push(locale.text("power.heavy").to_owned());
+            },
             (PartKind::Machine(machine), Some(EngineState::Slow)) => {
                 let least = [("least", machine.least_rpm.to_string())];
                 parts.push(locale.format("power.slow", &least));
             },
-            (PartKind::Machine(_), Some(EngineState::Idle)) => {
-                parts.push(locale.text("power.idle").to_owned());
+            (PartKind::Machine(machine), Some(EngineState::Idle)) => {
+                let key = match machine.task {
+                    Task::Batches { .. } => "power.idle",
+                    Task::Beats { .. } => "power.anvil",
+                };
+                parts.push(locale.text(key).to_owned());
+            },
+            (PartKind::Machine(_), Some(EngineState::Cold)) => {
+                parts.push(locale.text("power.cold").to_owned());
             },
             (PartKind::Clutch { open }, _) => {
                 let key = if open { "power.close" } else { "power.open" };

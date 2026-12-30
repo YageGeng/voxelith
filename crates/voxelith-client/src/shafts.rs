@@ -14,12 +14,13 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockModel, BlockPos, Content, Face, Labor, PartKind, PowerPart,
-    RenderLayer, Trouble, approach,
+    BlockDef, BlockId, BlockModel, BlockPos, Content, Face, Labor, PartKind,
+    PowerPart, RenderLayer, Task, Trouble, approach,
 };
 use voxelith_mesh::ChunkMeshData;
 use voxelith_protocol::{
-    EngineState, EngineView, MillView, ShaftPace, ShaftPart, ShaftParts,
+    EngineState, EngineView, MillView, Noise, ShaftPace, ShaftPart, ShaftParts,
+    WorldNoise,
 };
 
 use crate::{
@@ -43,7 +44,7 @@ impl Plugin for ShaftPlugin {
                     Shafts::follow,
                     Shafts::draw.run_if(resource_exists::<Terrain>),
                     Shafts::turn.run_if(not(Paused::is_paused)),
-                    Turning::place,
+                    (Turning::place, HelveArm::swing),
                     Rumble::listen
                         .run_if(not(Paused::is_paused))
                         .run_if(on_timer(Rumble::PAUSE)),
@@ -145,33 +146,42 @@ impl Shafts {
             return;
         }
         let shafts = &mut *shafts;
+        let known = &mut shafts.meshes;
+        // Many parts share a model.
+        let mut look = |model: &Arc<BlockModel>| {
+            let key = Arc::as_ptr(model).addr();
+            let mesh = known.entry(key);
+            let mesh =
+                mesh.or_insert_with(|| meshes.add(Self::mesh(model, &assets)));
+            (
+                DespawnOnExit(AppState::Session),
+                Mesh3d(mesh.clone()),
+                MeshTag::default(),
+                Transform::default(),
+            )
+        };
         for replica in shafts.fresh.drain() {
             let Ok(news) = replicas.get(replica) else {
                 continue;
             };
             let mut drawn = Vec::with_capacity(news.parts.len());
+            let mut show = |mut entity: EntityCommands<'_>| {
+                terrain.bind(&mut entity, RenderLayer::Foliage, false);
+                drawn.push(entity.id());
+            };
             for part in &news.parts {
                 let power = &content.0.power;
+                if let Some(model) = power.arm(part.block) {
+                    let arm = HelveArm::new(news.network, part, &content.0);
+                    show(commands.spawn((look(model), arm)));
+                }
                 let known = power.part(part.block);
                 let Some((known, model)) = known.zip(power.model(part.block))
                 else {
                     continue;
                 };
-                let key = Arc::as_ptr(model).addr();
-                let mesh = shafts
-                    .meshes
-                    .entry(key)
-                    .or_insert_with(|| meshes.add(Self::mesh(model, &assets)));
                 for turning in Turning::of(news.network, part, known) {
-                    let mut entity = commands.spawn((
-                        DespawnOnExit(AppState::Session),
-                        Mesh3d(mesh.clone()),
-                        MeshTag::default(),
-                        Transform::default(),
-                        turning,
-                    ));
-                    terrain.bind(&mut entity, RenderLayer::Foliage, false);
-                    drawn.push(entity.id());
+                    show(commands.spawn((look(model), turning)));
                 }
             }
             shafts.drawn.insert(replica, drawn);
@@ -320,6 +330,115 @@ impl Turning {
     }
 }
 
+/// The long arm of a helve hammer, which the cams of its shaft lift and let go.
+#[derive(Component, TypedBuilder)]
+struct HelveArm {
+    network: u32,
+    pos: BlockPos,
+    /// Turns the model, which looks to the north, the way that the block looks.
+    lay: Quat,
+    /// The anvil that it hits.
+    anvil: BlockPos,
+    /// The speed of its shaft as a multiple of that of the network.
+    turn: f32,
+    cams: f32,
+    /// The angle of the network at the last blow, in radians.
+    #[builder(default)]
+    struck: f64,
+    /// How high it is, from the anvil to the highest point.
+    #[builder(default = 1.)]
+    lift: f32,
+}
+
+impl HelveArm {
+    /// Where the arm turns within its block, from the middle and in blocks.
+    const PIVOT: Vec3 = Vec3::new(0., 9. / 16., 6. / 16.);
+    /// How far a cam lifts the arm, in radians.
+    const HIGHEST: f32 = 0.35;
+    /// The share of the time between two blows in which it goes up. The rest is the fall.
+    const RISE: f32 = 0.84;
+    /// How quickly it comes to rest without any work.
+    const EASE: f32 = 0.25;
+
+    /// Look at a part with an arm.
+    fn new(network: u32, part: &ShaftPart, content: &Content) -> Self {
+        let ahead = content.blocks.def(part.block).and_then(BlockDef::facing);
+        let ahead = Face::from(ahead.unwrap_or_default());
+        let cams = content.power.machine(part.block).map(|it| it.task);
+        let cams = match cams {
+            Some(Task::Beats { cams, .. }) => cams,
+            _ => 1.,
+        };
+        Self::builder()
+            .network(network)
+            .pos(part.pos)
+            .lay(Turning::lay(ahead))
+            .anvil(BlockPos(part.pos.0 + ahead.normal()))
+            .turn(part.turn.abs())
+            .cams(cams)
+            .build()
+    }
+
+    /// Tell how high the arm is at some share of the time from one blow to the next.
+    fn height(share: f32) -> f32 {
+        if share < Self::RISE {
+            let up = share / Self::RISE;
+            // It leaves the anvil and comes to a stop without a jerk.
+            up * up * (3. - 2. * up)
+        } else {
+            let down = (share - Self::RISE) / (1. - Self::RISE);
+            1. - down * down
+        }
+    }
+
+    /// Move every arm along with its shaft. Each blow that the server tells about begins the
+    /// next stroke, and an arm without any work rests in the air.
+    fn swing(
+        shafts: Res<'_, Shafts>,
+        (origin, light): (Res<'_, RenderOrigin>, Res<'_, ClientLight>),
+        time: Res<'_, Time>,
+        train: Drivetrain<'_, '_>,
+        mut noises: MessageReader<'_, '_, WorldNoise>,
+        mut all: Query<'_, '_, (&mut Self, &mut Transform, &mut MeshTag)>,
+    ) {
+        let blows = noises.read().filter(|it| it.noise == Noise::Helve);
+        let blows: Vec<_> =
+            blows.map(|it| it.position - DVec3::Y * 0.5).collect();
+        for (mut arm, mut place, mut level) in &mut all {
+            let Some(wheel) = shafts.wheels.get(&arm.network) else {
+                continue;
+            };
+            // Another hammer can beat on the same anvil from another side.
+            let side = (arm.pos.0 - arm.anvil.0).as_dvec3();
+            let middle = arm.anvil.0.as_dvec3() + DVec3::splat(0.5);
+            let own = |it: &DVec3| {
+                BlockPos::from(*it) == arm.anvil
+                    && (it - middle).dot(side) > Noise::SIDE / 2.
+            };
+            if blows.iter().any(own) {
+                arm.struck = wheel.angle;
+            }
+            let news = train.at(arm.pos).and_then(|it| it.engine);
+            if news == Some(EngineState::Working) {
+                let turned = (wheel.angle - arm.struck).abs();
+                let strokes = turned * f64::from(arm.turn * arm.cams) / TAU;
+                arm.lift = Self::height(strokes.fract() as f32);
+            } else {
+                let ease = approach(time.delta_secs(), Self::EASE);
+                arm.lift += (1. - arm.lift) * ease;
+            }
+            let swing = Quat::from_rotation_x(Self::HIGHEST * arm.lift);
+            let middle = arm.pos.0.as_dvec3() + DVec3::splat(0.5);
+            let hung = arm.lay * (Self::PIVOT - swing * Self::PIVOT);
+            let at = origin.relative(middle) + hung;
+            place.set_if_neq(
+                Transform::from_translation(at).with_rotation(arm.lay * swing),
+            );
+            level.set_if_neq(MeshTag::new(light.sample(arm.pos).into()));
+        }
+    }
+}
+
 /// What the crosshair and the ears know about shafts.
 #[derive(SystemParam)]
 pub(crate) struct Drivetrain<'w, 's> {
@@ -362,7 +481,7 @@ impl Drivetrain<'_, '_> {
     }
 }
 
-/// Something turns loudly here, which every client hears by itself.
+/// Something turns or burns loudly here, which every client hears by itself.
 #[derive(Message)]
 pub(crate) struct Rumble {
     /// The name of its recording.
@@ -373,6 +492,8 @@ pub(crate) struct Rumble {
 impl Rumble {
     const TURN: &str = "mill-turn";
     const CREAK: &str = "shaft-creak";
+    /// A furnace that burns, which turns nothing at all.
+    pub(crate) const ROAR: &str = "bloomery-roar";
     /// A little shorter than a recording, so that they run into each other.
     const PAUSE: Duration = Duration::from_millis(1500);
     /// How far the ear looks for machines.
@@ -381,10 +502,12 @@ impl Rumble {
     const LOUD: f32 = 2.;
 
     /// Name the recording of a machine at work.
-    fn work(labor: Labor) -> &'static str {
+    fn work(labor: Labor) -> Option<&'static str> {
         match labor {
-            Labor::Grind => "mill-grind",
-            Labor::Saw => "mill-saw",
+            Labor::Grind => Some("mill-grind"),
+            Labor::Saw => Some("mill-saw"),
+            // The server tells about every blow.
+            Labor::Hammer => None,
         }
     }
 
@@ -415,8 +538,10 @@ impl Rumble {
                 let place = train.shafts.places.get(&pos);
                 let part = place.and_then(|&(_, at)| parts.parts.get(at));
                 let power = &content.0.power;
-                if let Some(it) = part.and_then(|it| power.machine(it.block)) {
-                    hear(Self::work(it.labor), pos);
+                let machine = part.and_then(|it| power.machine(it.block));
+                if let Some(sound) = machine.and_then(|it| Self::work(it.labor))
+                {
+                    hear(sound, pos);
                 }
             }
             let trouble = pace.trouble.filter(|it| !it.holds());
@@ -444,9 +569,10 @@ mod tests {
 
     impl Rumble {
         /// List all recordings, which the pack has to have.
-        pub(crate) fn sounds() -> [&'static str; 4] {
-            let [grind, saw] = [Labor::Grind, Labor::Saw].map(Self::work);
-            [grind, saw, Self::TURN, Self::CREAK]
+        pub(crate) fn sounds() -> [&'static str; 5] {
+            let work = [Labor::Grind, Labor::Saw].map(Self::work);
+            let [grind, saw] = work.map(Option::unwrap);
+            [grind, saw, Self::TURN, Self::CREAK, Self::ROAR]
         }
     }
 
@@ -537,6 +663,73 @@ mod tests {
             world.insert_resource(aim(pos));
             self.session.0.update();
             SelectionPanel::shown(&mut self.session.0)
+        }
+    }
+
+    /// An arm rests in the air without any work. With some it goes up and comes down again
+    /// three times in a turn, and meets the anvil when the server says so.
+    #[test]
+    fn helve_hammers_swing_with_their_shaft() {
+        let mut session = Harness::bundled(None);
+        let world = session.0.world_mut();
+        let content = &world.resource::<ClientContent>().0;
+        let block = content.blocks.id("base:helve-hammer").unwrap();
+        let pos = BlockPos(Bench::HUB);
+        let part = ShaftPart::builder().pos(pos).block(block).turn(1.);
+        let parts = vec![part.sides(0).build()];
+        let pace = |state| {
+            let engine = EngineView { pos, state };
+            let pace = ShaftPace::builder().rpm(10.).strain(vec![50]);
+            pace.mills(Vec::new()).engines(vec![engine]).build()
+        };
+        let news = (ShaftParts { network: 3, parts }, pace(EngineState::Idle));
+        let replica = world.spawn(news).id();
+        let step = Duration::from_millis(50);
+        session
+            .0
+            .insert_resource(TimeUpdateStrategy::ManualDuration(step));
+        let lift = |session: &mut Harness| {
+            session.0.update();
+            let world = session.0.world_mut();
+            let mut arms = world.query::<&HelveArm>();
+            arms.single(world).unwrap().lift
+        };
+        session.0.update();
+        for _ in 0..60 {
+            assert!(lift(&mut session) > 0.99);
+        }
+        // Its head hangs over the anvil to the north of it, and never in front of the post.
+        let world = session.0.world_mut();
+        let mut arms = world.query_filtered::<&Transform, With<HelveArm>>();
+        let place = *arms.single(world).unwrap();
+        let head = place.transform_point(Vec3::new(0., 0.5, -1.));
+        let hinge = place.transform_point(HelveArm::PIVOT);
+        assert!(head.y > hinge.y + 0.3 && head.z < hinge.z - 1., "{head}");
+        *world.get_mut::<ShaftPace>(replica).unwrap() =
+            pace(EngineState::Working);
+        let side = DVec3::Z * Noise::SIDE;
+        let ahead = pos.0.as_dvec3() + DVec3::new(0.5, 1., -0.5);
+        let mut heights = Vec::new();
+        for tick in 0..120 {
+            // Ten turns in a minute and three cams give a blow every two seconds.
+            if tick % 40 == 0 {
+                session.0.world_mut().write_message(WorldNoise {
+                    noise: Noise::Helve,
+                    position: ahead + side,
+                });
+            }
+            // One from the far side of the anvil has a pace of its own.
+            if tick % 40 == 25 {
+                session.0.world_mut().write_message(WorldNoise {
+                    noise: Noise::Helve,
+                    position: ahead - side,
+                });
+            }
+            heights.push(lift(&mut session));
+        }
+        for blow in heights.chunks(40) {
+            assert!(blow[0] < 0.05 && blow[39] < 0.45, "{blow:?}");
+            assert!(blow[30] > 0.9, "{blow:?}");
         }
     }
 

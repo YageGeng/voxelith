@@ -1,0 +1,11 @@
+{
+  "shape": ["HS", " S", " S"],
+  "keys": {
+    "H": "iron-scythe-blade",
+    "S": "stick"
+  },
+  "output": {
+    "item": "iron-scythe",
+    "count": 1
+  }
+}

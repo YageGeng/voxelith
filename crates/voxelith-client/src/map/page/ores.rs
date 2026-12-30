@@ -209,7 +209,7 @@ mod tests {
             desk.0.0.update();
         }
         let texts = desk.texts();
-        for name in ["最多的", "自然铜", "孔雀石", "煤", "很低", "很高"]
+        for name in ["最多的", "自然铜", "孔雀石", "黑煤", "很低", "很高"]
         {
             assert!(texts.contains(&name.to_owned()), "{name}");
         }
@@ -239,7 +239,7 @@ mod tests {
         desk.0.drag(at);
         desk.0.0.update();
         desk.0.0.update();
-        assert_eq!(desk.caption(), "自然铜  很高  9.0‰\n煤  低  3.0‰");
+        assert_eq!(desk.caption(), "自然铜  很高  9.0‰\n黑煤  低  3.0‰");
         // Only coal is of interest now, and the other place has none.
         let coal = OreButton(Some("coal".to_owned()));
         desk.activate(coal.clone());

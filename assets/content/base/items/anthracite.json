@@ -1,0 +1,49 @@
+{
+  "code": "anthracite",
+  "tags": [
+    "ore-goods"
+  ],
+  "fuel_hours": 8,
+  "coal": {"hours": 2.3, "burns": 1200, "rests": 720, "blown": 1200},
+  "texture": "item/anthracite",
+  "display_size": 0.24,
+  "model": {
+    "boxes": [
+      [
+        5,
+        0,
+        5,
+        11,
+        2,
+        11
+      ],
+      [
+        4,
+        2,
+        6,
+        11,
+        4,
+        10
+      ],
+      [
+        6,
+        4,
+        5,
+        10,
+        6,
+        9
+      ],
+      [
+        6,
+        6,
+        6,
+        9,
+        7,
+        8
+      ]
+    ]
+  },
+  "textures": {
+    "all": "item3d/anthracite"
+  }
+}

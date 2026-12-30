@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockId, BlockPos, ChestSlots, ColumnPos, Container, Content, Face, Feat,
-    ItemStack, PowerBook, Process, SEA_LEVEL, content::Quotable,
+    AnvilView, BlockId, BlockPos, ChestSlots, ColumnPos, Container, Content,
+    Face, Feat, Forgework, ItemStack, PowerBook, Process, SEA_LEVEL, Workpiece,
+    content::Quotable,
 };
 
 /// What a block does among shafts and gears.
@@ -60,6 +61,27 @@ pub enum Labor {
     Grind,
     /// Cuts wood.
     Saw,
+    /// Beats the slag out of blooms.
+    Hammer,
+}
+
+/// Where a machine finds its work.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Task {
+    /// Between its own slots, by the processes of hands.
+    Batches {
+        /// The block whose processes it carries out, which can be the machine itself.
+        station: BlockId,
+        /// How often it does in its rated speed what a hand does once.
+        pace: f32,
+    },
+    /// On the anvil in front of it.
+    Beats {
+        /// The hardest metal that the hammer moves, by the anvil that this takes.
+        tier: u8,
+        /// How often the hammer comes down in one turn of the shaft.
+        cams: f32,
+    },
 }
 
 /// What a machine takes, and what it does with that.
@@ -70,10 +92,7 @@ pub struct Machine {
     pub rated_rpm: f32,
     /// Below this speed it does nothing, and lets go of the shaft.
     pub least_rpm: f32,
-    /// The block whose processes it carries out, which can be the machine itself.
-    pub station: BlockId,
-    /// How often it does in its rated speed what a hand does once.
-    pub pace: f32,
+    pub task: Task,
 }
 
 /// How a block takes part in a network, whichever way it lies.
@@ -91,6 +110,21 @@ pub struct PowerPart {
     /// The most torque that it stands, in N·m.
     #[builder(default)]
     pub limit: Option<f32>,
+}
+
+impl PowerPart {
+    /// Tell whether this can be the same piece as another one that was there before. A lever
+    /// opens and shuts it, and hands change its sails, but none of that mends it.
+    pub fn is_same_piece(&self, other: &Self) -> bool {
+        let kinds = [self.kind, other.kind];
+        let kind = match kinds {
+            [PartKind::Clutch { .. }, PartKind::Clutch { .. }]
+            | [PartKind::Brake { .. }, PartKind::Brake { .. }]
+            | [PartKind::Rotor(_), PartKind::Rotor(_)] => true,
+            [old, new] => old == new,
+        };
+        kind && self.front == other.front
+    }
 }
 
 /// How two parts hold on to each other.
@@ -155,12 +189,39 @@ impl Machine {
         torque * rpm * std::f32::consts::TAU / 60. / 1000.
     }
 
-    /// Tell how many seconds of handwork the machine does in one second.
+    /// Tell how many seconds of handwork the machine does in one second, or how often its
+    /// hammer comes down.
     pub fn speed(&self, rpm: f32) -> f32 {
         if !rpm.is_finite() || rpm < self.least_rpm {
             return 0.;
         }
-        self.pace * (rpm / self.rated_rpm).min(Self::RUSH)
+        match self.task {
+            Task::Batches { pace, .. } => {
+                pace * (rpm / self.rated_rpm).min(Self::RUSH)
+            },
+            // Every cam that passes lifts the arm, however fast the shaft is.
+            Task::Beats { cams, .. } => cams * rpm / 60.,
+        }
+    }
+
+    /// Name the block at which hands do the same work, if it has slots of its own for that.
+    pub fn station(&self) -> Option<BlockId> {
+        match self.task {
+            Task::Batches { station, .. } => Some(station),
+            Task::Beats { .. } => None,
+        }
+    }
+
+    /// Find the bloom on an anvil that this hammer can work on, whether it is still hot enough
+    /// or not.
+    pub fn bloom<'a>(&self, anvil: &AnvilView<'a>) -> Option<Forgework<'a>> {
+        let Task::Beats { tier, .. } = self.task else {
+            return None;
+        };
+        let Workpiece { metal, shape, .. } = anvil.piece().ok()?;
+        let (shape, billet) = shape?;
+        (shape.refines && metal.yields_to(tier))
+            .then_some((metal, shape, billet))
     }
 
     /// Find the next batch that has everything it takes and room for what comes of it: the
@@ -173,12 +234,13 @@ impl Machine {
         layout: Container,
         content: &'a Content,
     ) -> Option<(usize, &'a Process)> {
+        let station = self.station()?;
         let half = usize::from(layout.slots) / 2;
         let material = slots.0.iter().take(half).enumerate();
         material
             .filter_map(|(slot, stack)| Some((slot, stack.as_ref()?)))
             .filter_map(|(slot, stack)| {
-                let (station, items) = (self.station, &content.items);
+                let items = &content.items;
                 let process =
                     content.processing.find(station, Some(stack), items)?;
                 let ready =
@@ -229,6 +291,7 @@ impl Labor {
         match self {
             Self::Grind => Feat::Grind,
             Self::Saw => Feat::Saw,
+            Self::Hammer => Feat::Helve,
         }
     }
 }
@@ -240,8 +303,17 @@ impl Quotable for Machine {
             "kw" => self.kw.to_string(),
             "rated" => self.rated_rpm.to_string(),
             "least" => self.least_rpm.to_string(),
-            "pace" => self.pace.to_string(),
-            _ => return None,
+            _ => {
+                return match (field, self.task) {
+                    ("pace", Task::Batches { pace, .. }) => {
+                        Some(pace.to_string())
+                    },
+                    ("cams", Task::Beats { cams, .. }) => {
+                        Some(cams.to_string())
+                    },
+                    _ => None,
+                };
+            },
         })
     }
 }
