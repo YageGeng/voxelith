@@ -37,6 +37,19 @@ impl FoodCategory {
         Self::Dairy,
     ];
 
+    /// Borrow the level of this group out of an array in the order of [`Self::ALL`]. A match
+    /// rather than an index, so that it cannot miss.
+    pub fn of<T>(self, levels: &mut [T; 5]) -> &mut T {
+        let [protein, vegetable, grain, fruit, dairy] = levels;
+        match self {
+            Self::Protein => protein,
+            Self::Vegetable => vegetable,
+            Self::Grain => grain,
+            Self::Fruit => fruit,
+            Self::Dairy => dairy,
+        }
+    }
+
     /// Point to the text that names the group.
     pub fn key(self) -> &'static str {
         match self {

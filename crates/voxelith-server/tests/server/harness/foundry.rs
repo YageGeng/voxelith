@@ -48,7 +48,7 @@ impl Harness {
 
     /// Look at the metal in a mould.
     pub fn poured(&self, pos: BlockPos) -> Option<Cast> {
-        self.layer(pos).casts.get(&pos.local()).copied()
+        self.layer(pos).cast(pos.local())
     }
 
     /// Count the metal in a mould.

@@ -380,7 +380,7 @@ impl Shoals<'_, '_> {
                 let step = IVec2::new(rng.i32(reach.clone()), rng.i32(reach));
                 let place = cell.0.xz() + step;
                 // Nobody leaves home for longer than a bait lasts.
-                if place.div_euclid(IVec2::splat(CHUNK_SIZE)) != fish.home {
+                if BlockPos::level(place).column() != fish.home {
                     return None;
                 }
                 let world = &self.waters.world;

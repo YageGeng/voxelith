@@ -12,8 +12,9 @@ use bevy::{
 };
 use bevy_replicon::prelude::ClientState as ConnectionState;
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CellState, ChunkCells,
-    ChunkPos, ChunkStorage, Climb, Colormap, LocalIndex, ShapeBox, VoxelFace,
+    Aabb, BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CellNote, CellState,
+    ChunkCells, ChunkPos, ChunkStorage, Climb, Colormap, LocalIndex, ShapeBox,
+    VoxelFace,
 };
 use voxelith_protocol::{
     AnvilChanged, ChunkData, FarmView, LocalClient, PlantTended, PlayerPose,
@@ -668,13 +669,30 @@ impl ChunkMessages<'_, '_> {
         let ChunkData {
             pos,
             cells,
-            blanks,
-            anvils,
-            casts,
-            signs,
+            notes,
             tended,
             farms,
         } = data;
+        // Each kind of note has a store of its own on this side.
+        let (mut blanks, mut anvils) = (BTreeMap::new(), BTreeMap::new());
+        let (mut casts, mut signs) = (BTreeMap::new(), BTreeMap::new());
+        for (index, note) in notes {
+            match note {
+                CellNote::Blank(blank) => {
+                    blanks.insert(index, blank);
+                },
+                CellNote::Anvil(stack) => {
+                    anvils.insert(index, stack);
+                },
+                CellNote::Cast(cast) => {
+                    casts.insert(index, cast);
+                },
+                CellNote::Sign(text) => {
+                    signs.insert(index, text);
+                },
+                CellNote::Rope(_) => {},
+            }
+        }
         let blocks = &self.content.0.blocks;
         if let Err(err) = cells.storage.validate_ids(blocks.len()) {
             tracing::error!("invalid chunk {pos:?}: {err}");
@@ -1031,13 +1049,15 @@ mod tests {
             Arc::clone(&mirror.0.world().resource::<ClientContent>().0);
         let id = |code: &str| content.blocks.id(code).unwrap();
         let chunk = ChunkPos(IVec3::ZERO);
-        let [first, second] = [0, 1].map(|x| LocalIndex::new(x, 0, 0));
+        let [first, second, third] =
+            [0, 1, 2].map(|x| LocalIndex::new(x, 0, 0));
         // A blank needs no entry of its own, and a text needs a sign.
         let data = || {
             let mut cells =
                 ChunkCells::from(ChunkStorage::Uniform(BlockId::AIR));
             cells.set(first, id("base:stone-blank").into());
             cells.set(second, id("base:sign").into());
+            cells.set(third, id("base:mould-hammer").into());
             let ingot = content.items.id("base:copper-ingot").unwrap();
             let ingot = ItemStack::builder().item(ingot).count(1).build();
             let mould = content.blocks.id("base:mould-hammer").unwrap();
@@ -1048,9 +1068,15 @@ mod tests {
                 ChunkData::builder()
                     .pos(chunk)
                     .cells(cells)
-                    .anvils([(first, ingot)].into())
-                    .casts([(first, cast)].into())
-                    .signs([(second, text)].into())
+                    // One cell holds one note; the cast sits beside the anvil.
+                    .notes(
+                        [
+                            (first, CellNote::Anvil(ingot)),
+                            (second, CellNote::Sign(text)),
+                            (third, CellNote::Cast(cast)),
+                        ]
+                        .into(),
+                    )
                     .tended([(first, 7)].into())
                     .farms([(first, farm.build())].into())
                     .build(),
@@ -1070,7 +1096,7 @@ mod tests {
         let air = CellState::from(BlockId::AIR);
         let gone = TerrainEvent::Batch(BlockBatch {
             chunk,
-            changes: vec![(first, air), (second, air)],
+            changes: vec![(first, air), (second, air), (third, air)],
         });
         let unload = TerrainEvent::Unload(ColumnUnload(IVec2::ZERO));
         for end in [gone, unload] {

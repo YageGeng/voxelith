@@ -3,7 +3,7 @@ use std::f32::consts::FRAC_PI_2;
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockId, BlockPos, DamageCause, HeldSlot::Hotbar, SignText,
+    BlockId, BlockPos, CellNote, DamageCause, HeldSlot::Hotbar, SignText,
 };
 use voxelith_protocol::{BlockChanged, ChunkData, SignChanged};
 
@@ -12,7 +12,7 @@ use super::harness::Harness;
 impl Harness {
     /// Read what the live sign says.
     fn sign(&self, pos: BlockPos) -> &str {
-        let text = self.layer(pos).signs.get(&pos.local());
+        let text = self.layer(pos).sign(pos.local());
         text.map_or("", SignText::as_str)
     }
 
@@ -70,7 +70,7 @@ fn a_text_reaches_everybody_once() {
     // An erased sign leaves nothing behind.
     h.write_on(1, pos, "");
     h.pump(3);
-    assert!(h.layer(pos).signs.is_empty() && h.layer(pos).dirty);
+    assert!(h.layer(pos).notes.is_empty() && h.layer(pos).dirty);
     let last = h.received::<SignChanged>(0).last().unwrap();
     assert_eq!(last.text, SignText::default());
 }
@@ -118,7 +118,7 @@ fn refused_texts_change_nothing() {
         h.pump(2);
         assert_eq!(h.received::<SignChanged>(0), [], "{at:?}");
     }
-    assert!(h.layer(pos).signs.is_empty() && h.layer(far).signs.is_empty());
+    assert!(h.layer(pos).notes.is_empty() && h.layer(far).notes.is_empty());
     h.survival().vitals.dead = Some(DamageCause::Fall);
     h.write_on(0, pos, "no");
     h.pump(2);
@@ -162,7 +162,7 @@ fn a_lost_sign_drops_once_without_its_text() {
     h.write_on(0, pos, "old");
     h.pump(2);
     h.set(pos, h.id("base:planks").into());
-    assert!(h.layer(pos).signs.is_empty());
+    assert!(h.layer(pos).notes.is_empty());
 }
 
 /// The text is part of the chunk for later players and after a restart.
@@ -176,8 +176,12 @@ fn a_text_reaches_late_players_and_saves() {
         let chunks = h.received::<ChunkData>(client).iter();
         chunks
             .flat_map(|data| {
-                let signs = data.signs.iter();
-                signs.map(|(&i, text)| (data.pos.block(i), text.clone()))
+                let signs =
+                    data.notes.iter().filter_map(|(&i, note)| match note {
+                        CellNote::Sign(text) => Some((i, text.clone())),
+                        _ => None,
+                    });
+                signs.map(|(i, text)| (data.pos.block(i), text))
             })
             .collect()
     };

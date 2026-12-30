@@ -11,6 +11,8 @@ use voxelith_core::{
     FireState, HeldSlot, Lighter, PileAction, Room, Smoulder,
 };
 
+use crate::clock::MinuteTurn;
+use crate::reports::Why;
 use crate::{
     ChunkMap, ColumnLoader, Edits, PlayerInventory, WorldClock,
     environment::Environment, fire::Fires, rooms::ServerRooms, world::Registry,
@@ -40,7 +42,7 @@ impl Edits<'_, '_> {
         match charring.choose(block, held, fires, items) {
             Some(PileAction::Add(grown)) => {
                 if self.reach().overlaps_player(pos, grown, block) {
-                    let reason = "player overlap";
+                    let reason = Why::Overlap;
                     self.reports.refuse(player, "pile", Some(pos), reason);
                     return;
                 }
@@ -53,7 +55,7 @@ impl Edits<'_, '_> {
             // Rubbing takes a timed HoldUse, and a few logs wait for more.
             Some(PileAction::Light(Lighter::Drill(_)) | PileAction::TooFew)
             | None => {
-                let reason = "nothing to do with this in the hand";
+                let reason = Why::Idle;
                 self.reports.refuse(player, "pile", Some(pos), reason);
             },
         }
@@ -84,7 +86,7 @@ impl Edits<'_, '_> {
             .iter()
             .any(|&at| self.reach().overlaps_player(at, lit, BlockId::AIR))
         {
-            let reason = "player overlap";
+            let reason = Why::Overlap;
             self.reports.refuse(player, "pile", Some(pos), reason);
             return false;
         }
@@ -214,11 +216,11 @@ impl Kilns<'_> {
     /// The time since the last look counts by what was true then. That includes a whole
     /// absence, because nothing changes in terrain that is not loaded. As long as nobody can
     /// tell whether a kiln is closed, its clock waits for the missing part.
-    pub(crate) fn smoulder(mut kilns: Kilns<'_>, mut last: Local<'_, i64>) {
-        let hours = kilns.clock.time().total_hours;
-        let minute = (hours * 60.).floor() as i64;
-        let same = std::mem::replace(&mut *last, minute) == minute;
-        if !same && !kilns.fires.piles.is_empty() {
+    pub(crate) fn smoulder(
+        mut kilns: Kilns<'_>,
+        mut minute: Local<'_, MinuteTurn>,
+    ) {
+        if minute.turned(&kilns.clock.time()) && !kilns.fires.piles.is_empty() {
             let Fires {
                 piles, disturbed, ..
             } = &mut *kilns.fires;

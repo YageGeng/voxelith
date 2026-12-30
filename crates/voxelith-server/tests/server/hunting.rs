@@ -3,9 +3,9 @@ use std::{fs, time::Duration};
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    AnimalDef, BlockId, BlockPos, CHUNK_SIZE, ChunkPos, DamageCause, Feat,
-    FireState, GameMode, HeldSlot::Hotbar, Herd, InventoryAction, Kin, Plight,
-    Pregnancy, Sex, Sire, Traits,
+    AnimalDef, BlockId, BlockPos, CHUNK_SIZE, ChunkPos, Coals, DamageCause,
+    Feat, FireState, GameMode, HeldSlot::Hotbar, Herd, InventoryAction, Kin,
+    Plight, Pregnancy, Sex, Sire, Traits,
 };
 use voxelith_protocol::{
     AnimalAct, AnimalLook, Carrying, Hello, Hold, HoldUse, Hurt,
@@ -1090,11 +1090,11 @@ fn everybody_can_stay_safe_from_wolves() {
                 h.put_up(BlockPos(feet + IVec3::new(2, 3, 0)), "base:granite");
                 let pit = BlockPos(feet + IVec3::X * 2);
                 h.put_up(pit, "base:fire-pit-lit");
-                let fire = FireState::Pit {
+                let fire = FireState::Pit(Coals {
                     ash: 0.,
                     fuel_hours: 8.,
                     top: None,
-                };
+                });
                 h.set_pit(pit, fire);
             },
             "height" => {

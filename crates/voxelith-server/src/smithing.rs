@@ -4,10 +4,10 @@ use std::sync::Arc;
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
     AnvilAction, AnvilStop, AnvilView, Bar, BlockPos, Content, Feat, GameMode,
-    HammerBlow, HeldSlot, ItemId, ItemStack, Load, MendStop, Mending, Quality,
-    Smithing,
+    HammerBlow, HeldSlot, ItemId, ItemStack, Load, Mending, Quality, Smithing,
 };
 
+use crate::reports::Why;
 use crate::{DropSpawn, Edits, PlayerInventory, budget::Cooldown};
 
 /// When the arm of a player is ready for another blow.
@@ -21,10 +21,10 @@ impl Edits<'_, '_> {
         player: Entity,
         pos: BlockPos,
         content: &'a Content,
-    ) -> Result<AnvilView<'a>, &'static str> {
+    ) -> Result<AnvilView<'a>, Why> {
         let block = self.reach().station(player, pos)?;
         let metal = self.terrain.chunks.anvil(pos).copied();
-        content.anvil(block, metal).ok_or("not an anvil")
+        content.anvil(block, metal).ok_or(Why::Rule("not an anvil"))
     }
 
     /// Choose what becomes of the metal on an anvil, which is open until the first blow.
@@ -33,12 +33,12 @@ impl Edits<'_, '_> {
         player: Entity,
         pos: BlockPos,
         output: ItemId,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         let content = Arc::clone(&self.terrain.registry.0);
         let anvil = self.anvil(player, pos, &content)?;
         let piece = anvil.piece().map_err(AnvilStop::key)?;
         if !piece.is_open() {
-            return Err("already in work");
+            return Err(Why::Rule("already in work"));
         }
         let shape = content.smithing.get(piece.metal.ingot, output);
         let shape = shape.ok_or("not a shape of this metal")?;
@@ -62,12 +62,12 @@ impl Edits<'_, '_> {
         blow: HammerBlow,
         inventory: &mut PlayerInventory,
         arm: &mut HammerArm,
-    ) -> Result<DVec3, &'static str> {
+    ) -> Result<DVec3, Why> {
         let content = Arc::clone(&self.terrain.registry.0);
         // Whoever sends too many blows gets none of them worked out.
         let now = self.clock.elapsed;
         if arm.0.due(now).is_none() {
-            return Err("too soon after the last one");
+            return Err(Why::Rule("too soon after the last one"));
         }
         let anvil = self.anvil(player, pos, &content)?;
         let hours = self.clock.time().total_hours;
@@ -131,14 +131,14 @@ impl Edits<'_, '_> {
         player: Entity,
         pos: BlockPos,
         inventory: &PlayerInventory,
-    ) -> Result<Mending<'_>, &'static str> {
+    ) -> Result<Mending<'_>, Why> {
         let content = self.content();
         let AnvilView { tier, metal, .. } = self.anvil(player, pos, content)?;
         let anvil = (tier, metal.is_some());
         let mending = inventory.inventory.mending(anvil, content);
         mending
             .ok_or("nothing to repair in the main hand")?
-            .map_err(MendStop::key)
+            .map_err(|stop| stop.key().into())
     }
 
     /// Repair what is in the main hand for some metal out of the bags and one use of the
@@ -167,9 +167,9 @@ impl Edits<'_, '_> {
         pos: BlockPos,
         slot: HeldSlot,
         inventory: &mut PlayerInventory,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         if slot != inventory.inventory.main_hand() {
-            return Err("only the main hand reaches the anvil");
+            return Err(Why::Rule("only the main hand reaches the anvil"));
         }
         let content = Arc::clone(&self.terrain.registry.0);
         let anvil = self.anvil(player, pos, &content)?;

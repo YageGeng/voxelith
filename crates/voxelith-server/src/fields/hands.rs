@@ -6,7 +6,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::PlayerPose;
 
-use crate::{ChunkMap, DropSpawn, Edits, PlayerInventory, world::Half};
+use crate::{ChunkMap, Edits, PlayerInventory, world::Half};
 
 /// What a sickle cuts with one stroke. It never touches a crop that still grows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,7 +285,7 @@ impl Edits<'_, '_> {
         let rest = match rest {
             Ok(rest) => rest,
             Err(reason) => {
-                self.reports.refuse(player, "pour", Some(pos), reason);
+                self.reports.refuse(player, "water", Some(pos), reason);
                 return true;
             },
         };
@@ -295,9 +295,7 @@ impl Edits<'_, '_> {
         } else {
             tracing::debug!("{player} filled a pot at {pos:?}");
         }
-        if let Some(rest) = rest {
-            self.overflow(player, DropSpawn::at_feet(pose, rest));
-        }
+        self.no_room(player, pose, rest);
         true
     }
 

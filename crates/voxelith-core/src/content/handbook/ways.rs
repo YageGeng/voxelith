@@ -9,7 +9,7 @@ use typed_builder::TypedBuilder;
 use crate::{
     AnimalId, Bar, BlockDef, BlockId, Charring, Content, FireContent, FishSize,
     FoodCategory, GameMode, Gear, Hearth, Ingredient, ItemId, RecipeInput,
-    RecipeShape, Smoulder, ToolKind, Ware, Work,
+    RecipeShape, Smoulder, ToolKind, Translations, Ware, Work,
 };
 
 /// What a player does, or what happens by itself.
@@ -1026,7 +1026,7 @@ impl Ways {
             .iter()
             .flat_map(|way| &way.blocks)
             .filter_map(|&id| content.blocks.def(id))
-            .map(|def| format!("block.{}", def.family().replace(':', ".")));
+            .map(|def| Translations::key("block", def.family()));
         let inputs =
             self.all.iter().flat_map(|way| way.inputs.iter().flatten());
         let seasonings = self.all.iter().flat_map(|way| match &way.step {
@@ -1047,8 +1047,7 @@ impl Ways {
         let animals = content.animals.iter();
         let animals = animals.map(|(_, def)| def.name_key());
         let traders = content.traders.iter();
-        let traders =
-            traders.map(|it| format!("trader.{}", it.code.replace(':', ".")));
+        let traders = traders.map(|it| Translations::key("trader", &it.code));
         blocks
             .chain(traders)
             .chain(tags.chain(sections).map(|tag| format!("tag.{tag}")))

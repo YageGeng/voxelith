@@ -11,10 +11,10 @@ use voxelith_core::{
 use voxelith_protocol::{AnimalLook, Carrying, PlayerPose, SetDown};
 
 use super::{Animal, Chore, Land, Threat, Voices, Wildlife};
+use crate::reports::Why;
 use crate::{
     PlayerVitals, WorldClock,
     budget::{Request, Requests},
-    edits::Reach,
     reports::Reports,
     world::{Registry, Terrain},
 };
@@ -121,7 +121,7 @@ impl Arms {
                 continue;
             }
             let Some(pose) = pose.turned(message.yaw, message.pitch) else {
-                reports.refuse(id, "set down", None, Reach::BLIND);
+                reports.refuse(id, "set down", None, Why::Blind);
                 continue;
             };
             if !done.insert(id) {

@@ -8,6 +8,7 @@ use voxelith_protocol::{
     ReplicatedVitals, Welcome,
 };
 
+use crate::streaming::Tell;
 use crate::{
     PlayerInventory, PlayerSave, PlayerVitals, ServerConfig, WorldClock,
     WorldRules, WorldSave,
@@ -61,12 +62,12 @@ pub(crate) struct Refusals<'w> {
 impl Refusals<'_> {
     /// Close one connection after its reason has been flushed.
     pub(crate) fn refuse(&mut self, client: Entity, reason: impl Into<String>) {
-        self.rejections.write(ToClients {
-            targets: SendTargets::Single(client.into()),
-            message: Rejected {
+        self.rejections.tell(
+            client,
+            Rejected {
                 reason: reason.into(),
             },
-        });
+        );
         self.disconnects.write(DisconnectRequest { client });
     }
 }

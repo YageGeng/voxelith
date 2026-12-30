@@ -13,6 +13,7 @@ use voxelith_protocol::{
     Carrying, Correction, PlayerMove, PlayerPose, Posture,
 };
 
+use crate::streaming::Tell;
 use crate::{
     PlayerInventory, PlayerVitals, WorldClock, held_use::HeldUse,
     session::Session, world::Terrain,
@@ -435,12 +436,12 @@ impl Movement<'_, '_> {
         // Pausing must not accumulate a movement allowance or age fall damage.
         let now = clock.elapsed;
         let mut correct = |client: Entity, pose: &PlayerPose| {
-            corrections.write(ToClients {
-                targets: SendTargets::Single(client.into()),
-                message: Correction {
+            corrections.tell(
+                client,
+                Correction {
                     position: pose.position,
                 },
-            });
+            );
         };
         for movement in moves.read() {
             let ClientId::Client(client) = movement.client_id else {

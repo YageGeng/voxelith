@@ -103,7 +103,7 @@ impl Label<'_> {
                     },
                     Ingredient::Tag(tag) => {
                         let tag = content.items.tag_name(tag)?;
-                        locale.text(&format!("tag.{tag}")).to_owned()
+                        locale.tag(tag)
                     },
                     Ingredient::Tool(..) => return None,
                 })

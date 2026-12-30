@@ -7,11 +7,11 @@ use voxelith_core::{
 };
 use voxelith_protocol::{Interact, PlayerPose};
 
+use crate::reports::Why;
 use crate::{
     DropSpawn, Edits, PlayerInventory,
     budget::{Request, Requests},
     deeds::Record,
-    edits::Reach,
     luck::Luck,
     sleep::Beds,
     trading::Market,
@@ -79,19 +79,21 @@ impl Interactions<'_, '_> {
             expected_item,
             ..
         }: &Interact,
-    ) -> Result<BlockId, &'static str> {
+    ) -> Result<BlockId, Why> {
         if self.laden.contains(&id) {
-            return Err(Reach::LADEN);
+            return Err(Why::Laden);
         }
         // Validate each click against the live selection, even for target-only actions.
         if !player.inventory.wields(slot) {
-            return Err("the slot is not in the hand any more");
+            return Err(Why::Rule("the slot is not in the hand any more"));
         }
         // An earlier swap in this tick must not turn fuel into a rack transfer or vice versa.
         if player.inventory.held(slot).map(|stack| stack.item) != expected_item
         {
             player.queue_snapshot();
-            return Err("the hand holds another item than the click names");
+            return Err(Why::Rule(
+                "the hand holds another item than the click names",
+            ));
         }
         // A crop can be ripe or dead since the last job, but only a valid click may ask.
         self.edits.reach().touch(id, pos)?;
@@ -122,7 +124,7 @@ impl Interactions<'_, '_> {
         pose: &PlayerPose,
         player: &mut PlayerInventory,
         click: &Interact,
-    ) -> Result<(), (&'static str, &'static str)> {
+    ) -> Result<(), (&'static str, Why)> {
         let &Interact {
             pos, slot, careful, ..
         } = click;
@@ -158,7 +160,7 @@ impl Interactions<'_, '_> {
                 if self.edits.terrain.half(pos, block) == Some(Half::Missing) {
                     return Err((
                         "sleep",
-                        "the other half of the bed is missing",
+                        Why::Rule("the other half of the bed is missing"),
                     ));
                 }
                 self.beds.lie_down(client, id, pose, pos);
@@ -194,7 +196,10 @@ impl Interactions<'_, '_> {
             BlockRole::Pot => self.edits.plant(id, pos, slot, player),
             BlockRole::Field | BlockRole::Ground => {
                 if self.worked.contains(&pos) {
-                    return Err(("work", "another tool has just worked on it"));
+                    return Err((
+                        "work",
+                        Why::Rule("another tool has just worked on it"),
+                    ));
                 }
                 let done = &mut self.worked;
                 self.edits.work(id, pos, slot, player, done);
@@ -247,9 +252,9 @@ impl Interactions<'_, '_> {
         slot: HeldSlot,
         player: &PlayerInventory,
         trap: &Trap,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         if !player.inventory.is_empty_handed() || slot == HeldSlot::Offhand {
-            return Err("it takes both hands to lift an animal");
+            return Err(Why::Rule("it takes both hands to lift an animal"));
         }
         match self.lifting.lift(id, pos) {
             Hands::Full => {
@@ -260,7 +265,7 @@ impl Interactions<'_, '_> {
             Hands::Empty => {
                 tracing::debug!("{id} opened the empty trap at {pos:?}");
             },
-            Hands::Refused(reason) => return Err(reason),
+            Hands::Refused(reason) => return Err(reason.into()),
         }
         self.edits.apply(pos, trap.empty.into());
         Ok(())

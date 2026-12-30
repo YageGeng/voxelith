@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use glam::{IVec2, IVec3};
+use glam::IVec2;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::{BlockPos, CHUNK_BITS, WorldBorder, content::Quotable};
@@ -120,8 +120,7 @@ impl Readings {
     /// Check what comes from a file.
     pub fn is_valid(&self, border: WorldBorder) -> bool {
         let sound = |it: &Reading| {
-            border.contains_block(BlockPos(IVec3::new(it.pos.x, 0, it.pos.y)))
-                && it.is_valid()
+            border.contains_block(BlockPos::level(it.pos)) && it.is_valid()
         };
         self.0.len() <= Self::MAX && self.iter().all(sound)
     }

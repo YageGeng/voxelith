@@ -43,7 +43,7 @@ impl Footing {
         let around = area.grown(self.clearing);
         let border = world.rules().border;
         let mut corners = [around.min, around.max].into_iter();
-        if !corners.all(|p| border.contains_block(BlockPos(p.extend(0).xzy())))
+        if !corners.all(|p| border.contains_block(BlockPos::level(p)))
             || !self.is_promising(world, area)
         {
             return None;
@@ -137,7 +137,7 @@ mod tests {
                     good += 1;
                     assert!(footing.is_promising(&world, area), "{area:?}");
                     let mut depths = area.cells().map(|p| {
-                        let pos = BlockPos(p.extend(0).xzy());
+                        let pos = BlockPos::level(p);
                         let sites = world.terrain(pos.column());
                         sites.surfaces()[pos.local().column()].pool_depth
                     });

@@ -11,6 +11,7 @@ use voxelith_core::{
 use voxelith_protocol::{TerrainEvent, TreeFelled};
 use voxelith_worldgen::{Generator, GrownTree};
 
+use crate::reports::Why;
 use crate::{ColumnLoader, Edits, Interest, PlayerInventory, edits::Reach};
 
 /// The natural tree under an axe, looked up once when the work begins.
@@ -52,10 +53,7 @@ impl Felling {
     ///
     /// A tree that reaches into a chunk out of memory stays, or a part of it would float.
     /// One that reaches over the land of others stays as well.
-    pub(crate) fn standing(
-        &self,
-        reach: &Reach<'_>,
-    ) -> Result<Trunk, &'static str> {
+    pub(crate) fn standing(&self, reach: &Reach<'_>) -> Result<Trunk, Why> {
         let mut left = HashMap::with_capacity(self.tree.cells.len());
         for &(pos, block) in &self.tree.cells {
             // The land of a column that is not there would be unknown as well.
@@ -219,17 +217,13 @@ impl Edits<'_, '_> {
 
     /// Let one kind of drop fall from cells spread evenly from the top to the foot.
     fn shed(&mut self, perches: &[BlockPos], stack: ItemStack, count: u32) {
-        let def = self.content().items.def(stack.item);
-        let most = def.map_or(1, |def| u32::from(def.max_stack)).max(1);
-        for (mut rest, perch) in Felling::piles(count, perches.len()) {
+        for (rest, perch) in Felling::piles(count, perches.len()) {
             let Some(&at) = perches.get(perch) else {
                 continue;
             };
-            while rest > 0 {
-                let count = rest.min(most);
-                rest -= count;
-                let count = count as u16;
-                let stack = ItemStack { count, ..stack };
+            let stacks: Vec<_> =
+                stack.in_stacks(rest, self.content()).collect();
+            for stack in stacks {
                 self.terrain.drops.toss(at, stack, true);
             }
         }

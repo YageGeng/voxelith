@@ -369,17 +369,17 @@ impl ChunkMap {
 
     /// Read the work on a blank. Without an entry nobody has chosen a shape yet.
     pub(crate) fn blank(&self, pos: BlockPos) -> Option<Blank> {
-        self.0.get(&pos.chunk())?.blanks.get(&pos.local()).copied()
+        self.0.get(&pos.chunk())?.blank(pos.local())
     }
 
     /// Look at the metal on an anvil, if there is any.
     pub(crate) fn anvil(&self, pos: BlockPos) -> Option<&ItemStack> {
-        self.0.get(&pos.chunk())?.anvils.get(&pos.local())
+        self.0.get(&pos.chunk())?.anvil(pos.local())
     }
 
     /// Read what a sign says. Without an entry it is empty.
     pub(crate) fn sign(&self, pos: BlockPos) -> Option<&SignText> {
-        self.0.get(&pos.chunk())?.signs.get(&pos.local())
+        self.0.get(&pos.chunk())?.sign(pos.local())
     }
 
     /// Borrow a bottom-up snapshot only if every layer is resident.

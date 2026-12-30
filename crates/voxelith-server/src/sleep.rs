@@ -21,6 +21,7 @@ use voxelith_protocol::{
 };
 use voxelith_worldgen::Generator;
 
+use crate::streaming::Tell;
 use crate::{
     ChunkMap, HeldUse, PlayerInventory, PlayerVitals, WorldClock,
     deeds::Did,
@@ -216,10 +217,7 @@ impl Asleep {
                 session.player
             );
             sleep.0 = None;
-            notices.write(ToClients {
-                targets: SendTargets::Single(client.into()),
-                message: notice,
-            });
+            notices.tell(client, notice);
         }
         anybody && everybody
     }
@@ -270,10 +268,7 @@ impl Beds<'_, '_> {
             sleep.0 = Some(asleep.build());
             BedNotice::Lying
         };
-        self.notices.write(ToClients {
-            targets: SendTargets::Single(client),
-            message: notice,
-        });
+        self.notices.tell(client, notice);
     }
 }
 
@@ -380,10 +375,7 @@ impl BedSearch<'_> {
         if reason == BedNotice::Missing {
             bed.0 = None;
         }
-        self.notices.write(ToClients {
-            targets: SendTargets::Single(client),
-            message: reason,
-        });
+        self.notices.tell(client, reason);
         Poll::Ready(None)
     }
 

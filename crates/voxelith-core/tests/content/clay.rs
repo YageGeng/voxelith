@@ -3,8 +3,8 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use voxelith_core::{
-    Blank, BlockId, BlockRegistry, BlockShape, BlockSupport, Chunk, Content,
-    DropEntry, LocalIndex, Pattern, ShapeBox, ToolKind, Translations,
+    Blank, BlockId, BlockRegistry, BlockShape, BlockSupport, CellNote, Chunk,
+    Content, DropEntry, LocalIndex, Pattern, ShapeBox, ToolKind, Translations,
     VoxelFace, VoxelLayer, Work,
 };
 
@@ -499,13 +499,15 @@ fn started_clay_round_trips() {
     let mut chunk = Chunk::uniform(BlockId::AIR);
     for (index, &blank) in (0..).zip(&steps) {
         chunk.set_edited(LocalIndex(index), lump);
-        chunk.blanks.insert(LocalIndex(index), blank);
+        chunk
+            .notes
+            .insert(LocalIndex(index), CellNote::Blank(blank));
     }
     // One more lump waits for the choice of a shape.
     chunk.set_edited(LocalIndex(32767), lump);
     let bytes = chunk.to_saved_bytes(&content);
     let restored = Chunk::from_saved_bytes(&bytes, &content).unwrap();
-    assert_eq!(restored.blanks, chunk.blanks);
+    assert_eq!(restored.notes, chunk.notes);
     assert_eq!(restored.cells, chunk.cells);
 
     let [blocks, items] = Fixtures::turned(&content);
@@ -513,8 +515,10 @@ fn started_clay_round_trips() {
     let moved = Chunk::from_saved_bytes(&bytes, &other).unwrap();
     let output = other.items.id("test:pot").unwrap();
     assert_ne!(output, pot);
-    let expected = steps.iter().map(|&step| Blank { output, ..step });
-    assert!(moved.blanks.into_values().eq(expected));
+    let expected = steps
+        .iter()
+        .map(|&step| CellNote::Blank(Blank { output, ..step }));
+    assert!(moved.notes.into_values().eq(expected));
 }
 
 /// Clay that no longer leads anywhere turns into an untouched lump instead of a lost chunk.

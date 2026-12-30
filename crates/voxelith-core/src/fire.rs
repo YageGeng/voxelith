@@ -659,13 +659,7 @@ impl FireContent {
 /// Saves refer to the variants by their position, so new ones go to the end.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FireState<S = ItemStack> {
-    Pit {
-        fuel_hours: f32,
-        top: Option<PitTop<S>>,
-        /// Portions of ash, of which players can take only whole ones. Fine enough to add
-        /// up the short steps of the fire without a loss.
-        ash: f64,
-    },
+    Pit(Coals<S>),
     /// Any light that burns out. The block tells which one.
     Torch {
         hours_left: f32,
@@ -676,16 +670,52 @@ pub enum FireState<S = ItemStack> {
         logs: Option<S>,
     },
     Oven {
-        fuel_hours: f32,
-        /// Never a pot.
-        top: Option<PitTop<S>>,
-        ash: f64,
+        /// Never with a pot on top.
+        coals: Coals<S>,
         /// How long it has been getting hot, at most [`HearthDef::preheat_hours`].
         heat: f32,
     },
     /// A burning pile of firewood, which needs no fuel but itself.
     Pile(Smoulder),
     Forge(Forge<S>),
+}
+
+/// The fuel, the food and the ash of a pit or an oven.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Coals<S = ItemStack> {
+    pub fuel_hours: f32,
+    pub top: Option<PitTop<S>>,
+    /// Portions of ash, of which players can take only whole ones. Fine enough to add up the
+    /// short steps of the fire without a loss.
+    pub ash: f64,
+}
+
+impl<S> Default for Coals<S> {
+    /// A cold hearth with nothing in it.
+    fn default() -> Self {
+        Self {
+            fuel_hours: 0.,
+            top: None,
+            ash: 0.,
+        }
+    }
+}
+
+impl<S> Coals<S> {
+    /// Convert the food, which may be unknown, and keep the exact timers.
+    fn map_stack<T>(self, convert: impl FnMut(S) -> Option<T>) -> Coals<T> {
+        Coals {
+            fuel_hours: self.fuel_hours,
+            top: self.top.and_then(|top| top.map_stack(convert)),
+            ash: self.ash,
+        }
+    }
+
+    /// Whether the fuel and the ash are amounts that can be.
+    pub(crate) fn is_valid(&self) -> bool {
+        let time = |hours: f64| hours.is_finite() && hours >= 0.;
+        time(self.fuel_hours.into()) && time(self.ash)
+    }
 }
 
 /// What stands over the fire, of which there is only one thing at a time.
@@ -936,6 +966,20 @@ pub struct FireEvents {
     pub cooked: bool,
 }
 
+impl FireEvents {
+    /// Burn up to `wanted` hours of `fuel`, and tell how much it really lost: the difference
+    /// in `f64`, so that heat and ash run out exactly together with the fuel.
+    pub(crate) fn spend(fuel: &mut f32, wanted: f32) -> f64 {
+        let spent = wanted.max(0.).min(*fuel);
+        if spent <= 0. {
+            return 0.;
+        }
+        let before = f64::from(*fuel);
+        *fuel -= spent;
+        before - f64::from(*fuel)
+    }
+}
+
 impl<S> PitTop<S> {
     /// Convert the food, which may be unknown. A pot survives the loss of its contents.
     fn map_stack<T>(
@@ -981,9 +1025,9 @@ impl<S> FireState<S> {
             Self::Torch { hours_left } | Self::Kiln { hours_left, .. } => {
                 *hours_left
             },
-            Self::Pit { fuel_hours, .. } => *fuel_hours,
-            Self::Oven { fuel_hours, .. } => {
-                *fuel_hours / fires.oven.map_or(1., |oven| oven.fuel_rate)
+            Self::Pit(coals) => coals.fuel_hours,
+            Self::Oven { coals, .. } => {
+                coals.fuel_hours / fires.oven.map_or(1., |oven| oven.fuel_rate)
             },
             Self::Forge(forge) => forge.fuel_hours,
             // It goes on until somebody opens it.
@@ -994,10 +1038,32 @@ impl<S> FireState<S> {
     /// Tell the kind of a fire that takes fuel and food.
     pub fn hearth(&self) -> Option<Hearth> {
         match self {
-            Self::Pit { .. } => Some(Hearth::Pit),
+            Self::Pit(_) => Some(Hearth::Pit),
             Self::Oven { .. } => Some(Hearth::Oven),
             Self::Forge(_) => Some(Hearth::Forge),
             Self::Torch { .. } | Self::Kiln { .. } | Self::Pile(_) => None,
+        }
+    }
+
+    /// The fuel, the food and the ash of a pit or an oven.
+    pub fn coals(&self) -> Option<&Coals<S>> {
+        match self {
+            Self::Pit(coals) | Self::Oven { coals, .. } => Some(coals),
+            Self::Torch { .. }
+            | Self::Kiln { .. }
+            | Self::Pile(_)
+            | Self::Forge(_) => None,
+        }
+    }
+
+    /// Borrow the fuel, the food and the ash of a pit or an oven.
+    pub fn coals_mut(&mut self) -> Option<&mut Coals<S>> {
+        match self {
+            Self::Pit(coals) | Self::Oven { coals, .. } => Some(coals),
+            Self::Torch { .. }
+            | Self::Kiln { .. }
+            | Self::Pile(_)
+            | Self::Forge(_) => None,
         }
     }
 
@@ -1008,24 +1074,9 @@ impl<S> FireState<S> {
     ) -> FireState<T> {
         match self {
             Self::Torch { hours_left } => FireState::Torch { hours_left },
-            Self::Pit {
-                fuel_hours,
-                top,
-                ash,
-            } => FireState::Pit {
-                fuel_hours,
-                top: top.and_then(|top| top.map_stack(convert)),
-                ash,
-            },
-            Self::Oven {
-                fuel_hours,
-                top,
-                ash,
-                heat,
-            } => FireState::Oven {
-                fuel_hours,
-                top: top.and_then(|top| top.map_stack(convert)),
-                ash,
+            Self::Pit(coals) => FireState::Pit(coals.map_stack(convert)),
+            Self::Oven { coals, heat } => FireState::Oven {
+                coals: coals.map_stack(convert),
                 heat,
             },
             Self::Kiln { hours_left, logs } => FireState::Kiln {
@@ -1046,17 +1097,10 @@ impl FireState {
 
     /// Build a new hearth without anything in it.
     pub fn cold(kind: Hearth) -> Self {
-        let (fuel_hours, top, ash) = (0., None, 0.);
         match kind {
-            Hearth::Pit => Self::Pit {
-                fuel_hours,
-                top,
-                ash,
-            },
+            Hearth::Pit => Self::Pit(Coals::default()),
             Hearth::Oven => Self::Oven {
-                fuel_hours,
-                top,
-                ash,
+                coals: Coals::default(),
                 heat: 0.,
             },
             Hearth::Forge => Self::Forge(Forge::builder().build()),
@@ -1065,13 +1109,7 @@ impl FireState {
 
     /// Tell what stands over the fire of a pit or lies in an oven.
     pub fn top(&self) -> Option<&PitTop> {
-        match self {
-            Self::Pit { top, .. } | Self::Oven { top, .. } => top.as_ref(),
-            Self::Torch { .. }
-            | Self::Kiln { .. }
-            | Self::Pile(_)
-            | Self::Forge(_) => None,
-        }
+        self.coals()?.top.as_ref()
     }
 
     /// Count the whole portions of ash.
@@ -1080,21 +1118,14 @@ impl FireState {
         reason = "ash is nonnegative, and rounding down is intended"
     )]
     pub fn ash(&self) -> u8 {
-        match self {
-            Self::Pit { ash, .. } | Self::Oven { ash, .. } => {
-                (ash + Self::SLACK_HOURS) as u8
-            },
-            Self::Torch { .. }
-            | Self::Kiln { .. }
-            | Self::Pile(_)
-            | Self::Forge(_) => 0,
-        }
+        self.coals()
+            .map_or(0, |coals| (coals.ash + Self::SLACK_HOURS) as u8)
     }
 
     /// Forget the ash, for packs without an item for it.
     pub(crate) fn clear_ash(&mut self) {
-        if let Self::Pit { ash, .. } | Self::Oven { ash, .. } = self {
-            *ash = 0.;
+        if let Some(coals) = self.coals_mut() {
+            coals.ash = 0.;
         }
     }
 
@@ -1138,19 +1169,19 @@ impl FireState {
     /// Borrow the pot over the fire of a pit.
     pub fn pot_mut(&mut self) -> Option<&mut Pot> {
         match self {
-            Self::Pit {
+            Self::Pit(Coals {
                 top: Some(PitTop::Pot(pot)),
                 ..
-            } => Some(pot),
+            }) => Some(pot),
             _ => None,
         }
     }
 
     /// Borrow all the food on a pit, on its rack or in its pot.
     pub fn food_mut(&mut self) -> impl Iterator<Item = &mut ItemStack> {
-        let (one, slots) = match self {
-            Self::Pit { top: Some(top), .. }
-            | Self::Oven { top: Some(top), .. } => match top {
+        let top = self.coals_mut().and_then(|coals| coals.top.as_mut());
+        let (one, slots) = match top {
+            Some(top) => match top {
                 PitTop::Rack(Rack { stack, .. })
                 | PitTop::Pot(Pot::Meal(stack) | Pot::Dry(stack)) => {
                     (Some(stack), None)
@@ -1158,7 +1189,7 @@ impl FireState {
                 PitTop::Pot(Pot::Raw { slots, .. }) => (None, Some(slots)),
                 PitTop::Pot(Pot::Empty | Pot::Brine { .. }) => (None, None),
             },
-            _ => (None, None),
+            None => (None, None),
         };
         one.into_iter().chain(slots.into_iter().flatten().flatten())
     }
@@ -1210,15 +1241,18 @@ impl FireState {
         // A torch and a kiln count plain hours.
         let rate = def.map_or(1., |def| def.fuel_rate);
         let (remaining, ash, heat, top) = match self {
-            Self::Pit {
+            Self::Pit(Coals {
                 fuel_hours,
                 top,
                 ash,
-            } => (fuel_hours, Some(ash), None, top.as_mut()),
+            }) => (fuel_hours, Some(ash), None, top.as_mut()),
             Self::Oven {
-                fuel_hours,
-                top,
-                ash,
+                coals:
+                    Coals {
+                        fuel_hours,
+                        top,
+                        ash,
+                    },
                 heat,
             } => (fuel_hours, Some(ash), Some(heat), top.as_mut()),
             Self::Torch { hours_left } | Self::Kiln { hours_left, .. } => {
@@ -1227,14 +1261,10 @@ impl FireState {
             Self::Forge(forge) => return forge.burn(hours, content),
             Self::Pile(_) => return FireEvents::default(),
         };
-        let spent = (hours.max(0.) * rate).min(*remaining);
+        let spent = FireEvents::spend(remaining, hours.max(0.) * rate);
         if spent <= 0. {
             return FireEvents::default();
         }
-        let before = f64::from(*remaining);
-        *remaining -= spent;
-        // The heat is what the fuel really lost, so both run out together.
-        let spent = before - f64::from(*remaining);
         let mut events = FireEvents {
             went_out: *remaining <= 0.,
             cooked: false,

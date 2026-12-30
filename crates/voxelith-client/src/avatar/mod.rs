@@ -285,29 +285,28 @@ impl Avatar {
         });
         let own = (LocalAvatar::default(), Sleeves(sleeves));
         let mut root = commands.spawn((own, Visibility::Hidden));
-        Self::assemble(&mut root, traveler, &skin.body, input, &mut meshes);
+        let parts = traveler.upload(&mut meshes);
+        Self::assemble(&mut root, traveler, (&parts, &skin.body), input);
     }
 
     /// Hang all parts of a figure from its root, in the look of this sheet.
     fn assemble(
         root: &mut EntityCommands<'_>,
         traveler: &Traveler,
-        look: &Handle<TerrainMaterial>,
+        (meshes, look): (&[Handle<Mesh>], &Handle<TerrainMaterial>),
         input: AvatarInput,
-        meshes: &mut Assets<Mesh>,
     ) {
         let own = root.id();
         let mut commands = root.commands();
         let mut joints: Vec<Entity> = Vec::new();
-        for part in &traveler.skeleton.parts {
+        for (part, mesh) in traveler.skeleton.parts.iter().zip(meshes) {
             // Every parent comes before its parts.
             let above = part.parent.and_then(|i| joints.get(i).copied());
-            let mesh = Terrain::mesh(traveler.skeleton.mesh(part));
             let joint = commands.spawn((
                 Joint,
                 ChildOf(above.unwrap_or(own)),
                 Transform::default(),
-                Mesh3d(meshes.add(mesh)),
+                Mesh3d(mesh.clone()),
                 MeshTag::default(),
                 MeshMaterial3d(look.clone()),
             ));

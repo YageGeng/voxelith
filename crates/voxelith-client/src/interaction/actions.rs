@@ -265,11 +265,7 @@ impl HandActions<'_, '_> {
         let hand = side.select(hands.each_mut());
         match press.action {
             UseAction::Eat(_) => hand.grasp = Some(Grasp::Bite(share)),
-            UseAction::Butcher(_)
-            | UseAction::Tether(_)
-            | UseAction::Milk(_)
-            | UseAction::Shear(_)
-            | UseAction::Hang(_) => {
+            action if action.needs_animal() => {
                 hand.swing = (elapsed / Swing::STROKE).fract();
             },
             // The hand is empty for the rest of the hold.

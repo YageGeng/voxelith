@@ -6,17 +6,42 @@ use serde::Deserialize;
 use super::{
     ContentError, ItemRegistry, Metal, MetalBook, PatternBook,
     def::Remap,
-    index::Index,
+    index::{Book, Entry},
     pack::{Known, PackFile, PackLoader},
 };
 use crate::{BlockId, Casting, ItemId, ItemStack, Pattern, VoxelLayer};
 
 /// Every mould of all packs. Packs can do without any.
-#[derive(Debug, Clone, Default)]
-pub struct CastBook {
-    castings: Vec<Casting>,
+pub type CastBook = Book<Casting>;
+
+impl Entry for Casting {
     /// Finds the only entry of a mould by its block.
-    index: Index,
+    fn keys(&self) -> impl Iterator<Item = u16> {
+        std::iter::once(self.mould.0)
+    }
+
+    /// Leave out moulds and pieces that a server does not know.
+    fn remapped(&self, ids: &Remap<'_>) -> Option<Self> {
+        let Self {
+            mould,
+            outputs,
+            units,
+            uses,
+            hollow,
+        } = self;
+        let outputs = outputs.iter().filter_map(|&(metal, output)| {
+            Some(((ids.item)(metal)?, (ids.item)(output)?))
+        });
+        Some(
+            Self::builder()
+                .mould((ids.block)(*mould)?)
+                .outputs(outputs.collect())
+                .units(*units)
+                .uses(*uses)
+                .hollow(Arc::clone(hollow))
+                .build(),
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -109,48 +134,9 @@ impl CastBook {
         Ok(book)
     }
 
-    /// Add a mould under its block.
-    fn push(&mut self, casting: Casting) {
-        self.index.add(casting.mould.0, self.castings.len());
-        self.castings.push(casting);
-    }
-
-    /// Leave out moulds and pieces that a server does not know.
-    pub(super) fn remapped(&self, ids: &Remap<'_>) -> Self {
-        let mut book = Self::default();
-        let known = self.castings.iter().filter_map(|casting| {
-            let Casting {
-                mould,
-                outputs,
-                units,
-                uses,
-                hollow,
-            } = casting;
-            let outputs = outputs.iter().filter_map(|&(metal, output)| {
-                Some(((ids.item)(metal)?, (ids.item)(output)?))
-            });
-            Some(
-                Casting::builder()
-                    .mould((ids.block)(*mould)?)
-                    .outputs(outputs.collect())
-                    .units(*units)
-                    .uses(*uses)
-                    .hollow(Arc::clone(hollow))
-                    .build(),
-            )
-        });
-        known.for_each(|casting| book.push(casting));
-        book
-    }
-
-    /// List every mould.
-    pub fn all(&self) -> &[Casting] {
-        &self.castings
-    }
-
     /// Find out what comes of a mould.
     pub fn get(&self, mould: BlockId) -> Option<&Casting> {
-        self.castings.get(*self.index.places(mould.0).first()?)
+        self.first_about(mould.0)
     }
 
     /// Find the mould in a hand.

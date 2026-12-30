@@ -8,7 +8,7 @@ mod layers;
 mod pools;
 mod strata;
 
-use glam::{IVec2, IVec3};
+use glam::IVec2;
 use std::{
     ops::Range,
     sync::{Arc, OnceLock},
@@ -154,7 +154,7 @@ impl Generator {
     pub(crate) fn tile(&self, tile: Tile) -> Arc<ColumnTerrain> {
         self.tiles.get_or_build(tile, || {
             let area = tile.area();
-            let column = area.min.div_euclid(IVec2::splat(CHUNK_SIZE));
+            let column = BlockPos::level(area.min).column();
             ColumnPass::new(self, column).build_part(area)
         })
     }
@@ -162,7 +162,7 @@ impl Generator {
     /// Read the terrain that lodes depend on around one line, along with the number of the line
     /// in it. Whatever depends on lodes must stay out of it.
     fn bare_terrain(&self, p: IVec2) -> (Arc<ColumnTerrain>, usize) {
-        let pos = BlockPos(IVec3::new(p.x, 0, p.y));
+        let pos = BlockPos::level(p);
         // Around the columns that are due, all of the land is there already.
         if let Some(relief) = self.reliefs.ready(pos.column()) {
             return (relief, pos.local().column());
@@ -182,7 +182,7 @@ impl Generator {
 
     /// Fill one vertical line of the world as [`Self::bare_surface`] knows it.
     pub(crate) fn bare_line(&self, p: IVec2) -> BareLine {
-        let pos = BlockPos(IVec3::new(p.x, 0, p.y));
+        let pos = BlockPos::level(p);
         let (terrain, index) = self.bare_terrain(p);
         let pass = ColumnPass::new(self, pos.column());
         let blocks = pass.line(&terrain, index, p);
@@ -388,17 +388,16 @@ impl<'a> ColumnPass<'a> {
         let rules = self.world.rules();
         let min = self.origin;
         let max = min + IVec2::splat(CHUNK_SIZE - 1);
-        let start = min.div_euclid(IVec2::splat(spacing));
-        let end = max.div_euclid(IVec2::splat(spacing));
-        (start.y..=end.y).flat_map(move |z| {
-            (start.x..=end.x).filter_map(move |x| {
+        IRect { min, max }
+            .squares(spacing)
+            .filter_map(move |square| {
                 // Wide intermediates keep even very large pack spacings in range.
                 let jitter = channels.map(|channel| {
-                    (rules.seed.at(IVec2::new(x, z), 0).hash(channel)
+                    (rules.seed.at(square, 0).hash(channel)
                         % u64::from(spacing.cast_unsigned()))
                         as i64
                 });
-                let p = IVec2::new(x, z).as_i64vec2() * i64::from(spacing)
+                let p = square.as_i64vec2() * i64::from(spacing)
                     + glam::I64Vec2::from_array(jitter);
                 if p.cmplt(min.as_i64vec2()).any()
                     || p.cmpgt(max.as_i64vec2()).any()
@@ -406,13 +405,12 @@ impl<'a> ColumnPass<'a> {
                     return None;
                 }
                 let p = p.as_ivec2();
-                let pos = BlockPos(IVec3::new(p.x, 0, p.y));
+                let pos = BlockPos::level(p);
                 rules
                     .border
                     .contains_block(pos)
                     .then(|| (p, pos.local().column()))
             })
-        })
     }
 
     /// Prepare each profile once so the lattice and local tests share blends.
@@ -565,7 +563,7 @@ impl<'a> ColumnPass<'a> {
             let mut ends = [0; WIDTH];
             for (x, line) in lines.iter_mut().enumerate() {
                 let p = self.position(start + x);
-                let pos = BlockPos(IVec3::new(p.x, 0, p.y));
+                let pos = BlockPos::level(p);
                 if rules.border.contains_block(pos) {
                     let at = (start + x, p);
                     ends[x] = self.fill_line(terrain, &strata, at, line);
@@ -635,7 +633,6 @@ impl<'a> ColumnPass<'a> {
 
 #[cfg(test)]
 mod tests {
-    use glam::Vec3Swizzles;
 
     use super::*;
     use crate::tests::{Bundled, Grove};
@@ -705,7 +702,7 @@ mod tests {
                 continue;
             }
             let same = |part: &ColumnTerrain, own: usize, p: IVec2| {
-                let index = BlockPos(p.extend(0).xzy()).local().column();
+                let index = BlockPos::level(p).local().column();
                 let [new, old] = [part.surface(own), whole.surface(index)];
                 assert_eq!((new.y, new.landform), (old.y, old.landform), "{p}");
                 assert_eq!(new.cover, old.cover, "{p}");

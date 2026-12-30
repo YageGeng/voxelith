@@ -82,6 +82,15 @@ impl PourStop {
 }
 
 impl Firmness {
+    /// The text key that names this state of a metal.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Liquid => "metal.liquid",
+            Self::Soft => "metal.soft",
+            Self::Hard => "metal.hard",
+        }
+    }
+
     /// Tell how firm something is that a hammer moves from one temperature on, and that flows
     /// from another one on.
     fn new(degrees: f64, [forges, melts]: [u16; 2]) -> Self {
@@ -111,17 +120,9 @@ impl Metal {
 
     /// Break some metal up into stacks of bits. Less than a whole one is lost.
     pub fn crumbs(&self, units: u16, content: &Content) -> Vec<ItemStack> {
-        let def = content.items.def(self.bits);
-        let most = def.map_or(1, |def| def.max_stack).max(1);
-        let count = self.bits_in(units);
-        (0..count.div_ceil(most))
-            .map(|stack| {
-                ItemStack::builder()
-                    .item(self.bits)
-                    .count(most.min(count - stack * most))
-                    .build()
-            })
-            .collect()
+        let bit = ItemStack::builder().item(self.bits).count(1).build();
+        let count = self.bits_in(units).into();
+        bit.in_stacks(count, content).collect()
     }
 }
 

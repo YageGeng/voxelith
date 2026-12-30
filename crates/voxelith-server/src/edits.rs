@@ -7,6 +7,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::{Carrying, PlaceBlock, PlayerPose};
 
+use crate::reports::Why;
 use crate::{
     ChunkMap, ColumnLoader, DropSpawn, PlayerInventory, PlayerVitals,
     WorldClock, WorldRules,
@@ -49,26 +50,17 @@ pub(crate) struct Reach<'a> {
 }
 
 impl Reach<'_> {
-    /// Why somebody with an animal in the arms can do nothing else.
-    pub(crate) const LADEN: &'static str = "both arms carry an animal";
-
-    /// Why nobody can change anything where other people live.
-    pub(crate) const CLAIMED: &'static str = "this land belongs to somebody";
-
-    /// Why nobody can do anything along a sight that is no number.
-    pub(crate) const BLIND: &'static str = "no direction";
-
     /// Require a free hand for whatever a player wants to do. The dead have none.
     pub(crate) fn free_hand(
         state: &PlayerVitals,
         carries: bool,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         // A lethal hit must also stop an ignition on its final tick.
         if state.vitals.dead.is_some() {
-            return Err("player dead");
+            return Err(Why::Rule("player dead"));
         }
         if carries {
-            return Err(Self::LADEN);
+            return Err(Why::Laden);
         }
         Ok(())
     }
@@ -81,7 +73,7 @@ impl Reach<'_> {
         &self,
         player: Entity,
         pos: BlockPos,
-    ) -> Result<BlockId, &'static str> {
+    ) -> Result<BlockId, Why> {
         let block = self.touch(player, pos)?;
         self.unclaimed(pos)?;
         Ok(block)
@@ -94,7 +86,7 @@ impl Reach<'_> {
         &self,
         player: Entity,
         pos: BlockPos,
-    ) -> Result<BlockId, &'static str> {
+    ) -> Result<BlockId, Why> {
         let block = self.whole(player, pos)?;
         if self.content.role(block).needs_sight() {
             self.exposed(player, pos)?;
@@ -107,16 +99,16 @@ impl Reach<'_> {
         &self,
         player: Entity,
         pos: BlockPos,
-    ) -> Result<BlockId, &'static str> {
+    ) -> Result<BlockId, Why> {
         let block = self.target(player, pos)?;
         self.unhidden(pos)?;
         Ok(block)
     }
 
     /// Require land that belongs to nobody.
-    pub(crate) fn unclaimed(&self, pos: BlockPos) -> Result<(), &'static str> {
+    pub(crate) fn unclaimed(&self, pos: BlockPos) -> Result<(), Why> {
         if self.land.is_claimed(pos) {
-            return Err(Self::CLAIMED);
+            return Err(Why::Claimed);
         }
         Ok(())
     }
@@ -126,14 +118,14 @@ impl Reach<'_> {
         &self,
         player: Entity,
         pos: BlockPos,
-    ) -> Result<BlockId, &'static str> {
+    ) -> Result<BlockId, Why> {
         let cell = self.cell(pos)?;
         let Ok((pose, state, carries)) = self.players.get(player) else {
-            return Err("player missing");
+            return Err(Why::Rule("player missing"));
         };
         Self::free_hand(state, carries)?;
         if !pose.can_reach(pos) {
-            return Err("out of reach");
+            return Err(Why::Rule("out of reach"));
         }
         Ok(self.content.blocks.target(cell))
     }
@@ -144,9 +136,9 @@ impl Reach<'_> {
         &self,
         player: Entity,
         pos: BlockPos,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         let Ok((pose, ..)) = self.players.get(player) else {
-            return Err("player missing");
+            return Err(Why::Rule("player missing"));
         };
         let Self {
             chunks, content, ..
@@ -161,7 +153,7 @@ impl Reach<'_> {
             ..pose.ray(way)
         };
         if chunks.wall(content, &line).is_some_and(|at| at != pos) {
-            return Err("a block is in the way");
+            return Err(Why::Rule("a block is in the way"));
         }
         Ok(())
     }
@@ -170,14 +162,14 @@ impl Reach<'_> {
     /// or of anything above that may fall together with it.
     ///
     /// Otherwise one half would stay behind alone in the chunk that is not in memory.
-    pub(crate) fn unhidden(&self, pos: BlockPos) -> Result<(), &'static str> {
+    pub(crate) fn unhidden(&self, pos: BlockPos) -> Result<(), Why> {
         let blocks = &self.content.blocks;
         let mut at = pos;
         let mut next = Some(self.cell(pos)?.occupant());
         while let Some(block) = next {
             let half = self.chunks.half(at, block, blocks);
             if matches!(half, Some(Half::Unloaded(..))) {
-                return Err("the other half is not loaded");
+                return Err(Why::Rule("the other half is not loaded"));
             }
             at.0 += IVec3::Y;
             next = self
@@ -196,14 +188,11 @@ impl Reach<'_> {
     }
 
     /// Read a cell that players may change, wherever they stand.
-    pub(crate) fn cell(
-        &self,
-        pos: BlockPos,
-    ) -> Result<CellState, &'static str> {
+    pub(crate) fn cell(&self, pos: BlockPos) -> Result<CellState, Why> {
         if !pos.in_world() || !self.border.contains_block(pos) {
-            return Err("outside world");
+            return Err(Why::Rule("outside world"));
         }
-        self.chunks.cell(pos).ok_or("chunk not loaded")
+        self.chunks.cell(pos).ok_or(Why::NotLoaded)
     }
 
     /// Report a death that must block every request from this player.
@@ -218,7 +207,7 @@ impl Reach<'_> {
         &self,
         player: Entity,
         pos: BlockPos,
-    ) -> Result<Container, &'static str> {
+    ) -> Result<Container, Why> {
         let block = self.target(player, pos)?;
         if let Some(pot) = self.chunks.pot(pos) {
             return Ok(Container::pot(pot.open_slots()));
@@ -227,7 +216,7 @@ impl Reach<'_> {
             .blocks
             .def(block)
             .and_then(|def| def.container)
-            .ok_or("not a container")
+            .ok_or(Why::Rule("not a container"))
     }
 
     /// Tell whether a cell would grow into a player who has room beside the old block.
@@ -275,17 +264,13 @@ impl Reach<'_> {
     }
 
     /// Work out what a cell becomes when a block goes into it, or why it has no room.
-    fn fitted(
-        &self,
-        pos: BlockPos,
-        block: BlockId,
-    ) -> Result<CellState, &'static str> {
+    fn fitted(&self, pos: BlockPos, block: BlockId) -> Result<CellState, Why> {
         let old = self.cell(pos)?;
         self.unhidden(pos)?;
         self.unclaimed(pos)?;
         let blocks = &self.content.blocks;
         if !blocks.makes_room(old) {
-            return Err("occupied cell");
+            return Err(Why::Rule("occupied cell"));
         }
         // A fence must not reach into a player beside it either.
         let block = blocks.joined(block, |side| {
@@ -297,7 +282,7 @@ impl Reach<'_> {
             .ok_or("block does not suit the water in this cell")?;
         // A second copy would pay out the first one, which keeps all of its state.
         if cell == old {
-            return Err("the same block is already there");
+            return Err(Why::Rule("the same block is already there"));
         }
         Ok(cell)
     }
@@ -354,6 +339,17 @@ impl Edits<'_, '_> {
     pub(crate) fn overflow(&mut self, player: Entity, drop: DropSpawn) {
         let drops = &mut self.terrain.drops.writer;
         self.reports.overflow(drops, player, drop);
+    }
+
+    /// Drop what found no room at the feet of a player, see [`Reports::no_room`].
+    pub(crate) fn no_room(
+        &mut self,
+        player: Entity,
+        pose: &PlayerPose,
+        rest: impl IntoIterator<Item = ItemStack>,
+    ) {
+        let drops = &mut self.terrain.drops.writer;
+        self.reports.no_room(drops, player, pose, rest);
     }
 
     /// Let the bees know that somebody takes something of theirs, if any live in this block.
@@ -413,14 +409,14 @@ impl Edits<'_, '_> {
     /// Open or close a block with both of its halves, whoever asks for it.
     ///
     /// The caller checks the reach, so animals can use the same entry as players.
-    pub(crate) fn toggle(&mut self, pos: BlockPos) -> Result<(), &'static str> {
+    pub(crate) fn toggle(&mut self, pos: BlockPos) -> Result<(), Why> {
         let cell = self.reach().cell(pos)?;
         let blocks = &self.content().blocks;
         let mut cells = vec![(pos, cell)];
         self.reach().unhidden(pos)?;
         match self.terrain.half(pos, cell.occupant()) {
             Some(Half::Found(at, half)) => cells.push((at, half)),
-            Some(_) => return Err("the other half is missing"),
+            Some(_) => return Err(Why::Rule("the other half is missing")),
             None => {},
         }
         for (_, cell) in &mut cells {
@@ -434,7 +430,7 @@ impl Edits<'_, '_> {
             self.reach()
                 .overlaps_player(at, cell.occupant(), BlockId::AIR)
         }) {
-            return Err("player overlap");
+            return Err(Why::Overlap);
         }
         tracing::debug!("toggled the block at {pos:?}, before {cell:?}");
         self.apply_all(&cells);
@@ -618,7 +614,7 @@ impl Edits<'_, '_> {
         player: Entity,
         request: PlaceBlock,
         inventory: &mut PlayerInventory,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         let PlaceBlock {
             pos: named,
             face,
@@ -670,16 +666,18 @@ impl Edits<'_, '_> {
             at.0 != pos.0 + IVec3::Y
                 && self.terrain.is_attached(at, cell.occupant()) != Some(true)
         }) {
-            return Err("attachment requires valid support");
+            return Err(Why::Rule("attachment requires valid support"));
         }
         if cells.iter().any(|&(at, cell)| {
             self.reach()
                 .overlaps_player(at, cell.occupant(), BlockId::AIR)
         }) {
-            return Err("player overlap");
+            return Err(Why::Overlap);
         }
         if self.reach().fences_overlap(&cells) {
-            return Err("a fence beside it would reach into a player");
+            return Err(Why::Rule(
+                "a fence beside it would reach into a player",
+            ));
         }
         // Even creative players have only one of these, or they would copy its contents.
         let contents = match slot {

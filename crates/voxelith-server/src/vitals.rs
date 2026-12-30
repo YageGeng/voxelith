@@ -18,6 +18,7 @@ use voxelith_protocol::{
     ReplicatedVitals, Respawn,
 };
 
+use crate::streaming::Tell;
 use crate::{
     DeathPenalty, DropSpawn, HeldUse, PlayerInventory, WorldClock, WorldRules,
     WorldSave,
@@ -115,10 +116,7 @@ impl DamageEffects<'_, '_> {
             self.endings.stop(player, hold, false);
         }
         for cause in state.pending_hits.drain(..) {
-            self.hurts.write(ToClients {
-                targets: SendTargets::Single(client.into()),
-                message: Hurt { cause },
-            });
+            self.hurts.tell(client, Hurt { cause });
         }
         let Some(cause) = state.vitals.dead.clone() else {
             return;
@@ -449,12 +447,12 @@ impl PlayerVitals {
                 session.player,
                 pose.position
             );
-            corrections.write(ToClients {
-                targets: SendTargets::Single(id),
-                message: Correction {
+            corrections.tell(
+                id,
+                Correction {
                     position: pose.position,
                 },
-            });
+            );
         }
         lands.keep(&sought);
     }
@@ -482,10 +480,7 @@ impl PlayerVitals {
             if state.told != Some(warmth) {
                 // This is no change of the body.
                 state.bypass_change_detection().told = Some(warmth);
-                news.write(ToClients {
-                    targets: SendTargets::Single(client.into()),
-                    message: warmth,
-                });
+                news.tell(client, warmth);
             }
         }
     }

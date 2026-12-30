@@ -6,8 +6,8 @@ use typed_builder::TypedBuilder;
 
 use super::packed::{PalettedStorage, RawPalette};
 use super::{
-    CellState, Chunk, ChunkCells, ChunkStorage, EnvOffset, LocalIndex,
-    SavedItem,
+    CellNote, CellState, Chunk, ChunkCells, ChunkStorage, EnvOffset,
+    LocalIndex, SavedItem,
 };
 use crate::{
     Blank, BlockDef, BlockId, BlockRegistry, Cast, ChestSlots, Content, Farm,
@@ -254,7 +254,7 @@ impl Chunk {
     ///
     /// Version 35 counts the hours of hot metal and burning kilns without an end, keeps how
     /// worn a hanging rope is, and names the goods of a trader instead of their lines.
-    pub const SAVE_FORMAT: u32 = 35;
+    pub const SAVE_FORMAT: u32 = 36;
 
     /// Every hour that a world can reach. Beyond that they get too coarse to count them one
     /// by one, and nobody could replay the time since a much earlier one.
@@ -276,11 +276,28 @@ impl Chunk {
                 words: data.words.as_slice().into(),
             },
         };
-        let blanks = self.blanks.iter().map(|(&index, blank)| {
-            let def = content.items.def(blank.output);
-            let output = def.expect("registered output").code.as_str();
-            (index, (output, blank.layer, blank.voxels))
-        });
+        // Saves keep a table for each kind of note, each with its own checks.
+        let (mut blanks, mut anvils, mut casts) =
+            (Vec::new(), Vec::new(), Vec::new());
+        let (mut ropes, mut signs) = (Vec::new(), Vec::new());
+        for (&index, note) in &self.notes {
+            match note {
+                CellNote::Blank(blank) => {
+                    let def = content.items.def(blank.output);
+                    let output = def.expect("registered output").code.as_str();
+                    blanks.push((index, (output, blank.layer, blank.voxels)));
+                },
+                CellNote::Anvil(it) => anvils.push((index, stack(*it))),
+                CellNote::Cast(cast) => {
+                    let code = |id| Some(content.items.def(id)?.code.clone());
+                    casts.push((index, cast.map(code)));
+                },
+                CellNote::Rope(left) => ropes.push((index, *left)),
+                CellNote::Sign(text) => {
+                    signs.push((index, Cow::Borrowed(text)))
+                },
+            }
+        }
         let saved = SavedChunk::builder()
             .storage(storage)
             .env_offsets(
@@ -303,28 +320,12 @@ impl Chunk {
             )
             .cellars(self.cellars.iter().map(|(&i, &cap)| (i, cap)).collect())
             .inner(SavedInner::new(&self.cells.inner, code))
-            .blanks(blanks.collect())
-            .anvils(
-                self.anvils.iter().map(|(&i, &it)| (i, stack(it))).collect(),
-            )
-            .ropes(self.ropes.iter().map(|(&i, &left)| (i, left)).collect())
-            .signs(
-                self.signs
-                    .iter()
-                    .map(|(&i, text)| (i, Cow::Borrowed(text)))
-                    .collect(),
-            )
+            .blanks(blanks)
+            .anvils(anvils)
+            .ropes(ropes)
+            .signs(signs)
             .farms(self.farms.iter().map(|(&i, &farm)| (i, farm)).collect())
-            .casts(
-                self.casts
-                    .iter()
-                    .map(|(&i, cast)| {
-                        let code =
-                            |id| Some(content.items.def(id)?.code.clone());
-                        (i, cast.map(code))
-                    })
-                    .collect(),
-            )
+            .casts(casts)
             .build();
         Checksummed(saved).to_bytes()
     }
@@ -385,7 +386,8 @@ impl Chunk {
             let block = chunk.cell(index).occupant();
             let used = content.blocks.def(block).and_then(BlockDef::furniture);
             if used == Some(Furniture::Sign) {
-                chunk.signs.insert(index, text.into_owned());
+                let note = CellNote::Sign(text.into_owned());
+                chunk.notes.insert(index, note);
             } else {
                 tracing::warn!(
                     "dropped the text at {index:?}: its block is no longer a sign"
@@ -445,7 +447,7 @@ impl Chunk {
             }
             let block = content.blocks.def(self.cell(index).occupant());
             if block.is_some_and(BlockDef::is_rope) {
-                self.ropes.insert(index, left);
+                self.notes.insert(index, CellNote::Rope(left));
             } else {
                 tracing::warn!(
                     "forgot how worn the rope at {index:?} was: its block is no longer one"
@@ -490,7 +492,7 @@ impl Chunk {
                 tracing::warn!("the mould at {index:?} lost an unknown metal");
             }
             if cast != casting.fresh() {
-                self.casts.insert(index, cast);
+                self.notes.insert(index, CellNote::Cast(cast));
             }
         }
         Ok(())
@@ -518,7 +520,7 @@ impl Chunk {
                     pattern.is_some_and(|pattern| pattern.fits(blank))
                 });
             if let Some(blank) = blank {
-                self.blanks.insert(index, blank);
+                self.notes.insert(index, CellNote::Blank(blank));
             } else {
                 tracing::warn!(
                     "restored an untouched blank at {index:?}: the work on layer {layer} of {code} no longer fits its pattern"
@@ -541,7 +543,7 @@ impl Chunk {
                 return Err(CodecError::Corrupt(what.into()));
             }
             if let Some(stack) = stack.resolve(content) {
-                self.anvils.insert(index, stack);
+                self.notes.insert(index, CellNote::Anvil(stack));
             }
         }
         Ok(())
@@ -602,16 +604,9 @@ impl FireState<SavedStack> {
             Self::Torch { hours_left } => {
                 hours_left.is_finite() && *hours_left > 0.
             },
-            Self::Pit {
-                fuel_hours, ash, ..
-            } => time((*fuel_hours).into()) && time(*ash),
-            Self::Oven {
-                fuel_hours,
-                ash,
-                heat,
-                ..
-            } => {
-                time((*fuel_hours).into()) && time(*ash) && time((*heat).into())
+            Self::Pit(coals) => coals.is_valid(),
+            Self::Oven { coals, heat } => {
+                coals.is_valid() && time((*heat).into())
             },
             Self::Kiln { hours_left, logs } => {
                 hours_left.is_finite()
@@ -627,9 +622,7 @@ impl FireState<SavedStack> {
         if !valid {
             return Err(CodecError::Corrupt("invalid fire state".into()));
         }
-        if let Self::Pit { top: Some(top), .. }
-        | Self::Oven { top: Some(top), .. } = &self
-        {
+        if let Some(top) = self.coals().and_then(|coals| coals.top.as_ref()) {
             let kind = self.hearth().expect("a fire with food");
             let portions = |stack: &SavedStack| {
                 stack.is_valid() && stack.count <= Pot::PORTIONS

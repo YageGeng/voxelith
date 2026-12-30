@@ -76,7 +76,7 @@ impl<'a> Scribe<'a> {
             },
             Ingredient::Tag(tag) => {
                 let name = self.content.items.tag_name(tag).unwrap_or_default();
-                self.words.text(&format!("tag.{name}")).to_owned()
+                self.words.tag(name)
             },
         }
     }

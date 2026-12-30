@@ -40,6 +40,48 @@ impl From<&BlockRegistry> for LightTables {
     }
 }
 
+/// Both light levels of one cell in one byte: the sky in the low four bits, blocks in the
+/// high four. Meshes, models and the light table of the sky read it this way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PackedLight(pub u8);
+
+impl PackedLight {
+    /// Open sky without any block light, which pending columns assume.
+    pub const OPEN_SKY: Self = Self(ChunkLight::MAX);
+
+    /// Pack both levels, each from 0 to [`ChunkLight::MAX`].
+    pub const fn new(sky: u8, block: u8) -> Self {
+        Self(sky | block << 4)
+    }
+
+    /// The level of the sky.
+    pub const fn sky(self) -> u8 {
+        self.0 & ChunkLight::MAX
+    }
+
+    /// The level of blocks.
+    pub const fn block(self) -> u8 {
+        self.0 >> 4
+    }
+
+    /// The brighter of two samples in each channel.
+    pub fn max(self, other: Self) -> Self {
+        Self::new(self.sky().max(other.sky()), self.block().max(other.block()))
+    }
+
+    /// The same sky with the full light of a fire.
+    pub const fn with_full_block(self) -> Self {
+        Self(self.0 | 0xf0)
+    }
+}
+
+impl From<PackedLight> for u32 {
+    /// Hand both levels to a shader, such as through a mesh tag.
+    fn from(light: PackedLight) -> Self {
+        light.0.into()
+    }
+}
+
 /// The client retains ownership of blocks even while lighting changes.
 pub trait BlockSource {
     /// Borrow the current layer, if it is loaded.

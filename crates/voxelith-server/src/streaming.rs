@@ -39,6 +39,22 @@ pub(crate) struct Interest {
     spent: (u32, usize),
 }
 
+/// Send a message to one client, the most common way that the server answers.
+pub(crate) trait Tell<T> {
+    /// Queue `message` for this client alone.
+    fn tell(&mut self, client: impl Into<ClientId>, message: T);
+}
+
+impl<T: Send + Sync + 'static> Tell<T> for MessageWriter<'_, ToClients<T>> {
+    /// Queue `message` for this client alone.
+    fn tell(&mut self, client: impl Into<ClientId>, message: T) {
+        self.write(ToClients {
+            targets: SendTargets::Single(client.into()),
+            message,
+        });
+    }
+}
+
 impl Interest {
     /// The bytes that a client may have to work off. Each tick fills up what is missing with
     /// new columns, worth about 128 layers with real contents, and the last one may exceed
@@ -70,10 +86,7 @@ impl Interest {
                 interest.radius = radius;
                 interest.center = None;
             }
-            replies.write(ToClients {
-                targets: SendTargets::Single(client.into()),
-                message: ViewDistanceConfirmed(radius),
-            });
+            replies.tell(client, ViewDistanceConfirmed(radius));
         }
     }
 
@@ -177,10 +190,10 @@ impl Interest {
                 interest.sent.retain(|&column| {
                     let kept = center.chebyshev_distance(column) <= buffer;
                     if !kept {
-                        events.write(ToClients {
-                            targets: SendTargets::Single(client.into()),
-                            message: TerrainEvent::Unload(ColumnUnload(column)),
-                        });
+                        events.tell(
+                            client,
+                            TerrainEvent::Unload(ColumnUnload(column)),
+                        );
                     }
                     kept
                 });
@@ -252,10 +265,7 @@ impl Interest {
                             .pos(pos)
                             // Share one immutable snapshot across subscribers until the next edit.
                             .cells(chunk.cells.clone())
-                            .blanks(chunk.blanks.clone())
-                            .anvils(chunk.anvils.clone())
-                            .casts(chunk.casts.clone())
-                            .signs(chunk.signs.clone())
+                            .notes(chunk.client_notes())
                             .tended(tended.collect())
                             .farms(
                                 farms

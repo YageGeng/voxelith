@@ -9,6 +9,7 @@ use voxelith_climate::{CalendarConfig, GameTime};
 use voxelith_core::{Content, DamageCause, GameMode, Inventory};
 use voxelith_protocol::{PlayerName, PlayerPose};
 
+use crate::reports::Why;
 use crate::{
     HeldUse, Mining, PlayerInventory, WorldClock, WorldSave,
     deeds::{First, Record},
@@ -27,7 +28,7 @@ pub(crate) enum News {
     /// An item found no room. Each one counts once.
     Full,
     /// The rules forbade an action, for this reason.
-    Refused(&'static str, &'static str),
+    Refused(&'static str, Why),
     /// The player ate, or used up some of what they had eaten.
     Satiety(f64),
     /// The player died here. The body may be elsewhere by the end of the tick.
@@ -268,7 +269,7 @@ impl Playlog {
             match news {
                 News::Full => log.flow.full += 1,
                 News::Refused(action, reason) => {
-                    log.search.refused = Some([action, reason]);
+                    log.search.refused = Some([action, reason.text()]);
                 },
                 News::Satiety(change) => log.flow.satiety.book(*change),
                 News::Died(cause, pos) => {

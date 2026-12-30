@@ -1,6 +1,8 @@
 //! Blanks, and the work on them.
 use bevy::prelude::*;
-use voxelith_core::{Blank, BlockId, BlockPos, HeldSlot::Hotbar, Pattern};
+use voxelith_core::{
+    Blank, BlockId, BlockPos, CellNote, HeldSlot::Hotbar, Pattern,
+};
 use voxelith_protocol::{ChunkData, Craft, CraftAction, PROTOCOL_VERSION};
 
 use super::Harness;
@@ -43,8 +45,12 @@ impl Harness {
     pub fn sent_work(&self, client: usize) -> (BlockPos, Blank) {
         let chunks = self.received::<ChunkData>(client).iter();
         let mut blanks = chunks.flat_map(|data| {
-            let blanks = data.blanks.iter();
-            blanks.map(|(&index, &work)| (data.pos.block(index), work))
+            let blanks =
+                data.notes.iter().filter_map(|(&index, note)| match note {
+                    CellNote::Blank(work) => Some((index, *work)),
+                    _ => None,
+                });
+            blanks.map(|(index, work)| (data.pos.block(index), work))
         });
         let sent = blanks.next().expect("work in a chunk");
         assert!(blanks.next().is_none(), "a second blank");
@@ -100,7 +106,7 @@ impl Harness {
 
     /// Read the live work on a blank.
     pub fn work(&self, pos: BlockPos) -> Option<Blank> {
-        self.layer(pos).blanks.get(&pos.local()).copied()
+        self.layer(pos).blank(pos.local())
     }
 
     /// Count the items of one kind over the whole inventory of a player.

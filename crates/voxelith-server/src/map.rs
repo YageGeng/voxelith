@@ -17,6 +17,7 @@ use voxelith_protocol::{
     WaypointList, WaypointRequest,
 };
 
+use crate::streaming::Tell;
 use crate::{
     PlayerInventory, WorldRules,
     deeds::Record,
@@ -113,10 +114,7 @@ impl Marks {
     ) {
         for (client, session) in &sessions {
             if let Ok(marks) = players.get(session.player) {
-                lists.write(ToClients {
-                    targets: SendTargets::Single(client.into()),
-                    message: WaypointList(marks.0.clone()),
-                });
+                lists.tell(client, WaypointList(marks.0.clone()));
             }
         }
     }
@@ -155,10 +153,7 @@ impl Cartographer {
                 continue;
             };
             let Survey { column, tile } = &survey.message;
-            receipts.write(ToClients {
-                targets: SendTargets::Single(survey.client_id),
-                message: SurveyReceipt(*column),
-            });
+            receipts.tell(survey.client_id, SurveyReceipt(*column));
             let (true, Ok((name, pose))) =
                 (quota.grants(survey.client_id), players.get(player))
             else {
@@ -218,14 +213,14 @@ impl Cartographer {
                 Ok(task) => own.0.push((pos, task)),
                 Err(reason) => {
                     tracing::debug!("no map for {player}: {reason}");
-                    sheets.write(ToClients {
-                        targets: SendTargets::Single(client),
-                        message: SheetData {
+                    sheets.tell(
+                        client,
+                        SheetData {
                             pos,
                             sheet: MapSheet::default(),
                             whole: false,
                         },
-                    });
+                    );
                 },
             }
         }
@@ -241,10 +236,7 @@ impl Cartographer {
                 let Some(message) = check_ready(task) else {
                     return true;
                 };
-                sheets.write(ToClients {
-                    targets: SendTargets::Single(client.into()),
-                    message,
-                });
+                sheets.tell(client, message);
                 false
             });
         }

@@ -157,6 +157,19 @@ impl BlockPos {
         LocalIndex::new(local.x, local.y, local.z)
     }
 
+    /// The place at height zero above a point of the level, as level searches ask about
+    /// columns and borders.
+    pub const fn level(p: IVec2) -> Self {
+        Self(IVec3::new(p.x, 0, p.y))
+    }
+
+    /// Mix the column of this place, which plants that stand there share at every height.
+    pub fn column_hash(self) -> u64 {
+        let x = u64::from(self.0.x.cast_unsigned());
+        let z = u64::from(self.0.z.cast_unsigned());
+        SplitMix64((x << 32) | z).draw()
+    }
+
     /// Draw a fixed number in 0..=1 for this place, a different one for every salt.
     #[expect(
         clippy::cast_sign_loss,

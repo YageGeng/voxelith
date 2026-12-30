@@ -104,8 +104,12 @@ impl Translations {
 
     /// Derive the key of a definition from its code, which also stands in for a missing text.
     fn name<'a>(&'a self, locale: &str, kind: &str, code: &'a str) -> &'a str {
-        let key = format!("{kind}.{}", code.replace(':', "."));
-        self.get(locale, &key).unwrap_or(code)
+        self.get(locale, &Self::key(kind, code)).unwrap_or(code)
+    }
+
+    /// The one rule that turns a code such as `base:kiln` into a key such as `block.base.kiln`.
+    pub fn key(kind: &str, code: &str) -> String {
+        format!("{kind}.{}", code.replace(':', "."))
     }
 
     /// Whether `locale` is selectable. A file without a language name only overlays texts.

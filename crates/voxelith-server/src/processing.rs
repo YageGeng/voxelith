@@ -3,12 +3,10 @@ use bevy::prelude::*;
 use voxelith_core::{BlockPos, HeldSlot, Process};
 use voxelith_protocol::PlayerPose;
 
-use crate::{DropSpawn, Edits, PlayerInventory};
+use crate::reports::Why;
+use crate::{Edits, PlayerInventory};
 
 impl Edits<'_, '_> {
-    /// The only refusal that players hear about, because they cannot see it coming.
-    pub(crate) const CROWDED: &str = "somebody is in the way";
-
     /// Find what this hand can do at a station in reach, with enough material for a batch.
     pub(crate) fn batch(
         &self,
@@ -16,7 +14,7 @@ impl Edits<'_, '_> {
         pos: BlockPos,
         slot: HeldSlot,
         inventory: &PlayerInventory,
-    ) -> Result<&Process, &'static str> {
+    ) -> Result<&Process, Why> {
         let station = self.reach().station(player, pos)?;
         let content = self.content();
         let held = inventory.inventory.held(slot);
@@ -32,23 +30,23 @@ impl Edits<'_, '_> {
         if process.becomes.is_some_and(|next| {
             self.reach().overlaps_player(pos, next, station)
         }) {
-            return Err(Self::CROWDED);
+            return Err(Why::Crowded);
         }
         // Neither a flame nor anything else that water takes no part in comes about in it.
-        let cell = self.terrain.cell(pos).ok_or("chunk not loaded")?;
+        let cell = self.terrain.cell(pos).ok_or(Why::NotLoaded)?;
         if process
             .becomes
             .is_some_and(|next| content.blocks.placed(cell, next).is_none())
         {
-            return Err("the station is under water");
+            return Err(Why::Rule("the station is under water"));
         }
         let other = inventory.inventory.other_hand(slot);
         let tool = inventory.inventory.held(other);
         if !process.is_wielded(tool, &content.items) {
-            return Err("the other hand lacks the tool");
+            return Err(Why::Rule("the other hand lacks the tool"));
         }
         if !process.is_fed_by(held) {
-            return Err("too little in the hand for one batch");
+            return Err(Why::Rule("too little in the hand for one batch"));
         }
         Ok(process)
     }
@@ -98,9 +96,7 @@ impl Edits<'_, '_> {
             }
         }
         self.stir(player, pos, station);
-        for stack in rest {
-            self.overflow(player, DropSpawn::at_feet(pose, stack));
-        }
+        self.no_room(player, pose, rest);
         crushes
     }
 }

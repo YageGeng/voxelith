@@ -1,5 +1,5 @@
 //! Fish on the straight ways that the server sends.
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 use bevy::{math::DVec3, prelude::*};
 use typed_builder::TypedBuilder;
@@ -65,14 +65,14 @@ impl Swimmer {
     /// Go on by some seconds.
     fn advance(&mut self, course: &FishCourse, seconds: f32) {
         self.since += seconds;
-        let share = |time: f32| 1. - (-seconds / time).exp();
+        let share = |time: f32| voxelith_core::approach(seconds, time);
         let goal = course.at(self.since.into());
         self.at = self.at.lerp(goal, share(Self::CATCH_UP).into());
         let moves = goal.distance_squared(course.to) > 1e-6;
         let speed = if moves { course.speed } else { 0. };
         if let Some(yaw) = Self::heading(course) {
             // The shorter way round.
-            let turn = (yaw - self.yaw + PI).rem_euclid(TAU) - PI;
+            let turn = voxelith_core::wrap_angle(yaw - self.yaw);
             self.yaw += turn * share(Self::TURNING);
         }
         let [rest, more] = Self::BEATS;
@@ -154,7 +154,11 @@ mod tests {
         for _ in 0..120 {
             fish.advance(&course, 1. / 60.);
         }
-        assert!((fish.yaw + PI / 2.).abs() < 0.01, "{}", fish.yaw);
+        assert!(
+            (fish.yaw + std::f32::consts::FRAC_PI_2).abs() < 0.01,
+            "{}",
+            fish.yaw
+        );
         // A fish that rests keeps its head where it was.
         course = FishCourse {
             from: course.to,
@@ -162,7 +166,7 @@ mod tests {
             ..course
         };
         fish.advance(&course, 1.);
-        assert!((fish.yaw + PI / 2.).abs() < 0.01);
+        assert!((fish.yaw + std::f32::consts::FRAC_PI_2).abs() < 0.01);
     }
 
     /// The model of its item appears around the place where it swims, and goes with it.

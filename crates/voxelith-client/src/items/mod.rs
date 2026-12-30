@@ -13,6 +13,7 @@ use voxelith_core::{
     Content, Face, Gear, ItemDef, ItemId, ItemStack, RenderLayer, ShapeBox,
     VoxelFace,
 };
+use voxelith_light::PackedLight;
 use voxelith_mesh::{
     ChunkMeshData, ChunkMeshes, ColumnTints, PackedTint, UvRect,
 };
@@ -162,7 +163,7 @@ struct ItemMesh {
     /// The hand that holds it, unless it lies in the world.
     #[builder(default)]
     hand: Option<Hand>,
-    level: u8,
+    level: PackedLight,
     layers: ItemLayers<Entity>,
 }
 
@@ -340,7 +341,7 @@ impl ItemVisuals {
             face: Face::Up,
             bounds: *room,
         };
-        ChunkMeshData::of_faces([(top, tint)], &uvs, 0)
+        ChunkMeshData::of_faces([(top, tint)], &uvs, PackedLight::default())
     }
 }
 

@@ -10,8 +10,8 @@ use glam::DVec3;
 use typed_builder::TypedBuilder;
 
 use crate::{
-    AnimalDef, Care, Husbandry, Individual, Kin, Plight, Pregnancy, Sex, Sire,
-    StoreKind, Traits, content::Quotable,
+    AnimalDef, Care, HOURS_PER_DAY, Husbandry, Individual, Kin, Plight,
+    Pregnancy, Sex, Sire, StoreKind, Traits, content::Quotable,
 };
 
 /// A trough or a nest that the animals of a pen can reach.
@@ -404,7 +404,7 @@ impl Round<'_> {
         self.crowd.heads += usize::from(litter);
         own.care.reserve = 0.;
         own.pregnancy = Some(Pregnancy {
-            due: now + self.rules.gestation_days * 24.,
+            due: now + self.rules.gestation_days * HOURS_PER_DAY,
             father,
             litter,
         });
@@ -423,7 +423,7 @@ impl Round<'_> {
         let grown = own.is_grown(def, spell.now);
         let pasture = pen.pasture >= around * Pen::PASTURE_EACH;
         let grazes = rules.grazes && pasture && !spell.winter;
-        let days = (spell.hours / 24.) as f32;
+        let days = (spell.hours / HOURS_PER_DAY) as f32;
         let mut thirst = rules.appetite * days;
         if !grown {
             thirst *= Pen::YOUNG_APPETITE;
@@ -500,7 +500,8 @@ impl Round<'_> {
             risk *= Pen::INBRED_RISK;
         }
         // A long step has the same chance as the short ones that it stands for.
-        let spared = (1. - f64::from(risk.min(1.))).powf(spell.hours / 24.);
+        let spared =
+            (1. - f64::from(risk.min(1.))).powf(spell.hours / HOURS_PER_DAY);
         if self.rng.f64() < spared {
             return false;
         }
@@ -591,7 +592,7 @@ impl Individual {
     /// Get a little better in some hours of good care.
     fn recover(&mut self, spell: &Spell) {
         if self.is_ill() {
-            let days = (spell.hours / 24.) as f32;
+            let days = (spell.hours / HOURS_PER_DAY) as f32;
             self.care.illness = (self.care.illness - days).max(0.);
             self.care.healed = spell.now;
         }
@@ -605,7 +606,7 @@ impl Individual {
         } else {
             Traits::relief(self.traits.temper)
         };
-        let change = daily * pace * (hours / 24.) as f32;
+        let change = daily * pace * (hours / HOURS_PER_DAY) as f32;
         // Whoever is tamer by hand does not lose that over a full trough.
         let most = self.tameness.max(Pen::HABIT_MOST);
         self.tameness = (self.tameness + change).clamp(0., most);
@@ -640,7 +641,7 @@ impl Individual {
         let Some(pregnancy) = self.pregnancy.take() else {
             return Vec::new();
         };
-        self.care.nursing = now + rules.nursing_days * 24.;
+        self.care.nursing = now + rules.nursing_days * HOURS_PER_DAY;
         self.care.ready = now + Self::MILKING_HOURS;
         // The file of a world can tell anything.
         let count = pregnancy.litter.min(*rules.litter.end());
@@ -710,7 +711,8 @@ impl Individual {
         };
         // Nothing has less wool than the poorest in the wild, whatever its parents were.
         let output = self.traits.output.max(Traits::POOR);
-        self.care.bald = wool.days * 24. * Traits::relief(output);
+        self.care.bald =
+            wool.days * HOURS_PER_DAY as f32 * Traits::relief(output);
         self.care.shorn = now;
         let [least, most] = wool.count.map(f32::from);
         let share = (output - Traits::POOR) / (1. - Traits::POOR);

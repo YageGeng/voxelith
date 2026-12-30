@@ -177,7 +177,7 @@ struct Grower<'a> {
 impl Grower<'_> {
     /// Draw a fraction below one.
     fn unit(&mut self) -> f32 {
-        (self.random.draw() >> 40) as f32 / (1 << 24) as f32
+        SplitMix64::unit_f32(self.random.draw())
     }
 
     /// Draw a number between two bounds.
@@ -187,8 +187,8 @@ impl Grower<'_> {
 
     /// Draw a whole number from an inclusive range.
     fn whole(&mut self, (low, high): (u8, u8)) -> i32 {
-        i32::from(low)
-            + (self.random.draw() % (u64::from(high - low) + 1)) as i32
+        let bounds = [low, high].map(i32::from);
+        SplitMix64::within(self.random.draw(), bounds)
     }
 
     /// Vary a length by the common spread.

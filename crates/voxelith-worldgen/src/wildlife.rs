@@ -17,7 +17,7 @@ pub struct Den {
 
 impl Den {
     /// How many places in its column a herd looks at.
-    const TRIES: u32 = 12;
+    pub(crate) const TRIES: u32 = 12;
     /// Nobody meets hunters right where the world begins.
     const PEACE: i32 = 96;
 

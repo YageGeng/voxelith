@@ -126,7 +126,7 @@ pub struct Guide {
 impl Guide {
     /// Derive the key of one of its texts, such as `guide.base.kiln.title`.
     pub fn key(&self, name: &str) -> String {
-        format!("guide.{}.{name}", self.code.replace(':', "."))
+        format!("{}.{name}", Translations::key("guide", &self.code))
     }
 
     /// List the keys of all its texts.

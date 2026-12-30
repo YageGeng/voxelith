@@ -1700,11 +1700,11 @@ mod tests {
                 if pit {
                     assert_eq!(
                         chunks.0[&pos.chunk()].fires[&pos.local()],
-                        FireState::Pit {
+                        FireState::Pit(voxelith_core::Coals {
                             ash: 0.,
                             fuel_hours: if separate { 3. } else { 0. },
-                            top: None,
-                        }
+                            top: None
+                        })
                     );
                     let world = app.world_mut();
                     let replica = world
@@ -2296,12 +2296,9 @@ mod tests {
             // Every fire has fuel, so that a cold one can be lit.
             let mut chunks = world.resource_mut::<ChunkMap>();
             let chunk = chunks.0.get_mut(&pos.chunk()).unwrap();
-            if let Some(
-                FireState::Pit { fuel_hours, .. }
-                | FireState::Oven { fuel_hours, .. },
-            ) = chunk.fires.get_mut(&pos.local())
-            {
-                *fuel_hours = 3.;
+            let fire = chunk.fires.get_mut(&pos.local());
+            if let Some(coals) = fire.and_then(FireState::coals_mut) {
+                coals.fuel_hours = 3.;
             }
             let mut inventory = Inventory::default();
             inventory.hotbar[0] = held;

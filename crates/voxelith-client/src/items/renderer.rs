@@ -1,6 +1,7 @@
 //! Show items through the layers of their meshes, on the ground as well as in the hands.
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{BlockPos, ItemId, RenderLayer};
+use voxelith_light::PackedLight;
 use voxelith_protocol::{DroppedItem, ItemPosition};
 
 use super::{ItemLook, ItemMesh, ItemVisuals, RestingItem};
@@ -51,7 +52,7 @@ impl ItemRenderer<'_, '_> {
         &mut self,
         entity: Entity,
         item: Option<ItemLook>,
-        level: u8,
+        level: PackedLight,
         hand: Option<Hand>,
     ) {
         let previous = self.attached.get(entity).ok();

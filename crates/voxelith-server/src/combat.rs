@@ -5,10 +5,10 @@ use bevy::prelude::*;
 use voxelith_core::{BlockPos, Gear, Ray};
 use voxelith_protocol::{Carrying, PlayerPose, Stab};
 
+use crate::reports::Why;
 use crate::{
     PlayerInventory, PlayerVitals, WorldClock,
     budget::{Cooldown, Request, Requests},
-    edits::Reach,
     movement::Gait,
     wildlife::Beasts,
     world::Terrain,
@@ -44,7 +44,7 @@ impl Combat {
     ) {
         for Request { player, .. } in requests.read() {
             let stabbed = if carriers.contains(player) {
-                Err(Reach::LADEN)
+                Err(Why::Laden)
             } else {
                 let now = clock.elapsed;
                 Self::stab(player, &world, now, &mut players, &mut beasts)
@@ -80,25 +80,25 @@ impl Combat {
         now: Duration,
         players: &mut Fighters<'_, '_>,
         beasts: &mut Beasts<'_, '_>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         let (_, pose, inventory, state, mut combat, _) =
             players.get_mut(player).map_err(|_gone| "player missing")?;
         if state.vitals.dead.is_some() {
-            return Err("player dead");
+            return Err(Why::Rule("player dead"));
         }
         let slot = inventory.inventory.main_hand();
         let held = inventory.inventory.held(slot);
         let gear =
             held.and_then(|stack| stack.usable_gear(&world.content().items));
         let Some(thrust) = gear.and_then(Gear::thrust) else {
-            return Err("no weapon in the main hand");
+            return Err(Why::Rule("no weapon in the main hand"));
         };
         let sight = Ray {
             max_dist: thrust.reach,
             ..pose.ray(pose.look())
         };
         if world.cell(BlockPos::from(sight.origin)).is_none() {
-            return Err("chunk not loaded");
+            return Err(Why::NotLoaded);
         }
         // The pause belongs to the weapon that has just been used, whatever comes next.
         let due = combat.0.due(now).ok_or("too soon after the last one")?;
@@ -116,7 +116,7 @@ impl Combat {
         let cage = beasts.cage(target);
         let wall = world.aim(&Ray { max_dist, ..sight });
         if wall.is_some_and(|at| Some(at) != cage) {
-            return Err("a block is in the way");
+            return Err(Why::Rule("a block is in the way"));
         }
         let hurt = if let Ok((_, pose, mut inventory, mut state, _, gait)) =
             players.get_mut(target)

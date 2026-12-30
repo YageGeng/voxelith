@@ -1,7 +1,7 @@
 //! Put up what is left of old buildings, each as a whole across all the columns it covers.
 use std::sync::Arc;
 
-use glam::{IVec2, Vec3Swizzles};
+use glam::IVec2;
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockId, BlockPos, COLUMN_CELLS, WORLD_HEIGHT};
 
@@ -50,7 +50,7 @@ impl Ruins {
         clearing: 0,
     };
     /// So many blocks at most are missing from the top of a wall.
-    const LOST: u32 = 2;
+    pub(crate) const LOST: u32 = 2;
 
     /// Pick one of the vessels that occur in this climate.
     fn vessel(&self, temperature: f32, draw: f64) -> Option<BlockId> {
@@ -138,7 +138,7 @@ impl Generator {
         }
         // The first rock below the soil or the bed of the water.
         let middle = (area.min + area.max).div_euclid(IVec2::splat(2));
-        let pos = BlockPos(middle.extend(0).xzy());
+        let pos = BlockPos::level(middle);
         let index = pos.local().column();
         let ground = self.terrain(pos.column()).surfaces().get(index)?.y;
         let known = |id: &BlockId| ruins.rocks.iter().any(|it| it.0 == *id);
@@ -154,9 +154,7 @@ impl Generator {
     pub fn is_built(&self, p: IVec2) -> bool {
         let area = IRect::at(p);
         // There are no buildings beyond the border, but numbers without room for a square.
-        self.rules()
-            .border
-            .contains_block(BlockPos(p.extend(0).xzy()))
+        self.rules().border.contains_block(BlockPos::level(p))
             && (self.is_settled(area) || self.ruins_near(area).next().is_some())
     }
 }
@@ -265,6 +263,7 @@ impl ColumnPass<'_> {
 
 #[cfg(test)]
 mod tests {
+    use glam::Vec3Swizzles;
     use std::{
         collections::{BTreeMap, HashMap, HashSet},
         thread,
@@ -295,7 +294,7 @@ mod tests {
     impl Generator {
         /// Read the bare terrain of one place.
         fn surface(&self, p: IVec2) -> Surface {
-            let pos = BlockPos(p.extend(0).xzy());
+            let pos = BlockPos::level(p);
             self.terrain(pos.column()).surfaces()[pos.local().column()]
         }
     }

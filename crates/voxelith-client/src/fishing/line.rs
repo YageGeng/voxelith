@@ -240,13 +240,13 @@ impl Thrown {
             let bob = Self::BOB * (self.flown * 0.35 * TAU).sin();
             let goal = water + DVec3::Y * f64::from(bob);
             // It comes up again without a jump.
-            let share = 1. - (-seconds / 0.12).exp();
+            let share = voxelith_core::approach(seconds, 0.12);
             self.float = self.float.lerp(goal, share.into());
             1.05
         };
         // A pull goes through the cord at once, but it gets loose bit by bit.
         let time = if goal < self.slack { 0.04 } else { 0.3 };
-        let share = 1. - (-seconds / time).exp();
+        let share = voxelith_core::approach(seconds, time);
         self.slack += (goal - self.slack) * share;
         // The cord is tied to the upper end of the float.
         let ends = [tip, self.float + DVec3::Y * Self::TIE];

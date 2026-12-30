@@ -3,9 +3,9 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use voxelith_core::{
-    Bar, Billet, BlockId, BlockRole, Chunk, CodecError, Content, Facing,
-    FireState, Forge, HammerBlow, HammerMode, Hot, Ingredient, Inventory,
-    ItemId, ItemStack, Load, LocalIndex, Quality, Step, Way, Ways,
+    Bar, Billet, BlockId, BlockRole, CellNote, Chunk, CodecError, Content,
+    Facing, FireState, Forge, HammerBlow, HammerMode, Hot, Ingredient,
+    Inventory, ItemId, ItemStack, Load, LocalIndex, Quality, Step, Way, Ways,
 };
 
 use super::Fixtures;
@@ -62,10 +62,10 @@ impl Fixtures {
     ) -> Result<Option<ItemStack>, CodecError> {
         let mut chunk = Chunk::uniform(BlockId::AIR);
         chunk.set_edited(Self::ANVIL, block);
-        chunk.anvils.insert(Self::ANVIL, stack);
+        chunk.notes.insert(Self::ANVIL, CellNote::Anvil(stack));
         let bytes = chunk.to_saved_bytes(content);
         let chunk = Chunk::from_saved_bytes(&bytes, content)?;
-        Ok(chunk.anvils.get(&Self::ANVIL).copied())
+        Ok(chunk.anvil(Self::ANVIL).copied())
     }
 }
 

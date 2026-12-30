@@ -1,8 +1,8 @@
 //! Blanks, the patterns struck out of them, and the unfinished ones in saved chunks.
 use serde_json::{Value, json};
 use voxelith_core::{
-    Blank, BlockId, Chunk, CodecError, Content, Ingredient, LocalIndex,
-    Pattern, RecipeShape, Translations, VoxelLayer, Work,
+    Blank, BlockId, CellNote, Chunk, CodecError, Content, Ingredient,
+    LocalIndex, Pattern, RecipeShape, Translations, VoxelLayer, Work,
 };
 
 use super::Fixtures;
@@ -54,7 +54,7 @@ impl Fixtures {
     ) -> Vec<u8> {
         let mut chunk = Chunk::uniform(BlockId::AIR);
         chunk.set_edited(Self::WORK, block);
-        chunk.blanks.insert(Self::WORK, work);
+        chunk.notes.insert(Self::WORK, CellNote::Blank(work));
         chunk.to_saved_bytes(content)
     }
 
@@ -66,7 +66,7 @@ impl Fixtures {
         let chunk =
             Chunk::from_saved_bytes(bytes, content).expect("readable chunk");
         assert!(!chunk.dirty);
-        let blank = chunk.blanks.get(&Self::WORK).copied();
+        let blank = chunk.blank(Self::WORK);
         (chunk.get(Self::WORK), blank)
     }
 }
@@ -369,13 +369,13 @@ fn started_blanks_round_trip() {
     let struck = pattern.shape(pattern.start(), (3, 12)).unwrap();
     for (index, work) in [(5, pattern.start()), (32767, struck)] {
         chunk.set_edited(LocalIndex(index), blank);
-        chunk.blanks.insert(LocalIndex(index), work);
+        chunk.notes.insert(LocalIndex(index), CellNote::Blank(work));
     }
     // A third blank without a choice needs no entry.
     chunk.set_edited(LocalIndex(6), blank);
     let bytes = chunk.to_saved_bytes(&content);
     let restored = Chunk::from_saved_bytes(&bytes, &content).unwrap();
-    assert_eq!(restored.blanks, chunk.blanks);
+    assert_eq!(restored.notes, chunk.notes);
     assert_eq!(restored.cells, chunk.cells);
 
     let mut items = content.items.codes();
@@ -384,17 +384,20 @@ fn started_blanks_round_trip() {
     let moved = Chunk::from_saved_bytes(&bytes, &other).unwrap();
     let output = other.items.id("test:head").unwrap();
     assert_ne!(output, head);
-    assert_eq!(moved.blanks[&LocalIndex(5)].output, output);
-    assert_eq!(moved.blanks[&LocalIndex(32767)].voxels, struck.voxels);
+    assert_eq!(moved.blank(LocalIndex(5)).expect("a note").output, output);
+    assert_eq!(
+        moved.blank(LocalIndex(32767)).expect("a note").voxels,
+        struck.voxels
+    );
 
     // The work belongs to the block, so nothing inherits it.
     let mut chunk = restored;
     chunk.set_edited(LocalIndex(5), blank);
-    assert_eq!(chunk.blanks.len(), 2, "the same block keeps its work");
+    assert_eq!(chunk.notes.len(), 2, "the same block keeps its work");
     chunk.set_environment(LocalIndex(5), BlockId::AIR);
     chunk.set_edited(LocalIndex(5), blank);
     assert_eq!(
-        chunk.blanks.keys().copied().collect::<Vec<_>>(),
+        chunk.notes.keys().copied().collect::<Vec<_>>(),
         [LocalIndex(32767)]
     );
 }

@@ -139,9 +139,7 @@ impl ItemStack {
         let mut satiety = [0.; FoodCategory::ALL.len()];
         let mut plain = 0.;
         let mut add = |category, amount: f32| {
-            *satiety
-                .get_mut(category as usize)
-                .expect("one level per group") += amount * freshness;
+            *FoodCategory::of(category, &mut satiety) += amount * freshness;
         };
         if let Some(food) = food.plain() {
             add(food.category, food.satiety.unwrap_or_default());

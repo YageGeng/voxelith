@@ -6,7 +6,7 @@ use serde::Deserialize;
 use super::{
     ContentError, ItemRegistry, MetalBook,
     def::Remap,
-    index::Index,
+    index::{Book, Entry},
     pack::{PackFile, PackLoader},
 };
 use crate::{Bar, ItemId, Smithing, VoxelLayer};
@@ -30,11 +30,28 @@ impl SmithingFile {
 }
 
 /// Every shape in pack and file order, which is also the order of the choice.
-#[derive(Debug, Clone, Default)]
-pub struct SmithingBook {
-    shapes: Vec<Smithing>,
+pub type SmithingBook = Book<Smithing>;
+
+impl Entry for Smithing {
     /// Finds the shapes by the ingot of their metal.
-    index: Index,
+    fn keys(&self) -> impl Iterator<Item = u16> {
+        std::iter::once(self.metal.0)
+    }
+
+    /// Leave out the shapes whose metal or output the server does not know.
+    fn remapped(&self, ids: &Remap<'_>) -> Option<Self> {
+        let mut shape = self.clone();
+        let Self {
+            metal,
+            output,
+            count: _,
+            goal: _,
+        } = &mut shape;
+        for item in [metal, output] {
+            *item = (ids.item)(*item)?;
+        }
+        Some(shape)
+    }
 }
 
 impl PackFile<'_> {
@@ -149,41 +166,9 @@ impl SmithingBook {
         Ok(book)
     }
 
-    /// Leave out the shapes whose metal or output the server does not know.
-    pub(super) fn remapped(&self, ids: &Remap<'_>) -> Self {
-        let mut book = Self::default();
-        let known = self.shapes.iter().filter_map(|shape| {
-            let mut shape = shape.clone();
-            let Smithing {
-                metal,
-                output,
-                count: _,
-                goal: _,
-            } = &mut shape;
-            for item in [metal, output] {
-                *item = (ids.item)(*item)?;
-            }
-            Some(shape)
-        });
-        known.for_each(|shape| book.push(shape));
-        book
-    }
-
-    /// Add a shape to those of its metal.
-    fn push(&mut self, shape: Smithing) {
-        self.index.add(shape.metal.0, self.shapes.len());
-        self.shapes.push(shape);
-    }
-
-    /// List every shape.
-    pub fn all(&self) -> &[Smithing] {
-        &self.shapes
-    }
-
     /// List the shapes that the ingot of a metal can take.
     pub fn of(&self, metal: ItemId) -> impl Iterator<Item = &Smithing> {
-        let places = self.index.places(metal.0).iter();
-        places.filter_map(|&place| self.shapes.get(place))
+        self.about(metal.0)
     }
 
     /// Find a shape by its metal and its finished piece.

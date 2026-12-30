@@ -13,7 +13,8 @@ use super::{
     Particles, Quotable, TagId, TextureRef, ToolKind, pack::PackFile,
 };
 use crate::{
-    BlockId, BlockPos, BlockShape, Face, Facing, Fertility, VoxelLayer, Work,
+    BlockId, BlockPos, BlockShape, Face, Facing, Fertility, HOURS_PER_DAY,
+    VoxelLayer, Work,
 };
 
 /// Separate face visibility from collision and fluid behavior.
@@ -237,7 +238,7 @@ impl Regrowth {
     /// Neighbours of the same hour therefore grow one after another.
     pub fn due(&self, pos: BlockPos, cut: u32) -> f64 {
         let [min, max] = self.days.map(f64::from);
-        f64::from(cut) + (min + (max - min) * pos.fraction(cut)) * 24.
+        f64::from(cut) + (min + (max - min) * pos.fraction(cut)) * HOURS_PER_DAY
     }
 
     /// Judge a place by its annual means, which alone decide what becomes of a cutting.

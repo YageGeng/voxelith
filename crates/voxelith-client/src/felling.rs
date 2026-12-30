@@ -2,7 +2,7 @@
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockRegistry, Face, RenderLayer, ShapeBox};
-use voxelith_light::ChunkLight;
+use voxelith_light::PackedLight;
 use voxelith_mesh::{ChunkMeshData, PackedTint};
 use voxelith_protocol::TreeFelled;
 
@@ -42,7 +42,7 @@ pub(crate) struct Fallen {
     /// The color of its leaves today.
     tint: PackedTint,
     /// The brightest light of the tree, in the packing of a mesh.
-    light: u8,
+    light: PackedLight,
 }
 
 impl Fallen {
@@ -63,14 +63,8 @@ impl Fallen {
             tints.packed(it.colormap, pos.local().column())
         });
         let levels = tree.cells.iter().map(|&(at, _)| light.sample(at));
-        let [sky, block] = levels.fold([0, 0], |[sky, block], packed| {
-            [sky.max(packed & ChunkLight::MAX), block.max(packed >> 4)]
-        });
-        Self {
-            tree,
-            tint,
-            light: sky | block << 4,
-        }
+        let light = levels.fold(PackedLight::default(), PackedLight::max);
+        Self { tree, tint, light }
     }
 }
 

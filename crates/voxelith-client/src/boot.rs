@@ -15,6 +15,7 @@ use crate::{
     AppState, Cli, ClientContent, ClientInventory, ClientState, Failure,
     MenuScreen, SessionPlugin, SessionRequest, Settings,
     animals::AnimalModels,
+    atlas::PixelArt,
     atlas::{Atlas, AtlasLayout, PackedAtlas},
     avatar::{AvatarSkin, Wardrobe},
     chunks::WorldBounds,
@@ -68,8 +69,7 @@ impl TryFrom<Arc<Content>> for PreparedAssets {
         let pictures = files
             .filter_map(|guide| guide.image.as_ref())
             .map(|path| {
-                let picture = image::open(path)
-                    .map_err(|err| format!("{}: {err}", path.display()))?;
+                let picture = PixelArt::open(path)?;
                 Ok((path.clone(), picture))
             })
             .collect::<Result<_, String>>()?;

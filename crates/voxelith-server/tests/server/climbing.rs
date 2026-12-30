@@ -306,7 +306,7 @@ fn ropes_come_down_as_worn_as_they_went_up() {
         let drops: Vec<_> = drops.collect();
         assert_eq!(drops, worn.map(Some), "{way}");
         // The next one there has nothing to do with it.
-        assert!(h.layer(top).ropes.is_empty(), "{way}");
+        assert!(h.layer(top).notes.is_empty(), "{way}");
     }
 }
 

@@ -11,6 +11,7 @@ use voxelith_core::{
 use voxelith_protocol::{NewReading, ProspectNews, ReadingList};
 use voxelith_worldgen::Generator;
 
+use crate::streaming::Tell;
 use crate::{
     ChunkMap, PlayerInventory, WorldRules, WorldSave,
     reports::Reports,
@@ -90,10 +91,7 @@ impl Prospector {
             };
             tracing::debug!("{player} prospected at {pos:?}: {found:?}");
             if let Some(client) = peers.client(player) {
-                news.write(ToClients {
-                    targets: SendTargets::Single(client),
-                    message: found,
-                });
+                news.tell(client, found);
             }
         }
     }
@@ -196,10 +194,7 @@ impl Prospector {
     ) {
         for (client, session) in &sessions {
             if let Ok(own) = players.get(session.player) {
-                lists.write(ToClients {
-                    targets: SendTargets::Single(client.into()),
-                    message: ReadingList(own.readings.clone()),
-                });
+                lists.tell(client, ReadingList(own.readings.clone()));
             }
         }
     }

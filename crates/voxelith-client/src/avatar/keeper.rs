@@ -1,14 +1,12 @@
 //! Show the traders at their places, on the same skeleton as the traveller.
-use std::{
-    f32::consts::{FRAC_PI_2, PI, TAU},
-    time::Duration,
-};
+use std::{f32::consts::FRAC_PI_2, time::Duration};
 
 use bevy::{
     math::DVec3, platform::collections::HashSet, prelude::*,
     time::common_conditions::on_timer,
 };
 use voxelith_core::{BlockId, BlockPos, Face, Furniture, Span, Stall};
+use voxelith_protocol::PlayerPose;
 
 use super::{Avatar, AvatarSet, AvatarSkin, HandInput, pose::AvatarInput};
 use crate::{
@@ -58,7 +56,6 @@ impl Keeper {
     const NOTICE: f64 = 7.;
     /// The share of the way to the new sight that is left after a second.
     const EASE: f32 = 0.02;
-    const EYE: f64 = 1.62;
 
     /// Let a figure stand in every place of a trader around, and in no other.
     fn gather(
@@ -69,7 +66,10 @@ impl Keeper {
             Res<'_, ClientClock>,
         ),
         (skin, motion): (Res<'_, AvatarSkin>, Res<'_, Motion>),
-        mut meshes: ResMut<'_, Assets<Mesh>>,
+        (mut meshes, mut parts): (
+            ResMut<'_, Assets<Mesh>>,
+            Local<'_, Vec<Handle<Mesh>>>,
+        ),
         known: Query<'_, '_, (Entity, &Self)>,
     ) {
         let content = &content.0;
@@ -116,8 +116,13 @@ impl Keeper {
                 .hands([hand, HandInput::default()])
                 .build();
             let traveler = &skin.wardrobe.traveler;
+            // All traders share the meshes of their parts. The skin is dressed once for the
+            // whole run, so they never go stale.
+            if parts.is_empty() {
+                *parts = traveler.upload(&mut meshes);
+            }
             let mut root = commands.spawn((keeper, Visibility::Inherited));
-            Avatar::assemble(&mut root, traveler, look, input, &mut meshes);
+            Avatar::assemble(&mut root, traveler, (&parts, look), input);
         }
     }
 
@@ -135,7 +140,8 @@ impl Keeper {
         let eye = motion.pose.eye();
         let left = Self::EASE.powf(time.delta_secs());
         for (keeper, mut input) in &mut keepers {
-            let way = eye - (input.position + DVec3::Y * Self::EYE);
+            let way =
+                eye - (input.position + DVec3::Y * PlayerPose::EYE_HEIGHT);
             let (yaw, pitch) = if way.length() < Self::NOTICE {
                 let level = way.x.hypot(way.z);
                 ((-way.x).atan2(-way.z) as f32, way.y.atan2(level) as f32)
@@ -143,7 +149,7 @@ impl Keeper {
                 (keeper.rest(), 0.)
             };
             // The short way around.
-            let turn = (yaw - input.yaw + PI).rem_euclid(TAU) - PI;
+            let turn = voxelith_core::wrap_angle(yaw - input.yaw);
             let nod = pitch - input.pitch;
             // Whoever has come to rest changes nothing.
             if turn.abs() + nod.abs() > 1e-4 {

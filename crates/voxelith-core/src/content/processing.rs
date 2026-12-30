@@ -7,7 +7,7 @@ use typed_builder::TypedBuilder;
 use super::{
     BlockDef, Content, ContentError, Ingredient, ItemRegistry, RecipeInput,
     def::Remap,
-    index::Index,
+    index::{Book, Entry},
     pack::{Known, PackBook, PackFile},
     recipes::{InputFile, OutputFile, RecipeLoader},
 };
@@ -49,12 +49,7 @@ pub struct Process {
 }
 
 /// Every process in pack and file order. No two of them share a station and an input.
-#[derive(Debug, Clone, Default)]
-pub struct ProcessBook {
-    processes: Vec<Process>,
-    /// Finds the processes by their station.
-    index: Index,
-}
+pub type ProcessBook = Book<Process>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -253,6 +248,26 @@ impl Process {
         Ok(steps.into_iter().map(step).collect())
     }
 
+    /// Tell whether the same hand at the same station could mean both.
+    fn overlaps(&self, other: &Self, items: &ItemRegistry) -> bool {
+        self.is_at(other.station)
+            && match (self.input, other.input) {
+                (Some(a), Some(b)) => a.item.overlaps(b.item, items),
+                (a, b) => a == b,
+            }
+    }
+}
+
+impl Entry for Process {
+    /// Finds the processes by their station, and by every other look of it.
+    fn keys(&self) -> impl Iterator<Item = u16> {
+        let turned = self.looks.iter().copied();
+        let turned = turned.filter(|&look| look != self.station);
+        std::iter::once(self.station)
+            .chain(turned)
+            .map(|block| block.0)
+    }
+
     /// Translate everything that the process needs or makes.
     fn remapped(&self, ids: &Remap<'_>) -> Option<Self> {
         let mut process = self.clone();
@@ -281,15 +296,6 @@ impl Process {
         }
         Some(process)
     }
-
-    /// Tell whether the same hand at the same station could mean both.
-    fn overlaps(&self, other: &Self, items: &ItemRegistry) -> bool {
-        self.is_at(other.station)
-            && match (self.input, other.input) {
-                (Some(a), Some(b)) => a.item.overlaps(b.item, items),
-                (a, b) => a == b,
-            }
-    }
 }
 
 impl PackBook for ProcessBook {
@@ -301,7 +307,7 @@ impl PackBook for ProcessBook {
         file: &PackFile<'_>,
         known: Known<'_>,
     ) -> Result<(), ContentError> {
-        let id = self.processes.last().map_or(0, |last| last.id.0 + 1);
+        let id = self.entries.last().map_or(0, |last| last.id.0 + 1);
         for process in Process::load(file, known, ProcessId(id))? {
             let items = known.items;
             file.check([
@@ -325,25 +331,11 @@ impl PackBook for ProcessBook {
 
     /// Leave out what the server does not know.
     fn remapped(&self, ids: &Remap<'_>) -> Self {
-        let mut book = Self::default();
-        let known = self.processes.iter().filter_map(|it| it.remapped(ids));
-        known.for_each(|process| book.push(process));
-        book
+        Book::remapped(self, ids)
     }
 }
 
 impl ProcessBook {
-    /// Add a process to those of its station.
-    fn push(&mut self, process: Process) {
-        let place = self.processes.len();
-        let turned = process.looks.iter().copied();
-        let turned = turned.filter(|&look| look != process.station);
-        for block in std::iter::once(process.station).chain(turned) {
-            self.index.add(block.0, place);
-        }
-        self.processes.push(process);
-    }
-
     /// Tell whether an empty hand would come back to the same block with this process.
     ///
     /// The book itself has no such circle, so the search ends.
@@ -354,15 +346,9 @@ impl ProcessBook {
             .any(|block| process.is_at(block))
     }
 
-    /// List every process.
-    pub fn all(&self) -> &[Process] {
-        &self.processes
-    }
-
     /// List what a block is there for, whatever the hand holds.
     pub fn at(&self, station: BlockId) -> impl Iterator<Item = &Process> {
-        let places = self.index.places(station.0).iter();
-        places.filter_map(|&place| self.processes.get(place))
+        self.about(station.0)
     }
 
     /// Find what this hand does at a block. The stack can still be too small for a batch.

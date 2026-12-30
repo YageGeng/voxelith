@@ -22,11 +22,13 @@ pub use mining::MiningTool;
 pub use saved::SavedStack;
 pub use use_action::UseAction;
 
+/// A stack in a slot. In memory the item is a runtime ID; on the disk it is the qualified
+/// code ([`SavedStack`]), because pack edits can reassign every runtime ID.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TypedBuilder,
 )]
-pub struct ItemStack {
-    pub item: ItemId,
+pub struct ItemStack<I = ItemId> {
+    pub item: I,
     pub count: u16,
     #[builder(default)]
     pub durability: Option<u16>,
@@ -35,7 +37,7 @@ pub struct ItemStack {
     pub spoil: Option<u32>,
     /// What went into a meal, from which its name and its value follow.
     #[builder(default)]
-    pub meal: Option<Meal>,
+    pub meal: Option<Meal<I>>,
     #[builder(default)]
     pub quality: Quality,
     /// Fresh out of a fire. It can have become cold since then.
@@ -43,10 +45,29 @@ pub struct ItemStack {
     pub hot: Option<Hot>,
     /// The metal in a crucible, or the shape of a piece on its way to something else.
     #[builder(default)]
-    pub load: Option<Load<ItemId>>,
+    pub load: Option<Load<I>>,
     /// How often somebody has repaired it, which leaves a little less each time.
     #[builder(default)]
     pub mends: u8,
+}
+
+impl<I> ItemStack<I> {
+    /// Translate the item and every item inside it, keeping all other fields. A meal keeps a
+    /// gap for an ingredient that nobody knows; anything else unknown loses the whole stack
+    /// or the load.
+    fn map<T>(self, convert: impl Fn(I) -> Option<T>) -> Option<ItemStack<T>> {
+        Some(ItemStack {
+            item: convert(self.item)?,
+            count: self.count,
+            durability: self.durability,
+            spoil: self.spoil,
+            meal: self.meal.map(|meal| meal.map(&convert)),
+            quality: self.quality,
+            hot: self.hot,
+            load: self.load.and_then(|load| load.map(&convert)),
+            mends: self.mends,
+        })
+    }
 }
 
 /// What is in a bowl or a crock.
@@ -384,6 +405,23 @@ impl<S> InventoryData<S> {
 }
 
 impl ItemStack {
+    /// Split so many pieces like this one into full stacks and a last one with the rest. An
+    /// item that nobody knows goes one by one.
+    pub fn in_stacks(
+        self,
+        count: u32,
+        content: &Content,
+    ) -> impl Iterator<Item = Self> {
+        let def = content.items.def(self.item);
+        let most = def.map_or(1, |def| u32::from(def.max_stack)).max(1);
+        let stacks = count.div_ceil(most);
+        (0..stacks).map(move |stack| {
+            // Only the last stack can hold less than the most, so the count fits.
+            let count = most.min(count - stack * most) as u16;
+            Self { count, ..self }
+        })
+    }
+
     /// Initialize harvests, crafted items and creative picks with full wear and zero food age.
     pub fn fresh(item: ItemId, count: u16, content: &Content) -> Slot {
         let def = content.items.def(item)?;

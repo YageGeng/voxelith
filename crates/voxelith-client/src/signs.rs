@@ -17,8 +17,8 @@ use bevy::{
 };
 use image::{Rgba, RgbaImage, imageops};
 use voxelith_core::{
-    BlockPos, BlockRegistry, CellState, ChunkCells, ChunkPos, Facing,
-    Furniture, LocalIndex, RenderLayer, SignText,
+    BlockPos, BlockRegistry, CellState, ChunkCells, Facing, Furniture,
+    LocalIndex, RenderLayer, SignText, Span,
 };
 use voxelith_mesh::{ChunkMeshData, PackedTint};
 
@@ -99,14 +99,8 @@ impl Notes<LiveSign> {
         center: BlockPos,
         radius: i32,
     ) -> impl Iterator<Item = BlockPos> {
-        let [min, max] = [-radius, radius]
-            .map(|offset| BlockPos(center.0 + offset).chunk().0);
-        (min.y..=max.y)
-            .flat_map(move |y| (min.z..=max.z).map(move |z| (y, z)))
-            .flat_map(move |(y, z)| {
-                (min.x..=max.x).map(move |x| ChunkPos(IVec3::new(x, y, z)))
-            })
-            .flat_map(|chunk| self.layer(chunk))
+        let span = Span::around(center, IVec3::splat(radius));
+        span.chunks().flat_map(|chunk| self.layer(chunk))
     }
 
     /// Follow a new text.
@@ -406,7 +400,7 @@ mod tests {
     use super::*;
     use crate::{ClientContent, tests::Harness};
     use bevy::ecs::system::RunSystemOnce;
-    use voxelith_core::{BlockId, ChunkStorage, Content};
+    use voxelith_core::{BlockId, ChunkPos, ChunkStorage, Content};
     use voxelith_protocol::{
         ChunkData, ColumnUnload, SignChanged, TerrainEvent,
     };
@@ -443,7 +437,13 @@ mod tests {
                 ChunkData::builder()
                     .pos(Self::CHUNK)
                     .cells(cells.into())
-                    .signs(signs.into())
+                    .notes(
+                        signs
+                            .map(|(at, text)| {
+                                (at, voxelith_core::CellNote::Sign(text))
+                            })
+                            .into(),
+                    )
                     .build(),
             ));
             street
@@ -722,13 +722,15 @@ mod tests {
         for &index in row {
             cells.set(index, sign);
         }
-        let signs = row.iter().map(|&at| (at, Street::text("one")));
+        let signs = row.iter().map(|&at| {
+            (at, voxelith_core::CellNote::Sign(Street::text("one")))
+        });
         let signs = signs.collect();
         street.send(TerrainEvent::Data(
             ChunkData::builder()
                 .pos(Street::CHUNK)
                 .cells(cells.into())
-                .signs(signs)
+                .notes(signs)
                 .build(),
         ));
         let world = street.0.0.world();

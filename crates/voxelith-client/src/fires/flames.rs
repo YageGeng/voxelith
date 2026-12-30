@@ -14,7 +14,6 @@ use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CharStage, Charring, Face, PitTop, Pot,
     Smoulder,
 };
-use voxelith_light::ChunkLight;
 use voxelith_protocol::FirePit;
 
 use super::{ClientFire, effects::ParticleSheet};
@@ -364,7 +363,7 @@ impl FlameView<'_, '_> {
         /// Steps in one block per second.
         const STEPS: f32 = 32.;
         let above = BlockPos(pos.0 + IVec3::Y);
-        let sky = self.light.sample(above) & ChunkLight::MAX;
+        let sky = self.light.sample(above).sky();
         let wind = self.wind.0.velocity(Emitter::middle(pos).xz());
         let wind = wind * (LOW * Wind::exposure(sky));
         let wind = (wind * STEPS).round() / STEPS;
@@ -664,7 +663,10 @@ mod tests {
         let world = session.0.world_mut();
         // Right above a light of 15 under the open sky.
         let above = BlockPos(PIT.0 + IVec3::Y);
-        assert_eq!(world.resource::<ClientLight>().sample(above), 0xef);
+        assert_eq!(
+            world.resource::<ClientLight>().sample(above),
+            voxelith_light::PackedLight(0xef)
+        );
         let mut lightmap = world.resource_mut::<Lightmap>();
         lightmap.0 = [Vec4::ZERO; 256];
         lightmap.0[15 * 16 + 14] = Vec4::new(1., 0.5, 0., 1.);

@@ -19,7 +19,7 @@ use bevy_hanabi::{
 use image::{Rgba, RgbaImage, imageops};
 use voxelith_core::{BlockRegistry, Particles};
 
-use crate::atlas::TileFilter;
+use crate::{atlas::PixelArt, atlas::TileFilter};
 
 /// The pictures of all particles in one image.
 ///
@@ -46,9 +46,7 @@ impl TryFrom<&BlockRegistry> for ParticleSheet {
             if places.contains_key(path) {
                 continue;
             }
-            let picture = image::open(path)
-                .map_err(|error| format!("{}: {error}", path.display()))?
-                .into_rgba8();
+            let picture = PixelArt::open(path)?.into_rgba8();
             places.insert(path.to_owned(), count.cast_signed());
             count += picture.height() / picture.width();
             pictures.push(picture);

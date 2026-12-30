@@ -180,14 +180,17 @@ impl ItemRegistry {
 
     /// Check whether players only ever get an item in creative mode.
     pub fn is_creative(&self, item: &ItemDef) -> bool {
-        self.tag(Self::CREATIVE)
-            .is_some_and(|tag| item.tags.contains(&tag))
+        self.is_tagged(item, Self::CREATIVE)
     }
 
     /// Check whether an item is armor of metal, which takes an anvil to make.
     pub fn is_metal_armor(&self, item: &ItemDef) -> bool {
-        self.tag(Self::METAL_ARMOR)
-            .is_some_and(|tag| item.tags.contains(&tag))
+        self.is_tagged(item, Self::METAL_ARMOR)
+    }
+
+    /// Check whether an item carries the tag of this name, which a pack may not have at all.
+    pub fn is_tagged(&self, item: &ItemDef, name: &str) -> bool {
+        self.tag(name).is_some_and(|tag| item.tags.contains(&tag))
     }
 
     /// Intern block and standalone item tags in the same deterministic load order.

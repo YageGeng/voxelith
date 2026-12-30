@@ -33,6 +33,7 @@ impl SunPosition {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Hemisphere;
 
     /// Near the March equinox the noon sun passes over the equator.
     #[test]
@@ -69,15 +70,15 @@ mod tests {
     fn polar_night_and_day() {
         let cfg = CalendarConfig::default();
         let hours = CalendarConfig::HOURS_PER_DAY as i32;
-        for northern in [true, false] {
-            let lat = Latitude { t: 0.0, northern };
+        for hemisphere in [Hemisphere::North, Hemisphere::South] {
+            let lat = Latitude { t: 0.0, hemisphere };
             for day in [51, 105] {
                 for h in 0..hours {
                     let time = GameTime {
                         total_hours: f64::from(day * hours + h),
                     };
                     let light = SunPosition::at(&lat, &time, &cfg).daylight();
-                    if northern == (day == 51) {
+                    if (hemisphere == Hemisphere::North) == (day == 51) {
                         assert!(light > 0.0);
                     } else {
                         assert!(light.abs() < f32::EPSILON);

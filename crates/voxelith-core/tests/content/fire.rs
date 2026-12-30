@@ -2,7 +2,7 @@
 use glam::IVec3;
 use serde_json::{Value, json};
 use voxelith_core::{
-    Ash, BlockPos, Brine, Content, DropEntry, FireContent, FireState,
+    Ash, BlockPos, Brine, Coals, Content, DropEntry, FireContent, FireState,
     FoodCategory, ForgeDef, Hearth, HearthDef, ItemStack, PitTop, Rack,
     RenderLayer, TextureRef, ToolKind,
 };
@@ -219,23 +219,23 @@ fn chained_cooking_splits_heat_between_stages() {
     let stack = |code| {
         ItemStack::fresh(content.items.id(code).unwrap(), 1, &content).unwrap()
     };
-    let fresh = FireState::Pit {
+    let fresh = FireState::Pit(Coals {
         ash: 0.,
         fuel_hours: 1.,
         top: Some(PitTop::Rack(Rack {
             stack: stack("test:raw"),
             cooked_hours: 0.,
         })),
-    };
+    });
     let mut pit = fresh;
     assert!(pit.burn(0.25, &content).cooked);
     assert!(!pit.burn(0.125, &content).cooked);
     assert!(
-        matches!(pit, FireState::Pit { top: Some(PitTop::Rack(rack)), .. } if rack.stack == stack("test:warm"))
+        matches!(pit, FireState::Pit(Coals { top: Some(PitTop::Rack(rack)), .. }) if rack.stack == stack("test:warm"))
     );
     assert!(pit.burn(0.125, &content).cooked);
     assert!(
-        matches!(pit, FireState::Pit { top: Some(PitTop::Rack(rack)), .. } if rack.stack == stack("test:hot") && rack.cooked_hours == 0.)
+        matches!(pit, FireState::Pit(Coals { top: Some(PitTop::Rack(rack)), .. }) if rack.stack == stack("test:hot") && rack.cooked_hours == 0.)
     );
     // A catch-up burns many hours at once and must reach the same state.
     for eighths in [3_u8, 4, 6] {
@@ -403,14 +403,14 @@ fn fires_follow_their_file() {
             .unwrap();
     let item = |code| content.items.id(code).expect(code);
     let stack = ItemStack::fresh(item("base:bolete"), 1, &content).unwrap();
-    let mut pit = FireState::Pit {
+    let mut pit = FireState::Pit(Coals {
         ash: 0.,
         fuel_hours: 4.,
         top: Some(PitTop::Rack(Rack {
             stack,
             cooked_hours: 0.,
         })),
-    };
+    });
     assert!(!pit.burn(1.5, &content).cooked);
     assert!(pit.burn(0.5, &content).cooked);
 }
@@ -420,11 +420,11 @@ fn fires_follow_their_file() {
 fn fires_can_leave_no_ash() {
     let gone = [("hearths/fire", "ash.item", Value::Null)];
     let content = Fixtures::shipped_with(&gone).unwrap();
-    let mut pit = FireState::Pit {
+    let mut pit = FireState::Pit(Coals {
         ash: 0.,
         fuel_hours: 12.,
         top: None,
-    };
+    });
     pit.burn(12., &content);
     assert_eq!(pit.ash(), 0);
 }
@@ -436,13 +436,15 @@ fn cold_ovens_bake_nothing() {
     let content = Fixtures::shipped_with(&quick).unwrap();
     let raw = content.items.id("base:bolete").unwrap();
     let mut oven = FireState::Oven {
-        ash: 0.,
+        coals: Coals {
+            ash: 0.,
+            fuel_hours: 4.,
+            top: Some(PitTop::Rack(Rack {
+                stack: ItemStack::fresh(raw, 1, &content).unwrap(),
+                cooked_hours: 0.,
+            })),
+        },
         heat: 0.,
-        fuel_hours: 4.,
-        top: Some(PitTop::Rack(Rack {
-            stack: ItemStack::fresh(raw, 1, &content).unwrap(),
-            cooked_hours: 0.,
-        })),
     };
     assert!(!oven.burn(0.25, &content).cooked);
     assert!(oven.burn(0.5, &content).cooked);

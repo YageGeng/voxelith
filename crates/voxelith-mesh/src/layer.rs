@@ -1,6 +1,7 @@
 //! Shapes of voxels that belong to no chunk, such as the work on a blank.
 use glam::IVec3;
 use voxelith_core::{BlockPos, Face, ShapeBox, VoxelFace, VoxelLayer};
+use voxelith_light::PackedLight;
 
 use crate::{
     ChunkMeshData, PackedTint, UvRect, mesher::Quad, volume::FaceLight,
@@ -13,7 +14,7 @@ impl ChunkMeshData {
     pub fn of_layer(
         layer: &VoxelLayer,
         uvs: &[UvRect; 6],
-        level: u8,
+        level: PackedLight,
         tint: impl Fn(u8, u8) -> PackedTint,
     ) -> Self {
         let sides = layer.voxels().flat_map(|(x, z)| {
@@ -44,11 +45,11 @@ impl ChunkMeshData {
     pub fn of_faces(
         sides: impl IntoIterator<Item = (VoxelFace, PackedTint)>,
         uvs: &[UvRect; 6],
-        level: u8,
+        level: PackedLight,
     ) -> Self {
         let mut data = Self::default();
         for (VoxelFace { face, bounds }, tint) in sides {
-            let light = FaceLight::uniform(face, level.into());
+            let light = FaceLight::uniform(face, level.0.into());
             let origin = BlockPos(IVec3::ZERO);
             let quad = Quad::new(origin, face, Some(bounds), light, 0);
             let uv = uvs[face as usize].projected(face, bounds);
@@ -93,7 +94,7 @@ mod tests {
         let data = ChunkMeshData::of_layer(
             &Pattern::WHOLE,
             &[TILE; 6],
-            0x4f,
+            PackedLight(0x4f),
             |_, _| PackedTint::WHITE,
         );
         assert_eq!(data.face_count(), 100 + 4 * 10);
@@ -130,7 +131,8 @@ mod tests {
     fn gaps_show_the_voxels_around_them() {
         let tint = |_, _| PackedTint::WHITE;
         let faces = |layer: &VoxelLayer| {
-            ChunkMeshData::of_layer(layer, &[TILE; 6], 15, tint).faces()
+            ChunkMeshData::of_layer(layer, &[TILE; 6], PackedLight(15), tint)
+                .faces()
         };
         let holed: VoxelLayer =
             Pattern::WHOLE.voxels().filter(|&v| v != (7, 5)).collect();
@@ -170,7 +172,8 @@ mod tests {
             min: [0.; 2],
             max: [1.; 2],
         };
-        let data = ChunkMeshData::of_faces(sides, &[whole; 6], 0xf3);
+        let data =
+            ChunkMeshData::of_faces(sides, &[whole; 6], PackedLight(0xf3));
         assert_eq!(
             data.faces(),
             [
@@ -205,7 +208,7 @@ mod tests {
             min: [0., 0.],
             max: [1., 1.],
         };
-        let data = ChunkMeshData::of_layer(&layer, &uvs, 15, tint);
+        let data = ChunkMeshData::of_layer(&layer, &uvs, PackedLight(15), tint);
         for (i, (center, normal)) in data.faces().into_iter().enumerate() {
             // Step back from the face into the voxel that it belongs to.
             let inside = center - normal.as_vec3() * 0.5;

@@ -13,9 +13,10 @@ use voxelith_core::{
 };
 use voxelith_protocol::{FellingTime, MiningTarget};
 
+use crate::reports::Why;
+use crate::streaming::Tell;
 use crate::{
     ColumnLoader, Edits, PlayerInventory, WorldRules, WorldSave,
-    edits::Reach,
     felling::{Felling, Trunk},
     fields::Swath,
     prospecting::{Prospector, Sampled},
@@ -53,10 +54,7 @@ impl Foreman<'_, '_> {
     /// Tell one player about the work on the block that they mine.
     fn announce(&mut self, player: Entity, pos: BlockPos, seconds: f32) {
         if let Some(client) = self.peers.client(player) {
-            self.times.write(ToClients {
-                targets: SendTargets::Single(client),
-                message: FellingTime { pos, seconds },
-            });
+            self.times.tell(client, FellingTime { pos, seconds });
         }
     }
 
@@ -66,9 +64,9 @@ impl Foreman<'_, '_> {
         edits: &mut Edits<'_, '_>,
         player: Entity,
         pos: BlockPos,
-        (work, reason): (&'static str, &'static str),
+        (work, reason): (&'static str, Why),
     ) {
-        if reason == Reach::CLAIMED {
+        if reason == Why::Claimed {
             self.announce(player, pos, 0.);
         }
         edits.reports.refuse(player, work, Some(pos), reason);

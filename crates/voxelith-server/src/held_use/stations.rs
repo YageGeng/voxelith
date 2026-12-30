@@ -6,6 +6,7 @@ use voxelith_core::UseAction;
 use voxelith_protocol::{Noise, PlayerPose};
 
 use super::{Endings, HeldUse, Progress};
+use crate::reports::Why;
 use crate::{Edits, PlayerInventory, wildlife::Voices};
 
 impl HeldUse {
@@ -71,7 +72,7 @@ impl HeldUse {
                 let process = edits.batch(id, pos, slot, player)?;
                 (process.id == begun)
                     .then_some(())
-                    .ok_or("the station has changed")
+                    .ok_or(Why::Rule("the station has changed"))
             };
             let obstacle = ready(&edits, &player).err();
             if let Some(reason) = obstacle {
@@ -97,7 +98,7 @@ impl HeldUse {
             }
             // The client cannot always tell, such as when new material arrives just after
             // the last batch, and would go on until the button is up.
-            endings.stop(id, &action, obstacle == Some(Edits::CROWDED));
+            endings.stop(id, &action, obstacle == Some(Why::Crowded));
         }
     }
 
@@ -148,7 +149,8 @@ impl HeldUse {
             };
             let main = player.inventory.main_hand() == action.slot;
             let ready = edits.can_mend(id, pos, &player).map(|_| ());
-            let ready = ready.and(main.then_some(()).ok_or("the other hand"));
+            let ready = ready
+                .and(main.then_some(()).ok_or(Why::Rule("the other hand")));
             if let Err(reason) = ready {
                 edits.reports.refuse(id, "mend", Some(pos), reason);
             }

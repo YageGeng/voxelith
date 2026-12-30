@@ -1,6 +1,6 @@
 //! Hang and stand dripstone in the caves, and lay crusts on their floors.
 use glam::{IVec2, IVec3, Vec3Swizzles};
-use voxelith_core::{BlockId, CHUNK_SIZE, COLUMN_CELLS};
+use voxelith_core::{BlockId, CHUNK_SIZE};
 
 use super::{Cave, Hollow};
 use crate::{
@@ -86,7 +86,7 @@ impl Dresser<'_> {
         let Some(dripstone) = &rules.dripstone else {
             return;
         };
-        let cell = |y: i32| y.cast_unsigned() as usize * COLUMN_CELLS + index;
+        let cell = |y: i32| ColumnCells::index(y, index);
         let p = self.pass.position(index);
         let ceiling = p.extend(hollow.end).xzy();
         let share = f64::from(dripstone.share(cells.at(cell(hollow.end))));
@@ -146,7 +146,7 @@ impl Dresser<'_> {
         let Some(crust) = rules.crust else {
             return;
         };
-        let cell = hollow.start.cast_unsigned() as usize * COLUMN_CELLS + index;
+        let cell = ColumnCells::index(hollow.start, index);
         if cells.at(cell) != BlockId::AIR {
             return;
         }

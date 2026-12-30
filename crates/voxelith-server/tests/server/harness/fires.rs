@@ -4,9 +4,9 @@ use std::time::Duration;
 use bevy::prelude::*;
 use voxelith_climate::{ClimateClock, GameTime};
 use voxelith_core::{
-    BlockId, BlockPos, ClickButton, FireState, FoodDef, HeldSlot::Hotbar,
-    InventoryAction, ItemStack, Meal, PitTop, Pot, SEA_LEVEL, SlotRef,
-    WORLD_HEIGHT,
+    BlockId, BlockPos, ClickButton, Coals, FireState, FoodDef,
+    HeldSlot::Hotbar, InventoryAction, ItemStack, Meal, PitTop, Pot, SEA_LEVEL,
+    SlotRef, WORLD_HEIGHT,
 };
 use voxelith_protocol::{ColumnClimate, Hold, HoldUse};
 
@@ -72,11 +72,11 @@ impl Harness {
         let top = Some(PitTop::Pot(pot));
         self.set_pit(
             pos,
-            FireState::Pit {
+            FireState::Pit(Coals {
                 ash: 0.,
                 fuel_hours,
                 top,
-            },
+            }),
         );
     }
 

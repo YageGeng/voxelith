@@ -29,7 +29,7 @@ pub use trade::*;
 
 /// Version 40 numbers every held use, names goods instead of the lines of a price list, and
 /// tells an empty sheet of a map from one that nobody can read.
-pub const PROTOCOL_VERSION: u32 = 40;
+pub const PROTOCOL_VERSION: u32 = 41;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

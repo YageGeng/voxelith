@@ -1,19 +1,18 @@
 //! Pour metal into moulds, and take the finished pieces out.
 use bevy::prelude::*;
 use voxelith_core::{
-    BlockPos, Cast, Casting, Feat, HeldSlot, ItemStack, PourStop,
+    BlockPos, Cast, Casting, CellNote, Feat, HeldSlot, ItemStack,
 };
 use voxelith_protocol::{CastChanged, PlayerPose, TerrainEvent};
 
-use crate::{
-    ChunkMap, DropSpawn, Edits, PlayerInventory, terrain::TerrainWriter,
-};
+use crate::reports::Why;
+use crate::{ChunkMap, Edits, PlayerInventory, terrain::TerrainWriter};
 
 impl ChunkMap {
     /// Read what is in a mould. Without an entry it is new and empty.
     pub(crate) fn cast(&self, pos: BlockPos, casting: &Casting) -> Cast {
         let chunk = self.0.get(&pos.chunk());
-        let known = chunk.and_then(|it| it.casts.get(&pos.local()).copied());
+        let known = chunk.and_then(|it| it.cast(pos.local()));
         known.unwrap_or_else(|| casting.fresh())
     }
 }
@@ -28,13 +27,8 @@ impl TerrainWriter<'_, '_> {
         };
         let fresh = cast == casting.fresh();
         let news = TerrainEvent::Cast(CastChanged { pos, cast });
-        self.amend(pos, Some(news), |chunk, index| {
-            if fresh {
-                chunk.casts.remove(&index);
-            } else {
-                chunk.casts.insert(index, cast);
-            }
-        });
+        let note = (!fresh).then_some(CellNote::Cast(cast));
+        self.amend(pos, Some(news), |chunk, index| chunk.set_note(index, note));
     }
 
     /// Look at the mould in a cell, together with what is in it.
@@ -53,14 +47,14 @@ impl Edits<'_, '_> {
         pos: BlockPos,
         slot: HeldSlot,
         inventory: &PlayerInventory,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         self.reach().station(player, pos)?;
         let (casting, cast) = self.terrain.mould(pos).ok_or("no mould here")?;
         let hand = (&inventory.inventory, slot);
         let hours = self.clock.time().total_hours;
         let flows = casting.pouring(&cast, hand, hours, self.content());
         let flows = flows.ok_or("no crucible in the hand")?;
-        flows.map(|_| ()).map_err(PourStop::key)
+        flows.map(|_| ()).map_err(|stop| stop.key().into())
     }
 
     /// Move the metal from the crucible in this hand into the mould, all in one step after the
@@ -121,9 +115,7 @@ impl Edits<'_, '_> {
         inventory.queue_snapshot();
         tracing::debug!("{player} took {piece:?} out of {pos:?}: {left:?}");
         self.reports.did(player, Feat::Cast);
-        if let Some(rest) = rest {
-            self.overflow(player, DropSpawn::at_feet(pose, rest));
-        }
+        self.no_room(player, pose, rest);
         if let Some(left) = left {
             self.terrain.set_cast(pos, left);
         } else {

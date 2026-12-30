@@ -4,7 +4,7 @@ use bevy::{
     math::DVec3, prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy,
 };
 use bevy_replicon::prelude::*;
-use voxelith_core::{BlockId, BlockPos, COLUMN_CELLS, FarmStall};
+use voxelith_core::{BlockId, BlockPos, COLUMN_CELLS, CellNote, FarmStall};
 use voxelith_protocol::*;
 
 struct Harness<const N: usize> {
@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must read the same messages and work out the same weather.
-    assert_eq!(hello.protocol_version, 40);
+    assert_eq!(hello.protocol_version, 41);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -136,8 +136,15 @@ fn metal_counts_with_its_real_size() {
         let data = ChunkData::builder()
             .pos(ChunkPos(IVec3::ZERO))
             .cells(cells)
-            .anvils((0..anvils).map(|it| (cell(it), metal)).collect())
-            .casts((0..casts).map(|it| (cell(it), cast)).collect())
+            .notes(
+                (0..anvils)
+                    .map(|it| (cell(it), CellNote::Anvil(metal)))
+                    .chain(
+                        (anvils..anvils + casts)
+                            .map(|it| (cell(it), CellNote::Cast(cast))),
+                    )
+                    .collect(),
+            )
             .build();
         TerrainEvent::Data(data)
     };

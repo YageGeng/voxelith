@@ -1,8 +1,6 @@
 //! What hangs from the pointer over an open container: the carried stack and a label.
 use bevy::{prelude::*, ui::RelativeCursorPosition};
-use voxelith_core::{
-    Content, Firmness, FoodDef, Hot, ItemStack, Quality, SlotRef, Work,
-};
+use voxelith_core::{Content, FoodDef, Hot, ItemStack, Quality, SlotRef, Work};
 
 use super::trade::Desk;
 use crate::{
@@ -139,11 +137,7 @@ impl Tooltip {
             let args = [("degrees", Hot::shown(degrees).to_string())];
             let mut line = locale.format("metal.degrees", &args);
             if let Some(molten) = molten {
-                let state = match molten.firmness(degrees) {
-                    Firmness::Liquid => "metal.liquid",
-                    Firmness::Soft => "metal.soft",
-                    Firmness::Hard => "metal.hard",
-                };
+                let state = molten.firmness(degrees).key();
                 line = format!("{line} · {}", locale.text(state));
             }
             lines.push(line);

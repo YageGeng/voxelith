@@ -10,7 +10,7 @@ use typed_builder::TypedBuilder;
 use super::{
     ContentError, ItemRegistry, Quotable,
     def::Remap,
-    index::Index,
+    index::{Book, Entry},
     pack::{Known, PackBook, PackFile, PackLoader},
 };
 use crate::{Bar, Blend, ItemId};
@@ -59,12 +59,7 @@ pub struct Molten<'a> {
 }
 
 /// Every metal of all packs. Packs can do without any.
-#[derive(Debug, Clone, Default)]
-pub struct MetalBook {
-    metals: Vec<Metal>,
-    /// Finds the only metal of an ingot, a bit, a billet or anything else that melts.
-    index: Index,
-}
+pub type MetalBook = Book<Metal>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -212,6 +207,15 @@ impl Metal {
                     it == metal && (least..=most).contains(&(amount * 100))
                 })
             })
+    }
+}
+
+impl Entry for Metal {
+    /// Finds the only metal of an ingot, a bit, a billet or anything else that melts.
+    fn keys(&self) -> impl Iterator<Item = u16> {
+        let forms = [self.ingot, self.bits].into_iter().chain(self.billet);
+        let smelted = self.smelts.iter().map(|it| it.0);
+        forms.chain(smelted).map(|item| item.0)
     }
 
     /// Translate every form.
@@ -366,10 +370,7 @@ impl PackBook for MetalBook {
 
     /// Leave out a metal without one of its forms.
     fn remapped(&self, ids: &Remap<'_>) -> Self {
-        let mut book = Self::default();
-        let known = self.metals.iter().filter_map(|it| it.remapped(ids));
-        known.for_each(|metal| book.push(metal));
-        book
+        Book::remapped(self, ids)
     }
 
     /// Read every metal, and then compare them, which takes all of them.
@@ -395,24 +396,9 @@ impl MetalBook {
     /// So many metals share a crucible at most, and so many make an alloy.
     const KINDS: usize = Blend::<ItemId>::MOST;
 
-    /// Add a metal under all of its forms.
-    fn push(&mut self, metal: Metal) {
-        let place = self.metals.len();
-        let forms = [metal.ingot, metal.bits].into_iter().chain(metal.billet);
-        for item in forms.chain(metal.smelts.iter().map(|it| it.0)) {
-            self.index.add(item.0, place);
-        }
-        self.metals.push(metal);
-    }
-
     /// Find the metal that an item is a form of. No two of them share one.
     fn of(&self, item: ItemId) -> Option<&Metal> {
-        self.metals.get(*self.index.places(item.0).first()?)
-    }
-
-    /// List every metal.
-    pub fn all(&self) -> &[Metal] {
-        &self.metals
+        self.first_about(item.0)
     }
 
     /// Find a metal by its ingot.
@@ -486,8 +472,8 @@ impl MetalBook {
         } else {
             let mut sums = Self::nothing();
             let pure = self.sum(blend, &mut sums);
-            let alloy = self.metals.iter().find(|it| it.is_made_of(pure));
-            let poor = || self.metals.iter().find(|it| it.spoils.is_some());
+            let alloy = self.entries.iter().find(|it| it.is_made_of(pure));
+            let poor = || self.entries.iter().find(|it| it.spoils.is_some());
             alloy.or_else(poor)?
         };
         Some(Molten { metal, melts })
@@ -538,14 +524,14 @@ impl MetalBook {
         let kinds = |it: &Metal| {
             it.alloy.iter().map(|it| it.0.0).collect::<BTreeSet<_>>()
         };
-        let first = self.metals.first().map(|metal| metal.bit);
-        let several = self.metals.len() > 1;
-        for (index, (metal, file)) in self.metals.iter().zip(files).enumerate()
+        let first = self.entries.first().map(|metal| metal.bit);
+        let several = self.entries.len() > 1;
+        for (index, (metal, file)) in self.entries.iter().zip(files).enumerate()
         {
             let pure = metal.pure.iter();
             let pure: Vec<_> =
                 pure.map(|&(it, share)| (it, u32::from(share))).collect();
-            let others = || self.metals.iter().take(index);
+            let others = || self.entries.iter().take(index);
             // The other metal can be the wrong one, so the reason names it.
             let mut alloyed = metal.alloy.iter().map(|it| it.0);
             let mixed = alloyed.find(|&it| !is_pure(it));
@@ -582,7 +568,7 @@ impl MetalBook {
                     "has bits of another size than the other metals",
                 ),
                 (
-                    !several || self.metals.iter().any(|it| it.spoils.is_some()),
+                    !several || self.entries.iter().any(|it| it.spoils.is_some()),
                     "spoils",
                     "expected one of several metals to stand for blends that fail",
                 ),

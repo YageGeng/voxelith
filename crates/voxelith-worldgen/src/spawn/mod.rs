@@ -469,7 +469,8 @@ mod tests {
             assert!(north.contains(&bush(ripe)), "{start:?}");
             assert!(!north.contains(&bush(green)), "{start:?}");
             // It is winter or late autumn south of the equator.
-            assert!(!voxelith_climate::Latitude::at(60_000).northern);
+            let south = voxelith_climate::Latitude::at(60_000).hemisphere;
+            assert_eq!(south, voxelith_climate::Hemisphere::South);
             assert_eq!(berries(60_000), []);
             assert!(first.rules().has_berries());
             let forage = config.layers.forage.as_mut().unwrap();

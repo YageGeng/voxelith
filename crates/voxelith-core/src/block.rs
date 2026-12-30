@@ -44,6 +44,18 @@ impl Face {
         }
     }
 
+    /// The text key that names this side, such as `side.north`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Up => "side.up",
+            Self::Down => "side.down",
+            Self::North => "side.north",
+            Self::South => "side.south",
+            Self::East => "side.east",
+            Self::West => "side.west",
+        }
+    }
+
     /// Return the side on the far end of the block.
     pub const fn opposite(self) -> Self {
         match self {

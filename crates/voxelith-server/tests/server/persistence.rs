@@ -113,7 +113,7 @@ fn a_whole_camp_survives_a_restart() {
     let camp = |h: &mut Harness| {
         let looks: Vec<_> = cells.iter().map(|&at| h.cell(at)).collect();
         let layer = h.layer(basket).chests.get(&basket.local()).copied();
-        let text = h.layer(sign).signs.get(&sign.local()).cloned();
+        let text = h.layer(sign).sign(sign.local()).cloned();
         let lying = h.ground_items().into_iter();
         let lying: Vec<_> = lying.map(|(at, stack, _)| (at, stack)).collect();
         (looks, layer, text, lying, h.player(0).inventory.clone())
@@ -190,7 +190,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 35,
+            "format_version": 36,
             "stalls": [],
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 1518.0,
@@ -243,7 +243,7 @@ fn incompatible_world_files_remain_untouched() {
     save.wait_for_writer();
     // A complete header alone cannot guarantee that all chunk tables are present.
     fs::write(save.chunk_path(ChunkPos(IVec3::ZERO)), b"old chunk").unwrap();
-    assert_eq!(Chunk::SAVE_FORMAT, 35);
+    assert_eq!(Chunk::SAVE_FORMAT, 36);
     let dir = &save.0.world_dir;
     let files = || -> BTreeMap<_, _> {
         let dirs = [dir.clone(), dir.join("chunks"), dir.join("players")];

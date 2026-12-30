@@ -19,6 +19,7 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{Content, HeldSlot, Inventory, UseAction};
 use voxelith_protocol::{Carrying, Hold, HoldUse, PlayerPose, WorkStopped};
 
+use crate::streaming::Tell;
 use crate::{
     ChunkMap, PlayerInventory, PlayerVitals, edits::Reach, movement::Gait,
     session::Peers, world::Registry,
@@ -108,13 +109,13 @@ impl Endings<'_, '_> {
     ) {
         self.end(player);
         if let Some(client) = self.peers.client(player) {
-            self.stops.write(ToClients {
-                targets: SendTargets::Single(client),
-                message: WorkStopped {
+            self.stops.tell(
+                client,
+                WorkStopped {
                     press: hold.press,
                     crowded,
                 },
-            });
+            );
         }
     }
 }

@@ -7,7 +7,9 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockId, BlockPos, ChunkPos, ChunkStorage, LocalIndex};
-use voxelith_light::{BlockSource, LightChanges, LightTables, WorldLight};
+use voxelith_light::{
+    BlockSource, LightChanges, LightTables, PackedLight, WorldLight,
+};
 
 use crate::{
     ClientContent,
@@ -104,10 +106,11 @@ pub struct ClientLight {
 
 impl ClientLight {
     /// Cache both item light levels in one byte, with open sky for pending columns.
-    pub(crate) fn sample(&self, cell: BlockPos) -> u8 {
-        self.levels.chunk(cell.chunk()).map_or(15, |chunk| {
+    pub(crate) fn sample(&self, cell: BlockPos) -> PackedLight {
+        let chunk = self.levels.chunk(cell.chunk());
+        chunk.map_or(PackedLight::OPEN_SKY, |chunk| {
             let i = cell.local();
-            chunk.sky(i) | (chunk.block(i) << 4)
+            PackedLight::new(chunk.sky(i), chunk.block(i))
         })
     }
 
@@ -355,7 +358,7 @@ mod tests {
             );
             assert!(world.resource::<ClientLight>().idle());
             assert_eq!(
-                world.resource::<ClientLight>().sample(pos) & 15,
+                world.resource::<ClientLight>().sample(pos).sky(),
                 if neighbour { 0 } else { 15 }
             );
             mirror.settle();
@@ -383,7 +386,7 @@ mod tests {
             ));
             mirror.0.update();
             let light = mirror.0.world().resource::<ClientLight>();
-            assert_eq!(light.sample(below) & 15, expected);
+            assert_eq!(light.sample(below).sky(), expected);
         }
     }
 

@@ -9,6 +9,7 @@ use voxelith_core::{
 use voxelith_protocol::Noise;
 
 use super::{Endings, Handler, HeldUse, Progress};
+use crate::reports::Why;
 use crate::{
     DropSpawn, PlayerInventory, PlayerVitals,
     luck::Luck,
@@ -154,10 +155,7 @@ impl HeldUse {
                     tracing::debug!("{id} ate the meal {eaten:?}");
                     reports.did(id, Feat::Meal);
                 }
-                if let Some(over) = over {
-                    let drop = DropSpawn::at_feet(pose, over);
-                    reports.overflow(&mut drops, id, drop);
-                }
+                reports.no_room(&mut drops, id, pose, over);
                 if state.vitals.can_eat(player.mode)
                     && action.still_held(&player.inventory)
                 {
@@ -188,7 +186,7 @@ impl HeldUse {
             if progress == Progress::Done {
                 let eye = BlockPos::from(pose.eye());
                 if world.cell(eye).is_none() {
-                    let reason = "chunk not loaded";
+                    let reason = Why::NotLoaded;
                     reports.refuse(id, "throw", Some(eye), reason);
                 } else if let Some(stack) =
                     player.launch(action.slot, world.content())
@@ -232,7 +230,7 @@ impl HeldUse {
             };
             let eye = BlockPos::from(pose.eye());
             if world.cell(eye).is_none() {
-                let reason = "chunk not loaded";
+                let reason = Why::NotLoaded;
                 reports.refuse(id, "shoot", Some(eye), reason);
                 continue;
             }
@@ -298,10 +296,8 @@ impl HeldUse {
                     let ground = (content, world.riches());
                     for item in player.wash_pan(&mut hold, ground, &mut rng) {
                         tracing::debug!("{id} washed out {item:?}");
-                        if let Some(rest) = player.give(item, content) {
-                            let drop = DropSpawn::at_feet(pose, rest);
-                            reports.overflow(&mut drops, id, drop);
-                        }
+                        let rest = player.give(item, content);
+                        reports.no_room(&mut drops, id, pose, rest);
                     }
                     reports.did(id, Feat::Pan);
                     if player.load_pan(&mut hold, content) {

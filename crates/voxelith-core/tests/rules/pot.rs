@@ -2,8 +2,8 @@
 use voxelith_core::{
     BlockId, ChestSlots, Chunk,
     ClickButton::{self, Left, Right},
-    ContainerMenu, Content, CookingPot, FireContent, FireState, FoodCategory,
-    GameMode, Hearth, HearthView, HeldSlot, Inventory,
+    Coals, ContainerMenu, Content, CookingPot, FireContent, FireState,
+    FoodCategory, GameMode, Hearth, HearthView, HeldSlot, Inventory,
     InventoryAction::{self, *},
     ItemStack, Lighter, LocalIndex, Meal, MixError, PitAction, PitTop, Pot,
     Rack, SavedStack,
@@ -48,14 +48,14 @@ impl Kitchen {
 
     /// Put a pot with these ingredients over a pit with this much fuel.
     fn pit(&self, fuel_hours: f32, slots: Slots) -> FireState {
-        let mut pit = FireState::Pit {
+        let mut pit = FireState::Pit(Coals {
             ash: 0.,
             fuel_hours,
             top: Some(PitTop::Pot(Pot::Raw {
                 slots,
                 cooked_hours: None,
             })),
-        };
+        });
         pit.settle_pot(&self.0);
         pit
     }
@@ -215,7 +215,7 @@ fn changes_restart_the_clock() {
     assert!(events.went_out && !events.cooked);
     assert_eq!(cooked(&mut pit), Some(0.5));
     assert_eq!(pit.burn(5., content), Default::default());
-    let FireState::Pit { fuel_hours, .. } = &mut pit else {
+    let FireState::Pit(Coals { fuel_hours, .. }) = &mut pit else {
         unreachable!()
     };
     *fuel_hours = 12.;
@@ -291,11 +291,11 @@ fn exact_fuel_finishes_the_food() {
         let fires = FireContent::try_from(content).unwrap();
         let fuel_hours = fires.pit.cook_hours;
         let top = rack("bolete");
-        for mut pit in pots.chain([FireState::Pit {
+        for mut pit in pots.chain([FireState::Pit(Coals {
             ash: 0.,
             fuel_hours,
             top,
-        }]) {
+        })]) {
             // The server carries what the fuel could not represent over to the next step.
             let mut error = 0.;
             loop {
@@ -330,7 +330,7 @@ fn small_refuels_add_up() {
                 if pit.burn(hours, &kitchen.0).went_out {
                     break;
                 }
-                let FireState::Pit { fuel_hours, .. } = &mut pit else {
+                let FireState::Pit(Coals { fuel_hours, .. }) = &mut pit else {
                     unreachable!()
                 };
                 if waiting > 0 && *fuel_hours < 0.125 {
@@ -479,11 +479,11 @@ fn pots_survive_saves() {
         let fuel_hours = 2.;
         chunk.fires.insert(
             index,
-            FireState::Pit {
+            FireState::Pit(Coals {
                 ash: 0.,
                 fuel_hours,
                 top,
-            },
+            }),
         );
         chunk.to_saved_bytes(content)
     };
@@ -559,11 +559,11 @@ fn mined_pits_give_the_pot_back() {
         assert!(fires.replace(&mut chunk, index, fires.pit.cold).is_empty());
         let top = Some(PitTop::Pot(pot));
         let fuel_hours = 2.;
-        let pit = FireState::Pit {
+        let pit = FireState::Pit(Coals {
             ash: 0.,
             fuel_hours,
             top,
-        };
+        });
         chunk.fires.insert(index, pit);
         // Fire and rain leave the pot where it is.
         for block in [fires.pit.lit, fires.pit.cold] {
@@ -772,10 +772,12 @@ fn eating_a_meal() {
 #[test]
 fn pots_boil_down() {
     let kitchen = Kitchen::load();
-    let pit = |pot| FireState::Pit {
-        ash: 0.,
-        fuel_hours: 4.,
-        top: Some(PitTop::Pot(pot)),
+    let pit = |pot| {
+        FireState::Pit(Coals {
+            ash: 0.,
+            fuel_hours: 4.,
+            top: Some(PitTop::Pot(pot)),
+        })
     };
     let mut fire = pit(Pot::Brine { cooked_hours: 0. });
     assert!(!fire.burn(0.9, &kitchen.0).cooked);

@@ -1,4 +1,5 @@
 //! Find the entries of a book by the block or the item that they are about.
+use super::def::Remap;
 
 /// The places of all entries about each ID, in the order of their book.
 ///
@@ -44,5 +45,75 @@ impl Index {
             }
         }
         index
+    }
+}
+
+/// An entry of a [`Book`], which knows the blocks or items that it is about.
+pub(super) trait Entry: Sized {
+    /// The raw IDs of the blocks or items under which the book finds this entry.
+    fn keys(&self) -> impl Iterator<Item = u16>;
+
+    /// Follow every ID into the registry of a server. Without one of them the entry is gone.
+    fn remapped(&self, ids: &Remap<'_>) -> Option<Self>;
+}
+
+/// Entries in pack and file order, found by the blocks or items that they are about.
+#[derive(Debug, Clone)]
+pub struct Book<T> {
+    pub(super) entries: Vec<T>,
+    pub(super) index: Index,
+}
+
+impl<T> Default for Book<T> {
+    /// A book without any entry.
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            index: Index::default(),
+        }
+    }
+}
+
+impl<T> Book<T> {
+    /// List every entry.
+    pub fn all(&self) -> &[T] {
+        &self.entries
+    }
+}
+
+// Only adding and remapping need the keys. The bound sits on those methods, which only the
+// crate can call, so that the public type does not name a private trait.
+impl<T> Book<T> {
+    /// Add an entry under every one of its keys.
+    pub(super) fn push(&mut self, entry: T)
+    where
+        T: Entry,
+    {
+        for key in entry.keys() {
+            self.index.add(key, self.entries.len());
+        }
+        self.entries.push(entry);
+    }
+
+    /// List the entries about a block or an item, by its raw ID.
+    pub(super) fn about(&self, id: u16) -> impl Iterator<Item = &T> {
+        let places = self.index.places(id).iter();
+        places.filter_map(|&place| self.entries.get(place))
+    }
+
+    /// Find the first entry about a block or an item, for books with one entry each.
+    pub(super) fn first_about(&self, id: u16) -> Option<&T> {
+        self.about(id).next()
+    }
+
+    /// Leave out the entries that the server does not know.
+    pub(super) fn remapped(&self, ids: &Remap<'_>) -> Self
+    where
+        T: Entry,
+    {
+        let mut book = Self::default();
+        let known = self.entries.iter().filter_map(|it| it.remapped(ids));
+        known.for_each(|entry| book.push(entry));
+        book
     }
 }

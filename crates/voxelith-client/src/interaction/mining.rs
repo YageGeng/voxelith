@@ -8,6 +8,7 @@ use voxelith_core::{
     Aabb, BlockId, BlockPos, Gear, ItemDef, MiningTool, ProspectMode, ToolKind,
     VoxelFace,
 };
+use voxelith_light::PackedLight;
 use voxelith_mesh::{ChunkMeshData, PackedTint, UvRect};
 use voxelith_protocol::MiningTarget;
 
@@ -96,8 +97,7 @@ impl Cracks {
         for stage in 0..Self::STAGES {
             let path = root
                 .join(format!("base/textures/misc/destroy_stage_{stage}.png"));
-            let pixels = image::open(&path)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
+            let pixels = PixelArt::open(&path)?;
             let texture = app
                 .world_mut()
                 .resource_mut::<Assets<Image>>()
@@ -127,7 +127,8 @@ impl Cracks {
             max: [1.; 2],
         };
         let plain = sides.iter().map(|&side| (side, PackedTint::WHITE));
-        let mut data = ChunkMeshData::of_faces(plain, &[whole; 6], 0);
+        let mut data =
+            ChunkMeshData::of_faces(plain, &[whole; 6], PackedLight::default());
         let normals = sides.iter().flat_map(|side| [side.face.normal(); 4]);
         for (corner, normal) in data.positions.iter_mut().zip(normals) {
             let lift = normal.as_vec3() * Self::CLEARANCE;

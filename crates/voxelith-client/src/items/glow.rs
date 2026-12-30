@@ -1,6 +1,7 @@
 //! How hot metal looks, on an anvil, in a mould, in a hand and in the coals.
 use bevy::prelude::*;
 use voxelith_core::RenderLayer;
+use voxelith_light::PackedLight;
 use voxelith_mesh::{ChunkMeshData, ChunkMeshes, PackedTint, UvRect};
 
 /// How metal looks at some temperature, in steps that nobody can tell apart.
@@ -81,13 +82,13 @@ impl Glow {
     }
 
     /// Let glowing metal be as bright in the dark, whatever the light around it.
-    pub(crate) fn level(self, around: u8) -> u8 {
+    pub(crate) fn level(self, around: PackedLight) -> PackedLight {
         self.color().map_or(around, |_| Self::lit(around))
     }
 
     /// Turn the light of the fires up in a level that also counts the sky.
-    pub(super) fn lit(around: u8) -> u8 {
-        around | 0xf0
+    pub(super) fn lit(around: PackedLight) -> PackedLight {
+        around.with_full_block()
     }
 
     /// Show a whole model in this color, on the layer that has its light to itself.
@@ -142,8 +143,9 @@ mod tests {
         assert!(orange.x > 0.9 && orange.y > 0.5 && orange.z < 0.2);
         assert!(liquid.y > orange.y && liquid.z < 0.2, "{liquid}");
         assert_eq!(color(f64::MAX), Some(liquid));
-        assert_eq!(Glow::new(20.).level(0x24), 0x24);
-        assert_eq!(Glow::new(900.).level(0x24), 0xf4);
+        let around = PackedLight(0x24);
+        assert_eq!(Glow::new(20.).level(around), around);
+        assert_eq!(Glow::new(900.).level(around), PackedLight(0xf4));
     }
 
     /// Metal that looks the same is the same, so that nobody draws it again while it cools.

@@ -15,7 +15,8 @@ use bevy::{
 };
 use image::RgbaImage;
 use typed_builder::TypedBuilder;
-use voxelith_core::{AnimalBook, BlockPos, CHUNK_SIZE, Gait};
+use voxelith_core::{AnimalBook, BlockPos, Gait};
+use voxelith_light::PackedLight;
 use voxelith_protocol::{AnimalAct, AnimalLook, AnimalPose};
 use voxelith_server::ServerPlugin;
 
@@ -201,9 +202,7 @@ impl Course {
         } else {
             1.
         };
-        let turn = self.to.yaw - self.from.yaw;
-        let turn = turn
-            - (turn / std::f32::consts::TAU).round() * std::f32::consts::TAU;
+        let turn = voxelith_core::wrap_angle(self.to.yaw - self.from.yaw);
         AnimalPose {
             position: self.from.position.lerp(self.to.position, share.into()),
             yaw: self.from.yaw + turn * share,
@@ -228,7 +227,7 @@ pub(crate) struct Animal {
     posed: bool,
     /// The light on a body that lies still for good.
     #[builder(default)]
-    settled: Option<u8>,
+    settled: Option<PackedLight>,
 }
 
 /// What a replica of an animal brings along.
@@ -265,12 +264,7 @@ struct Eye<'w, 's> {
 impl Eye<'_, '_> {
     /// Compare whole columns like the server does.
     fn reaches(&self, position: DVec3) -> bool {
-        let column = |at: DVec3| {
-            at.floor()
-                .as_ivec3()
-                .xz()
-                .div_euclid(IVec2::splat(CHUNK_SIZE))
-        };
+        let column = |at: DVec3| BlockPos::from(at).column();
         let gap = column(position) - column(self.motion.pose.position);
         let reach = AnimalPose::COLUMNS.min(self.bounds.view_radius);
         gap.abs().max_element().cast_unsigned() <= reach

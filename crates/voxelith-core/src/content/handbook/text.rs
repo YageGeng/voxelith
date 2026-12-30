@@ -6,10 +6,11 @@ use typed_builder::TypedBuilder;
 use super::{Guide, Larder, Quotable};
 use crate::{
     Angling, Armor, BlockDef, BlockId, BowDef, Call, CellarFlaw, Charring,
-    Content, ContentError, Exposure, Farm, Flow, FoodDef, Forge, Garment, Hive,
-    Individual, Ingredient, ItemDef, ItemId, ItemStack, MapTile, Night,
-    Nutrition, Pen, Quality, Readings, RecipeInput, Room, Samples, SignText,
-    Stall, Territory, Translations, UseAction, Vitals, Waypoints, WeaponDef,
+    Content, ContentError, Exposure, Farm, Flow, FoodDef, Forge, Garment,
+    HOURS_PER_DAY, Hive, Individual, Ingredient, ItemDef, ItemId, ItemStack,
+    MapTile, Night, Nutrition, Pen, Quality, Readings, RecipeInput, Room,
+    Samples, SignText, Stall, Territory, Translations, UseAction, Vitals,
+    Waypoints, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -174,7 +175,7 @@ impl GuideWriter<'_> {
             // Nothing to count for food that is good for neither the hand nor the pot.
             let plain = food.plain();
             let satiety = plain.and_then(|it| it.satiety.or(it.stew));
-            let need = Vitals::BASE_DRAIN * 24. * self.hour_seconds;
+            let need = Vitals::BASE_DRAIN * HOURS_PER_DAY * self.hour_seconds;
             let days = satiety.map(|satiety| f64::from(satiety) / need);
             let mut row = vec![
                 self.lang.item_name(self.locale, def).to_owned(),
@@ -211,7 +212,10 @@ impl GuideWriter<'_> {
         let cellar = store.cellar.then_some(Room::CELLAR_SPOILAGE);
         let factor = container.spoilage * food.keeps;
         let rate = FoodDef::decay(FoodDef::MILD.0, cellar, factor);
-        Some(f64::from((food.fresh_hours + food.rot_hours) / rate) / 24.)
+        Some(
+            f64::from((food.fresh_hours + food.rot_hours) / rate)
+                / HOURS_PER_DAY,
+        )
     }
 
     /// Write a number as short as it still helps, or a dash without any.

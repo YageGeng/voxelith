@@ -12,7 +12,7 @@ pub use calendar::{
     CalendarConfig, CalendarDate, CalendarError, GameTime, Season, StartSeason,
 };
 pub use clock::{ClimateClock, WeatherInstant, WeatherSample};
-pub use latitude::Latitude;
+pub use latitude::{Hemisphere, Latitude};
 pub use sun::SunPosition;
 pub use wind::Wind;
 

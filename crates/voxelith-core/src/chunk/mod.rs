@@ -393,6 +393,22 @@ impl<S> SavedItem<S> {
     }
 }
 
+/// What a block of one of these kinds holds beyond its cell. No two of the kinds share a
+/// cell, so one entry per cell is enough.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CellNote {
+    /// A blank with a chosen shape.
+    Blank(Blank),
+    /// Whatever lies on an anvil.
+    Anvil(ItemStack),
+    /// A mould with metal in it or some of its life behind it.
+    Cast(Cast),
+    /// How many uses are left of a part of a rope that somebody has hung up.
+    Rope(u16),
+    /// The text on a sign.
+    Sign(SignText),
+}
+
 /// A chunk tracks player edits separately from its generated cells.
 #[derive(Clone, Debug, TypedBuilder)]
 pub struct Chunk {
@@ -422,22 +438,10 @@ pub struct Chunk {
     /// last looked, see [`crate::Room::cellar`]. It counts while the walls are not loaded.
     #[builder(default)]
     pub cellars: BTreeMap<LocalIndex, f32>,
-    /// Blanks with a chosen shape only. Nobody has worked on one without an entry.
+    /// What blanks, anvils, moulds, ropes and signs hold beyond their cells. A block of one
+    /// of these kinds without an entry is new or empty.
     #[builder(default)]
-    pub blanks: BTreeMap<LocalIndex, Blank>,
-    /// Whatever lies on anvils. An anvil without an entry is empty.
-    #[builder(default)]
-    pub anvils: BTreeMap<LocalIndex, ItemStack>,
-    /// Moulds with metal in them or some of their life behind them only.
-    #[builder(default)]
-    pub casts: BTreeMap<LocalIndex, Cast>,
-    /// How many uses are left of the parts of ropes that somebody has hung up. One without an
-    /// entry is as good as new.
-    #[builder(default)]
-    pub ropes: BTreeMap<LocalIndex, u16>,
-    /// Signs with something on them only. A sign without an entry is empty.
-    #[builder(default)]
-    pub signs: BTreeMap<LocalIndex, SignText>,
+    pub notes: BTreeMap<LocalIndex, CellNote>,
     /// The water and the growth of all farmland.
     #[builder(default)]
     pub farms: BTreeMap<LocalIndex, Farm>,
@@ -458,6 +462,61 @@ impl Chunk {
     /// Create an unedited chunk filled with one block type.
     pub fn uniform(id: BlockId) -> Self {
         ChunkCells::from(ChunkStorage::Uniform(id)).into()
+    }
+
+    /// Look at the blank at this index, if somebody has chosen its shape.
+    pub fn blank(&self, index: LocalIndex) -> Option<Blank> {
+        match self.notes.get(&index)? {
+            CellNote::Blank(blank) => Some(*blank),
+            _ => None,
+        }
+    }
+
+    /// Look at whatever lies on the anvil at this index.
+    pub fn anvil(&self, index: LocalIndex) -> Option<&ItemStack> {
+        match self.notes.get(&index)? {
+            CellNote::Anvil(stack) => Some(stack),
+            _ => None,
+        }
+    }
+
+    /// Look at the mould at this index, if it is not new.
+    pub fn cast(&self, index: LocalIndex) -> Option<Cast> {
+        match self.notes.get(&index)? {
+            CellNote::Cast(cast) => Some(*cast),
+            _ => None,
+        }
+    }
+
+    /// Tell how many uses are left of the rope at this index, if it is not new.
+    pub fn rope(&self, index: LocalIndex) -> Option<u16> {
+        match self.notes.get(&index)? {
+            CellNote::Rope(left) => Some(*left),
+            _ => None,
+        }
+    }
+
+    /// Read the text on the sign at this index.
+    pub fn sign(&self, index: LocalIndex) -> Option<&SignText> {
+        match self.notes.get(&index)? {
+            CellNote::Sign(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Copy the notes that clients see. Ropes keep their wear to the server.
+    pub fn client_notes(&self) -> BTreeMap<LocalIndex, CellNote> {
+        let notes = self.notes.iter();
+        let seen = notes.filter(|(_, note)| !matches!(note, CellNote::Rope(_)));
+        seen.map(|(&index, note)| (index, note.clone())).collect()
+    }
+
+    /// Note something at this index, or forget what was there.
+    pub fn set_note(&mut self, index: LocalIndex, note: Option<CellNote>) {
+        match note {
+            Some(note) => self.notes.insert(index, note),
+            None => self.notes.remove(&index),
+        };
     }
 
     /// Read a cell without affecting persistence state.
@@ -488,11 +547,7 @@ impl Chunk {
             self.fires.remove(&index);
             self.chests.remove(&index);
             self.cellars.remove(&index);
-            self.blanks.remove(&index);
-            self.anvils.remove(&index);
-            self.casts.remove(&index);
-            self.ropes.remove(&index);
-            self.signs.remove(&index);
+            self.notes.remove(&index);
             self.farms.remove(&index);
         }
     }

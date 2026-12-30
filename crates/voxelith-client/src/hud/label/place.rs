@@ -1,5 +1,5 @@
 //! Tell what a place does to the thing that stands there.
-use voxelith_core::{BlockId, BlockPos, Climate, Face, HiveStage, Room};
+use voxelith_core::{BlockId, BlockPos, Climate, HiveStage, Room};
 
 use super::{Insight, Label};
 use crate::rooms::Place;
@@ -66,14 +66,7 @@ impl Label<'_> {
                 Some(locale.format("cellar.sunlight", &[at(window)]))
             },
             Place::Wall(face, block, pos) => {
-                let side = locale.text(match face {
-                    Face::Up => "side.up",
-                    Face::Down => "side.down",
-                    Face::North => "side.north",
-                    Face::South => "side.south",
-                    Face::East => "side.east",
-                    Face::West => "side.west",
-                });
+                let side = locale.text(face.key());
                 let args = [
                     ("side", side.to_owned()),
                     ("block", self.block(block)?),
@@ -116,7 +109,7 @@ mod tests {
     use std::sync::Arc;
 
     use bevy::prelude::*;
-    use voxelith_core::{MapRule, Meadow};
+    use voxelith_core::{Face, MapRule, Meadow};
 
     use super::*;
     use crate::{

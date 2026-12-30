@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{BlockId, Crop, content::Quotable};
+use crate::{BlockId, Crop, HOURS_PER_DAY, content::Quotable};
 
 /// How much farmland gives, from the thinnest soil to the richest.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,10 +74,24 @@ impl Nutrient {
     pub const ALL: [Self; 3] =
         [Self::Nitrogen, Self::Phosphorus, Self::Potassium];
 
-    /// Find the place of a nutrient by the name that content packs use.
-    pub(crate) fn named(name: &str) -> Option<usize> {
-        let mut all = Self::ALL.into_iter();
-        all.position(|it| it.key().strip_prefix("nutrient.") == Some(name))
+    /// Find a nutrient by the name that content packs use.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        match name {
+            "nitrogen" => Some(Self::Nitrogen),
+            "phosphorus" => Some(Self::Phosphorus),
+            "potassium" => Some(Self::Potassium),
+            _ => None,
+        }
+    }
+
+    /// Read the amount of this nutrient out of an array in the order of [`Self::ALL`].
+    pub fn of<T>(self, levels: &[T; 3]) -> &T {
+        let [nitrogen, phosphorus, potassium] = levels;
+        match self {
+            Self::Nitrogen => nitrogen,
+            Self::Phosphorus => phosphorus,
+            Self::Potassium => potassium,
+        }
     }
 
     /// Point to the text that names the nutrient.
@@ -115,7 +129,7 @@ impl Quotable for Fertilizer {
         if field == "potash" {
             return Some(self.ash.to_string());
         }
-        let amount = self.feed.get(Nutrient::named(field)?)?;
+        let amount = Nutrient::named(field)?.of(&self.feed);
         Some(amount.to_string())
     }
 }
@@ -224,7 +238,7 @@ impl Quotable for Farm {
             "soaks" => return Some(Self::SOAKED.into()),
             "dries" => {
                 let hours = (1. - Self::THIRSTY) / Self::DRYING;
-                return Some(f64::from(hours / 24.).round());
+                return Some((f64::from(hours) / HOURS_PER_DAY).round());
             },
             "killing" => return Some(Self::KILLING.into()),
             "lethal" => return Some(Self::LETHAL.into()),
@@ -232,7 +246,7 @@ impl Quotable for Farm {
             "warm" => return Some(Self::WARM.into()),
             "ash" => return Some(Self::ASH_MAX.into()),
             // Nutrients are shares of a hundred already.
-            "renewal" => Self::RENEWAL * 24. / 100.,
+            "renewal" => Self::RENEWAL * HOURS_PER_DAY as f32 / 100.,
             "starved" => Self::STARVED,
             "near" => beside(1),
             "middle" => beside(2),

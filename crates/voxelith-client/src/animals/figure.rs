@@ -1,5 +1,6 @@
 //! The body of an animal: the parts of its model, and the clip that bends them.
 use std::sync::Arc;
+use voxelith_light::PackedLight;
 
 use bevy::{
     camera::visibility::NoFrustumCulling, mesh::MeshTag, prelude::*,
@@ -96,7 +97,7 @@ impl Figure {
         &self,
         playback: &Playback,
         share: f32,
-        level: u8,
+        level: PackedLight,
         joints: &mut Joints<'_, '_>,
     ) -> bool {
         let light = MeshTag::new(level.into());

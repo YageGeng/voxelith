@@ -637,7 +637,7 @@ impl Herds<'_, '_> {
 
     /// Tell whether animals of this kind sleep at this time of the year.
     fn is_dormant(&self, home: BlockPos, def: &AnimalDef) -> bool {
-        let north = Latitude::at(home.0.z).northern;
+        let north = Latitude::at(home.0.z).hemisphere;
         let season = self.clock.time().season(&self.clock.calendar(), north);
         def.territory().is_some_and(|it| it.sleeps) && season == Season::Winter
     }

@@ -68,13 +68,11 @@ impl Label<'_> {
             return Some(parts);
         };
         if let Some(((at, side), flaw)) = news.flaw {
+            // Above and below a pile read better than the plain sides.
             let side = match side {
                 Face::Up => "pile.above",
                 Face::Down => "pile.below",
-                Face::North => "side.north",
-                Face::South => "side.south",
-                Face::East => "side.east",
-                Face::West => "side.west",
+                side => side.key(),
             };
             let side = [("side", locale.text(side).to_owned())];
             let mut flaw = locale.format(
@@ -258,11 +256,7 @@ impl Label<'_> {
             } else {
                 let degrees = [("degrees", news.degrees.to_string())];
                 parts.push(locale.format("metal.degrees", &degrees));
-                let state = match news.firmness {
-                    Firmness::Liquid => "metal.liquid",
-                    _ => "metal.soft",
-                };
-                parts.push(locale.text(state).to_owned());
+                parts.push(locale.text(news.firmness.key()).to_owned());
                 let hours = f32::from(news.tenths) / 10.;
                 let hours = [("hours", format!("{hours:.1}"))];
                 parts.push(locale.format("mould.cools", &hours));

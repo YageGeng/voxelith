@@ -1,8 +1,30 @@
+/// The side of the equator, which decides when the seasons come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hemisphere {
+    North,
+    South,
+}
+
+impl Hemisphere {
+    /// So many months the seasons here come after those of the north.
+    pub const fn month_shift(self) -> u32 {
+        match self {
+            Self::North => 0,
+            Self::South => crate::CalendarConfig::MONTHS / 2,
+        }
+    }
+
+    /// The same as a share of the year.
+    pub fn year_shift(self) -> f64 {
+        f64::from(self.month_shift()) / f64::from(crate::CalendarConfig::MONTHS)
+    }
+}
+
 /// Normalized distance from a pole and the current side of the equator.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Latitude {
     pub t: f32,
-    pub northern: bool,
+    pub hemisphere: Hemisphere,
 }
 
 impl Latitude {
@@ -15,16 +37,19 @@ impl Latitude {
         let phase = (f64::from(z) + 0.6 * p).rem_euclid(2.0 * p);
         Self {
             t: (1.0 - (phase - p).abs() / p) as f32,
-            northern: phase < p,
+            hemisphere: if phase < p {
+                Hemisphere::North
+            } else {
+                Hemisphere::South
+            },
         }
     }
 
     /// Measure latitude in quarter turns, positive north of the equator.
     pub fn signed(&self) -> f32 {
-        if self.northern {
-            1.0 - self.t
-        } else {
-            self.t - 1.0
+        match self.hemisphere {
+            Hemisphere::North => 1.0 - self.t,
+            Hemisphere::South => self.t - 1.0,
         }
     }
 
@@ -42,7 +67,8 @@ mod tests {
     #[test]
     fn temperate_at_origin() {
         let lat = Latitude::at(0);
-        assert!((lat.t - 0.6).abs() < 1e-6 && lat.northern);
+        assert!((lat.t - 0.6).abs() < 1e-6);
+        assert_eq!(lat.hemisphere, Hemisphere::North);
     }
 
     /// The two turning points also pin the baseline sea-level temperatures.
@@ -58,9 +84,9 @@ mod tests {
     /// The equator itself starts the southern half of each period.
     #[test]
     fn hemisphere_flips_at_equator() {
-        assert!(Latitude::at(19_999).northern);
-        assert!(!Latitude::at(20_000).northern);
-        assert!(!Latitude::at(20_001).northern);
+        assert_eq!(Latitude::at(19_999).hemisphere, Hemisphere::North);
+        assert_eq!(Latitude::at(20_000).hemisphere, Hemisphere::South);
+        assert_eq!(Latitude::at(20_001).hemisphere, Hemisphere::South);
     }
 
     /// Mirrored positions must have opposite signed latitudes.

@@ -174,7 +174,7 @@ impl Gait {
     /// Turn toward travel in view-relative space, taking the shortest way through the yaw seam.
     fn turn(&mut self, yaw: f32, travel: Vec2, dt: f32) {
         const LIMIT: f32 = 50_f32.to_radians();
-        let wrap = |x: f32| (x + PI).rem_euclid(TAU) - PI;
+        let wrap = voxelith_core::wrap_angle;
         let current = wrap(self.body_yaw - yaw);
         let target = if travel.length_squared() > 1e-12 {
             let ahead = wrap((-travel.x).atan2(-travel.y) - yaw);
@@ -188,8 +188,8 @@ impl Gait {
             0.
         };
         // Reach 95% in 0.2 seconds and enforce the neck limit even on a single fast mouse turn.
-        let offset =
-            current.lerp(target.clamp(-LIMIT, LIMIT), 1. - (-15. * dt).exp());
+        let share = voxelith_core::approach(dt, 1. / 15.);
+        let offset = current.lerp(target.clamp(-LIMIT, LIMIT), share);
         self.body_yaw = yaw + offset.clamp(-LIMIT, LIMIT);
     }
 
@@ -216,7 +216,7 @@ impl Gait {
             travel.length()
         };
         if dt > 0. {
-            let share = 1. - (-dt / Self::SETTLES).exp();
+            let share = voxelith_core::approach(dt, Self::SETTLES);
             self.speed += (distance / dt - self.speed) * share;
             self.rise += (way.y / dt - self.rise) * share;
         }

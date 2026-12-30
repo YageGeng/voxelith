@@ -2,12 +2,13 @@
 use bevy::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, Content, FireContent, FireState, HeldSlot, ItemStack, Lighter,
+    BlockPos, Coals, Content, FireContent, HeldSlot, ItemStack, Lighter,
     PitAction, PitTop, Pot, Rack,
 };
 use voxelith_protocol::PlayerPose;
 
-use crate::{DropSpawn, Edits, PlayerInventory};
+use crate::reports::Why;
+use crate::{Edits, PlayerInventory};
 
 impl Edits<'_, '_> {
     /// Select one action at a fire pit or an oven from the live hand, preserving fuel
@@ -38,17 +39,11 @@ impl Edits<'_, '_> {
             blocks.choose(view, player.inventory.held(slot), &content.items);
         tracing::debug!("{id} at the fire {pos:?} with {view:?}: {action:?}");
         let portions = view.ash;
-        let (FireState::Pit {
+        let Some(Coals {
             fuel_hours,
             top,
             ash,
-        }
-        | FireState::Oven {
-            fuel_hours,
-            top,
-            ash,
-            ..
-        }) = fire
+        }) = fire.coals_mut()
         else {
             return;
         };
@@ -56,9 +51,8 @@ impl Edits<'_, '_> {
             Some(PitAction::LightTorch) => {
                 // Spend the named input first, then store the torch outside the off-hand.
                 player.spend(slot, 1);
-                if let Some(stack) = player.give(blocks.torch.item, content) {
-                    self.overflow(id, DropSpawn::at_feet(pose, stack));
-                }
+                let rest = player.give(blocks.torch.item, content);
+                self.no_room(id, pose, rest);
                 return;
             },
             Some(PitAction::Light(Lighter::Torch)) => {
@@ -96,16 +90,14 @@ impl Edits<'_, '_> {
             terrain.lost.0.push(pos);
         }
         player.queue_snapshot();
-        for stack in rest {
-            self.overflow(id, DropSpawn::at_feet(pose, stack));
-        }
+        self.no_room(id, pose, rest);
     }
 }
 
 /// Why a click on a fire has changed nothing.
 enum Idle {
     /// The rules forbid this action, for this reason.
-    Refused(&'static str, &'static str),
+    Refused(&'static str, Why),
     /// Nothing would have moved.
     Useless,
 }
@@ -140,7 +132,7 @@ impl Stoking<'_> {
                 PitAction::TakeRack | PitAction::TakePot | PitAction::TakeAsh,
             ) if self.slot == HeldSlot::Offhand => Err(Idle::Refused(
                 "fire pit",
-                "only the main hand takes things off a fire",
+                Why::Rule("only the main hand takes things off a fire"),
             )),
             Some(PitAction::TakeRack) => self
                 .player
@@ -159,10 +151,7 @@ impl Stoking<'_> {
             Some(PitAction::Light(_) | PitAction::LightTorch) => {
                 Err(Idle::Useless)
             },
-            None => Err(Idle::Refused(
-                "fire pit",
-                "nothing to do with this in the hand",
-            )),
+            None => Err(Idle::Refused("fire pit", Why::Idle)),
         }
     }
 
@@ -171,7 +160,7 @@ impl Stoking<'_> {
         if *self.fuel_hours + hours > self.blocks.fuel_hours {
             return Err(Idle::Refused(
                 "fuel",
-                "there is no room for more fuel",
+                Why::Rule("there is no room for more fuel"),
             ));
         }
         *self.fuel_hours += hours;
@@ -223,7 +212,7 @@ impl Stoking<'_> {
         if matches!(pot, Pot::Meal(_)) {
             return Err(Idle::Refused(
                 "take pot",
-                "there is a meal in the pot",
+                Why::Rule("there is a meal in the pot"),
             ));
         }
         let (vessel, loose) = (vessels.vessel(pot), pot.loose());

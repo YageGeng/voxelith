@@ -195,7 +195,7 @@ impl Celestial {
         // model rather than duplicating its seasonal constants to recover azimuth.
         let pole = Latitude {
             t: 0.,
-            northern: true,
+            hemisphere: voxelith_climate::Hemisphere::North,
         };
         let delta =
             SunPosition::at(&pole, &time, view.climate.fields.calendar())

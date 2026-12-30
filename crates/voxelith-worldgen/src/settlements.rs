@@ -6,9 +6,7 @@ use std::{
 
 use glam::{IVec2, Vec3Swizzles};
 use typed_builder::TypedBuilder;
-use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, WORLD_HEIGHT,
-};
+use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, WORLD_HEIGHT};
 
 use crate::{
     Generator, Settlements, WorldSeed,
@@ -260,7 +258,7 @@ impl Generator {
         let rules = self.rules();
         let settlements = rules.settlements.as_ref()?;
         // Nobody asks from beyond the border, where the numbers may not have room for this.
-        if !rules.border.contains_block(BlockPos(from.extend(0).xzy())) {
+        if !rules.border.contains_block(BlockPos::level(from)) {
             return None;
         }
         let known = settlements.kinds.iter().enumerate();
@@ -333,12 +331,12 @@ impl ColumnPass<'_> {
                 // The lowest part of a floor never hangs in the air.
                 if lowest < building.floor {
                     for y in ground + 1..lowest {
-                        let cell = Self::cell(y, index);
+                        let cell = ColumnCells::index(y, index);
                         cells.put(cell, settlements.foundation);
                     }
                 }
                 for (y, block) in parts {
-                    cells.put(Self::cell(y, index), block);
+                    cells.put(ColumnCells::index(y, index), block);
                 }
                 let surface = surfaces.to_mut().get_mut(index);
                 surface.expect("horizontal cell").built = true;
@@ -348,18 +346,13 @@ impl ColumnPass<'_> {
             for &(layer, at, way) in &turned.pairs {
                 let p = building.area.min + at;
                 if own.contains(p) && !own.contains(p + way) {
-                    let index = BlockPos(p.extend(0).xzy()).local().column();
-                    let cell = Self::cell(bottom + layer as i32, index);
+                    let index = BlockPos::level(p).local().column();
+                    let cell = ColumnCells::index(bottom + layer as i32, index);
                     cells.put(cell, BlockId::AIR);
                 }
             }
         }
         surfaces
-    }
-
-    /// Address one cell of a vertical line. Houses only stand where all of them exist.
-    fn cell(y: i32, index: usize) -> usize {
-        y.max(0).cast_unsigned() as usize * COLUMN_CELLS + index
     }
 }
 
@@ -576,7 +569,7 @@ mod tests {
         }
         let edge = WorldBorder::DEFAULT_RADIUS - 1;
         for far in [IVec2::splat(edge), IVec2::splat(-edge)] {
-            let column = BlockPos(far.extend(0).xzy()).column();
+            let column = BlockPos::level(far).column();
             assert!(!world.is_built(far) && world.estate(column).0.is_empty());
             world.nearest_village(far);
         }

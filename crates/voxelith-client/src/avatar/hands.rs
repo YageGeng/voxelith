@@ -1,5 +1,6 @@
 //! The world camera owns the first-person sleeves and their projected items.
 use std::f32::consts::{PI, TAU};
+use voxelith_light::PackedLight;
 
 use bevy::{
     camera::visibility::NoFrustumCulling, mesh::MeshTag, prelude::*,
@@ -58,7 +59,7 @@ impl Trail {
     fn follow(&mut self, view: Vec2, dt: f32) -> Vec2 {
         let left = view - self.0.unwrap_or(view);
         // Yaw takes the short way through its seam.
-        let left = Vec2::new(left.x, (left.y + PI).rem_euclid(TAU) - PI);
+        let left = Vec2::new(left.x, voxelith_core::wrap_angle(left.y));
         let left = left * (-Self::RATE * dt).exp();
         let left = if left.length() < Self::END {
             Vec2::ZERO
@@ -301,7 +302,7 @@ impl AvatarItems<'_, '_> {
         arms: &mut ViewArms<'_, '_>,
         input: &AvatarInput,
         bob: Vec2,
-        level: u8,
+        level: PackedLight,
         dt: f32,
     ) {
         let view = Vec2::new(input.pitch, input.yaw);

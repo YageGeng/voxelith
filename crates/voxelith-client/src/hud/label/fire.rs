@@ -1,5 +1,5 @@
 //! Tell what burns or cooks under the crosshair, and for how long.
-use voxelith_core::{BlockId, Hearth, KilnStep, PitTop, Rack};
+use voxelith_core::{BlockId, Hearth, KilnStep, PitTop, Rack, Translations};
 use voxelith_protocol::FirePit;
 
 use super::{Insight, Label};
@@ -138,7 +138,7 @@ impl Label<'_> {
             KilnStep::Cover(stage) => {
                 // Only the pack knows the words to count its material with.
                 let code = &self.content.blocks.def(stage.block)?.code;
-                let key = format!("kiln.{}", code.replacen(':', ".", 1));
+                let key = Translations::key("kiln", code);
                 let count = [("count", stage.count.to_string())];
                 parts.push(locale.format(&key, &count));
             },

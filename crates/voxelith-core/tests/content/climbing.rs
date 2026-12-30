@@ -2,8 +2,8 @@
 use glam::IVec3;
 use serde_json::json;
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CellState, Chunk, Climb, Facing,
-    Ingredient, LocalIndex,
+    BlockId, BlockPos, BlockRegistry, CellNote, CellState, Chunk, Climb,
+    Facing, Ingredient, LocalIndex,
 };
 
 use super::Fixtures;
@@ -216,18 +216,23 @@ fn worn_ropes_survive_the_disk() {
         let mut chunk = Chunk::uniform(BlockId::AIR);
         chunk.set_edited(dry, rope);
         chunk.set_edited(sunk, wet);
-        chunk.ropes.extend(ropes.iter().copied());
+        let notes = ropes.iter().map(|&(at, left)| (at, CellNote::Rope(left)));
+        chunk.notes.extend(notes);
         let bytes = chunk.to_saved_bytes(&content);
         Chunk::from_saved_bytes(&bytes, &content)
     };
     let worn = [(dry, 5), (sunk, 1)];
     let chunk = load(&[worn[0], worn[1], (gone, 9)]).unwrap();
-    assert_eq!(chunk.ropes, worn.into());
+    let notes = |worn: &[(LocalIndex, u16)]| {
+        let notes = worn.iter().map(|&(at, left)| (at, CellNote::Rope(left)));
+        notes.collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(chunk.notes, notes(&worn));
     load(&[(dry, 0)]).unwrap_err();
     // Another block in its place forgets it, but frozen water does not.
     let mut chunk = chunk;
     let ice = content.blocks.id("base:lake-ice").unwrap();
     chunk.set_edited(sunk, CellState { block: ice, ..wet });
     chunk.set_edited(dry, BlockId::AIR);
-    assert_eq!(chunk.ropes, [worn[1]].into());
+    assert_eq!(chunk.notes, notes(&[worn[1]]));
 }

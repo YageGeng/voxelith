@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{FoodCategory, GameMode, content::Quotable};
+use crate::{FoodCategory, GameMode, HOURS_PER_DAY, content::Quotable};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DamageCause {
@@ -172,9 +172,8 @@ pub struct Nourishment {
 impl Nourishment {
     /// Tell how much a group rises when all of it fits into the stomach.
     pub fn gain(&self, category: FoodCategory) -> f64 {
-        let satiety = self.satiety.get(category as usize);
-        f64::from(*satiety.expect("one level per group"))
-            * Nutrition::PER_SATIETY
+        let mut satiety = self.satiety;
+        f64::from(*category.of(&mut satiety)) * Nutrition::PER_SATIETY
     }
 
     /// Add up the satiety of all groups.
@@ -215,8 +214,8 @@ impl Nutrition {
 
     /// Read one group.
     pub fn get(&self, category: FoodCategory) -> f64 {
-        let level = self.0.get(category as usize);
-        *level.expect("one level per group")
+        let mut levels = self.0;
+        *category.of(&mut levels)
     }
 
     /// Count the groups that are at their goal.
@@ -446,7 +445,7 @@ impl Vitals {
             f64::from(u8::from(self.sated_hours <= 0.))
         };
         self.sated_hours -= sated;
-        let lost = Nutrition::LOST_PER_DAY / 24. * hours * hungry;
+        let lost = Nutrition::LOST_PER_DAY / HOURS_PER_DAY * hours * hungry;
         for level in &mut self.nutrition.0 {
             *level = (*level - lost).max(0.);
         }

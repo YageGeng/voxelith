@@ -13,11 +13,13 @@ use voxelith_protocol::{
     Carrying, ChestView, InventoryRequest, InventorySnapshot, PlayerPose,
 };
 
+use crate::clock::MinuteTurn;
+use crate::reports::Why;
+use crate::streaming::Tell;
 use crate::{
     ChunkMap, Edits, HeldUse, PlayerVitals, WorldClock,
     budget::{Request, Requests},
     deeds::Record,
-    edits::Reach,
     session::Session,
     spoilage::SettledHour,
     world::Registry,
@@ -111,7 +113,7 @@ impl PlayerInventory {
         slot: HeldSlot,
         stack: ItemStack,
         content: &Content,
-    ) -> Result<Option<ItemStack>, &'static str> {
+    ) -> Result<Option<ItemStack>, Why> {
         let left = match self.mode {
             GameMode::Survival => {
                 self.inventory.exchange(slot, stack, content)?
@@ -129,11 +131,10 @@ impl PlayerInventory {
         clock: Res<'_, WorldClock>,
         mut chunks: ResMut<'_, ChunkMap>,
         mut players: Query<'_, '_, &mut Self>,
-        mut last: Local<'_, i64>,
+        mut minute: Local<'_, MinuteTurn>,
     ) {
         let hours = clock.time().total_hours;
-        let minute = (hours * 60.).floor() as i64;
-        if std::mem::replace(&mut *last, minute) == minute {
+        if !minute.turned(&clock.time()) {
             return;
         }
         let open: HashSet<_> =
@@ -353,9 +354,9 @@ impl PlayerInventory {
                 continue;
             }
             player.pending = false;
-            replies.write(ToClients {
-                targets: SendTargets::Single(client.into()),
-                message: InventorySnapshot::builder()
+            replies.tell(
+                client,
+                InventorySnapshot::builder()
                     .ack(player.ack)
                     .inventory(player.inventory.clone())
                     .mode(player.mode)
@@ -371,7 +372,7 @@ impl PlayerInventory {
                         )
                     }))
                     .build(),
-            });
+            );
         }
     }
 
@@ -404,7 +405,7 @@ impl PlayerInventory {
             // Hands with an animal in them move nothing else.
             if carries && action.needs_hands() {
                 let kind = "inventory action";
-                edits.reports.refuse(id, kind, None, Reach::LADEN);
+                edits.reports.refuse(id, kind, None, Why::Laden);
                 continue;
             }
             if action.uses_container() && *chest != player.chest {
@@ -456,7 +457,7 @@ impl PlayerInventory {
         for (id, pose, mut player) in &mut players {
             let Some(pos) = player.chest else { continue };
             let reason = if lost.contains(&pos) {
-                "it left its cell"
+                Why::Rule("it left its cell")
             } else if let Err(reason) = edits.reach().container(id, pos) {
                 reason
             } else {
@@ -480,7 +481,7 @@ impl PlayerInventory {
         pose: &PlayerPose,
         action: &InventoryAction,
         edits: &mut Edits<'_, '_>,
-    ) -> Result<Option<BlockPos>, &'static str> {
+    ) -> Result<Option<BlockPos>, Why> {
         if let InventoryAction::OpenChest(pos) = *action {
             edits.reach().container(id, pos)?;
             tracing::debug!("opened the container at {pos:?} for {id}");

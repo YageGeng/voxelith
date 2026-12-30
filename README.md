@@ -1474,7 +1474,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 
 ```json
 {
-  "format_version": 35,
+  "format_version": 36,
   "last_played": 1797756926,
   "total_hours": 1518.0,
   "rules": {
@@ -1495,7 +1495,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 }
 ```
 
-**仅支持存档格式 35，其他版本无法打开，也不提供迁移。** `rules.start_season` 是 `"late-summer"` 或 `"spring"`，决定新世界的日期和出生点，建好以后不要改。玩家文件中的 `inventory.offhand` 保存副手物品，`inventory.basket` 和 `inventory.bag` 保存篮子和里面的东西，`inventory.garments` 保存穿着的衣服，顶层的 `bed` 是重生的床，没有就是 `null`。`world.json` 里一天的长度必须是 10–120 分钟，一个月 3–30 天，超出范围的世界会显示“无法读取”和原因。`deeds` 记着得到过的每种物品和做到过的事，手册的目标按它打勾。
+**仅支持存档格式 36，其他版本无法打开，也不提供迁移。** `rules.start_season` 是 `"late-summer"` 或 `"spring"`，决定新世界的日期和出生点，建好以后不要改。玩家文件中的 `inventory.offhand` 保存副手物品，`inventory.basket` 和 `inventory.bag` 保存篮子和里面的东西，`inventory.garments` 保存穿着的衣服，顶层的 `bed` 是重生的床，没有就是 `null`。`world.json` 里一天的长度必须是 10–120 分钟，一个月 3–30 天，超出范围的世界会显示“无法读取”和原因。`deeds` 记着得到过的每种物品和做到过的事，手册的目标按它打勾。
 
 `playlog/<name>.csv` 记录生存模式下每个玩家的进度，用来调整前期节奏，删掉不影响游戏。它记下第一次得到石刀、石斧、手提篮、烤牛肝菌、储物罐和第一次点着火的时间（是不是第一次以玩家文件的 `deeds` 为准），超过 5 分钟没有新发现的时段，死因，以及每个游戏日饱食度、燃料和工具耐久的进出和装不下东西的次数。
 

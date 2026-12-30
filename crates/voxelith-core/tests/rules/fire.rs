@@ -1,5 +1,5 @@
 use voxelith_core::{
-    BlockId, CellState, Chunk, Content, FireContent, FireState, Hearth,
+    BlockId, CellState, Chunk, Coals, Content, FireContent, FireState, Hearth,
     HearthView, ItemStack, Lighter, LocalIndex, PitAction, PitTop, Rack,
 };
 
@@ -23,14 +23,14 @@ impl Fireside {
         )
         .expect("registered food");
         stack.spoil = Some(120);
-        FireState::Pit {
+        FireState::Pit(Coals {
             ash: 0.,
             fuel_hours,
             top: Some(PitTop::Rack(Rack {
                 stack,
                 cooked_hours: 0.,
             })),
-        }
+        })
     }
 
     /// Resolve the blocks that burn.
@@ -57,7 +57,7 @@ fn pit_burn_stops_at_fuel_and_goes_out() {
     assert!(events.went_out && events.cooked);
     assert!(matches!(
         pit,
-        FireState::Pit {
+        FireState::Pit(Coals {
             // Half an hour of fuel out of the four that make a portion.
             ash: 0.125,
             fuel_hours: 0.,
@@ -65,7 +65,7 @@ fn pit_burn_stops_at_fuel_and_goes_out() {
                 cooked_hours: 0.,
                 ..
             }))
-        }
+        })
     ));
     assert_eq!(pit.burn(1., &hearth.0), Default::default());
 }
@@ -78,7 +78,7 @@ fn rack_cooks_after_quarter_hour() {
     assert!(!pit.burn(0.24, &hearth.0).cooked);
     let raw = hearth.0.items.id("base:bolete").unwrap();
     assert!(
-        matches!(pit, FireState::Pit { top: Some(PitTop::Rack(rack)), .. }
+        matches!(pit, FireState::Pit(Coals { top: Some(PitTop::Rack(rack)), .. })
         if rack.stack.item == raw && rack.stack.spoil == Some(120))
     );
     let events = pit.burn(0.02, &hearth.0);
@@ -90,7 +90,7 @@ fn rack_cooks_after_quarter_hour() {
     )
     .unwrap();
     assert!(
-        matches!(pit, FireState::Pit { top: Some(PitTop::Rack(rack)), .. } if rack.stack == fresh && rack.cooked_hours == 0.)
+        matches!(pit, FireState::Pit(Coals { top: Some(PitTop::Rack(rack)), .. }) if rack.stack == fresh && rack.cooked_hours == 0.)
     );
 }
 
@@ -101,7 +101,7 @@ fn cooked_rack_never_changes() {
     let mut pit = hearth.pit(12., "base:roasted-bolete");
     assert_eq!(pit.burn(10., &hearth.0), Default::default());
     let mut left = hearth.pit(2., "base:roasted-bolete");
-    let FireState::Pit { ash, .. } = &mut left else {
+    let FireState::Pit(Coals { ash, .. }) = &mut left else {
         unreachable!("a pit");
     };
     *ash = 10. / f64::from(hearth.fires().ash.hours);
@@ -375,7 +375,7 @@ fn chunk_fires_roundtrip() {
     let raw = other.items.id("base:bolete").unwrap();
     assert_ne!(Some(raw), content.items.id("base:bolete"));
     assert!(
-        matches!(restored.fires[&LocalIndex(23)], FireState::Pit { top: Some(PitTop::Rack(rack)), .. } if rack.stack.item == raw)
+        matches!(restored.fires[&LocalIndex(23)], FireState::Pit(Coals { top: Some(PitTop::Rack(rack)), .. }) if rack.stack.item == raw)
     );
     assert_eq!(
         other.items.def(raw).unwrap().heat.cooks_into,
@@ -391,9 +391,11 @@ fn a_fire_belongs_to_its_block() {
     let hearth = Fireside::load();
     let content = &hearth.0;
     let oven = |fuel_hours, heat| FireState::Oven {
-        fuel_hours,
-        top: None,
-        ash: 0.,
+        coals: Coals {
+            fuel_hours,
+            top: None,
+            ash: 0.,
+        },
         heat,
     };
     for (code, state, fits) in [
@@ -438,12 +440,14 @@ fn an_oven_bakes_once_it_is_hot() {
     let item = |code: &str| hearth.0.items.id(code).unwrap();
     let dough = ItemStack::fresh(item("base:dough"), 12, &hearth.0).unwrap();
     let oven = |fuel_hours| FireState::Oven {
-        fuel_hours,
-        top: Some(PitTop::Rack(Rack {
-            stack: dough,
-            cooked_hours: 0.,
-        })),
-        ash: 0.,
+        coals: Coals {
+            fuel_hours,
+            top: Some(PitTop::Rack(Rack {
+                stack: dough,
+                cooked_hours: 0.,
+            })),
+            ash: 0.,
+        },
         heat: 0.,
     };
     let rack = |fire: &FireState| match fire.top() {
@@ -464,7 +468,10 @@ fn an_oven_bakes_once_it_is_hot() {
     assert_eq!((bread.item, bread.count), (item("base:bread"), 12));
     // One hour of fire cost half an hour of fuel. The next batch needs no more preheating.
     let FireState::Oven {
-        fuel_hours, top, ..
+        coals: Coals {
+            fuel_hours, top, ..
+        },
+        ..
     } = &mut fire
     else {
         unreachable!("an oven");
@@ -535,15 +542,17 @@ fn fires_leave_ash() {
 fn ticks_and_absence_leave_the_same_ash() {
     let hearth = Fireside::load();
     let fires = hearth.fires();
-    let pit = FireState::Pit {
+    let pit = FireState::Pit(Coals {
         fuel_hours: 4.,
         top: None,
         ash: 4.,
-    };
+    });
     let oven = FireState::Oven {
-        fuel_hours: 12.,
-        top: None,
-        ash: 0.,
+        coals: Coals {
+            fuel_hours: 12.,
+            top: None,
+            ash: 0.,
+        },
         heat: 0.,
     };
     for (fire, ash) in [(pit, 5), (oven, 3)] {

@@ -12,6 +12,7 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{Gait, Sex};
 use voxelith_protocol::{AnimalAct, AnimalLook};
 
+use crate::atlas::PixelArt;
 use crate::skeleton::{PartFile, Skeleton, Track};
 
 /// The movements that every species has.
@@ -190,9 +191,7 @@ impl AnimalModel {
             return Err(format!("{name} leads out of the pack"));
         }
         let path: PathBuf = textures.join(name).with_extension("png");
-        let pixels = image::open(&path)
-            .map_err(|err| format!("{}: {err}", path.display()))?
-            .into_rgba8();
+        let pixels = PixelArt::open(&path)?.into_rgba8();
         let (width, height) = pixels.dimensions();
         if width != height || !width.is_power_of_two() {
             return Err(format!(

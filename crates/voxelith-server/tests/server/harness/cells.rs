@@ -2,8 +2,8 @@
 use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::CalendarConfig;
 use voxelith_core::{
-    BlockId, BlockPos, CELL_COUNT, CellState, Chunk, ChunkCells, FireState,
-    PitTop, Rack,
+    BlockId, BlockPos, CELL_COUNT, CellState, Chunk, ChunkCells, Coals,
+    FireState, PitTop, Rack,
 };
 use voxelith_server::{ChunkMap, WorldSave};
 
@@ -126,14 +126,14 @@ impl Harness {
     pub fn raw_pit(&self, fuel_hours: f32) -> FireState {
         let mut stack = self.stack("base:bolete", 3);
         stack.spoil = Some(17);
-        FireState::Pit {
+        FireState::Pit(Coals {
             ash: 0.,
             fuel_hours,
             top: Some(PitTop::Rack(Rack {
                 stack,
                 cooked_hours: 0.,
             })),
-        }
+        })
     }
 
     /// Keep a reachable pit dry and away from the player until a test moves them.
@@ -147,11 +147,11 @@ impl Harness {
         let fire = if food {
             h.raw_pit(fuel)
         } else {
-            FireState::Pit {
+            FireState::Pit(Coals {
                 ash: 0.,
                 fuel_hours: fuel,
                 top: None,
-            }
+            })
         };
         h.seed_cell(BlockPos(pos.0 - IVec3::Y), "base:planks", None, now);
         h.seed_cell(
@@ -172,9 +172,9 @@ impl Harness {
     /// Read a loaded pit while checking that its state survived any variant swap.
     pub fn pit(&self, pos: BlockPos) -> (f32, Option<Rack>) {
         let fire = self.layer(pos).fires.get(&pos.local());
-        let Some(&FireState::Pit {
+        let Some(&FireState::Pit(Coals {
             fuel_hours, top, ..
-        }) = fire
+        })) = fire
         else {
             unreachable!("no pit but {fire:?} at {pos:?}")
         };

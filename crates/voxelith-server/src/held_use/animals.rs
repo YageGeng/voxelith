@@ -59,9 +59,11 @@ impl Handling<'_, '_> {
         if !self.beasts.untie(animal, id)
             && self.beasts.tether(animal, id, last)
             && !last
-            && let Some(rest) = player.wear_one(slot, self.world.content())
         {
-            self.beasts.drops.write(DropSpawn::at_feet(pose, rest));
+            // The other ropes of the stack that found no room are an overflow like any other.
+            let rest = player.wear_one(slot, self.world.content());
+            let Beasts { reports, drops, .. } = &mut self.beasts;
+            reports.no_room(drops, id, pose, rest);
         }
     }
 
@@ -97,11 +99,9 @@ impl Handling<'_, '_> {
         match self.beasts.milk(animal, id, vessel) {
             Some(Handout::Gift(milk)) => {
                 tracing::debug!("{id} got {milk:?} from {animal}");
-                if let Some(rest) = player.fill(hold.slot, milk, content) {
-                    let drop = DropSpawn::at_feet(pose, rest);
-                    let Beasts { reports, drops, .. } = &mut self.beasts;
-                    reports.overflow(drops, id, drop);
-                }
+                let rest = player.fill(hold.slot, milk, content);
+                let Beasts { reports, drops, .. } = &mut self.beasts;
+                reports.no_room(drops, id, pose, rest);
                 return true;
             },
             Some(Handout::Kick(assault)) => {
@@ -126,11 +126,9 @@ impl Handling<'_, '_> {
         match self.beasts.shear(animal, id, &player.inventory) {
             Ok(Handout::Gift(wool)) => {
                 player.wear(hold.slot, content);
-                if let Some(rest) = player.inventory.insert(wool, content) {
-                    let drop = DropSpawn::at_feet(pose, rest);
-                    let Beasts { reports, drops, .. } = &mut self.beasts;
-                    reports.overflow(drops, id, drop);
-                }
+                let rest = player.inventory.insert(wool, content);
+                let Beasts { reports, drops, .. } = &mut self.beasts;
+                reports.no_room(drops, id, pose, rest);
                 player.queue_snapshot();
                 return true;
             },

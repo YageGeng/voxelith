@@ -3,8 +3,8 @@ use std::collections::HashSet;
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockId, BlockPos, Cast, Charring, ChunkPos, Feat, FireState, Forge,
-    HeldSlot::Offhand, Hot, ItemStack, Load, Melt, Smoulder,
+    BlockId, BlockPos, Cast, CellNote, Charring, ChunkPos, Feat, FireState,
+    Forge, HeldSlot::Offhand, Hot, ItemStack, Load, Melt, Smoulder,
 };
 use voxelith_protocol::{
     CastChanged, FirePit, Hold, HoldUse, Pause, WorkStopped,
@@ -798,7 +798,9 @@ fn a_large_mould_leaves_whole_stacks() {
         melt: Some(Melt { metal, units: 995 }),
         hot: Some(Hot::new(1000, h.hours())),
     };
-    h.layer_mut(mould).casts.insert(mould.local(), cast);
+    h.layer_mut(mould)
+        .notes
+        .insert(mould.local(), CellNote::Cast(cast));
     h.break_down(mould);
     let spilled = h.spilled();
     assert!(

@@ -94,6 +94,12 @@ impl Hot {
         left.max(Self::COLD.into())
     }
 
+    /// Tell how many minutes of world time away from a fire something takes to cool from
+    /// `degrees` to `target`, the inverse of [`Self::cooled`].
+    pub fn minutes_until(degrees: f64, target: f64) -> f64 {
+        (degrees - target).max(0.) / Self::COOLING
+    }
+
     /// Round a temperature for a text, everywhere alike. It goes down, except where that would
     /// make something look safe to touch.
     #[expect(

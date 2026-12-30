@@ -2,7 +2,8 @@
 use bevy::prelude::*;
 use voxelith_climate::CalendarConfig;
 use voxelith_core::{
-    BlockPos, ChestSlots, DamageCause, Feat, FireState, FoodCategory, FoodDef,
+    BlockPos, ChestSlots, Coals, DamageCause, Feat, FireState, FoodCategory,
+    FoodDef,
     HeldSlot::{self, Hotbar, Offhand},
     InventoryAction, ItemStack, Meal, PitTop, Pot,
 };
@@ -200,7 +201,7 @@ fn a_pot_leaves_the_fire_in_reach() {
     h.in_hand(0, "base:planks", 1);
     h.interact(0, pos, Hotbar(0));
     h.pump(2);
-    let Some(FireState::Pit { fuel_hours, .. }) =
+    let Some(FireState::Pit(Coals { fuel_hours, .. })) =
         h.layer(pos).fires.get(&pos.local())
     else {
         unreachable!()
@@ -301,11 +302,11 @@ fn two_players_share_one_pot() {
     let (mut h, pos) = Harness::shared_pot(|_| Pot::WATER);
     h.set_pit(
         pos,
-        FireState::Pit {
+        FireState::Pit(Coals {
             ash: 0.,
             fuel_hours: 1.,
             top: None,
-        },
+        }),
     );
     for client in 0..2 {
         h.in_hand(client, "base:cooking-pot-water", 1);
@@ -359,11 +360,11 @@ fn clicks_on_a_pit_are_checked() {
         let top = top(&h);
         h.set_pit(
             pos,
-            FireState::Pit {
+            FireState::Pit(Coals {
                 ash: 0.,
                 fuel_hours: 1.,
                 top,
-            },
+            }),
         );
         if !hand.is_empty() {
             h.in_hand(0, &format!("base:{hand}"), 1);
@@ -409,11 +410,11 @@ fn pot_slots_are_checked() {
             "dead" => h.survival().vitals.dead = Some(DamageCause::Fall),
             "gone" => h.set_pit(
                 pos,
-                FireState::Pit {
+                FireState::Pit(Coals {
                     ash: 0.,
                     fuel_hours: 1.,
                     top: None,
-                },
+                }),
             ),
             _ => {},
         }
@@ -604,11 +605,11 @@ fn a_pot_cooks_offline() {
         let h = Harness::connected(1);
         let pos = h.plot();
         let pot = h.raw([("carrot", 1), ("bolete", 1), ("", 0), ("", 0)], 0.25);
-        let fire = FireState::Pit {
+        let fire = FireState::Pit(Coals {
             ash: 0.,
             fuel_hours: fuel,
             top: Some(PitTop::Pot(pot)),
-        };
+        });
         h.seed_cell(BlockPos(pos.0 - IVec3::Y), "base:planks", None, start);
         let code = if lit {
             "base:fire-pit-lit"
@@ -666,11 +667,11 @@ fn absence_equals_presence() {
                 let rots = (120 + 48) * 60;
                 slots[0].as_mut().expect("carrot").spoil = Some(rots - left);
             }
-            let fire = FireState::Pit {
+            let fire = FireState::Pit(Coals {
                 ash: 0.,
                 fuel_hours: 5.,
                 top: Some(PitTop::Pot(pot)),
-            };
+            });
             let [below, above] =
                 [-1, 3].map(|y| BlockPos(pos.0 + IVec3::Y * y));
             for (at, code, fire) in [

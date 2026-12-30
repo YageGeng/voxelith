@@ -15,8 +15,9 @@ use criterion::{BatchSize, Criterion, SamplingMode};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE,
-    ChestSlots, Chunk, ChunkPos, Content, Farm, FarmWater, Fauna, Fertility,
-    FireState, GameMode, Herd, Individual, ItemStack, LocalIndex, PitTop, Rack,
+    ChestSlots, Chunk, ChunkPos, Coals, Content, Farm, FarmWater, Fauna,
+    Fertility, FireState, GameMode, Herd, Individual, ItemStack, LocalIndex,
+    PitTop, Rack,
 };
 use voxelith_protocol::{
     Hello, LocalClient, LocalClientPlugin, LocalTransport, PROTOCOL_VERSION,
@@ -478,11 +479,11 @@ fn main() {
     // Unindexed states add only the weight that a snapshot might copy.
     for chunk in server.world_mut().resource_mut::<ChunkMap>().0.values_mut() {
         chunk.fires.extend((0..CELL_COUNT).step_by(32).map(|cell| {
-            let fire = FireState::Pit {
+            let fire = FireState::Pit(Coals {
                 ash: 0.,
                 fuel_hours: 1.,
                 top: Some(PitTop::Rack(rack)),
-            };
+            });
             (LocalIndex(cell as u16), fire)
         }));
     }

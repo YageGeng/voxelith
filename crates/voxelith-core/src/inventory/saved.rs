@@ -1,53 +1,21 @@
 //! Stacks and bags on the disk, where codes stand for all items.
-use serde::{Deserialize, Serialize};
-use typed_builder::TypedBuilder;
 
 use super::{Inventory, ItemStack, Meal, SavedInventory};
-use crate::{Content, FoodDef, Hot, Load, Pot, Quality};
+use crate::{Content, FoodDef, Load, Pot};
 
 /// Save the qualified code because pack edits can reassign every runtime ID.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TypedBuilder)]
-pub struct SavedStack {
-    pub item: String,
-    pub count: u16,
-    #[builder(default)]
-    pub durability: Option<u16>,
-    /// Fresh-equivalent minutes are present only on food.
-    #[builder(default)]
-    pub spoil: Option<u32>,
-    /// The codes of the ingredients of a meal.
-    #[builder(default)]
-    pub meal: Option<Meal<String>>,
-    #[builder(default)]
-    pub quality: Quality,
-    #[builder(default)]
-    pub hot: Option<Hot>,
-    /// With codes in place of all items.
-    #[builder(default)]
-    pub load: Option<Load<String>>,
-    #[builder(default)]
-    pub mends: u8,
-}
+pub type SavedStack = ItemStack<String>;
 
 impl From<(ItemStack, &Content)> for SavedStack {
     /// Freeze the stack against the registry that issued its ID.
     fn from((stack, content): (ItemStack, &Content)) -> Self {
-        let code = |item| {
-            let def = content.items.def(item).expect("registered runtime item");
-            def.code.clone()
-        };
         // Keep age with the saved code across registry changes.
-        Self::builder()
-            .item(code(stack.item))
-            .count(stack.count)
-            .durability(stack.durability)
-            .spoil(stack.spoil)
-            .meal(stack.meal.map(|meal| meal.map(|item| Some(code(item)))))
-            .quality(stack.quality)
-            .hot(stack.hot)
-            .load(stack.load.and_then(|it| it.map(|item| Some(code(item)))))
-            .mends(stack.mends)
-            .build()
+        stack
+            .map(|item| {
+                let def = content.items.def(item);
+                Some(def.expect("registered runtime item").code.clone())
+            })
+            .expect("every runtime item has a code")
     }
 }
 

@@ -8,7 +8,7 @@ use std::{
 };
 
 use glam::{IVec2, IVec3, Vec3Swizzles};
-use voxelith_climate::Latitude;
+use voxelith_climate::{Hemisphere, Latitude};
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
     ChunkCells, LocalIndex, SEA_LEVEL, WORLD_HEIGHT,
@@ -17,7 +17,7 @@ use voxelith_core::{
 use typed_builder::TypedBuilder;
 
 use super::camp::Camp;
-use crate::{ColumnRules, Generator, column::ColumnSites};
+use crate::{ColumnRules, Generator, area::IRect, column::ColumnSites};
 
 /// The top of one vertical line of blocks, as a walker meets it.
 #[derive(Clone, Copy)]
@@ -218,12 +218,7 @@ impl<'a> Survey<'a> {
         center: IVec2,
         radius: i32,
     ) -> impl Iterator<Item = IVec2> {
-        let size = IVec2::splat(CHUNK_SIZE);
-        let radius = IVec2::splat(radius);
-        let min = (center - radius).div_euclid(size);
-        let max = (center + radius).div_euclid(size);
-        (min.y..=max.y)
-            .flat_map(move |z| (min.x..=max.x).map(move |x| IVec2::new(x, z)))
+        IRect::at(center).grown(radius).columns()
     }
 
     /// Study every column that is still missing, on several threads.
@@ -301,7 +296,7 @@ impl<'a> Survey<'a> {
             places.filter(|p| !self.sites.contains_key(p)).collect();
         self.scout(&new);
         // Places in the same column share one look at its terrain.
-        let column = |p: IVec2| p.div_euclid(IVec2::splat(CHUNK_SIZE));
+        let column = |p: IVec2| BlockPos::level(p).column();
         new.sort_unstable_by_key(|&p| column(p).to_array());
         for places in new.chunk_by(|&a, &b| column(a) == column(b)) {
             let Some(&first) = places.first() else {
@@ -336,7 +331,7 @@ impl<'a> Survey<'a> {
             Site::builder()
                 .ground(ground)
                 .temperate(
-                    Latitude::at(p.y).northern
+                    Latitude::at(p.y).hemisphere == Hemisphere::North
                         && Self::TEMPERATE.contains(&surface.temperature),
                 )
                 .needs(self.promise(p))
@@ -397,7 +392,7 @@ impl<'a> Survey<'a> {
     /// Returns nothing if nobody can stand there, or if it lies in a ruin.
     pub(super) fn provisions(&mut self, ground: IVec3) -> Option<Provisions> {
         let center = ground.xz();
-        let own = [center.div_euclid(IVec2::splat(CHUNK_SIZE))].into_iter();
+        let own = [BlockPos::level(center).column()].into_iter();
         Self::study(self.world, &mut self.supplies, own, Supplies::of);
         if !matches!(self.floor(center), Floor::Dry(y) if y == ground.y + 1)
             || self.world.is_built(center)
@@ -478,7 +473,7 @@ impl Promise {
         let sites = world.terrain(column);
         let origin = column * CHUNK_SIZE;
         let berries: Vec<_> = rules.first_berries(origin.y).collect();
-        let northern = Latitude::at(origin.y).northern;
+        let northern = Latitude::at(origin.y).hemisphere == Hemisphere::North;
         let mut sticks = false;
         let mut temperate = [0; CHUNK_SIZE as usize];
         let mut camp = Camp::TREES.when(!sites.roots.is_empty());
@@ -647,7 +642,7 @@ mod tests {
     impl Survey<'_> {
         /// Judge a single place by its climate.
         fn is_temperate(&self, p: IVec2) -> bool {
-            let column = p.div_euclid(IVec2::splat(CHUNK_SIZE));
+            let column = BlockPos::level(p).column();
             let site = self.site(p, &self.world.terrain(column));
             site.is_some_and(|site| site.temperate)
         }
@@ -814,7 +809,7 @@ mod tests {
             if let Some(eater) = meal {
                 // As far as somebody at that place would go for it.
                 let p = eater + IVec2::X * Survey::RADIUS;
-                let column = p.div_euclid(IVec2::splat(CHUNK_SIZE));
+                let column = BlockPos::level(p).column();
                 let supplies = survey.supplies.get_mut(&column).unwrap();
                 supplies.meals.push((p, Survey::FOOD));
             }

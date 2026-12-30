@@ -84,8 +84,7 @@ impl ItemRegistry {
 
     /// Tell whether players can grip hot metal with an item.
     pub fn is_tongs(&self, item: &ItemDef) -> bool {
-        self.tag(Self::TONGS)
-            .is_some_and(|tag| item.tags.contains(&tag))
+        self.is_tagged(item, Self::TONGS)
     }
 }
 
@@ -211,13 +210,10 @@ impl Forge {
 
     /// Burn the coal for some hours, and heat what lies in it for as long as that lasts.
     pub(crate) fn burn(&mut self, hours: f32, content: &Content) -> FireEvents {
-        let spent = hours.max(0.).min(self.fuel_hours);
+        let spent = FireEvents::spend(&mut self.fuel_hours, hours);
         if spent <= 0. {
             return FireEvents::default();
         }
-        let before = f64::from(self.fuel_hours);
-        self.fuel_hours -= spent;
-        let spent = before - f64::from(self.fuel_hours);
         let def = content.fire.as_ref().and_then(|fire| fire.forge);
         let degrees = def.map_or(Hot::COLD, |def| def.degrees);
         self.heat = self.heated(spent, degrees, content);

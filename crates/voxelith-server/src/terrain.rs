@@ -7,8 +7,8 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Blank, BlockDef, BlockId, BlockPos, CellState, Chunk, ChunkPos, Content,
-    Face, Facing, Farm, ItemStack, LocalIndex, SignText, ToolKind,
+    Blank, BlockDef, BlockId, BlockPos, CellNote, CellState, Chunk, ChunkPos,
+    Content, Face, Facing, Farm, ItemStack, LocalIndex, SignText, ToolKind,
 };
 use voxelith_protocol::{
     AnvilChanged, BlankChanged, BlockBatch, BlockChanged, PlantTended,
@@ -278,7 +278,10 @@ impl TerrainWriter<'_, '_> {
                 );
                 self.lost.0.push(pos);
             }
-            if let Some(metal) = chunk.anvils.remove(&pos.local()) {
+            // The other notes go with the block, see [`Self::spill`].
+            if let Some(CellNote::Anvil(metal)) =
+                chunk.notes.remove(&pos.local())
+            {
                 self.drops.writer.write(DropSpawn::at_block(pos, metal));
             }
             // A changed pack can also leave contents in what is no container any more.
@@ -348,9 +351,8 @@ impl TerrainWriter<'_, '_> {
     /// Publish the progress on a blank.
     pub(crate) fn set_blank(&mut self, pos: BlockPos, blank: Blank) {
         let news = TerrainEvent::Blank(BlankChanged { pos, blank });
-        self.amend(pos, Some(news), |chunk, index| {
-            chunk.blanks.insert(index, blank);
-        });
+        let note = Some(CellNote::Blank(blank));
+        self.amend(pos, Some(news), |chunk, index| chunk.set_note(index, note));
     }
 
     /// Publish what lies on an anvil.
@@ -360,12 +362,8 @@ impl TerrainWriter<'_, '_> {
         stack: Option<ItemStack>,
     ) {
         let news = TerrainEvent::Anvil(AnvilChanged { pos, stack });
-        self.amend(pos, Some(news), |chunk, index| {
-            match stack {
-                Some(stack) => chunk.anvils.insert(index, stack),
-                None => chunk.anvils.remove(&index),
-            };
-        });
+        let note = stack.map(CellNote::Anvil);
+        self.amend(pos, Some(news), |chunk, index| chunk.set_note(index, note));
     }
 
     /// Let the part of a rope that somebody has hung up remember how worn it is. Nobody sees
@@ -379,9 +377,8 @@ impl TerrainWriter<'_, '_> {
             && let Some(def) = block.and_then(|it| content.blocks.def(it))
             && def.is_rope()
         {
-            self.amend(pos, None, |chunk, index| {
-                chunk.ropes.insert(index, left);
-            });
+            let note = Some(CellNote::Rope(left));
+            self.amend(pos, None, |chunk, index| chunk.set_note(index, note));
         }
     }
 
@@ -391,12 +388,10 @@ impl TerrainWriter<'_, '_> {
             pos,
             text: text.clone(),
         };
+        let note =
+            (text != SignText::default()).then_some(CellNote::Sign(text));
         self.amend(pos, Some(TerrainEvent::Sign(news)), |chunk, index| {
-            if text == SignText::default() {
-                chunk.signs.remove(&index);
-            } else {
-                chunk.signs.insert(index, text);
-            }
+            chunk.set_note(index, note);
         });
     }
 
@@ -681,7 +676,7 @@ impl TerrainWriter<'_, '_> {
                 pattern.map_or(1, |pattern| pattern.material(&blank))
             });
             let chunk = self.chunks.0.get(&pos.chunk());
-            let worn = chunk.and_then(|it| it.ropes.get(&pos.local()).copied());
+            let worn = chunk.and_then(|it| it.rope(pos.local()));
             let terms = LootTerms::builder()
                 .tool(tool)
                 .share(self.chunks.yields(pos, block, &content.blocks))
@@ -915,13 +910,7 @@ mod tests {
                     .unwrap();
                 let chunk = world.resource::<ChunkMap>().0.get(&pos.chunk());
                 assert_eq!(chunk.map(|it| it.dirty), loaded.then_some(true));
-                let notes = chunk.map(|it| {
-                    it.blanks.len()
-                        + it.anvils.len()
-                        + it.signs.len()
-                        + it.tended.len()
-                        + it.casts.len()
-                });
+                let notes = chunk.map(|it| it.notes.len() + it.tended.len());
                 assert_eq!(notes, loaded.then_some(1));
             }
         }

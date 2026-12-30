@@ -6,6 +6,7 @@ use voxelith_core::{
     Bar, BlockDef, BlockId, BlockPos, Content, Face, Facing, HammerMode,
     ItemStack, VoxelFace, Workpiece,
 };
+use voxelith_light::PackedLight;
 use voxelith_mesh::{ChunkMeshData, PackedTint};
 use voxelith_protocol::{Noise, WorldNoise};
 
@@ -95,7 +96,7 @@ impl Hammering {
 struct Shown {
     block: BlockId,
     stack: ItemStack,
-    light: u8,
+    light: PackedLight,
     glow: Glow,
 }
 

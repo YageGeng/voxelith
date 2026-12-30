@@ -23,8 +23,7 @@ impl Environment {
         let directory = root.join("base/textures/environment");
         let open = |name: &str| {
             let path = directory.join(name);
-            image::open(&path)
-                .map_err(|err| format!("{}: {err}", path.display()))
+            PixelArt::open(&path)
         };
         let mut sprite = |name| {
             Ok::<_, String>(images.add(Image::from(PixelArt(open(name)?))))

@@ -235,12 +235,7 @@ impl Wildlife {
     /// Tell the part of the local year since January at some time, which can exceed one.
     fn local_year(clock: &WorldClock, home: BlockPos, time: GameTime) -> f64 {
         let north = time.year_rel(&clock.calendar());
-        let shift = if Latitude::at(home.0.z).northern {
-            0.
-        } else {
-            0.5
-        };
-        north + shift
+        north + Latitude::at(home.0.z).hemisphere.year_shift()
     }
 
     /// Tell how fat wild animals are around a place at this time of the year.

@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use glam::{DVec2, IVec2};
-use voxelith_core::CHUNK_SIZE;
+use voxelith_core::{BlockPos, CHUNK_SIZE};
 
 use super::{
     Planner,
@@ -78,7 +78,7 @@ impl<'a> Rock<'a> {
         if let Some(land) = self.lands.get(tile) {
             return read(land, index);
         }
-        let column = p.div_euclid(IVec2::splat(CHUNK_SIZE));
+        let column = BlockPos::level(p).column();
         let line = IRect { min: p, max: p };
         read(&ColumnPass::new(self.world, column).build_part(line), 0)
     }

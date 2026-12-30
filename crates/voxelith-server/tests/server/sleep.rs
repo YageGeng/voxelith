@@ -494,7 +494,7 @@ fn work_and_weapons_wake_the_sleeper() {
                 let text = SignText::try_from("up".to_owned()).unwrap();
                 h.send(0, WriteSign { pos, text });
             },
-            |h, pos| h.layer(pos).signs.contains_key(&pos.local()),
+            |h, pos| h.layer(pos).sign(pos.local()).is_some(),
         ),
         (
             "base:soil-low",

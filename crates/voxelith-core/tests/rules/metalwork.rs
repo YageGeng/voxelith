@@ -9,8 +9,8 @@ use std::{
 
 use glam::{IVec3, ivec3};
 use voxelith_core::{
-    BlockId, BlockPos, Cast, CastStop, Casting, CharStage, Charring, Chunk,
-    ChunkCells, ChunkPos, ChunkStorage, Content, Cover, CoverFlaw, Face,
+    BlockId, BlockPos, Cast, CastStop, Casting, CellNote, CharStage, Charring,
+    Chunk, ChunkCells, ChunkPos, ChunkStorage, Content, Cover, CoverFlaw, Face,
     FireContent, FireState, Firmness, Forge, ForgeAction, ForgeStop, Hot,
     Inventory, ItemStack, Load, LocalIndex, Melt, PourStop, Rooms, SavedStack,
     Smoulder,
@@ -811,15 +811,17 @@ fn metalwork_survives_a_save() {
     }
     let melt = Some(Melt { metal, units: 55 });
     let hot = Some(Hot::new(900, 31.));
-    chunk.casts.insert(full, Cast { uses: 5, melt, hot });
+    chunk
+        .notes
+        .insert(full, CellNote::Cast(Cast { uses: 5, melt, hot }));
     let used = Cast {
         uses: 2,
         ..sword.fresh()
     };
-    chunk.casts.insert(worn, used);
+    chunk.notes.insert(worn, CellNote::Cast(used));
     let bytes = chunk.to_saved_bytes(content);
     let back = Chunk::from_saved_bytes(&bytes, content).unwrap();
-    assert_eq!((&back.fires, &back.casts), (&chunk.fires, &chunk.casts));
+    assert_eq!((&back.fires, &back.notes), (&chunk.fires, &chunk.notes));
     // A block that goes takes its state along, and pays out what was in it.
     let left = fires.replace(&mut chunk, pile, BlockId::AIR);
     assert_eq!(left, [smithy.stack("firewood", 15)]);
@@ -829,7 +831,7 @@ fn metalwork_survives_a_save() {
         (777., coals.work.unwrap().load)
     });
     chunk.set_edited(full, BlockId::AIR);
-    assert!(!chunk.casts.contains_key(&full));
+    assert!(!chunk.cast(full).is_some());
     // Damaged states make the whole file corrupt instead of a strange world.
     for (state, block) in [
         (
@@ -886,7 +888,9 @@ fn metalwork_survives_a_save() {
     }
     let mut chunk = Chunk::uniform(BlockId::AIR);
     chunk.set_edited(full, sword.mould);
-    chunk.casts.insert(full, Cast { uses: 0, melt, hot });
+    chunk
+        .notes
+        .insert(full, CellNote::Cast(Cast { uses: 0, melt, hot }));
     let bytes = chunk.to_saved_bytes(content);
     Chunk::from_saved_bytes(&bytes, content).unwrap_err();
 }
@@ -982,7 +986,7 @@ fn impossible_metal_leaves_the_rest() {
     let load = |cast| {
         let mut chunk = Chunk::uniform(BlockId::AIR);
         chunk.set_edited(at, sword.mould);
-        chunk.casts.insert(at, cast);
+        chunk.notes.insert(at, CellNote::Cast(cast));
         let bytes = chunk.to_saved_bytes(content);
         Chunk::from_saved_bytes(&bytes, content).unwrap()
     };
@@ -991,7 +995,7 @@ fn impossible_metal_leaves_the_rest() {
         melt: Some(Melt { metal, units: 999 }),
         hot: None,
     };
-    let kept = load(cast).casts[&at];
+    let kept = load(cast).cast(at).expect("a note");
     assert_eq!(kept.melt, Some(Melt { metal, units: 100 }));
     assert_eq!(kept.hot, Some(Hot::new(Hot::COLD, 0.)));
     let stone = smithy.stack("stone", 1).item;
@@ -999,5 +1003,5 @@ fn impossible_metal_leaves_the_rest() {
         metal: stone,
         units: 50,
     });
-    assert!(load(Cast { melt, ..cast }).casts.is_empty());
+    assert!(load(Cast { melt, ..cast }).notes.is_empty());
 }

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockId, BlockPos, Content, Face, Furniture, Inventory, ItemId, ItemStack,
-    Trader, Ware, Wares, content::Quotable,
+    BlockId, BlockPos, Content, Face, Furniture, HOURS_PER_DAY, Inventory,
+    ItemId, ItemStack, Trader, Ware, Wares, content::Quotable,
 };
 
 /// The two sides of a price list, named by what the trader does.
@@ -188,7 +188,7 @@ impl Quotable for Stall {
     /// Tell the rules that hold for all traders.
     fn rule(field: &str) -> Option<f64> {
         Some(match field {
-            "days" => Self::WEEK / 24.,
+            "days" => Self::WEEK / HOURS_PER_DAY,
             "fresh" => f64::from(Self::FRESH) * 100.,
             "whole" => f64::from(Self::WHOLE),
             _ => return None,
@@ -198,7 +198,7 @@ impl Quotable for Stall {
 
 impl Stall {
     /// The hours between two visits.
-    pub const WEEK: f64 = 7. * 24.;
+    pub const WEEK: f64 = 7. * HOURS_PER_DAY;
     /// A price is off the usual one by this share at the most, before it is rounded to whole
     /// coins.
     pub const HAGGLE: f64 = 0.2;
@@ -449,19 +449,11 @@ impl Inventory {
     fn receive(
         &mut self,
         piece: ItemStack,
-        mut count: u32,
+        count: u32,
         content: &Content,
     ) -> Vec<ItemStack> {
-        let def = content.items.def(piece.item);
-        let most = def.map_or(1, |def| def.max_stack.max(1));
-        let mut rest = Vec::new();
-        while count > 0 {
-            let part = count.min(most.into());
-            count -= part;
-            let count = part as u16;
-            rest.extend(self.insert(ItemStack { count, ..piece }, content));
-        }
-        rest
+        let stacks = piece.in_stacks(count, content);
+        stacks.filter_map(|it| self.insert(it, content)).collect()
     }
 }
 

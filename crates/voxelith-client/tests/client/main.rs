@@ -4,6 +4,7 @@ mod chunks;
 mod climate;
 mod harness;
 mod items;
+mod keys;
 mod light;
 mod render;
 mod session;

@@ -10,6 +10,7 @@ use typed_builder::TypedBuilder;
 
 use super::{
     ContentError, Habitat, ItemId, ItemRegistry, Quotable, StoreKind,
+    Translations,
     def::Remap,
     pack::{Known, PackBook, PackFile, PackLoader},
 };
@@ -540,7 +541,7 @@ impl AnimalDef {
 
     /// Name the text with the name of this species.
     pub fn name_key(&self) -> String {
-        format!("animal.{}", self.code.replace(':', "."))
+        Translations::key("animal", &self.code)
     }
 
     /// Give the width and the height of this animal at its age.

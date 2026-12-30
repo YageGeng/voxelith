@@ -85,10 +85,7 @@ impl Surroundings<'_, '_> {
     fn days_left(&self, pos: BlockPos, growth: Regrowth) -> Option<u32> {
         let planted = *self.tended.get(pos)?;
         let left = growth.due(pos, planted) - self.clock.now().total_hours;
-        // The server looks after plants once an hour, so the last day never ends early.
-        #[expect(clippy::cast_sign_loss, reason = "at least one day is left")]
-        let days = (left / 24.).ceil().max(1.) as u32;
-        Some(days)
+        Some(voxelith_core::days_left(left))
     }
 
     /// Foretell what becomes of a cutting or a filled bin by the rules of the server.
@@ -194,7 +191,7 @@ impl Surroundings<'_, '_> {
         let degrees = cast.degrees(self.clock.now().total_hours);
         let metal = cast.melt.and_then(|it| content.metals.get(it.metal));
         let hard = metal.map_or(0., |metal| f64::from(metal.forges()));
-        let minutes = (degrees - hard).max(0.) / Hot::COOLING;
+        let minutes = Hot::minutes_until(degrees, hard);
         let firmness =
             metal.map_or(Firmness::Hard, |metal| metal.firmness(degrees));
         Some(
@@ -247,8 +244,8 @@ impl Surroundings<'_, '_> {
         let metal = content.workpiece(stack)?.metal;
         let hours = self.clock.now().total_hours;
         let degrees = stack.degrees(hours);
-        let left = (degrees - f64::from(metal.forges())).max(0.);
-        let left = left / Hot::COOLING / 60.;
+        let minutes = Hot::minutes_until(degrees, metal.forges().into());
+        let left = minutes / 60.;
         let pace = self.climate.fields.calendar().game_hours_per_real_second();
         Some(Insight::Heat {
             degrees: Hot::shown(degrees),
@@ -272,7 +269,7 @@ impl Insight {
 mod tests {
     use std::sync::Arc;
 
-    use voxelith_core::{CellState, ChunkPos};
+    use voxelith_core::{CellState, ChunkPos, HOURS_PER_DAY};
     use voxelith_protocol::{BlockBatch, PlantTended, TerrainEvent};
 
     use super::*;
@@ -298,8 +295,7 @@ mod tests {
             session.0.update();
             let world = session.0.world();
             let now = world.resource::<ClientClock>().now().total_hours;
-            #[expect(clippy::cast_sign_loss, reason = "a day is left")]
-            let days = ((growth.due(pos, 0) - now) / 24.).ceil().max(1.) as u32;
+            let days = voxelith_core::days_left(growth.due(pos, 0) - now);
             let insight = *world.resource::<Insight>();
             assert_eq!(insight, Insight::Days(days), "{}", about.code);
         }
@@ -340,7 +336,7 @@ mod tests {
                 session.0.update();
                 let world = session.0.world();
                 let now = world.resource::<ClientClock>().now().total_hours;
-                let left = (growth.due(pos, hour) - now) / 24.;
+                let left = (growth.due(pos, hour) - now) / HOURS_PER_DAY;
                 assert!((9. ..=14.).contains(&left), "{left}");
                 #[expect(clippy::cast_sign_loss, reason = "checked above")]
                 let days = left.ceil() as u32;

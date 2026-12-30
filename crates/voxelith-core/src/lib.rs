@@ -66,8 +66,8 @@ pub use charcoal::{
 };
 // Share cell state and saved drops without coupling core storage to Bevy.
 pub use chunk::{
-    CellState, Chunk, ChunkCells, ChunkStorage, CodecError, EnvOffset,
-    SavedItem,
+    CellNote, CellState, Chunk, ChunkCells, ChunkStorage, CodecError,
+    EnvOffset, SavedItem,
 };
 // Share model geometry and grip metadata without exposing the pack parser.
 pub use content::{
@@ -102,9 +102,9 @@ pub use farm::{
 pub use fauna::Fauna;
 // Share the same negotiated fire IDs and click priorities on both peers.
 pub use fire::{
-    Ash, Brine, CookingPot, FireContent, FireEvents, FireState, ForgeDef,
-    Hearth, HearthDef, HearthView, KilnFire, Lamp, Lighter, PitAction, PitTop,
-    Pot, Rack,
+    Ash, Brine, Coals, CookingPot, FireContent, FireEvents, FireState,
+    ForgeDef, Hearth, HearthDef, HearthView, KilnFire, Lamp, Lighter,
+    PitAction, PitTop, Pot, Rack,
 };
 pub use forge::{Forge, ForgeAction, ForgeStop, ForgeView};
 pub use herd::{
@@ -149,6 +149,30 @@ pub use vitals::{
 };
 pub use voxels::VoxelLayer;
 
+/// Hours in one day of the world. Every rule that counts in days converts through this, and
+/// the calendar of the climate crate takes it from here.
+pub const HOURS_PER_DAY: f64 = 24.;
+
+/// Count the days that are left of so many hours, rounded up, and at least one: the last day
+/// never ends early, because the server looks at slow things once an hour.
+#[expect(clippy::cast_sign_loss, reason = "at least one day is left")]
+pub fn days_left(hours: f64) -> u32 {
+    (hours / HOURS_PER_DAY).ceil().max(1.) as u32
+}
+
+/// Wrap an angle in radians into [-π, π), so that a turn takes the short way. Owner-less
+/// math that every animated figure shares.
+pub fn wrap_angle(angle: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
+/// Tell what share of the way to a target an exponential approach with this time constant
+/// covers in so many seconds, independent of the frame rate.
+pub fn approach(seconds: f32, time: f32) -> f32 {
+    1. - (-seconds / time).exp()
+}
+
 /// Clamp and ease a unit fraction. This owner-less cubic is pure math shared
 /// by terrain and tinting (f32) and the clock and sun (f64).
 pub fn smoothstep<T: num_traits::Float>(x: T) -> T {
@@ -175,5 +199,23 @@ impl SplitMix64 {
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
+    }
+
+    /// Turn the top 53 of some random bits into a fraction in [0, 1). Rounding can never
+    /// reach the end.
+    pub fn unit(bits: u64) -> f64 {
+        (bits >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    /// Turn the top 24 of some random bits into a fraction in [0, 1) that survives the
+    /// conversion to `f32`.
+    pub fn unit_f32(bits: u64) -> f32 {
+        (bits >> 40) as f32 / (1_u32 << 24) as f32
+    }
+
+    /// Pick a whole number between two others with some random bits. Both are possible.
+    pub fn within(bits: u64, [min, max]: [i32; 2]) -> i32 {
+        let count = u64::from(max.abs_diff(min)) + 1;
+        min.min(max) + (bits % count) as i32
     }
 }

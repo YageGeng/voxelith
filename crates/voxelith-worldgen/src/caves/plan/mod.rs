@@ -81,7 +81,7 @@ impl<'a> Planner<'a> {
             max: square * size + size - 2,
         };
         let inside = |p: IVec2| {
-            let pos = BlockPos(p.extend(0).xzy());
+            let pos = BlockPos::level(p);
             world.rules().border.contains_block(pos)
         };
         let draw = world.rules().seed.at(square, 0);
@@ -191,7 +191,7 @@ impl<'a> Planner<'a> {
     fn shares(&self, ways: &[Box<[BlockPos]>]) -> HashMap<IVec2, Share> {
         let mut shares: HashMap<_, Share> = HashMap::new();
         for (p, line) in self.dug.iter() {
-            let pos = BlockPos(p.extend(0).xzy());
+            let pos = BlockPos::level(p);
             let index = pos.local().column() as u16;
             let share = shares.entry(pos.column()).or_default();
             share.hollows.extend(line.iter().map(|&it| (index, it)));
@@ -236,7 +236,7 @@ impl<'a> Planner<'a> {
 
     /// Draw a number from zero up to one.
     fn unit(&mut self) -> f64 {
-        (self.rng.draw() >> 11) as f64 / (1_u64 << 53) as f64
+        SplitMix64::unit(self.rng.draw())
     }
 
     /// Draw from an interval.

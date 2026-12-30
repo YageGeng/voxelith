@@ -11,7 +11,9 @@ use super::{
     def::Remap,
     pack::{PackFile, PackLoader},
 };
-use crate::{BlockId, BlockPos, CellState, Farm, ItemDef, Nutrient};
+use crate::{
+    BlockId, BlockPos, CellState, Farm, HOURS_PER_DAY, ItemDef, Nutrient,
+};
 
 /// One kind of crop, known to all of its living blocks.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
@@ -55,7 +57,7 @@ impl Quotable for Crop {
             "lasts" => self.wild?.days[0].to_string(),
             "back" => self.wild?.days[1].to_string(),
             _ => {
-                let amount = self.needs.get(Nutrient::named(field)?)?;
+                let amount = Nutrient::named(field)?.of(&self.needs);
                 amount.abs().to_string()
             },
         })
@@ -87,7 +89,7 @@ impl Crop {
     /// Tell what share of one stage passes in an ideal hour.
     pub(crate) fn hourly(&self) -> f32 {
         // The ripe plant is the end of the last of five steps.
-        (Self::STAGES - 1) as f32 / (self.days * 24.)
+        (Self::STAGES - 1) as f32 / (self.days * HOURS_PER_DAY as f32)
     }
 
     /// Slow the growth down toward both ends of the window, and stop it beyond them.
@@ -147,7 +149,8 @@ impl WildCrop {
         now: f64,
         picked: Option<u32>,
     ) -> BlockId {
-        let [ripe, young] = self.days.map(|days| f64::from(days) * 24.);
+        let [ripe, young] =
+            self.days.map(|days| f64::from(days) * HOURS_PER_DAY);
         let cycle = ripe + young;
         let age = match picked {
             Some(hour) => now - f64::from(hour) + ripe,

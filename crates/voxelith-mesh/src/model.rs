@@ -170,13 +170,9 @@ impl Variation {
     /// Both halves of a tall plant and all links of a vine must agree, so plants
     /// ignore the height. Stacked leaves differ from each other.
     fn new(block: &MeshBlock, world: BlockPos) -> Self {
-        let IVec3 { x, mut y, z } = world.0;
-        if block.shape.is_plant() {
-            y = 0;
-        }
-        let [x, y, z] = [x, y, z].map(|axis| u64::from(axis.cast_unsigned()));
-        let column = SplitMix64((x << 32) | z).draw();
-        Self(SplitMix64(column ^ y).draw())
+        let y = if block.shape.is_plant() { 0 } else { world.0.y };
+        let y = u64::from(y.cast_unsigned());
+        Self(SplitMix64(world.column_hash() ^ y).draw())
     }
 
     /// Pick one of the interchangeable models.

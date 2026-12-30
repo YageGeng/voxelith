@@ -1,8 +1,8 @@
 //! Anvils: hot metal on them, the blows of a hammer, and what becomes of it.
 use bevy::prelude::*;
 use voxelith_core::{
-    Bar, Billet, BlockId, BlockPos, DamageCause, Facing, Feat, GameMode,
-    HammerBlow, HammerMode,
+    Bar, Billet, BlockId, BlockPos, CellNote, DamageCause, Facing, Feat,
+    GameMode, HammerBlow, HammerMode,
     HeldSlot::{Hotbar, Offhand},
     Hot, ItemId, ItemStack, Load, Quality, Smithing,
 };
@@ -64,7 +64,7 @@ impl Harness {
 
     /// Look at what lies on the anvil.
     fn metal(&self, pos: BlockPos) -> Option<ItemStack> {
-        self.layer(pos).anvils.get(&pos.local()).copied()
+        self.layer(pos).anvil(pos.local()).copied()
     }
 
     /// Read the work on the anvil.
@@ -161,14 +161,16 @@ fn only_tongs_move_hot_metal() {
         h.pump(2);
         assert_eq!(h.metal(pos).is_some(), moves, "{degrees} {has_tongs}");
         // The same rule on the way back.
-        h.layer_mut(pos).anvils.insert(pos.local(), ingot);
+        h.layer_mut(pos)
+            .notes
+            .insert(pos.local(), CellNote::Anvil(ingot));
         h.player(0).inventory.hotbar[0] = None;
         h.interact(0, pos, Hotbar(0));
         h.pump(2);
         assert_eq!(h.metal(pos).is_none(), moves, "{degrees} {has_tongs}");
         let taken = h.player(0).inventory.hotbar[0];
         assert_eq!(taken, moves.then_some(ingot));
-        h.layer_mut(pos).anvils.clear();
+        h.layer_mut(pos).notes.clear();
     }
     assert!(h.drops().is_empty());
 }
@@ -188,7 +190,7 @@ fn an_anvil_holds_a_single_piece() {
     h.pump(2);
     assert_eq!(h.metal(pos).map(|it| it.count), Some(1));
     assert_eq!(h.owned(0, "base:copper-ingot"), 1);
-    h.layer_mut(pos).anvils.clear();
+    h.layer_mut(pos).notes.clear();
     for code in ["base:stone", "base:copper-nugget", "base:copper-hammer"] {
         h.in_hand(0, code, 1);
         h.interact(0, pos, Hotbar(0));
@@ -294,7 +296,9 @@ fn invalid_blows_change_nothing() {
             hot: Some(Hot::new(degrees, h.hours())),
             ..before
         };
-        h.layer_mut(pos).anvils.insert(pos.local(), cold);
+        h.layer_mut(pos)
+            .notes
+            .insert(pos.local(), CellNote::Anvil(cold));
         h.strike(0, pos, blow);
         assert_eq!(h.metal(pos) != Some(cold), moves, "{degrees}");
     }
@@ -311,11 +315,15 @@ fn invalid_blows_change_nothing() {
             ..before
         },
     ] {
-        h.layer_mut(pos).anvils.insert(pos.local(), stack);
+        h.layer_mut(pos)
+            .notes
+            .insert(pos.local(), CellNote::Anvil(stack));
         h.strike(0, pos, blow);
         assert_eq!(h.metal(pos), Some(stack));
     }
-    h.layer_mut(pos).anvils.insert(pos.local(), before);
+    h.layer_mut(pos)
+        .notes
+        .insert(pos.local(), CellNote::Anvil(before));
     h.survival().vitals.dead = Some(DamageCause::Fall);
     h.strike(0, pos, blow);
     assert_eq!(h.metal(pos), Some(before));
@@ -368,7 +376,7 @@ fn a_broken_anvil_returns_everything() {
         // Creative players get no blocks out of their own edits.
         assert_eq!(anvils, usize::from(!creative || ground));
         assert_eq!(drops.len(), 1 + anvils);
-        assert!(h.layer(pos).anvils.is_empty());
+        assert!(h.layer(pos).notes.is_empty());
     }
 }
 
@@ -420,7 +428,12 @@ fn work_on_an_anvil_outlasts_a_restart() {
     let mut h = h.restart();
     assert_eq!(h.metal(pos), metal);
     let sent = h.received::<ChunkData>(0).iter();
-    let mut sent = sent.flat_map(|data| data.anvils.values());
+    let mut sent = sent.flat_map(|data| {
+        data.notes.values().filter_map(|note| match note {
+            CellNote::Anvil(stack) => Some(stack),
+            _ => None,
+        })
+    });
     assert_eq!((sent.next(), sent.next()), (metal.as_ref(), None));
     assert!(!h.layer(pos).dirty);
     let (next, _) = Harness::blow(&shape, h.billet(pos).bar).unwrap();
@@ -447,12 +460,16 @@ fn walls_keep_hands_off_the_anvil() {
         for at in wall {
             h.stamp(at, block);
         }
-        h.layer_mut(pos).anvils.insert(pos.local(), whole);
+        h.layer_mut(pos)
+            .notes
+            .insert(pos.local(), CellNote::Anvil(whole));
         h.craft(0, pos, Choose(knife));
         h.pump(2);
         let chosen = h.billet(pos).output;
         assert_eq!(chosen, if open { knife } else { shape.output });
-        h.layer_mut(pos).anvils.insert(pos.local(), whole);
+        h.layer_mut(pos)
+            .notes
+            .insert(pos.local(), CellNote::Anvil(whole));
         h.player(0).inventory.hotbar[0] = hammer;
         h.strike(0, pos, blow);
         assert_eq!(h.billet(pos).bar == struck, open, "a blow");
@@ -461,7 +478,7 @@ fn walls_keep_hands_off_the_anvil() {
         h.interact(0, pos, Hotbar(0));
         h.pump(2);
         assert_eq!(h.metal(pos), on_anvil.filter(|_| !open), "taken");
-        h.layer_mut(pos).anvils.clear();
+        h.layer_mut(pos).notes.clear();
         h.player(0).inventory.hotbar[0] = Some(ingot);
         h.interact(0, pos, Hotbar(0));
         h.pump(2);

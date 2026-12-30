@@ -115,7 +115,7 @@ impl Harness {
     /// Find the next hour from now on with this season around the spawn.
     pub fn next(&self, season: Season) -> f64 {
         let clock = self.server.world().resource::<WorldClock>();
-        let north = Latitude::at(self.spawn.z as i32).northern;
+        let north = Latitude::at(self.spawn.z as i32).hemisphere;
         let start = clock.time().total_hours.ceil();
         let hours = (0..10_000).map(|step| start + f64::from(step));
         let hour = hours.into_iter().find(|&total_hours| {

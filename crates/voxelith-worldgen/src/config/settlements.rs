@@ -161,7 +161,7 @@ type Piece = Option<(BlockId, Option<Facing>)>;
 
 impl Settlement {
     /// More places than this would keep a new world waiting.
-    const TRIES: u32 = 32;
+    pub(crate) const TRIES: u32 = 32;
     /// Every kind draws from channels of its own, and there are no more.
     const KINDS: usize =
         (WorldSeed::LIST / WorldSeed::SETTLEMENT_KIND) as usize;

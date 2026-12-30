@@ -7,7 +7,7 @@ use bevy::{
 use std::sync::Arc;
 use typed_builder::TypedBuilder;
 pub use voxelith_climate::WeatherSample;
-use voxelith_climate::{ClimateClock, GameTime, Latitude};
+use voxelith_climate::{ClimateClock, GameTime, Hemisphere, Latitude};
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkPos,
     Colormap, ColormapId, SeasonTint, TintSample,
@@ -113,14 +113,17 @@ impl ClimateColumn {
         &self,
         map: &Colormap,
         [south, north]: [SeasonTint; 2],
-        rows: &[(bool, f32); CHUNK_SIZE as usize],
+        rows: &[(Hemisphere, f32); CHUNK_SIZE as usize],
     ) -> Box<[PackedTint; COLUMN_CELLS]> {
         let mut colors = Box::new([PackedTint::default(); COLUMN_CELLS]);
         let (lines, _) = colors.as_chunks_mut::<{ CHUNK_SIZE as usize }>();
-        for (z, (line, &(northern, offset))) in
+        for (z, (line, &(hemisphere, offset))) in
             lines.iter_mut().zip(rows).enumerate()
         {
-            let season = if northern { north } else { south };
+            let season = match hemisphere {
+                Hemisphere::North => north,
+                Hemisphere::South => south,
+            };
             for (x, cell) in line.iter_mut().enumerate() {
                 let mean = self.grid.temperature_at(x as u8, z as u8);
                 let rain = self.grid.rainfall_at(x as u8, z as u8);
@@ -256,8 +259,8 @@ impl ClientClimate {
             .as_ref()
             .is_none_or(|(cached, _)| *cached != bucket)
         {
-            let phases = [false, true]
-                .map(|north| bucket_time.season_rel(cfg, north) as f32);
+            let phases = [Hemisphere::South, Hemisphere::North]
+                .map(|side| bucket_time.season_rel(cfg, side) as f32);
             self.seasons = Some((
                 bucket,
                 maps.iter()
@@ -271,7 +274,7 @@ impl ClientClimate {
         let instant = self.fields.instant(&bucket_time);
         let rows: [_; CHUNK_SIZE as usize] = std::array::from_fn(|z| {
             let lat = Latitude::at(column.y * CHUNK_SIZE + z as i32);
-            (lat.northern, instant.seasonal_offset(&lat))
+            (lat.hemisphere, instant.seasonal_offset(&lat))
         });
         let colors = used
             .into_iter()
@@ -290,7 +293,7 @@ impl ClientClimate {
 
     /// Capture annual rain for cloud workers without cloning whole climate columns.
     pub fn annual_rainfall(&self, point: IVec2) -> Option<f32> {
-        let pos = BlockPos(IVec3::new(point.x, 0, point.y));
+        let pos = BlockPos::level(point);
         let grid = &self.columns.get(&pos.column())?.grid;
         let (x, _, z) = pos.local().xyz();
         Some(grid.rainfall_at(x, z))
@@ -468,7 +471,7 @@ mod tests {
                         .rainfall(grid.rainfall_at(x, z))
                         .sea(grid.sea_at(x, z))
                         .season(map.season_at(
-                            time.season_rel(&cfg, lat.northern) as f32,
+                            time.season_rel(&cfg, lat.hemisphere) as f32,
                         ))
                         .seasonal_temperature(
                             instant.seasonal_temperature(mean, &lat),

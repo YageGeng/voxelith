@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockId, BlockPos, ChunkCells, ChunkPos, Herd, Span, content::Quotable,
+    BlockId, BlockPos, ChunkCells, ChunkPos, HOURS_PER_DAY, Herd, Span,
+    content::Quotable,
 };
 
 /// The blocks that matter to bees.
@@ -221,7 +222,7 @@ impl Hive {
             _ => return,
         };
         if temperature >= Self::COLD {
-            self.progress += meadow.pace() * hours / 24. / days;
+            self.progress += meadow.pace() * hours / HOURS_PER_DAY / days;
         }
         // A step may end a little early by rounding, and nobody should wait for another one.
         if self.progress > 1. - 1e-9 {

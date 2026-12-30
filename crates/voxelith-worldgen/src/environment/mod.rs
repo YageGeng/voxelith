@@ -522,7 +522,7 @@ impl ColumnEnvironment {
 
     /// Use 24 high bits so the half-open interval survives conversion to f32.
     fn draw(seed: WorldSeed, p: IVec2, channel: u32) -> f32 {
-        (seed.at(p, 0).hash(channel) >> 40) as f32 / 16_777_216.
+        voxelith_core::SplitMix64::unit_f32(seed.at(p, 0).hash(channel))
     }
 
     /// Locate one cell of this column in the world.

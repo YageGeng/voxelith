@@ -213,7 +213,7 @@ impl MapPage {
             return;
         }
         let pos = frame.place(pixel).floor().as_ivec2();
-        let inside = BlockPos(IVec3::new(pos.x, 0, pos.y));
+        let inside = BlockPos::level(pos);
         if event.button != PointerButton::Secondary
             || !bounds.border.contains_block(inside)
         {

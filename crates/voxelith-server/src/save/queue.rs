@@ -957,11 +957,11 @@ mod tests {
         chunk.set_environment(index, world.resource::<Fires>().blocks.pit.lit);
         chunk.fires.insert(
             index,
-            voxelith_core::FireState::Pit {
+            voxelith_core::FireState::Pit(voxelith_core::Coals {
                 ash: 0.,
                 fuel_hours: 1.5,
                 top: None,
-            },
+            }),
         );
         world.resource_mut::<ChunkMap>().0.insert(pos, chunk);
         world.run_system_once(SaveQueue::autosave).unwrap();

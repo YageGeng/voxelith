@@ -3,6 +3,7 @@ use bevy::prelude::*;
 use voxelith_core::{BlockDef, Furniture, SignText};
 use voxelith_protocol::WriteSign;
 
+use crate::reports::Why;
 use crate::{
     Edits,
     budget::{Request, Requests},
@@ -32,11 +33,11 @@ impl Edits<'_, '_> {
         &mut self,
         player: Entity,
         WriteSign { pos, text }: &WriteSign,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         let block = self.reach().target(player, *pos)?;
         let def = self.content().blocks.def(block);
         if def.and_then(BlockDef::furniture) != Some(Furniture::Sign) {
-            return Err("not a sign");
+            return Err(Why::Rule("not a sign"));
         }
         let old = self.terrain.chunks.sign(*pos);
         if old.map_or("", SignText::as_str) == text.as_str() {

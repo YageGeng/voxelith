@@ -4,9 +4,9 @@ use std::path::Path;
 use glam::IVec3;
 use serde_json::{Value, json};
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, BlockSupport, CellState, Chunk, Content,
-    DropEntry, FireContent, FireState, Ingredient, ItemStack, Kiln, KilnAction,
-    KilnStage, KilnStep, Lighter, LocalIndex, Translations,
+    BlockId, BlockPos, BlockRegistry, BlockSupport, CellState, Chunk, Coals,
+    Content, DropEntry, FireContent, FireState, Ingredient, ItemStack, Kiln,
+    KilnAction, KilnStage, KilnStep, Lighter, LocalIndex, Translations,
 };
 
 use super::Fixtures;
@@ -579,11 +579,11 @@ fn kiln_timers_are_checked() {
     load(4000., Some(3)).unwrap();
     // Saves of earlier versions know the first two kinds by these numbers.
     for (number, fire) in [
-        FireState::<ItemStack>::Pit {
+        FireState::<ItemStack>::Pit(Coals {
             ash: 0.,
             fuel_hours: 1.,
             top: None,
-        },
+        }),
         FireState::Torch { hours_left: 1. },
         FireState::Kiln {
             hours_left: 1.,

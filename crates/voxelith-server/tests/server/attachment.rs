@@ -3,7 +3,9 @@ use std::fs;
 use bevy::math::{DVec3, IVec3};
 use serde_json::json;
 use voxelith_climate::CalendarConfig;
-use voxelith_core::{BlockId, BlockPos, Chunk, GameMode, LocalIndex, PitTop};
+use voxelith_core::{
+    BlockId, BlockPos, CellNote, Chunk, Coals, GameMode, LocalIndex, PitTop,
+};
 use voxelith_protocol::{BlockBatch, BlockChanged, ChunkData};
 use voxelith_server::{ChunkMap, WorldRules};
 
@@ -206,10 +208,10 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     ]
     .map(|code| h.id(code));
     let fire = h.raw_pit(3.);
-    let FireState::Pit {
+    let FireState::Pit(Coals {
         top: Some(PitTop::Rack(rack)),
         ..
-    } = fire
+    }) = fire
     else {
         unreachable!()
     };
@@ -223,7 +225,7 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     saved.fires.insert(pit, fire);
     saved.chests.insert(chest, slots);
     saved.set_edited(blank, blank_id);
-    saved.blanks.insert(blank, work);
+    saved.notes.insert(blank, CellNote::Blank(work));
     saved.set_edited(shell, shell_id);
     saved.set_edited(kiln, covered);
     saved.set_edited(pot, planted);
@@ -244,7 +246,7 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     assert_eq!(loaded.get(chest), chest_id);
     assert_eq!(loaded.chests.get(&chest), Some(&slots));
     assert_eq!(loaded.get(blank), blank_id);
-    assert_eq!(loaded.blanks.get(&blank), Some(&work));
+    assert_eq!(loaded.blank(blank).as_ref(), Some(&work));
     assert_eq!(loaded.get(shell), shell_id);
     assert_eq!(loaded.cell(kiln), covered);
     assert_eq!(loaded.cell(pot), planted);

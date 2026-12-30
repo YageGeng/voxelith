@@ -4,8 +4,8 @@ use std::time::Duration;
 use bevy::prelude::*;
 use voxelith_climate::CalendarConfig;
 use voxelith_core::{
-    BlockPos, ChestSlots, ClickButton, Feat, FireState, GameMode, HeldSlot,
-    HeldSlot::Hotbar, InventoryAction, PitTop, Rack, SlotRef,
+    BlockPos, ChestSlots, ClickButton, Coals, Feat, FireState, GameMode,
+    HeldSlot, HeldSlot::Hotbar, InventoryAction, PitTop, Rack, SlotRef,
 };
 use voxelith_protocol::{
     FarmBatch, FarmView, Hold, HoldUse, InventoryRequest, InventorySnapshot,
@@ -407,12 +407,14 @@ fn an_oven_works_for_a_player() {
         let h = Harness::open(save, 1);
         let pos = h.plot();
         let fire = FireState::Oven {
-            fuel_hours: 0.55,
-            top: Some(PitTop::Rack(Rack {
-                stack: h.stack("base:dough", 12),
-                cooked_hours: 0.,
-            })),
-            ash: 2.,
+            coals: Coals {
+                fuel_hours: 0.55,
+                top: Some(PitTop::Rack(Rack {
+                    stack: h.stack("base:dough", 12),
+                    cooked_hours: 0.,
+                })),
+                ash: 2.,
+            },
             heat: 0.,
         };
         h.seed_cell(BlockPos(pos.0 - IVec3::Y), "base:planks", None, start);
@@ -592,7 +594,7 @@ fn a_builder_never_pays() {
     h.interact(0, pos, Hotbar(0));
     kept(&mut h, "log-oak", 2);
     let fuel = h.layer(pos).fires[&pos.local()];
-    let FireState::Pit { fuel_hours, .. } = fuel else {
+    let FireState::Pit(Coals { fuel_hours, .. }) = fuel else {
         unreachable!("no pit but {fuel:?}")
     };
     assert!(fuel_hours > 0.);
@@ -676,12 +678,8 @@ fn late_food_slows_the_batch_down() {
             cooked_hours: done,
         }));
         let fires = &mut h.layer_mut(pos).fires;
-        let (FireState::Pit { top, .. } | FireState::Oven { top, .. }) =
-            fires.get_mut(&pos.local()).expect("a fire")
-        else {
-            unreachable!("a hearth")
-        };
-        *top = first;
+        let fire = fires.get_mut(&pos.local()).expect("a fire");
+        fire.coals_mut().expect("a hearth").top = first;
         h.interact(0, pos, Hotbar(0));
         h.pump(2);
         let fire = &h.layer(pos).fires[&pos.local()];
@@ -693,12 +691,7 @@ fn late_food_slows_the_batch_down() {
         assert!((rack.cooked_hours - expected).abs() < 1e-9, "{rack:?}");
         // The heat that the first piece still lacked is no longer enough for anything.
         let mut fire = *fire;
-        let (FireState::Pit { fuel_hours, .. }
-        | FireState::Oven { fuel_hours, .. }) = &mut fire
-        else {
-            unreachable!("a hearth")
-        };
-        *fuel_hours = 12.;
+        fire.coals_mut().expect("a hearth").fuel_hours = 12.;
         let rules = h.content.fire.expect("fires");
         let (kind, _) = rules.hearth(h.block(pos)).expect("a hearth");
         let rules = rules.def(kind).expect("a hearth");

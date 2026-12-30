@@ -4,6 +4,7 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockShape, DisplayScale, Gear, ItemDef, ItemGrip, RenderLayer, ShapeBox,
 };
+use voxelith_light::PackedLight;
 use voxelith_mesh::{ChunkMeshData, ChunkMeshes};
 use voxelith_protocol::ItemPosition;
 
@@ -161,7 +162,11 @@ impl ItemShape {
     }
 
     /// Tag one layer with the light on it. Only glowing metal brings its own.
-    pub(super) fn light(&self, layer: RenderLayer, level: u8) -> MeshTag {
+    pub(super) fn light(
+        &self,
+        layer: RenderLayer,
+        level: PackedLight,
+    ) -> MeshTag {
         let glows = self.glows && layer == RenderLayer::Cutout;
         let level = if glows { Glow::lit(level) } else { level };
         MeshTag::new(level.into())

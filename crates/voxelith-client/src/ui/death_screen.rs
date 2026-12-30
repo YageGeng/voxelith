@@ -5,7 +5,7 @@ use bevy::{
     prelude::*,
     ui_widgets::{Activate, ActivateOnPress},
 };
-use voxelith_core::DamageCause;
+use voxelith_core::{DamageCause, Translations};
 use voxelith_protocol::Respawn;
 
 use super::{InventoryScreen, Style, UiFont, inventory_screen::InventoryView};
@@ -121,7 +121,7 @@ impl DeathScreen {
             DamageCause::Kick => "death.kick",
             DamageCause::Bees => "death.bees",
             DamageCause::Bite(species) => {
-                let advice = format!("death.{}", species.replace(':', "."));
+                let advice = Translations::key("death", species);
                 if locale.text(&advice) != advice {
                     return Cow::<str>::Owned(advice).into();
                 }

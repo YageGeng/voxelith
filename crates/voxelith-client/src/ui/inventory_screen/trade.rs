@@ -348,7 +348,7 @@ impl TradePart {
                 },
                 Self::Purse => {
                     let left = stall.left(clock.now().total_hours);
-                    let days = (left / 24.).ceil().max(1.);
+                    let days = voxelith_core::days_left(left);
                     let own = bags.coins(stall.trader.coin, content);
                     let args = [
                         ("own", own.to_string()),

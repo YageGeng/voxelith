@@ -125,9 +125,8 @@ impl ContainerGrid {
                 let tag =
                     tag.and_then(|tag| names.content.0.items.tag_name(tag));
                 if let Ok(mut text) = titles.get_mut(label) {
-                    text.0 = tag.map_or_else(String::new, |tag| {
-                        names.locale.text(&format!("tag.{tag}")).to_owned()
-                    });
+                    text.0 = tag
+                        .map_or_else(String::new, |tag| names.locale.tag(tag));
                 }
                 if let Ok(mut node) = cells.get_mut(label) {
                     node.display = Display::shown(tag.is_some());

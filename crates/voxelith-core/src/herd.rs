@@ -9,7 +9,10 @@ use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{AnimalDef, AnimalId, BlockPos, Chunk, Content, content::Quotable};
+use crate::{
+    AnimalDef, AnimalId, BlockPos, Chunk, Content, HOURS_PER_DAY,
+    content::Quotable,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -343,7 +346,8 @@ impl Individual {
 
     /// Tell how many hours one with these traits takes to grow up.
     fn maturing(def: &AnimalDef, traits: &Traits) -> f64 {
-        f64::from(def.mature_days * Traits::relief(traits.growth)) * 24.
+        f64::from(def.mature_days * Traits::relief(traits.growth))
+            * HOURS_PER_DAY
     }
 
     /// Tell the hour at which it has grown up or will have.
@@ -392,7 +396,7 @@ impl Individual {
         if matches!(self.plight, Plight::Dead { .. }) {
             return;
         }
-        let days = (now - self.hour).max(0.) / 24.;
+        let days = (now - self.hour).max(0.) / HOURS_PER_DAY;
         self.hour = now;
         let healed = f64::from(def.health) * Self::HEALING * days;
         self.health =
@@ -465,7 +469,7 @@ impl Individual {
         if self.generation < Self::STROKED || def.husbandry.is_none() {
             return false;
         }
-        if now - self.care.patted >= 24. {
+        if now - self.care.patted >= HOURS_PER_DAY {
             self.care.patted = now;
             self.tameness = (self.tameness + Self::PAT).min(1.);
         }
@@ -595,7 +599,7 @@ impl Herd {
     pub fn grow(&mut self, hours: f64) {
         // Animals that somebody has carried here have no land that feeds newcomers.
         if self.is_wild() {
-            let growth = Self::GROWTH * hours / 24.;
+            let growth = Self::GROWTH * hours / HOURS_PER_DAY;
             self.stock = Self::regrown(self.stock, self.room.into(), growth);
         }
     }

@@ -8,8 +8,8 @@ use std::{
 use glam::{IVec2, IVec3, Vec3Swizzles};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Abundance, BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, OreSign, Reading,
-    SEA_LEVEL, WORLD_HEIGHT,
+    Abundance, BlockId, BlockPos, CHUNK_SIZE, OreSign, Reading, SEA_LEVEL,
+    WORLD_HEIGHT,
 };
 
 use crate::{
@@ -363,7 +363,7 @@ impl Generator {
         let rules = self.rules();
         let roll = draw.unit(WorldSeed::LODE);
         let chance = f64::from(rule.chance * rules.abundance.factor());
-        let pos = BlockPos(middle.extend(0).xzy());
+        let pos = BlockPos::level(middle);
         if roll >= chance || !rules.border.contains_block(pos) {
             return false;
         }
@@ -576,8 +576,7 @@ impl ColumnPass<'_> {
                 if !area.contains(p.xz()) || !(1..WORLD_HEIGHT).contains(&p.y) {
                     continue;
                 }
-                let cell = p.y.cast_unsigned() as usize * COLUMN_CELLS
-                    + BlockPos(p).local().column();
+                let cell = ColumnCells::of(BlockPos(p));
                 // An inclusion takes the place of the lode itself, but never of bare rock.
                 for (i, (part, ore)) in parts.clone().enumerate() {
                     let draw = ore.draw(p);
@@ -617,7 +616,7 @@ impl ColumnPass<'_> {
                 if !self.area().contains(p) {
                     continue;
                 }
-                let index = BlockPos(p.extend(0).xzy()).local().column();
+                let index = BlockPos::level(p).local().column();
                 let surface = surfaces.get(index).expect("horizontal cell");
                 let Some(site) = SurfaceSite::new(surface, index) else {
                     continue;
@@ -737,7 +736,7 @@ mod tests {
             let stones = lodes.any(|lode| {
                 let ore = self.kinds().get(lode.ore).expect("copper");
                 lode.stones.iter().any(|p| {
-                    let column = BlockPos(p.extend(0).xzy()).column();
+                    let column = BlockPos::level(*p).column();
                     p.distance_squared(spawn) <= RADIUS * RADIUS
                         && Finished::of(self, column).blocks().any(
                             |(at, block)| {
@@ -1026,8 +1025,7 @@ mod tests {
         for lode in world.lodes_near(IRect::near(IVec2::ZERO, 700)) {
             assert!(lode.stones.len() <= 4);
             for &p in &lode.stones {
-                let column =
-                    Finished::of(&world, BlockPos(p.extend(0).xzy()).column());
+                let column = Finished::of(&world, BlockPos::level(p).column());
                 let ore = ores.get(lode.ore).unwrap();
                 let place = |y| p.extend(y).xzy();
                 let height = (0..WORLD_HEIGHT)
@@ -1070,9 +1068,8 @@ mod tests {
         let granite = pack.id("granite");
         let lodes = world.lodes_near(IRect::near(IVec2::ZERO, 700));
         let places = lodes.flat_map(|lode| lode.stones.to_vec());
-        let columns: HashSet<_> = places
-            .map(|p| BlockPos(p.extend(0).xzy()).column())
-            .collect();
+        let columns: HashSet<_> =
+            places.map(|p| BlockPos::level(p).column()).collect();
         let mut counts = [0; 2];
         for &column in &columns {
             let pass = ColumnPass::new(&world, column);

@@ -13,6 +13,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::{FirePit, ForgeWork};
 
+use crate::clock::MinuteTurn;
 use crate::{
     ChunkMap, ColumnLoader, Edits, PlayerInventory, WorldClock,
     environment::Environment, terrain::TerrainWriter, views::Locale,
@@ -210,13 +211,10 @@ impl Fires {
         mut environment: ResMut<'_, Environment>,
         clock: Res<'_, WorldClock>,
         loader: Res<'_, ColumnLoader>,
-        mut last: Local<'_, i64>,
+        mut minute: Local<'_, MinuteTurn>,
     ) {
         let now = clock.time();
-        let minute = (now.total_hours * 60.).floor() as i64;
-        if std::mem::replace(&mut *last, minute) == minute
-            || terrain.fires.active.is_empty()
-        {
+        if !minute.turned(&now) || terrain.fires.active.is_empty() {
             return;
         }
         let instant = environment.simulation.model.weather(&now);
@@ -572,7 +570,7 @@ mod tests {
         let mut chunk = Chunk::uniform(BlockId::AIR);
         let index = LocalIndex(0);
         blocks.replace(&mut chunk, index, blocks.pit.cold);
-        let batch = FireState::Pit {
+        let batch = FireState::Pit(voxelith_core::Coals {
             ash: 0.,
             fuel_hours: 2.,
             top: Some(PitTop::Rack(Rack {
@@ -584,7 +582,7 @@ mod tests {
                 .unwrap(),
                 cooked_hours: 0.125,
             })),
-        };
+        });
         chunk.fires.insert(index, batch);
         for block in [blocks.pit.lit, blocks.pit.cold] {
             assert!(blocks.replace(&mut chunk, index, block).is_empty());

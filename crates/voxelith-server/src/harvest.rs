@@ -43,7 +43,7 @@ impl Simulation {
         time: GameTime,
         picked: Option<u32>,
     ) -> bool {
-        let northern = Latitude::at(z).northern;
+        let northern = Latitude::at(z).hemisphere;
         let year =
             |time: GameTime| time.date(&self.calendar).local_year(northern);
         self.in_season(berry, z, time)
@@ -53,7 +53,7 @@ impl Simulation {
     /// Tell whether a bush that nobody has touched bears fruit in this month.
     fn in_season(&self, berry: &Berry, z: i32, time: GameTime) -> bool {
         let date = time.date(&self.calendar);
-        let month = date.local_month(Latitude::at(z).northern);
+        let month = date.local_month(Latitude::at(z).hemisphere);
         berry.months.contains(&month)
     }
 

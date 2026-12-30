@@ -539,7 +539,9 @@ mod tests {
                 ChunkData::builder()
                     .pos(chunk)
                     .cells(cells.into())
-                    .blanks([(index, blank)].into_iter().collect())
+                    .notes(
+                        [(index, voxelith_core::CellNote::Blank(blank))].into(),
+                    )
                     .build(),
             ));
             session.0.update();

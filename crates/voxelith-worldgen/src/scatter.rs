@@ -59,7 +59,7 @@ impl ColumnRules {
         let calendar = CalendarConfig::default();
         // The first month does not depend on the length of a month.
         let date = calendar.new_world_in(self.start).date(&calendar);
-        let month = date.local_month(Latitude::at(z).northern);
+        let month = date.local_month(Latitude::at(z).hemisphere);
         let forage = self.layers.forage.iter();
         forage
             .flat_map(|forage| &forage.berries)

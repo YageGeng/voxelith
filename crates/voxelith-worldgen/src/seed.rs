@@ -19,13 +19,12 @@ impl PositionSeed {
 
     /// Use exactly 53 random bits so rounding cannot produce the endpoint 1.0.
     pub(crate) fn unit(&self, channel: u32) -> f64 {
-        (self.hash(channel) >> 11) as f64 / (1_u64 << 53) as f64
+        voxelith_core::SplitMix64::unit(self.hash(channel))
     }
 
     /// Draw a whole number between two others, which are both possible.
-    pub(crate) fn between(&self, channel: u32, [min, max]: [i32; 2]) -> i32 {
-        let count = u64::from(max.abs_diff(min)) + 1;
-        min + (self.hash(channel) % count) as i32
+    pub(crate) fn between(&self, channel: u32, bounds: [i32; 2]) -> i32 {
+        voxelith_core::SplitMix64::within(self.hash(channel), bounds)
     }
 }
 
@@ -425,34 +424,81 @@ mod tests {
         }
     }
 
-    /// Every flower and water plant needs channels of its own, including later species.
+    /// Every channel, single or a range for a list, belongs to one feature only. Features with
+    /// a seed of their own (ores) still keep apart, so that a shared seed later costs nothing.
     #[test]
-    fn plant_channels_are_disjoint() {
+    fn channels_are_disjoint() {
         use WorldSeed as Seed;
-        let mut used = std::collections::HashSet::from([
-            Seed::CLIMATE,
-            Seed::SNOW_JITTER,
-            Seed::ICE_JITTER,
-            Seed::LANDFORM,
-            Seed::TREE_DENSITY,
-            Seed::SPECIES,
-            Seed::TREE_SEED,
-            Seed::TEMPERATURE,
-            Seed::RAINFALL,
-            Seed::FOREST,
-            Seed::COMMUNITY_DRAW,
-            Seed::VEGETATION_STACK,
-            Seed::FERN_DRAW,
-            Seed::VEGETATION_PICK,
-            Seed::VEGETATION_COVER,
-            Seed::BOLETE_DRAW,
-            Seed::BERRY_DRAW,
-            Seed::SCATTER_DRAW,
-            Seed::SHELL_PICK,
-            Seed::POOL_PATCH,
-            Seed::POOL_DEPTH,
-        ]);
-        for channels in [
+        let one = |channel: u32| (channel, 1);
+        let list = |channel: u32| (channel, Seed::LIST);
+        let mut spans = vec![
+            one(Seed::CLIMATE),
+            one(Seed::SNOW_JITTER),
+            one(Seed::ICE_JITTER),
+            one(Seed::LANDFORM),
+            one(Seed::TREE_DENSITY),
+            one(Seed::SPECIES),
+            one(Seed::TREE_SEED),
+            one(Seed::TEMPERATURE),
+            one(Seed::RAINFALL),
+            one(Seed::FOREST),
+            (Seed::DENSITY, Seed::STRATA - Seed::DENSITY),
+            list(Seed::STRATA),
+            list(Seed::FLOWER_PATCH),
+            list(Seed::FLOWER_DRAW),
+            one(Seed::SHELL_PICK),
+            one(Seed::COMMUNITY_DRAW),
+            one(Seed::VEGETATION_STACK),
+            one(Seed::FERN_DRAW),
+            one(Seed::VEGETATION_PICK),
+            one(Seed::VEGETATION_COVER),
+            one(Seed::BOLETE_DRAW),
+            one(Seed::BERRY_DRAW),
+            one(Seed::SCATTER_DRAW),
+            one(Seed::POOL_PATCH),
+            one(Seed::POOL_DEPTH),
+            list(Seed::BED_PATCH),
+            list(Seed::AQUATIC_RANGE),
+            list(Seed::AQUATIC_PATCH),
+            list(Seed::AQUATIC_DRAW),
+            list(Seed::REEF_PATCH),
+            list(Seed::DEPOSIT_PATCH),
+            // Two offsets, the chance, the size, then one channel for every try.
+            (Seed::DEN, 4 + crate::wildlife::Den::TRIES),
+            one(Seed::NEST),
+            one(Seed::RUIN),
+            one(Seed::RUIN_PLAN),
+            one(Seed::RUIN_TURN),
+            one(Seed::RUIN_PART),
+            (Seed::RUIN_DECAY, crate::config::Ruins::LOST),
+            list(Seed::SETTLEMENT),
+            list(Seed::OUTCROP_JITTER[0]),
+            list(Seed::OUTCROP_JITTER[1]),
+            list(Seed::OUTCROP_DRAW),
+            list(Seed::OUTCROP_SIZE),
+            list(Seed::OUTCROP_TURN),
+            one(Seed::ORE_FIELD),
+            one(Seed::LODE),
+            one(Seed::LODE_DEPTH),
+            one(Seed::LODE_SIZE),
+            one(Seed::LODE_HEIGHT),
+            one(Seed::LODE_TURN),
+            one(Seed::LODE_SLOPE),
+            one(Seed::LODE_STONES),
+            one(Seed::ORE_FILL),
+            one(Seed::ORE_GRADE),
+            one(Seed::ORE_CRYSTAL),
+            one(Seed::CAVE),
+            one(Seed::CAVE_PLAN),
+            one(Seed::CAVE_WAVE),
+            one(Seed::CAVE_DEN),
+            // The size of a cave den draws far above its pick.
+            one(Seed::CAVE_DEN + (1 << 16)),
+            one(Seed::DRIPSTONE),
+            one(Seed::DRIPSTONE_SIZE),
+            one(Seed::CRUST),
+        ];
+        for pair in [
             Seed::CLIMATE_JITTER,
             Seed::SITE,
             Seed::TREE_JITTER,
@@ -462,36 +508,26 @@ mod tests {
             Seed::BERRY_JITTER,
             Seed::SCATTER_JITTER,
             Seed::SEA_ROCKS,
+            Seed::RUIN_JITTER,
+            Seed::LODE_JITTER,
+            Seed::ORE_SHIFT,
         ] {
-            used.extend(channels);
+            spans.extend(pair.map(one));
         }
-        used.extend(Seed::CONTINENTS);
-        used.extend(Seed::REEF);
-        used.extend(Seed::DENSITY..Seed::STRATA);
-        // The last places of a full list count as well.
-        for i in (0..64).chain(Seed::LIST - 64..Seed::LIST) {
-            for channel in [
-                Seed::STRATA,
-                Seed::FLOWER_PATCH,
-                Seed::FLOWER_DRAW,
-                Seed::BED_PATCH,
-                Seed::REEF_PATCH,
-                Seed::DEPOSIT_PATCH,
-                Seed::AQUATIC_RANGE,
-                Seed::AQUATIC_PATCH,
-                Seed::AQUATIC_DRAW,
-                Seed::OUTCROP_JITTER[0],
-                Seed::OUTCROP_JITTER[1],
-                Seed::OUTCROP_DRAW,
-                Seed::OUTCROP_SIZE,
-                Seed::OUTCROP_TURN,
-            ] {
-                assert!(
-                    used.insert(channel + i),
-                    "entry {i} reuses channel {}",
-                    channel + i
-                );
-            }
+        spans.extend(Seed::CONTINENTS.map(one));
+        spans.extend(Seed::REEF.map(one));
+        // Every kind of settlement fits its tries into its own share of the list.
+        let tries = 1 + crate::config::Settlement::TRIES * Seed::SETTLEMENT_TRY;
+        assert!(
+            tries <= Seed::SETTLEMENT_KIND,
+            "{tries} settlement channels"
+        );
+        // Sorted by start, each span must end before the next one begins.
+        spans.sort_unstable();
+        for pair in spans.windows(2) {
+            let [(a, len), (b, _)] = pair else { continue };
+            let end = u64::from(*a) + u64::from(*len);
+            assert!(end <= u64::from(*b), "channels {a}+{len} reach into {b}");
         }
     }
 

@@ -5,7 +5,8 @@ use voxelith_core::{
 };
 use voxelith_protocol::PlayerPose;
 
-use crate::{DropSpawn, Edits, PlayerInventory};
+use crate::reports::Why;
+use crate::{Edits, PlayerInventory};
 
 impl Edits<'_, '_> {
     /// Stoke a forge, or move metal between the hand and the coals, by the rule that the
@@ -54,7 +55,7 @@ impl Edits<'_, '_> {
                         player.spend(slot, count);
                         None
                     },
-                    Err(stop) => Some(stop.key()),
+                    Err(stop) => Some(Why::from(stop.key())),
                 }
             },
             (Some(Ok(ForgeAction::Fill(count))), Some(held)) => {
@@ -71,8 +72,8 @@ impl Edits<'_, '_> {
                         player.spend(slot, count);
                         None
                     },
-                    Some(Err(stop)) => Some(stop.key()),
-                    None => Some("no metal in the hand"),
+                    Some(Err(stop)) => Some(Why::from(stop.key())),
+                    None => Some(Why::Rule("no metal in the hand")),
                 }
             },
             // Only an empty main hand takes anything out.
@@ -92,13 +93,11 @@ impl Edits<'_, '_> {
                 let rest: Vec<_> = rest.collect();
                 player.queue_snapshot();
                 *dirty = true;
-                for rest in rest {
-                    self.overflow(id, DropSpawn::at_feet(pose, rest));
-                }
+                self.no_room(id, pose, rest);
                 return;
             },
-            (Some(Err(stop)), _) => Some(stop.key()),
-            _ => Some("nothing to do with this in the hand"),
+            (Some(Err(stop)), _) => Some(Why::from(stop.key())),
+            _ => Some(Why::Idle),
         };
         match refused {
             Some(reason) => {

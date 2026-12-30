@@ -9,8 +9,9 @@ use voxelith_core::{
 use voxelith_protocol::{AnimalAct, Carrying, Noise, Pat, PlayerPose};
 
 use super::{Animal, Arms, Beasts, Leash};
+use crate::reports::Why;
 use crate::{
-    DropSpawn, PlayerInventory, PlayerVitals,
+    PlayerInventory, PlayerVitals,
     budget::{Request, Requests},
     edits::Reach,
     vitals::Assault,
@@ -60,22 +61,20 @@ impl Beasts<'_, '_> {
             let bags = &inventory.inventory;
             let hands = Reach::free_hand(state, carries).and_then(|()| {
                 let free = bags.is_empty_handed() && busy.insert(player);
-                free.then_some(()).ok_or("no free hands")
+                free.then_some(()).ok_or(Why::Rule("no free hands"))
             });
             let basket = bags.basket.is_some();
             let pose = pose.turned(message.yaw, message.pitch);
-            let pose = pose.ok_or(Reach::BLIND);
+            let pose = pose.ok_or(Why::Blind);
             let done = hands.and(pose).and_then(|pose| {
                 let sight = pose.ray(pose.look());
                 match beasts.in_reach(&world, sight, false) {
                     Some(animal) if message.bell => {
                         let bell = beasts.unhang(animal, player)?;
                         let content = world.content();
-                        if let Some(rest) = inventory.give(bell, content) {
-                            let drop = DropSpawn::at_feet(&pose, rest);
-                            let Beasts { reports, drops, .. } = &mut beasts;
-                            reports.overflow(drops, player, drop);
-                        }
+                        let rest = inventory.give(bell, content);
+                        let Beasts { reports, drops, .. } = &mut beasts;
+                        reports.no_room(drops, player, &pose, rest);
                         Ok(None)
                     },
                     Some(animal) => beasts.pat(animal, player, basket),
@@ -156,11 +155,13 @@ impl Beasts<'_, '_> {
         &mut self,
         target: Entity,
         who: Entity,
-    ) -> Result<Mut<'_, Animal>, &'static str> {
+    ) -> Result<Mut<'_, Animal>, Why> {
         let (_, animal) =
             self.animals.get_mut(target).map_err(|_gone| "no animal")?;
         if !animal.allows(who) {
-            return Err("it belongs to somebody else or is not free");
+            return Err(Why::Rule(
+                "it belongs to somebody else or is not free",
+            ));
         }
         Ok(animal)
     }
@@ -182,19 +183,19 @@ impl Beasts<'_, '_> {
         target: Entity,
         (who, bags): (Entity, &Inventory),
         bell: ItemId,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         let content = Arc::clone(&self.registry.0);
         let led = self.animals.get(target);
         let led = led.is_ok_and(|(_, it)| self.leads(who, bags, it));
         let mut animal = self.own(target, who)?;
         let def = content.animals.def(animal.pack.species);
         if def.and_then(AnimalDef::bell) != Some(bell) {
-            return Err("this is no bell for it");
+            return Err(Why::Rule("this is no bell for it"));
         }
         if animal.own.bell.is_some()
             || !Individual::is_owned(animal.own.generation, led)
         {
-            return Err("it has one already or belongs to nobody");
+            return Err(Why::Rule("it has one already or belongs to nobody"));
         }
         let at = animal.own.pos;
         animal.own.bell = Some(at);
@@ -210,7 +211,7 @@ impl Beasts<'_, '_> {
         &mut self,
         target: Entity,
         who: Entity,
-    ) -> Result<ItemId, &'static str> {
+    ) -> Result<ItemId, Why> {
         let content = Arc::clone(&self.registry.0);
         let mut animal = self.own(target, who)?;
         let def = content.animals.def(animal.pack.species);
@@ -307,10 +308,10 @@ impl Beasts<'_, '_> {
         target: Entity,
         who: Entity,
         bags: &Inventory,
-    ) -> Result<Handout, &'static str> {
+    ) -> Result<Handout, Why> {
         // No animal kicks for what it does not have.
         if !self.can_shear(target, who, bags) {
-            return Err("it has no wool for this player");
+            return Err(Why::Rule("it has no wool for this player"));
         }
         let content = Arc::clone(&self.registry.0);
         let hour = self.clock.time().total_hours;
@@ -330,7 +331,7 @@ impl Beasts<'_, '_> {
         // Everybody sees it at once instead of with the next roll call.
         self.wildlife.arrived = true;
         let wool = ItemStack::fresh(wool.item, count, &content);
-        wool.map(Handout::Gift).ok_or("no such wool")
+        wool.map(Handout::Gift).ok_or(Why::Rule("no such wool"))
     }
 
     /// Stroke an animal that is at least half used to people, which makes it tamer once a
@@ -340,7 +341,7 @@ impl Beasts<'_, '_> {
         target: Entity,
         who: Entity,
         basket: bool,
-    ) -> Result<Option<(Arms, Carrying)>, &'static str> {
+    ) -> Result<Option<(Arms, Carrying)>, Why> {
         let content = Arc::clone(&self.registry.0);
         let hour = self.clock.time().total_hours;
         // Whoever leads it wants to keep it.
@@ -349,7 +350,7 @@ impl Beasts<'_, '_> {
         let species = pack.species;
         let def = content.animals.def(species).ok_or("no such animal")?;
         if !animal.own.pat(def, hour) {
-            return Err("it does not want to be touched");
+            return Err(Why::Rule("it does not want to be touched"));
         }
         let own = animal.own;
         self.voices.call(def, Call::Idle, own.pos);
@@ -362,7 +363,7 @@ impl Beasts<'_, '_> {
         let load = load.ok_or("nobody can carry it")?;
         let pack = pack.find(&mut self.wildlife.columns);
         if !pack.is_some_and(|pack| pack.dismiss(target)) {
-            return Err("somebody else has it");
+            return Err(Why::Rule("somebody else has it"));
         }
         self.commands.entity(target).despawn();
         tracing::debug!("{who} lifted a young {}", def.code);

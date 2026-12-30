@@ -2,8 +2,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use voxelith_core::{
-    BlockId, CELL_COUNT, CHUNK_LAYERS, COLUMN_CELLS, ChunkCells, ChunkStorage,
-    LocalIndex, WORLD_HEIGHT,
+    BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, COLUMN_CELLS, ChunkCells,
+    ChunkStorage, LocalIndex, WORLD_HEIGHT,
 };
 
 use super::Surface;
@@ -27,6 +27,17 @@ impl From<Vec<BlockId>> for ColumnCells {
 }
 
 impl ColumnCells {
+    /// Address one cell of a vertical line in a column. Nothing lies below the world, so a
+    /// negative height means the lowest cell.
+    pub(crate) fn index(y: i32, line: usize) -> usize {
+        y.max(0).cast_unsigned() as usize * COLUMN_CELLS + line
+    }
+
+    /// Address the cell of a place in its column.
+    pub(crate) fn of(pos: BlockPos) -> usize {
+        Self::index(pos.0.y, pos.local().column())
+    }
+
     /// Read a cell. Unallocated sky is air.
     pub(crate) fn at(&self, cell: usize) -> BlockId {
         self.blocks.get(cell).copied().unwrap_or(BlockId::AIR)

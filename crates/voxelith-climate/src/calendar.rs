@@ -7,6 +7,8 @@ use serde::{
 use thiserror::Error;
 use typed_builder::TypedBuilder;
 
+use crate::Hemisphere;
+
 /// Calendar settings shared by the world save and connected clients.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "CalendarFields")]
@@ -59,7 +61,7 @@ pub enum CalendarError {
 
 impl CalendarConfig {
     pub const MONTHS: u32 = 12;
-    pub const HOURS_PER_DAY: f64 = 24.0;
+    pub const HOURS_PER_DAY: f64 = voxelith_core::HOURS_PER_DAY;
     /// All tint caches use the same number of intervals per calendar year.
     pub const BUCKETS_PER_YEAR: u8 = 24;
 
@@ -120,19 +122,16 @@ impl CalendarDate {
     /// Count the local year, which starts in July south of the equator.
     ///
     /// Every season therefore lies within one local year, even around New Year.
-    pub fn local_year(&self, northern: bool) -> u32 {
+    pub fn local_year(&self, hemisphere: Hemisphere) -> u32 {
+        let shift = hemisphere.month_shift();
         let begun =
-            !northern && u32::from(self.month) > CalendarConfig::MONTHS / 2;
+            shift > 0 && u32::from(self.month) > CalendarConfig::MONTHS - shift;
         self.year + u32::from(begun)
     }
 
     /// Shift southern months by half a year.
-    pub fn local_month(&self, northern: bool) -> u32 {
-        let shift = if northern {
-            0
-        } else {
-            CalendarConfig::MONTHS / 2
-        };
+    pub fn local_month(&self, hemisphere: Hemisphere) -> u32 {
+        let shift = hemisphere.month_shift();
         (u32::from(self.month) - 1 + shift) % CalendarConfig::MONTHS + 1
     }
 }
@@ -211,6 +210,11 @@ impl From<u32> for GameTime {
 }
 
 impl GameTime {
+    /// Count completed minutes, for jobs that run once per game minute.
+    pub fn whole_minutes(&self) -> i64 {
+        (self.total_hours * 60.).floor() as i64
+    }
+
     /// Count completed hours for nonnegative simulation and replay timestamps.
     pub fn whole_hours(&self) -> i64 {
         self.total_hours.max(0.) as i64
@@ -258,17 +262,25 @@ impl GameTime {
     }
 
     /// Shift the northern month bands by six months south of the equator.
-    pub fn season(&self, cfg: &CalendarConfig, northern: bool) -> Season {
+    pub fn season(
+        &self,
+        cfg: &CalendarConfig,
+        hemisphere: Hemisphere,
+    ) -> Season {
         // Keep season bands and fruiting months on the same hemisphere boundary.
-        Season::of(self.date(cfg).local_month(northern))
+        Season::of(self.date(cfg).local_month(hemisphere))
     }
 
     /// Lead the calendar by one month when sampling seasonal colours.
-    pub fn season_rel(&self, cfg: &CalendarConfig, northern: bool) -> f64 {
+    pub fn season_rel(
+        &self,
+        cfg: &CalendarConfig,
+        hemisphere: Hemisphere,
+    ) -> f64 {
         let north = (self.year_rel(cfg)
             + 1.0 / f64::from(CalendarConfig::MONTHS))
             % 1.0;
-        if northern { north } else { (north + 0.5) % 1.0 }
+        (north + hemisphere.year_shift()) % 1.0
     }
 
     /// Return the half-month tint index, wrapping to zero each January.
@@ -343,7 +355,7 @@ mod tests {
                     (d.year, d.month, d.day, d.hour, d.minute),
                     (1, month, 1, 6, 0)
                 );
-                assert_eq!(t.season(&cfg, true), season);
+                assert_eq!(t.season(&cfg, Hemisphere::North), season);
                 assert_eq!(t.advanced(120., &cfg).date(&cfg).hour, 7);
             }
         }
@@ -439,7 +451,10 @@ mod tests {
                 _ => (Winter, Summer),
             };
             assert_eq!(
-                (time.season(&cfg, true), time.season(&cfg, false)),
+                (
+                    time.season(&cfg, Hemisphere::North),
+                    time.season(&cfg, Hemisphere::South)
+                ),
                 expected
             );
         }
@@ -453,7 +468,7 @@ mod tests {
             let time = GameTime {
                 total_hours: f64::from(h),
             };
-            let north = time.season_rel(&cfg, true);
+            let north = time.season_rel(&cfg, Hemisphere::North);
             assert!(
                 (north
                     - (time.year_rel(&cfg)
@@ -463,7 +478,9 @@ mod tests {
                     < 1e-12
             );
             assert!(
-                (time.season_rel(&cfg, false) - (north + 0.5) % 1.0).abs()
+                (time.season_rel(&cfg, Hemisphere::South)
+                    - (north + 0.5) % 1.0)
+                    .abs()
                     < 1e-12
             );
         }

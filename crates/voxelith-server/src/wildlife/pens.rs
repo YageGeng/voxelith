@@ -9,8 +9,8 @@ use bevy::{
 };
 use voxelith_climate::{GameTime, Latitude, Season};
 use voxelith_core::{
-    AnimalDef, BlockDef, BlockId, BlockPos, Feat, Individual, ItemStack,
-    Neighbour, Outcome, Pen, Plight, Sex, Sire, Span, Spell,
+    AnimalDef, BlockDef, BlockId, BlockPos, Feat, HOURS_PER_DAY, Individual,
+    ItemStack, Neighbour, Outcome, Pen, Plight, Sex, Sire, Span, Spell,
 };
 use voxelith_protocol::AnimalCare;
 
@@ -135,7 +135,8 @@ impl Animal {
         let weight = (own.weight * 100.).round() as u8;
         let bald = own.wool_hours(def, now).filter(|_| !own.is_ill());
         #[expect(clippy::cast_sign_loss, reason = "no time is negative")]
-        let days = bald.map(|hours| (hours / 24.).ceil() as u16);
+        let days =
+            bald.map(|hours| (f64::from(hours) / HOURS_PER_DAY).ceil() as u16);
         let led = self.leash.is_some();
         let care = AnimalCare::builder()
             .generation(own.generation)
@@ -337,7 +338,7 @@ impl Herds<'_, '_> {
     /// Look up the weather that some hours ended with. Nobody can without the climate.
     fn spell(&self, home: BlockPos, now: f64, hours: f64) -> Option<Spell> {
         let time = GameTime { total_hours: now };
-        let north = Latitude::at(home.0.z).northern;
+        let north = Latitude::at(home.0.z).hemisphere;
         let winter = time.season(&self.clock.calendar(), north);
         let year = Wildlife::local_year(&self.clock, home, time);
         let weather = self.weather.at(home, time)?;

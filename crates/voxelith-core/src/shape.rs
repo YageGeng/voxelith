@@ -4,7 +4,7 @@ use std::sync::Arc;
 use glam::{DVec3, U8Vec3};
 use serde::Deserialize;
 
-use crate::{Aabb, BlockPos, Face, Facing, SplitMix64, content::TextureName};
+use crate::{Aabb, BlockPos, Face, Facing, content::TextureName};
 
 /// Integer sixteenths keep shared faces exact even near the world border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -450,10 +450,8 @@ impl BlockShape {
         if !self.is_plant() {
             return DVec3::ZERO;
         }
-        // Preserve both signed bit patterns and omit height and world seed.
-        let x = u64::from(pos.0.x.cast_unsigned());
-        let z = u64::from(pos.0.z.cast_unsigned());
-        let bits = SplitMix64((x << 32) | z).draw();
+        // Both halves share their column, and the world seed has no part in it.
+        let bits = pos.column_hash();
         let shift = |n: u64| ((n & 0xf) as f64 / 15.0 - 0.5) * 0.5;
         DVec3::new(shift(bits), 0., shift(bits >> 4))
     }

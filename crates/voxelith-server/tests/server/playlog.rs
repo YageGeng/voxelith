@@ -6,8 +6,8 @@ use std::{
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockPos, DamageCause, FireState, GameMode, HeldSlot, InventoryAction,
-    PitTop, Pot, SlotRef, Vitals,
+    BlockPos, Coals, DamageCause, FireState, GameMode, HeldSlot,
+    InventoryAction, PitTop, Pot, SlotRef, Vitals,
 };
 use voxelith_protocol::{
     Correction, CraftAction, Hello, Hold, HoldUse, Hurt, Interact,
@@ -758,11 +758,11 @@ fn the_offhand_takes_no_pot() {
     let top = Some(PitTop::Pot(Pot::WATER));
     h.set_pit(
         pos,
-        FireState::Pit {
+        FireState::Pit(Coals {
             ash: 0.,
             fuel_hours: 1.,
             top,
-        },
+        }),
     );
     h.interact(0, pos, HeldSlot::Offhand);
     h.pump(2);

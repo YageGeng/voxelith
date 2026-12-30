@@ -7,6 +7,7 @@ use voxelith_core::{
     BlockId, BlockPos, Cast, Casting, Content, Face, ItemId, ShapeBox,
     VoxelFace, VoxelLayer,
 };
+use voxelith_light::PackedLight;
 use voxelith_mesh::{ChunkMeshData, PackedTint, UvRect};
 use voxelith_protocol::CastChanged;
 
@@ -69,7 +70,7 @@ struct Look {
     glow: Glow,
     /// It is about to break.
     cracked: bool,
-    light: u8,
+    light: PackedLight,
 }
 
 /// Draw the metal in the hollow of its mould, and the cracks around it.
@@ -263,12 +264,14 @@ mod tests {
             let casting = content.castings.get(mould).unwrap();
             let mut cells = ChunkStorage::Uniform(BlockId::AIR);
             cells.set(LocalIndex(5), mould);
-            let known = cast(casting).map(|cast| (LocalIndex(5), cast));
+            let known = cast(casting).map(|cast| {
+                (LocalIndex(5), voxelith_core::CellNote::Cast(cast))
+            });
             world.write_message(TerrainEvent::Data(
                 ChunkData::builder()
                     .pos(CHUNK)
                     .cells(cells.into())
-                    .casts(known.into_iter().collect())
+                    .notes(known.into_iter().collect())
                     .build(),
             ));
             session.0.update();
@@ -291,7 +294,7 @@ mod tests {
             let data = CastMesher::metal(hollow, share, |sides| {
                 let sides = sides.into_iter();
                 let sides = sides.map(|side| (side, PackedTint::WHITE));
-                ChunkMeshData::of_faces(sides, &uvs, 0)
+                ChunkMeshData::of_faces(sides, &uvs, PackedLight::default())
             });
             let heights = data.positions.iter().map(|[_, y, _]| *y);
             heights.fold(0., f32::max) + CastMesher::GAP

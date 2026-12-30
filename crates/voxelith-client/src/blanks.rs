@@ -6,6 +6,7 @@ use voxelith_core::{
     Blank, BlockDef, BlockId, BlockPos, CELL_COUNT, ChunkCells, Content,
     LocalIndex, Pattern, ShapeBox, VoxelFace, VoxelLayer, Work,
 };
+use voxelith_light::PackedLight;
 use voxelith_mesh::{ChunkMeshData, PackedTint};
 use voxelith_protocol::BlankChanged;
 
@@ -206,7 +207,7 @@ impl BlankMesher<'_> {
 
 impl CellMesher for BlankMesher<'static> {
     type Note = LiveBlank;
-    type Look = (LiveBlank, u8);
+    type Look = (LiveBlank, PackedLight);
 
     const FRAMED: Option<f32> = Some(1.);
 
@@ -392,9 +393,9 @@ mod tests {
                     .pos(Self::CHUNK)
                     .cells(cells.into())
                     // The second entry names a cell without any blank.
-                    .blanks(BTreeMap::from([
-                        (Self::LAST, work),
-                        (LocalIndex(77), work),
+                    .notes(BTreeMap::from([
+                        (Self::LAST, voxelith_core::CellNote::Blank(work)),
+                        (LocalIndex(77), voxelith_core::CellNote::Blank(work)),
                     ]))
                     .build(),
             ));
@@ -738,7 +739,7 @@ mod tests {
         }
         yard.session.settle();
         let light = yard.session.0.world().resource::<ClientLight>();
-        assert!(light.sample(pos) < 15);
+        assert!(light.sample(pos).0 < 15);
         assert_ne!(yard.model(Yard::FIRST).unwrap().1, mesh);
     }
 

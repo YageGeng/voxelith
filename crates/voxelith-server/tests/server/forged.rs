@@ -60,7 +60,7 @@ impl Harness {
         let message = WriteSign { pos: sign, text };
         self.send(0, message.clone());
         self.pump(2);
-        let kept = self.layer(sign).signs.get(&sign.local());
+        let kept = self.layer(sign).sign(sign.local());
         assert_eq!(kept, Some(&message.text));
     }
 }
@@ -216,7 +216,7 @@ fn garbage_on_any_channel_is_ignored() {
         }
     }
     h.pump(3);
-    let kept = h.layer(sign).signs.get(&sign.local());
+    let kept = h.layer(sign).sign(sign.local());
     assert_eq!(kept.map(SignText::as_str), Some("before"));
     // The very same packet passes with a text that fits, so it reached the right channel.
     let packet = postcard::to_stdvec(&(sign, "after")).unwrap();
@@ -225,7 +225,7 @@ fn garbage_on_any_channel_is_ignored() {
         out.send(channel, packet.clone());
     }
     h.pump(3);
-    let kept = h.layer(sign).signs.get(&sign.local());
+    let kept = h.layer(sign).sign(sign.local());
     assert_eq!(kept.map(SignText::as_str), Some("after"));
 }
 

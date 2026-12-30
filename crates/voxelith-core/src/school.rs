@@ -3,8 +3,8 @@ use glam::IVec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Angling, BlockId, BlockPos, BlockRegistry, COLUMN_CELLS, Face, Herd, Ray,
-    ShapeBox,
+    Angling, BlockId, BlockPos, BlockRegistry, COLUMN_CELLS, Face,
+    HOURS_PER_DAY, Herd, Ray, ShapeBox,
 };
 
 /// How many fish are left in a column, counted in parts so that they grow between two births.
@@ -78,7 +78,7 @@ impl School {
     pub fn pass(&mut self, room: f64, now: f64) {
         if self.room > 0. {
             let hours = (now - self.hour).max(0.);
-            let growth = Self::GROWTH * hours / 24.;
+            let growth = Self::GROWTH * hours / HOURS_PER_DAY;
             self.stock = Herd::regrown(self.stock, self.room, growth);
         }
         self.stock = self.stock.min(room);

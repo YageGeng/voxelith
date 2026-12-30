@@ -9,9 +9,9 @@ use voxelith_climate::{
     ClimateClock, ClimateGrid, WeatherInstant, WeatherSample,
 };
 use voxelith_core::{
-    Blank, BlockId, BlockPos, COLUMN_CELLS, Cast, CellState, ChunkCells,
-    ChunkPos, Farm, FarmStall, ItemStack, LocalIndex, PitTop, SignText,
-    Smoulder,
+    Blank, BlockId, BlockPos, COLUMN_CELLS, Cast, CellNote, CellState,
+    ChunkCells, ChunkPos, Farm, FarmStall, ItemStack, LocalIndex, PitTop,
+    SignText, Smoulder,
 };
 
 /// One X-fastest climate grid shared by all vertical layers.
@@ -148,18 +148,9 @@ pub struct ChunkData {
     // The client must validate them against the session registry before use.
     // The sender's map has unique keys, and LocalIndex validates each cell on decode.
     pub cells: ChunkCells,
-    /// Blanks with a chosen shape. The others are whole.
+    /// What blanks, anvils, moulds and signs hold. Ropes keep their wear to the server.
     #[builder(default)]
-    pub blanks: BTreeMap<LocalIndex, Blank>,
-    /// Anvils with metal on them. The others are empty.
-    #[builder(default)]
-    pub anvils: BTreeMap<LocalIndex, ItemStack>,
-    /// Moulds with metal in them or some of their life behind them. The others are new.
-    #[builder(default)]
-    pub casts: BTreeMap<LocalIndex, Cast>,
-    /// Signs with something on them. The others are empty.
-    #[builder(default)]
-    pub signs: BTreeMap<LocalIndex, SignText>,
+    pub notes: BTreeMap<LocalIndex, CellNote>,
     /// The world hours in which players planted the cuttings.
     #[builder(default)]
     pub tended: BTreeMap<LocalIndex, u32>,
@@ -307,11 +298,15 @@ impl TerrainEvent {
         let entries = match self {
             Self::Climate(_) => 3 * COLUMN_CELLS / Self::ENTRY,
             Self::Data(data) => {
+                let note = |note: &CellNote| match note {
+                    CellNote::Anvil(_) => Self::METAL,
+                    CellNote::Cast(_) => Self::CAST,
+                    CellNote::Blank(_)
+                    | CellNote::Rope(_)
+                    | CellNote::Sign(_) => 1,
+                };
                 data.cells.inner.len()
-                    + data.blanks.len()
-                    + data.anvils.len() * Self::METAL
-                    + data.casts.len() * Self::CAST
-                    + data.signs.len()
+                    + data.notes.values().map(note).sum::<usize>()
                     + data.tended.len()
                     + data.farms.len()
                     + data.cells.storage.size() / Self::ENTRY

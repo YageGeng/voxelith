@@ -986,11 +986,11 @@ mod tests {
                     .fires
                     .insert(
                         pos.local(),
-                        FireState::Pit {
+                        FireState::Pit(voxelith_core::Coals {
                             ash: 0.,
                             fuel_hours,
                             top: None,
-                        },
+                        }),
                     );
             }
             // Aim down through one of the pit's logs or at the same support with no pit.

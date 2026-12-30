@@ -9,7 +9,11 @@ use voxelith_core::Content;
 use voxelith_mesh::ChunkMeshData;
 
 use super::{Side, motion::Motions};
-use crate::skeleton::{PartFile, Skeleton};
+use crate::{
+    atlas::PixelArt,
+    render::Terrain,
+    skeleton::{PartFile, Skeleton},
+};
 
 /// The whole file. The first box of a part is its skin, and all others are clothes.
 #[derive(Deserialize)]
@@ -91,6 +95,16 @@ impl Traveler {
             .build())
     }
 
+    /// Upload one mesh for every part, in the order of the skeleton.
+    pub(super) fn upload(
+        &self,
+        meshes: &mut Assets<Mesh>,
+    ) -> Vec<Handle<Mesh>> {
+        let parts = self.skeleton.parts.iter();
+        let parts = parts.map(|part| Terrain::mesh(self.skeleton.mesh(part)));
+        parts.map(|mesh| meshes.add(mesh)).collect()
+    }
+
     /// Build one straight arm for the view from its own eyes, ending in the hand.
     pub(super) fn sleeve(&self, side: Side) -> ChunkMeshData {
         let parts = Self::ARM.map(|name| {
@@ -138,9 +152,7 @@ impl Traveler {
         path: &Path,
         garment: bool,
     ) -> Result<RgbaImage, String> {
-        let pixels = image::open(path)
-            .map_err(|e| format!("{}: {e}", path.display()))?
-            .into_rgba8();
+        let pixels = PixelArt::open(path)?.into_rgba8();
         let side = self.skeleton.sheet * Self::TEXELS;
         if pixels.dimensions() != (side, side) {
             return Err(format!(

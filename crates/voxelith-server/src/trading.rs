@@ -10,15 +10,17 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use voxelith_core::{
     BlockPos, Content, Dealings, Feat, ItemStack, SavedDealings, Stall,
-    TradeStop, WorldBorder,
+    WorldBorder,
 };
 use voxelith_protocol::{
     LandTaken, PlayerPose, StallView, TradeRequest, VillageHint,
 };
 use voxelith_worldgen::Generator;
 
+use crate::reports::Why;
+use crate::streaming::Tell;
 use crate::{
-    DropSpawn, Edits, Interest, PlayerInventory, WorldSave,
+    Edits, Interest, PlayerInventory, WorldSave,
     budget::{Request, Requests},
     deeds::Record,
     edits::Reach,
@@ -130,10 +132,7 @@ impl Hints {
             known.insert(foot, village);
             // Whoever has left in the meantime does not wait any longer.
             for client in waiting.iter().filter_map(|&it| peers.client(it)) {
-                answers.write(ToClients {
-                    targets: SendTargets::Single(client),
-                    message: VillageHint { foot, village },
-                });
+                answers.tell(client, VillageHint { foot, village });
             }
             false
         });
@@ -157,43 +156,37 @@ impl Market<'_> {
         (client, player): (ClientId, Entity),
         pos: BlockPos,
         edits: &Edits<'_, '_>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         let stall = Self::stall(edits, pos)?;
         let foot = stall.foot;
         Self::meet(&edits.reach(), player, foot)?;
         let dealings = self.stalls.dealings(&stall);
-        self.views.write(ToClients {
-            targets: SendTargets::Single(client),
-            message: StallView {
+        self.views.tell(
+            client,
+            StallView {
                 foot,
                 dealings,
                 opens: true,
             },
-        });
+        );
         if let Some(message) =
             self.hints.ask(player, foot, &self.save.generator)
         {
-            self.answers.write(ToClients {
-                targets: SendTargets::Single(client),
-                message,
-            });
+            self.answers.tell(client, message);
         }
         Ok(())
     }
 
     /// Find the trader who stands in a block right now.
-    fn stall(
-        edits: &Edits<'_, '_>,
-        pos: BlockPos,
-    ) -> Result<Stall, &'static str> {
+    fn stall(edits: &Edits<'_, '_>, pos: BlockPos) -> Result<Stall, Why> {
         let content = edits.content();
-        let block = edits.terrain.cell(pos).ok_or("chunk not loaded")?;
+        let block = edits.terrain.cell(pos).ok_or(Why::NotLoaded)?;
         let block = content.blocks.target(block);
         let foot = Stall::foot(pos, block, content).ok_or("no trader")?;
-        let below = edits.terrain.block(foot).ok_or("chunk not loaded")?;
+        let below = edits.terrain.block(foot).ok_or(Why::NotLoaded)?;
         let hours = edits.clock.time().total_hours;
         Stall::at(foot, below, hours, content)
-            .ok_or("nobody has any goods here")
+            .ok_or(Why::Rule("nobody has any goods here"))
     }
 
     /// Serve the bargains in the order of their arrival, so that nobody gets the last piece
@@ -226,10 +219,7 @@ impl Market<'_> {
                 Ok(rest) => {
                     record.discover(&inventory, edits.content());
                     edits.reports.did(player, Feat::Trade);
-                    for stack in rest {
-                        let drop = DropSpawn::at_feet(pose, stack);
-                        edits.overflow(player, drop);
-                    }
+                    edits.no_room(player, pose, rest);
                 },
                 Err(reason) => {
                     let pos = Some(message.visit.foot);
@@ -245,10 +235,10 @@ impl Market<'_> {
         reach: &Reach<'_>,
         player: Entity,
         foot: BlockPos,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         // Nothing is above a place that no world has.
         if !foot.in_world() {
-            return Err("outside world");
+            return Err(Why::Rule("outside world"));
         }
         let [low, high] = [IVec3::ZERO, IVec3::Y].map(|up| {
             let half = BlockPos(foot.0 + up);
@@ -266,12 +256,12 @@ impl Market<'_> {
         TradeRequest { visit, bargain }: &TradeRequest,
         inventory: &mut PlayerInventory,
         edits: &Edits<'_, '_>,
-    ) -> Result<Vec<ItemStack>, &'static str> {
+    ) -> Result<Vec<ItemStack>, Why> {
         let foot = visit.foot;
         Self::meet(&edits.reach(), player, foot)?;
         let stall = Self::stall(edits, foot)?;
         if stall.foot != foot {
-            return Err("this is not the place of the trader");
+            return Err(Why::Rule("this is not the place of the trader"));
         }
         let mut dealings = self.stalls.dealings(&stall);
         let result = if stall.is_at(visit) {
@@ -282,9 +272,9 @@ impl Market<'_> {
                     &mut inventory.inventory,
                     edits.content(),
                 )
-                .map_err(TradeStop::key)
+                .map_err(|stop| Why::from(stop.key()))
         } else {
-            Err("the goods have changed")
+            Err(Why::Rule("the goods have changed"))
         };
         let view = StallView {
             foot,
@@ -297,10 +287,7 @@ impl Market<'_> {
             let around = &edits.terrain.clients;
             Interest::broadcast(around, &mut self.views, foot.chunk(), view);
         } else {
-            self.views.write(ToClients {
-                targets: SendTargets::Single(client),
-                message: view,
-            });
+            self.views.tell(client, view);
         }
         result
     }
@@ -312,14 +299,11 @@ impl Market<'_> {
         mut warnings: MessageWriter<'_, ToClients<LandTaken>>,
     ) {
         for note in notes.read() {
-            let News::Refused(_, Reach::CLAIMED) = note.news else {
+            let News::Refused(_, Why::Claimed) = note.news else {
                 continue;
             };
             if let Some(client) = peers.client(note.player) {
-                warnings.write(ToClients {
-                    targets: SendTargets::Single(client),
-                    message: LandTaken,
-                });
+                warnings.tell(client, LandTaken);
             }
         }
     }

@@ -27,19 +27,15 @@ impl Generator {
         else {
             return Vec::new();
         };
-        let size = IVec2::splat(CHUNK_SIZE);
-        let reach = IVec2::splat(radius);
         let bounds = rules.border.cells();
-        let min = (area.min - reach).max(IVec2::splat(bounds.start));
-        let max = (area.max + reach).min(IVec2::splat(bounds.end - 1));
-        let start = min.div_euclid(size);
-        let end = max.div_euclid(size);
+        let reached = area.grown(radius);
+        let reached = IRect {
+            min: reached.min.max(IVec2::splat(bounds.start)),
+            max: reached.max.min(IVec2::splat(bounds.end - 1)),
+        };
         let mut roots = Vec::new();
-        for z in start.y..=end.y {
-            for x in start.x..=end.x {
-                let terrain = self.terrain(IVec2::new(x, z));
-                roots.extend(terrain.roots.iter().copied());
-            }
+        for column in reached.columns() {
+            roots.extend(self.terrain(column).roots.iter().copied());
         }
         self.reaching(area, roots)
     }
@@ -156,9 +152,9 @@ impl ColumnPass<'_> {
             });
             let places = around.filter_map(|p| {
                 // Neighbouring columns never have to know about it.
-                let own = p.div_euclid(IVec2::splat(CHUNK_SIZE))
-                    == self.origin / CHUNK_SIZE;
-                let pos = BlockPos(p.extend(0).xzy());
+                let own =
+                    BlockPos::level(p).column() == self.origin / CHUNK_SIZE;
+                let pos = BlockPos::level(p);
                 let index = own.then(|| pos.local().column())?;
                 let surface = surfaces.get(index)?;
                 let mild = surface.temperature >= rule.min_temp
@@ -236,10 +232,7 @@ impl TreeGround for TreeColumn<'_> {
         let inside = p.xz().cmpge(self.area.min).all()
             && p.xz().cmple(self.area.max).all()
             && BlockPos(p).in_world();
-        inside.then(|| {
-            p.y.cast_unsigned() as usize * COLUMN_CELLS
-                + BlockPos(p).local().column()
-        })
+        inside.then(|| ColumnCells::of(BlockPos(p)))
     }
 
     /// Read the finished land with all trees before this one.
@@ -502,10 +495,7 @@ mod tests {
         rule.chance = 1.;
         rule.length = (4, 4);
         let grown = Tree::new(&tree, &Bundled::ROOT);
-        let index = |p: IVec3| {
-            p.y.cast_unsigned() as usize * COLUMN_CELLS
-                + BlockPos(p).local().column()
-        };
+        let index = |p: IVec3| ColumnCells::of(BlockPos(p));
         let [open, blocked, bare, ..] = &grown.strands[..] else {
             panic!("a giant carries many vines");
         };

@@ -3,7 +3,7 @@ use std::time::Duration;
 use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::CalendarConfig;
 use voxelith_core::{
-    BlockId, BlockPos, Chunk, DamageCause, FireState, Hearth, PitTop,
+    BlockId, BlockPos, Chunk, Coals, DamageCause, FireState, Hearth, PitTop,
 };
 use voxelith_protocol::{
     BlockChanged, FirePit, Hurt, MiningTarget, PlayerPose,
@@ -17,11 +17,11 @@ use super::harness::Harness;
 fn lit_pit_burns_fuel_then_goes_out() {
     let (mut h, pos) = Harness::pit_scene(true, 1., false);
     // Measure from now on, because loading the view takes any number of ticks.
-    let fuel = FireState::Pit {
+    let fuel = FireState::Pit(Coals {
         ash: 0.,
         fuel_hours: 0.05,
         top: None,
-    };
+    });
     h.set_pit(pos, fuel);
     h.pump(Harness::ticks(Duration::from_secs(5)));
     assert_eq!(h.block(pos), h.id("base:fire-pit-lit"));
@@ -303,11 +303,11 @@ fn fires_survive_save() {
     // Fractional fire timers must survive a save in the current world format.
     assert_eq!(h.save.metadata()["format_version"], Chunk::SAVE_FORMAT);
     Harness::assert_hours(disk.saved_time, at_save);
-    let FireState::Pit {
+    let FireState::Pit(Coals {
         fuel_hours,
         top,
         ash,
-    } = disk.fires[&pos.local()]
+    }) = disk.fires[&pos.local()]
     else {
         unreachable!("a pit")
     };

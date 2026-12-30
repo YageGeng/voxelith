@@ -20,6 +20,8 @@ use super::{
     Voices,
     shoals::{Approach, Shoal, Waters},
 };
+use crate::reports::Why;
+use crate::streaming::Tell;
 use crate::{
     DropSpawn, PlayerInventory, PlayerVitals,
     budget::{Request, Requests},
@@ -180,7 +182,7 @@ impl Fishery<'_, '_> {
                     let cast = if seen {
                         fishery.cast(id, fisher, [yaw, pitch])
                     } else {
-                        Err("the hands hold something else")
+                        Err(Why::Rule("the hands hold something else"))
                     };
                     if let Err(reason) = cast {
                         fishery.reports.refuse(id, "cast", None, reason);
@@ -188,10 +190,7 @@ impl Fishery<'_, '_> {
                 },
                 LineRequest::Reel => {
                     if let Some(item) = fishery.reel(id, fisher) {
-                        fishery.landed.write(ToClients {
-                            targets: SendTargets::Single(client),
-                            message: LineLanded(item),
-                        });
+                        fishery.landed.tell(client, LineLanded(item));
                     }
                 },
             }
@@ -231,15 +230,15 @@ impl Fishery<'_, '_> {
             Fisher<'static>,
         >,
         [yaw, pitch]: [f32; 2],
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         Reach::free_hand(state, carries)?;
         if sleep.0.is_some() {
-            return Err("asleep");
+            return Err(Why::Rule("asleep"));
         }
         if self.lines.contains_key(&id) {
-            return Err("the line is out");
+            return Err(Why::Rule("the line is out"));
         }
-        let pose = pose.turned(yaw, pitch).ok_or(Reach::BLIND)?;
+        let pose = pose.turned(yaw, pitch).ok_or(Why::Blind)?;
         let world = &self.waters.world;
         let content = world.content();
         let items = &content.items;
@@ -299,10 +298,8 @@ impl Fishery<'_, '_> {
             tracing::debug!("{id} caught {item:?}");
             player.wear(line.slot, &content);
             self.voices.noise(Noise::FishLanded, line.float);
-            if let Some(rest) = player.give(item, &content) {
-                let drop = DropSpawn::at_feet(pose, rest);
-                self.reports.overflow(&mut self.drops, id, drop);
-            }
+            let rest = player.give(item, &content);
+            self.reports.no_room(&mut self.drops, id, pose, rest);
             if !matches!(catch, Some(Catch::Junk(_))) {
                 self.reports.did(id, Feat::Fish);
             }
@@ -314,10 +311,7 @@ impl Fishery<'_, '_> {
             player.queue_snapshot();
             let offhand = HeldSlot::Offhand;
             let rest = player.inventory.put_back(offhand, bait, &content);
-            if let Some(rest) = rest {
-                let drop = DropSpawn::at_feet(pose, rest);
-                self.reports.overflow(&mut self.drops, id, drop);
-            }
+            self.reports.no_room(&mut self.drops, id, pose, rest);
         }
         caught
     }

@@ -17,6 +17,18 @@ enum Suspension {
     Suspended,
 }
 
+/// The last game minute that a job which runs once per minute has seen.
+#[derive(Default)]
+pub(crate) struct MinuteTurn(i64);
+
+impl MinuteTurn {
+    /// Tell whether another minute has begun since the last call, and remember this one.
+    pub(crate) fn turned(&mut self, now: &GameTime) -> bool {
+        let minute = now.whole_minutes();
+        std::mem::replace(&mut self.0, minute) != minute
+    }
+}
+
 /// Authoritative world time and the interval since the last correction.
 #[derive(Resource, TypedBuilder)]
 #[builder(builder_method(vis = "pub(crate)"), builder_type(vis = "pub(crate)"))]

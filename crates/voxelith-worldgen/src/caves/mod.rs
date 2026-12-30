@@ -162,12 +162,8 @@ impl Generator {
         let max = center.saturating_add(reach).min(edge);
         let spacing = rules.caves.as_ref().map(|(it, _)| it.spacing);
         spacing.into_iter().flat_map(move |spacing| {
-            let size = IVec2::splat(spacing);
-            let squares = IRect {
-                min: min.div_euclid(size),
-                max: max.div_euclid(size),
-            };
-            squares.cells().map(move |square| square * spacing)
+            let squares = IRect { min, max }.squares(spacing);
+            squares.map(move |square| square * spacing)
         })
     }
 
@@ -190,12 +186,9 @@ impl Generator {
         let (min, max) = (min.max(-edge), max.min(edge));
         let spacing = self.rules().caves.as_ref().map(|(it, _)| it.spacing);
         spacing.into_iter().flat_map(move |spacing| {
-            let size = IVec2::splat(spacing * CHUNK_SIZE);
-            let (start, end) = (min.div_euclid(size), max.div_euclid(size));
-            let squares = (start.y..=end.y)
-                .flat_map(move |z| (start.x..=end.x).map(move |x| (x, z)));
-            squares.filter_map(move |(x, z)| {
-                let cave = self.cave(IVec2::new(x, z) * spacing)?;
+            let squares = IRect { min, max }.squares(spacing * CHUNK_SIZE);
+            squares.filter_map(move |square| {
+                let cave = self.cave(square * spacing)?;
                 let mouth = cave.mouth.0;
                 let mouth = IVec2::new(mouth.x, mouth.z);
                 (mouth.clamp(min, max) == mouth).then_some(cave)
@@ -362,7 +355,7 @@ mod tests {
             let mut land = Land::new(&world);
             for cave in caves {
                 for p in cave.openings() {
-                    let column = BlockPos(p.extend(0).xzy()).column();
+                    let column = BlockPos::level(p).column();
                     let place = column.rem_euclid(IVec2::splat(spacing));
                     assert!(place.min_element() > 0, "{p}");
                     assert!(place.max_element() < spacing - 1, "{p}");
@@ -560,7 +553,7 @@ mod tests {
                         max: p + 8,
                     };
                     for q in near.cells() {
-                        let pos = BlockPos(q.extend(0).xzy());
+                        let pos = BlockPos::level(q);
                         let sites = world.terrain(pos.column());
                         let bed = sites.surfaces()[pos.local().column()];
                         assert!(

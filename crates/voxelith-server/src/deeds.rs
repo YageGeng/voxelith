@@ -12,6 +12,8 @@ use voxelith_core::{
 };
 use voxelith_protocol::{PlayerPose, Progress};
 
+use crate::clock::MinuteTurn;
+use crate::streaming::Tell;
 use crate::{
     ChunkMap, PlayerInventory, PlayerVitals, Playlog, WorldClock,
     session::Session, world::Registry,
@@ -130,19 +132,17 @@ impl Record {
             Res<'_, ChunkMap>,
             Res<'_, Registry>,
         ),
-        mut minute: Local<'_, i64>,
+        mut minute: Local<'_, MinuteTurn>,
         mut players: Query<'_, '_, Watched<'_>>,
     ) {
         let time = clock.time();
         let calendar = clock.calendar();
         let north =
-            |pose: &PlayerPose| Latitude::at(pose.position.z as i32).northern;
+            |pose: &PlayerPose| Latitude::at(pose.position.z as i32).hemisphere;
         let season = |pose: &PlayerPose| time.season(&calendar, north(pose));
         // Nobody notices whether a roof counts a minute sooner or later.
-        let now = (time.total_hours * 60.).floor() as i64;
-        let turned = *minute != now;
+        let turned = minute.turned(&time);
         let dark = turned && Night::contains(time.hour());
-        *minute = now;
         for (_, pose, player, state, mut record) in &mut players {
             if player.mode != GameMode::Survival {
                 continue;
@@ -206,10 +206,7 @@ impl Record {
                     session.player,
                     record.fresh
                 );
-                news.write(ToClients {
-                    targets: SendTargets::Single(client.into()),
-                    message: Progress(record.deeds.clone()),
-                });
+                news.tell(client, Progress(record.deeds.clone()));
                 record.fresh.clear();
             }
         }

@@ -66,6 +66,12 @@ impl<'a> Words<'a> {
         Lang::fill(self.lang.get(self.code, key).unwrap_or(key), args)
     }
 
+    /// Name a tag of items by its name, falling back to the key.
+    pub(crate) fn tag(self, name: &str) -> String {
+        let key = format!("tag.{name}");
+        self.lang.get(self.code, &key).map_or(key, str::to_owned)
+    }
+
     /// Name an item, falling back to its code.
     pub(crate) fn item(self, def: &'a ItemDef) -> &'a str {
         self.lang.item_name(self.code, def)
@@ -73,7 +79,7 @@ impl<'a> Words<'a> {
 
     /// Name an item as a part of something else, see [`Locale::ingredient`].
     pub(crate) fn ingredient(self, def: &'a ItemDef) -> &'a str {
-        let key = format!("ingredient.{}", def.code.replace(':', "."));
+        let key = Translations::key("ingredient", &def.code);
         // Most names suit both uses as they are.
         let name = self.lang.get(self.code, &key);
         name.unwrap_or_else(|| self.item(def))
@@ -213,6 +219,11 @@ impl Locale<'_> {
         self.words().format(key, args)
     }
 
+    /// Name a tag of items in the present language.
+    pub(crate) fn tag(&self, name: &str) -> String {
+        self.words().tag(name)
+    }
+
     /// Name an item in the present language.
     pub(crate) fn item<'a>(&'a self, def: &'a ItemDef) -> &'a str {
         self.words().item(def)
@@ -295,7 +306,7 @@ impl Locale<'_> {
             names.into_iter().take(2).map(|(_, name)| name).collect();
         let items = names.join(self.text("meal.and"));
         let bowl = content.items.def(kind.output)?;
-        let key = format!("meal.{}", bowl.code.replace(':', "."));
+        let key = Translations::key("meal", &bowl.code);
         let name = self.format(&key, &[("items", items)]);
         // A bowl goes without saying, but a crock tells how much is left in it.
         Some(if stack.item == kind.output {

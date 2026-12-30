@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockPos, CHUNK_SIZE, ChestSlots, ClickButton, DamageCause, FireState,
-    GameMode, HeldSlot, InventoryAction, ItemStack, PitTop, Pot, Rack, SlotRef,
-    Vitals, Wear,
+    BlockPos, CHUNK_SIZE, ChestSlots, ClickButton, Coals, DamageCause,
+    FireState, GameMode, HeldSlot, InventoryAction, ItemStack, PitTop, Pot,
+    Rack, SlotRef, Vitals, Wear,
 };
 use voxelith_protocol::{
     BodyWarmth, Correction, Hurt, InventoryRequest, InventorySnapshot,
@@ -236,11 +236,11 @@ fn a_crash_loses_no_age_of_food() {
         stack: raw,
         cooked_hours: 0.,
     };
-    let fire = FireState::Pit {
+    let fire = FireState::Pit(Coals {
         fuel_hours: 0.,
         top: Some(PitTop::Rack(rack)),
         ash: 0.,
-    };
+    });
     h.layer_mut(pit).fires.insert(pit.local(), fire);
     let ages = |h: &Harness| {
         let mut fire = h.layer(pit).fires[&pit.local()];
@@ -593,11 +593,11 @@ fn a_fire_at_home_beats_a_winter_night() {
     }
     let pit = BlockPos(head.0 + IVec3::new(2, -1, 2));
     h.erect(pit, "base:fire-pit-lit");
-    let fuel = FireState::Pit {
+    let fuel = FireState::Pit(Coals {
         ash: 0.,
         fuel_hours: 4.,
         top: None,
-    };
+    });
     h.set_pit(pit, fuel);
     h.pump(15);
     let warm = h.survival().vitals.felt.expect("a room");

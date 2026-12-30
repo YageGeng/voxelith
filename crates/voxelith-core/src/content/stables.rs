@@ -4,7 +4,7 @@ use serde::Deserialize;
 use super::{
     BlockRegistry, ContentError,
     def::Remap,
-    index::Index,
+    index::{Book, Entry},
     pack::{Known, PackBook, PackFile},
 };
 use crate::{BlockId, Store};
@@ -38,7 +38,7 @@ impl StoreKind {
 
 /// All forms of one kind of store, from empty to full.
 #[derive(Debug, Clone, PartialEq)]
-struct Stable {
+pub struct Stable {
     holds: StoreKind,
     /// What one level is worth, see [`Store::portions`].
     portions: f32,
@@ -46,11 +46,28 @@ struct Stable {
 }
 
 /// Every store of all packs. An empty trough can be the first level of several.
-#[derive(Debug, Clone, Default)]
-pub struct StableBook {
-    stables: Vec<Stable>,
+pub type StableBook = Book<Stable>;
+
+impl Entry for Stable {
     /// Finds the stores by each of their levels.
-    index: Index,
+    fn keys(&self) -> impl Iterator<Item = u16> {
+        self.levels.iter().map(|level| level.0)
+    }
+
+    /// Leave out a store without one of its levels.
+    fn remapped(&self, ids: &Remap<'_>) -> Option<Self> {
+        let Self {
+            holds,
+            portions,
+            levels,
+        } = self;
+        let levels = levels.iter().map(|&id| (ids.block)(id));
+        Some(Self {
+            holds: *holds,
+            portions: *portions,
+            levels: levels.collect::<Option<_>>()?,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -125,40 +142,14 @@ impl PackBook for StableBook {
 
     /// Leave out a store without one of its levels.
     fn remapped(&self, ids: &Remap<'_>) -> Self {
-        let mut book = Self::default();
-        let known = self.stables.iter().filter_map(
-            |Stable {
-                 holds,
-                 portions,
-                 levels,
-             }| {
-                let levels = levels.iter().map(|&id| (ids.block)(id));
-                Some(Stable {
-                    holds: *holds,
-                    portions: *portions,
-                    levels: levels.collect::<Option<_>>()?,
-                })
-            },
-        );
-        known.for_each(|stable| book.push(stable));
-        book
+        Book::remapped(self, ids)
     }
 }
 
 impl StableBook {
-    /// Add a store along with all of its levels.
-    fn push(&mut self, stable: Stable) {
-        for &level in &stable.levels {
-            self.index.add(level.0, self.stables.len());
-        }
-        self.stables.push(stable);
-    }
-
     /// List every store that this block is a level of, and which one.
     fn forms(&self, block: BlockId) -> impl Iterator<Item = (&Stable, usize)> {
-        let places = self.index.places(block.0).iter();
-        places.filter_map(move |&place| {
-            let stable = self.stables.get(place)?;
+        self.about(block.0).filter_map(move |stable| {
             let level = stable.levels.iter().position(|&id| id == block)?;
             Some((stable, level))
         })
@@ -213,7 +204,7 @@ impl StableBook {
     /// Find the only form of what animals leave behind.
     pub fn dung(&self) -> Option<BlockId> {
         let dung =
-            self.stables.iter().find(|it| it.holds == StoreKind::Dung)?;
+            self.entries.iter().find(|it| it.holds == StoreKind::Dung)?;
         dung.levels.first().copied()
     }
 

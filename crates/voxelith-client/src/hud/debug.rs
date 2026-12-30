@@ -104,7 +104,7 @@ impl DebugText {
         let temp = local.temperature;
         let rain = local.precipitation;
         let season =
-            locale.text(match time.season(cfg, local.latitude.northern) {
+            locale.text(match time.season(cfg, local.latitude.hemisphere) {
                 Season::Spring => "season.spring",
                 Season::Summer => "season.summer",
                 Season::Autumn => "season.autumn",

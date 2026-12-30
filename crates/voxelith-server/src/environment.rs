@@ -892,10 +892,9 @@ mod tests {
         let ripe = id("base:berry-bush-strawberry-ripe");
         let column = h.column_for(cutting, Climate::Suitable);
         let z = column.y * CHUNK_SIZE;
-        let northern = voxelith_climate::Latitude::at(z).northern;
+        let hemisphere = voxelith_climate::Latitude::at(z).hemisphere;
         // The first day of a local month, which has nine days.
-        let month =
-            |local: u32| (local - 1 + if northern { 0 } else { 6 }) * 216;
+        let month = |local: u32| (local - 1 + hemisphere.month_shift()) * 216;
         let index = LocalIndex(0);
         // Strawberries bear in May and June, and a cutting takes up to fourteen days.
         for (planted, looks) in [

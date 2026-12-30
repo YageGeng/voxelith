@@ -4,7 +4,7 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{BlockPos, SplitMix64, smootherstep, smoothstep};
 
 use crate::{
-    CalendarConfig, GameTime, Latitude,
+    CalendarConfig, GameTime, Hemisphere, Latitude,
     wind::{Wind, WindField},
 };
 
@@ -107,7 +107,7 @@ impl ClimateClock {
         let round = hours.div_euclid(Self::BREAK_EVERY);
         let mut draws =
             SplitMix64(self.breaks ^ (round as i64).cast_unsigned());
-        let late = draws.draw() as f64 / u64::MAX as f64;
+        let late = SplitMix64::unit(draws.draw());
         // Every break lies within its own round together with both edges.
         let start = Self::FADE + late * Self::LATENESS;
         let into = hours.rem_euclid(Self::BREAK_EVERY) - start;
@@ -244,10 +244,9 @@ impl WeatherInstant<'_> {
     pub fn seasonal_offset(&self, lat: &Latitude) -> f32 {
         let amp =
             f64::from(lat.signed().abs()) * ClimateClock::POLAR_SEASONAL_RANGE;
-        let coldest = if lat.northern {
-            ClimateClock::NORTH_COLDEST_MONTH
-        } else {
-            ClimateClock::SOUTH_COLDEST_MONTH
+        let coldest = match lat.hemisphere {
+            Hemisphere::North => ClimateClock::NORTH_COLDEST_MONTH,
+            Hemisphere::South => ClimateClock::SOUTH_COLDEST_MONTH,
         };
         let months = f64::from(CalendarConfig::MONTHS);
         let dist = cyc(coldest, self.month, months).abs() / (months / 2.0);
@@ -316,7 +315,7 @@ mod tests {
         let clock = ClimateClock::new(1, cfg);
         let lat = Latitude {
             t: 0.0,
-            northern: true,
+            hemisphere: Hemisphere::North,
         };
         for (day, expected) in [(1.0, -32.5), (13.0, 32.5)] {
             let time = GameTime {
@@ -337,8 +336,8 @@ mod tests {
     #[test]
     fn coldest_mid_january_north_mid_july_south() {
         let clock = ClimateClock::new(1, CalendarConfig::default());
-        for northern in [true, false] {
-            let lat = Latitude { t: 0.5, northern };
+        for hemisphere in [Hemisphere::North, Hemisphere::South] {
+            let lat = Latitude { t: 0.5, hemisphere };
             let sample = |hour| {
                 clock
                     .instant(&GameTime {
@@ -346,7 +345,10 @@ mod tests {
                     })
                     .seasonal_temperature(10.0, &lat)
             };
-            let (cold, warm) = if northern { (108, 1404) } else { (1404, 108) };
+            let (cold, warm) = match hemisphere {
+                Hemisphere::North => (108, 1404),
+                Hemisphere::South => (1404, 108),
+            };
             assert!(sample(cold) < sample(warm));
             let range = sample(cold)..=sample(warm);
             assert!((0..2592).all(|h| range.contains(&sample(h))));
@@ -358,7 +360,10 @@ mod tests {
     fn seasonal_amplitude_is_lat_times_65() {
         let clock = ClimateClock::new(1, CalendarConfig::default());
         for t in [0.0, 0.25, 0.5, 1.0] {
-            let lat = Latitude { t, northern: true };
+            let lat = Latitude {
+                t,
+                hemisphere: Hemisphere::North,
+            };
             let [jan, jul] = [108.0, 1404.0].map(|total_hours| {
                 clock
                     .instant(&GameTime { total_hours })

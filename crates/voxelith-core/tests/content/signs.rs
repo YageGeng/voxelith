@@ -1,8 +1,8 @@
 //! What may stand on a sign, and how a chunk keeps it.
 use serde_json::json;
 use voxelith_core::{
-    BlockId, Chunk, CodecError, Content, Facing, Furniture, LocalIndex,
-    SignText, SignTextError,
+    BlockId, CellNote, Chunk, CodecError, Content, Facing, Furniture,
+    LocalIndex, SignText, SignTextError,
 };
 
 use super::Fixtures;
@@ -81,21 +81,20 @@ fn chunk_keeps_text_with_its_sign() {
         (stone, "base:granite"),
     ] {
         chunk.set_edited(index, id(code));
-        chunk
-            .signs
-            .insert(index, Fixtures::text("黏土\n往北 40 格"));
+        let text = Fixtures::text("黏土\n往北 40 格");
+        chunk.notes.insert(index, CellNote::Sign(text));
     }
     let bytes = chunk.to_saved_bytes(&content);
     let mut restored = Chunk::from_saved_bytes(&bytes, &content).unwrap();
     // A pack may turn a sign into something else.
-    chunk.signs.remove(&stone);
-    assert_eq!(restored.signs, chunk.signs);
+    chunk.notes.remove(&stone);
+    assert_eq!(restored.notes, chunk.notes);
 
     // A new sign in the same cell starts empty, even if it faces the same way.
     restored.set_edited(first, BlockId::AIR);
     restored.set_edited(first, id("base:sign"));
     restored.set_edited(last, id("base:sign"));
-    assert!(restored.signs.is_empty());
+    assert!(restored.notes.is_empty());
 }
 
 /// A file cannot bring in text that no player could have written.
@@ -106,7 +105,9 @@ fn saved_text_meets_the_same_limits() {
     let sign = content.blocks.id("base:sign").unwrap();
     chunk.set_edited(LocalIndex(9), sign);
     let written = "a".repeat(48);
-    chunk.signs.insert(LocalIndex(9), Fixtures::text(&written));
+    chunk
+        .notes
+        .insert(LocalIndex(9), CellNote::Sign(Fixtures::text(&written)));
     let bytes = chunk.to_saved_bytes(&content);
     // Only the empty table of the farms follows the text, so one byte of it can change in
     // place.
@@ -146,9 +147,11 @@ fn text_survives_in_water() {
         let cell = Fixtures::cell(&content, block, inner);
         assert!(content.blocks.encloses(cell), "{block}");
         chunk.set_edited(index, cell);
-        chunk.signs.insert(index, Fixtures::text(block));
+        chunk
+            .notes
+            .insert(index, CellNote::Sign(Fixtures::text(block)));
     }
     let bytes = chunk.to_saved_bytes(&content);
     let restored = Chunk::from_saved_bytes(&bytes, &content).unwrap();
-    assert_eq!(restored.signs, chunk.signs);
+    assert_eq!(restored.notes, chunk.notes);
 }

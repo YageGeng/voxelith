@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use voxelith_core::{BlockPos, ItemId};
 use voxelith_protocol::{Craft, CraftAction, Noise};
 
+use crate::reports::Why;
 use crate::{
     DropSpawn, Edits, PlayerInventory,
     budget::{Request, Requests},
@@ -58,7 +59,7 @@ impl Edits<'_, '_> {
         player: Entity,
         Craft { pos, action }: Craft,
         inventory: &mut PlayerInventory,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Why> {
         let block = self.reach().station(player, pos)?;
         let started = self.terrain.chunks.blank(pos);
         let content = self.content();
@@ -74,7 +75,7 @@ impl Edits<'_, '_> {
                 if let Some(blank) = started
                     && !pattern(blank.output)?.is_untouched(&blank)
                 {
-                    return Err("already in work");
+                    return Err(Why::Rule("already in work"));
                 }
                 let code = &content.items.def(output).expect("known item").code;
                 tracing::debug!(
@@ -86,7 +87,9 @@ impl Edits<'_, '_> {
                 let blank = started.ok_or("no shape chosen")?;
                 let pattern = pattern(blank.output)?;
                 if !inventory.inventory.can_work(content, pattern.work) {
-                    return Err("nothing to work with in the main hand");
+                    return Err(Why::Rule(
+                        "nothing to work with in the main hand",
+                    ));
                 }
                 let next = pattern
                     .shape(blank, (x, z))
@@ -107,7 +110,7 @@ impl Edits<'_, '_> {
                 }
                 next
             },
-            CraftAction::Strike(_) => return Err("not on an anvil"),
+            CraftAction::Strike(_) => return Err(Why::Rule("not on an anvil")),
         };
         self.terrain.set_blank(pos, blank);
         Ok(())

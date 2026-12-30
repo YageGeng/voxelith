@@ -442,7 +442,7 @@ impl<B: BlockSource> Update<'_, B> {
                 if level < old && exits & (1 << d) == 0 {
                     let id = layer.storage.get(local);
                     let (cost, faces) = self.world.tables.properties(id);
-                    if faces & (1 << (d ^ 1)) == 0
+                    if faces & (1 << face.opposite() as u8) == 0
                         && level == old.saturating_sub(cost.max(1))
                     {
                         // A weaker source can be lit by a stronger one. Withdraw
@@ -520,8 +520,8 @@ impl<B: BlockSource> Update<'_, B> {
                 let (cost, faces) =
                     self.world.tables.properties(layer.storage.get(local));
                 let next = level.saturating_sub(cost.max(1));
-                // Face::ALL places each pair of opposite normals consecutively.
-                if next > current && faces & (1 << (d ^ 1)) == 0 {
+                // The neighbour must let light in through the side that faces back.
+                if next > current && faces & (1 << face.opposite() as u8) == 0 {
                     cached = cached.map(|layer| {
                         layer.write(local, next, channel, &mut self.writes)
                     });

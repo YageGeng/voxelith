@@ -134,6 +134,13 @@ impl<T: Into<DynamicImage>> From<PixelArt<T>> for Image {
     }
 }
 
+impl PixelArt<DynamicImage> {
+    /// Open a picture of a pack, naming the file when it cannot be read.
+    pub(crate) fn open(path: &std::path::Path) -> Result<DynamicImage, String> {
+        image::open(path).map_err(|err| format!("{}: {err}", path.display()))
+    }
+}
+
 /// Terrain, icons and particles prepare individual RGBA tiles before packing their sheets.
 pub(crate) trait TileFilter: Sized {
     /// Share the transfer table between filtering and face shading.
@@ -267,9 +274,7 @@ impl Sources {
             let pixels = if path == Path::new(Atlas::WHITE) {
                 RgbaImage::from_pixel(1, 1, Rgba([u8::MAX; 4]))
             } else {
-                image::open(&path)
-                    .map_err(|err| format!("{}: {err}", path.display()))?
-                    .into_rgba8()
+                PixelArt::open(&path)?.into_rgba8()
             };
             let (width, height) = pixels.dimensions();
             // Static images are decoded here for the first time. Reject stale strip

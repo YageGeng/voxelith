@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, FireState, GameMode,
+    BlockId, BlockPos, Coals, FireState, GameMode,
     HeldSlot::{Hotbar, Offhand},
 };
 use voxelith_protocol::{
@@ -351,11 +351,11 @@ fn ignite_interrupts() {
             },
             "fuel" => h.set_pit(
                 pos,
-                FireState::Pit {
+                FireState::Pit(Coals {
                     ash: 0.,
                     fuel_hours: 0.,
                     top: None,
-                },
+                }),
             ),
             "release" => h.send(0, HoldUse::Release),
             "target" => h.drill(BlockPos(pos.0 + IVec3::Y)),
@@ -377,11 +377,11 @@ fn ignite_interrupts() {
         if cause == "fuel" {
             h.set_pit(
                 pos,
-                FireState::Pit {
+                FireState::Pit(Coals {
                     ash: 0.,
                     fuel_hours: 1.,
                     top: None,
-                },
+                }),
             );
         }
         h.pump(65);
