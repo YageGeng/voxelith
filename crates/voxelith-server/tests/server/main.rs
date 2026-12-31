@@ -53,6 +53,8 @@ mod fishing;
 mod flowerpot;
 mod gearing;
 mod harness;
+// Empty chests and machines with hoppers, and lead things on through chutes.
+mod hopper;
 // Hunt, trap and carry animals, and get through a night with wolves.
 mod hunting;
 // Keep animals in pens, and stop their blows.
@@ -119,3 +121,4 @@ mod views;
 mod vitals;
 // Exercise blocks that share their cell with water.
 mod water;
+mod waterpower;

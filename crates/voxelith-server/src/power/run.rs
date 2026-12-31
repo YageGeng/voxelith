@@ -1,5 +1,5 @@
 //! Follow the wind and the work of every network, step by step.
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 use bevy::{
     ecs::system::SystemParam,
@@ -11,15 +11,15 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{GameTime, Latitude, Season, WeatherInstant};
 use voxelith_core::{
-    AnvilView, Balance, BlockId, BlockPos, ChestSlots, Content, Drive, Feat,
-    ItemStack, Load, Machine, Metal, PartKind, PowerLand, PowerNetwork,
-    PowerNode, Task, Trouble, WindSite, Windmill, approach,
+    AnvilView, Balance, Barrel, BlockId, BlockPos, ChestSlots, Content, Drive,
+    Feat, FireState, ItemStack, Load, Machine, Metal, PartKind, PowerLand,
+    PowerNetwork, PowerNode, Task, Trouble, WindSite, Windmill, approach,
 };
 use voxelith_protocol::{EngineState, Noise, PlayerPose, ShaftBreak};
 
-use super::{Engine, Machinery, Network, Piece, Yard};
+use super::{Engine, Machinery, Network, Piece, Yard, water::Paddle};
 use crate::{
-    ChunkMap, ColumnLoader, DropSpawn, PlayerInventory, WorldClock,
+    ChunkMap, ColumnLoader, DropSpawn, PlayerInventory, WorldClock, WorldRules,
     environment::Environment, reports::Reports, terrain::TerrainWriter,
     wildlife::Voices,
 };
@@ -39,15 +39,18 @@ pub(crate) struct Bystanders<'w, 's> {
 
 /// The land and the sky around the mills at one moment.
 #[derive(TypedBuilder)]
-struct Land<'a> {
-    chunks: &'a ChunkMap,
-    content: &'a Content,
-    loader: &'a ColumnLoader,
-    environment: &'a Environment,
-    time: GameTime,
-    instant: WeatherInstant<'a>,
+pub(super) struct Land<'a> {
+    pub(super) chunks: &'a ChunkMap,
+    pub(super) content: &'a Content,
+    pub(super) loader: &'a ColumnLoader,
+    pub(super) environment: &'a Environment,
+    pub(super) time: GameTime,
+    pub(super) instant: WeatherInstant<'a>,
     /// Every hub with sails.
     hubs: &'a [BlockPos],
+    /// How many cells somebody has read on the way of the water, which ends a tick early.
+    #[builder(default)]
+    pub(super) reads: Cell<usize>,
 }
 
 /// What a machine has got done.
@@ -55,11 +58,13 @@ struct Land<'a> {
     clippy::large_enum_variant,
     reason = "it only lives until the end of the step"
 )]
-enum Done {
+pub(super) enum Done {
     Batch {
         pos: BlockPos,
         /// All that is in the machine now.
         slots: ChestSlots,
+        /// The barrel below it, if anything has run in there.
+        tub: Option<Barrel>,
         /// What players learn from it.
         feat: Feat,
         /// Another kind of machine works on the same network.
@@ -73,6 +78,10 @@ enum Done {
         hammer: Machine,
         count: u32,
     },
+    /// Bellows have blown into the coals of this forge.
+    Draft { from: BlockPos, forge: BlockPos },
+    /// A pump has lifted water into a channel for some seconds.
+    Lift { from: BlockPos },
 }
 
 impl Machinery {
@@ -80,9 +89,9 @@ impl Machinery {
     const NEAR: f64 = 64.;
     const PACE: [f32; 2] = [0.1, 1.];
     /// The seconds between two looks at the land around a hub.
-    const PATROL: f32 = 3.;
+    pub(super) const PATROL: f32 = 3.;
     /// One tick looks around from so many hubs at most. The others wait for their turn.
-    const LOOKS: usize = 16;
+    pub(super) const LOOKS: usize = 16;
     /// Whoever is so near counts as somebody who has built it.
     const WITNESS: f64 = 64.;
 
@@ -90,7 +99,11 @@ impl Machinery {
     pub(crate) fn run(
         mut terrain: TerrainWriter<'_, '_>,
         mut environment: ResMut<'_, Environment>,
-        (clock, fixed): (Res<'_, WorldClock>, Res<'_, Time<Fixed>>),
+        (clock, fixed, rules): (
+            Res<'_, WorldClock>,
+            Res<'_, Time<Fixed>>,
+            Res<'_, WorldRules>,
+        ),
         loader: Res<'_, ColumnLoader>,
         mut around: Bystanders<'_, '_>,
     ) {
@@ -124,6 +137,8 @@ impl Machinery {
         let time = clock.time();
         let mut breaks = Vec::new();
         let mut worked = Vec::new();
+        let mut cares = Vec::new();
+        let wheels;
         let flips = {
             let land = Land::builder()
                 .chunks(chunks)
@@ -134,7 +149,7 @@ impl Machinery {
                 .instant(environment.simulation.model.weather(&time))
                 .hubs(&hubs)
                 .build();
-            machinery.look_around(fixed.delta_secs(), &land);
+            wheels = machinery.look_around(fixed.delta_secs(), &land);
             for number in &due {
                 let Some(network) = machinery.networks.get_mut(number) else {
                     continue;
@@ -143,21 +158,30 @@ impl Machinery {
                 let seconds = network.settle(seconds, &land);
                 breaks.extend(network.weaken(seconds));
                 worked.extend(network.work(seconds, &land));
+                if rules.wear {
+                    cares.extend(network.care(seconds, &land));
+                }
             }
             let yard = Yard {
                 chunks,
                 content: &registry.0,
             };
-            machinery.flips(fixed.delta_secs(), &due, &yard)
+            let flips = machinery.flips(fixed.delta_secs(), &due, &yard);
+            [flips, machinery.pour(&land)].concat()
         };
         for done in worked {
             match done {
                 Done::Batch {
                     pos,
                     slots,
+                    tub,
                     feat,
                     mixed,
                 } => {
+                    if let Some(barrel) = tub {
+                        let below = BlockPos(pos.0 - IVec3::Y);
+                        terrain.set_barrel(below, barrel);
+                    }
                     terrain.chunks.set_chest(pos, slots, &terrain.registry.0);
                     around.notice(pos, feat);
                     if mixed {
@@ -196,8 +220,27 @@ impl Machinery {
                         around.notice(pos, feat);
                     }
                 },
+                Done::Draft { from, forge } => {
+                    if let Some((FireState::Forge(coals), dirty)) =
+                        terrain.chunks.fire_mut(forge)
+                    {
+                        coals.blow(Engine::DRAFT, time.total_hours);
+                        *dirty = true;
+                        around.notice(from, Feat::Draft);
+                    }
+                },
+                Done::Lift { from } => around.notice(from, Feat::Pump),
             }
         }
+        for [top, foot] in terrain.machinery.drain() {
+            if terrain.siphon(&mut environment, &loader, [top, foot]) {
+                around.notice(top, Feat::Pump);
+            }
+        }
+        for wheel in wheels {
+            around.notice(wheel, Feat::Wheel);
+        }
+        terrain.look_after(&mut environment, cares, time);
         for it in breaks {
             if let Some(news) = terrain.wreck(&mut environment, it) {
                 let at = it.pos.0.as_dvec3() + 0.5;
@@ -207,14 +250,25 @@ impl Machinery {
         }
         for pos in flips {
             let next = terrain.block(pos).and_then(|block| {
-                let next = terrain.registry.0.power.next(block)?;
-                Some((pos, next.into()))
+                let power = &terrain.registry.0.power;
+                let next = power.next(block)?;
+                let lifts = power.machine(next).is_some_and(Machine::lifts);
+                Some(((pos, next.into()), lifts))
             });
             // It can have broken in the same step.
-            if let Some(next) = next {
+            if let Some((next, lifts)) = next {
                 tracing::debug!("the part at {pos:?} changes by itself");
+                let since = terrain.tended(pos);
                 terrain.commit(&mut environment, &[next]);
-                around.voices.noise(Noise::Shift, pos.0.as_dvec3() + 0.5);
+                // Water makes a pump no younger, if it wears at all.
+                if let Some(hour) = since.filter(|_| lifts) {
+                    terrain.tend(pos, hour);
+                }
+                // Water only comes and goes, and nothing shifts.
+                if !lifts {
+                    let at = pos.0.as_dvec3() + 0.5;
+                    around.voices.noise(Noise::Shift, at);
+                }
             }
         }
     }
@@ -235,8 +289,9 @@ impl Machinery {
     }
 
     /// Look around from the hubs that have waited the longest for it, but only from a few of
-    /// them in each tick, however many hang together.
-    fn look_around(&mut self, seconds: f32, land: &Land<'_>) {
+    /// them in each tick, however many hang together. The same goes for the channels around water
+    /// wheels. Lists those of these that turn.
+    fn look_around(&mut self, seconds: f32, land: &Land<'_>) -> Vec<BlockPos> {
         let mills = self.networks.values_mut().flat_map(|it| &mut it.mills);
         let due = mills.filter_map(|mill| {
             mill.patrol -= seconds;
@@ -248,6 +303,8 @@ impl Machinery {
             mill.site = Some(land.site(mill.pos));
             mill.patrol = Self::PATROL;
         }
+        self.look_down(seconds, land);
+        self.look_for_water(seconds, land)
     }
 
     /// List every hub with sails, which take the wind from each other.
@@ -345,11 +402,21 @@ impl TerrainWriter<'_, '_> {
         let content = &self.registry.0;
         let part = content.power.part(block);
         let mill = part.is_some_and(|it| matches!(it.kind, PartKind::Rotor(_)));
-        // Hands take the sails off in the same steps, but get to keep them.
+        // Hands take the sails off in the same steps, but get to keep them. For worn ones and
+        // those below snow they do something else first.
+        let whole = content.power.mended(block).unwrap_or(block);
         let bare = mill
-            .then(|| content.processing.find(block, None, &content.items))
+            .then(|| content.processing.find(whole, None, &content.items))
             .flatten()
-            .and_then(|process| process.next(block, &content.blocks));
+            .and_then(|process| process.next(whole, &content.blocks));
+        // The other sails stay as old as they are.
+        let power = &content.power;
+        let worn = |whole| power.wears(whole).map(|it| it.into);
+        let bare = bare.map(|bare| {
+            let is_worn = worn(whole) == Some(block);
+            worn(bare).filter(|_| is_worn).unwrap_or(bare)
+        });
+        let since = bare.and_then(|_| self.tended(pos));
         tracing::info!(
             "the {} at {pos:?} broke",
             content.blocks.def(block).map_or("part", |def| &def.code)
@@ -369,6 +436,9 @@ impl TerrainWriter<'_, '_> {
             self.spill(pos, left.into(), pos, None, true);
         }
         self.commit(environment, &[(pos, left.into())]);
+        if let Some(hour) = since {
+            self.tend(pos, hour);
+        }
         let noise = if stripped { Noise::Strip } else { Noise::Snap };
         Some(news.noise(noise).build())
     }
@@ -377,7 +447,7 @@ impl TerrainWriter<'_, '_> {
 impl Land<'_> {
     /// Look at the anvil in front of a hammer.
     fn anvil(&self, engine: &Engine) -> Option<AnvilView<'_>> {
-        let at = engine.anvil?;
+        let at = engine.ahead?;
         let metal = self.chunks.anvil(at).copied();
         self.content.anvil(self.chunks.block(at)?, metal)
     }
@@ -477,11 +547,19 @@ impl Network {
                 }
                 continue;
             }
-            let Some(layout) = engine.layout else {
+            if let Some(pump) = engine.pump {
+                engine.follow_water(pump);
+                continue;
+            }
+            if engine.kind.task == Task::Blow {
+                engine.state = land.fanned(engine);
+                continue;
+            }
+            let Some(bench) = land.bench(engine) else {
                 continue;
             };
-            let slots = land.chunks.chest(engine.pos);
-            let batch = engine.kind.batch(&slots, layout, land.content);
+            let slots = bench.slots;
+            let batch = engine.kind.batch(&bench, land.content);
             // Work on other material begins anew.
             let batch = batch.and_then(|(slot, process)| {
                 let material = slots.0.get(slot)?.as_ref()?;
@@ -494,7 +572,7 @@ impl Network {
                 Some(_) => EngineState::Working,
                 None => {
                     engine.spent = false;
-                    EngineState::Idle
+                    land.lacks_tub(engine, &bench)
                 },
             };
         }
@@ -505,6 +583,7 @@ impl Network {
         }
         let held = self.trouble.is_some_and(Trouble::holds);
         self.trouble = self.hindrance();
+        let passed = seconds;
         let seconds = if held && self.trouble.is_none() {
             0.
         } else {
@@ -518,7 +597,10 @@ impl Network {
                 }
             }
         }
-        self.turn(seconds)
+        let seconds = self.turn(seconds);
+        // Only now it is clear which pumps get enough power.
+        self.count_lulls(passed);
+        seconds
     }
 
     /// Find out where the network comes to rest, and come nearer to that. Return the seconds
@@ -568,6 +650,7 @@ impl Network {
             stall: mill.kind.stall(mill.wind),
             free: mill.kind.free_rpm(mill.wind),
         });
+        let drives = drives.chain(self.wheels.iter().map(Paddle::drive));
         let drives: Vec<_> = drives.collect();
         let busy = self.engines.iter_mut();
         let mut busy: Vec<_> =
@@ -689,6 +772,7 @@ impl Network {
     /// network again. Whoever has stood still in that time has nothing to add.
     pub(super) fn close(&mut self) {
         let seconds = std::mem::take(&mut self.waited);
+        self.count_lulls(seconds);
         if self.trouble.is_some_and(Trouble::holds) {
             self.recover(seconds);
             return;
@@ -703,7 +787,7 @@ impl Network {
         for engine in &mut self.engines {
             if let Some(node) = nodes.get(engine.node)
                 && engine.state == EngineState::Working
-                && let Task::Batches { .. } = engine.kind.task
+                && !matches!(engine.kind.task, Task::Beats { .. })
             {
                 let rpm = self.rpm * node.turn.abs();
                 engine.done += engine.kind.speed(rpm) * seconds;
@@ -874,7 +958,7 @@ impl Engine {
             self.done -= count;
             #[expect(clippy::cast_sign_loss, reason = "no work goes backwards")]
             let count = count as u32;
-            let (pos, hammer) = (self.anvil?, self.kind);
+            let (pos, hammer) = (self.ahead?, self.kind);
             let blows = Done::Blows {
                 pos,
                 from: self.pos,
@@ -884,22 +968,30 @@ impl Engine {
             return (count > 0).then_some(blows);
         }
         self.done += self.kind.speed(rpm) * seconds;
-        let layout = self.layout?;
-        let mut slots = land.chunks.chest(self.pos);
+        if let Task::Blow | Task::Lift { .. } = self.kind.task {
+            // A shaft that still gathers speed moves neither air nor water.
+            return self.kind.runs_at(rpm).then(|| self.serve(land)).flatten();
+        }
+        let mut bench = land.bench(self)?;
+        let before = bench.tub;
         let mut finished = false;
-        while let Some(batch) = self.kind.batch(&slots, layout, land.content) {
+        while let Some(batch) = self.kind.batch(&bench, land.content) {
             let takes = batch.1.duration.as_secs_f32();
             if self.done < takes {
                 break;
             }
             self.done -= takes;
-            Machine::carry_out(&mut slots, layout, batch, land.content);
+            bench.carry_out(batch, land.content);
             finished = true;
         }
         let (pos, feat) = (self.pos, self.kind.labor.feat());
         finished.then_some(Done::Batch {
             pos,
-            slots,
+            slots: bench.slots,
+            tub: bench
+                .tub
+                .filter(|_| bench.tub != before)
+                .map(|it| it.barrel),
             feat,
             mixed,
         })
@@ -2348,6 +2440,354 @@ mod tests {
         parts.push((brake, "brake-set"));
         // It holds the workshop in front of the wheels, so that none of them lets go.
         assert_eq!(Shop::settle("freewheels", &parts, &[]), [1, 0]);
+    }
+
+    /// Two hundred wheels at the ends of long channels, each with a stone, and a pump beside every
+    /// one of them: following the water costs no more than looking for the wind.
+    #[test]
+    fn two_hundred_wheels_fit_into_a_tick() {
+        let mut parts = Vec::new();
+        for (strip, n) in
+            (0..4).flat_map(|strip| (0..52).map(move |n| (strip, n)))
+        {
+            let shore = IVec3::new(strip * 75, 222, n * 4);
+            for z in 0..4 {
+                let bank = shore + IVec3::Z * z;
+                parts.push((bank - IVec3::X, "water-fresh"));
+                parts.push((bank - IVec3::X * 2, "water-fresh"));
+            }
+            for x in 0..47 {
+                parts.push((shore + IVec3::X * x, "water-channel-wet"));
+            }
+            let hub = shore + IVec3::new(46, -2, 0);
+            parts.push((hub, "water-wheel"));
+            parts.push((hub - IVec3::Z, "angle-gear"));
+            parts.push((hub - IVec3::Z - IVec3::Y, "millstone"));
+            let gear = hub - IVec3::Z - IVec3::X;
+            parts.push((gear, "angle-gear"));
+            parts.extend((1..5).map(|y| (gear + IVec3::Y * y, "screw-pump")));
+        }
+        let [networks, busy] = Shop::settle("wheels", &parts, &[]);
+        assert_eq!((networks, busy), (208, 208));
+    }
+
+    /// A thousand pumps on the same lake, which each of them would have to search, and as many in
+    /// eight parts on a single shaft wait for their turn.
+    #[test]
+    fn a_thousand_pumps_fit_into_a_tick() {
+        let mut parts = Vec::new();
+        for (x, z) in (0..72).flat_map(|x| (0..72).map(move |z| (x, z))) {
+            parts.push((IVec3::new(x, 199, z), "water-fresh"));
+        }
+        for (x, z) in (0..32).flat_map(|x| (0..32).map(move |z| (x, z))) {
+            let at = IVec3::new(4 + 2 * x, 200, 4 + 2 * z);
+            parts.push((at, "screw-pump"));
+        }
+        assert_eq!(Shop::settle("lake", &parts, &[]), [1024, 0]);
+        let mut parts = Vec::new();
+        for row in 0..32 {
+            let start = IVec3::new(1, 208, 2 + row * 2);
+            parts.push((start, "angle-gear"));
+            if row > 0 {
+                parts.push((start - IVec3::Z, "axle"));
+            }
+            for n in 1..=32 {
+                let at = start + IVec3::X * n * 2;
+                parts.push((at - IVec3::X, "axle-east"));
+                parts.push((at, "angle-gear"));
+                let down = (1..=8).map(|n| at - IVec3::Y * n);
+                parts.extend(down.map(|at| (at, "screw-pump")));
+            }
+        }
+        assert_eq!(Shop::settle("one-shaft", &parts, &[]), [1, 0]);
+    }
+
+    /// Wheels at one wide sheet of channels, in which everything leads everywhere, take longer to
+    /// look around, but no tick does more than its share of that.
+    #[test]
+    fn a_net_of_channels_fits_into_a_tick() {
+        let tops: Vec<_> = (0..240)
+            .map(|n| IVec3::new(17 + 3 * (n % 15), 202, 2 + 6 * (n / 15)))
+            .collect();
+        let is_gap = |at: IVec3| {
+            let sides = [IVec3::X, IVec3::Z, IVec3::NEG_Z];
+            sides.iter().any(|side| tops.contains(&(at - side)))
+        };
+        let mut parts = Vec::new();
+        for z in 0..96 {
+            parts.push((IVec3::new(15, 202, z), "water-fresh"));
+            let row = (16..63).map(|x| IVec3::new(x, 202, z));
+            let row = row.filter(|&at| !is_gap(at));
+            parts.extend(row.map(|at| (at, "water-channel-wet")));
+        }
+        let hubs = tops.iter().map(|top| top - IVec3::Y * 2);
+        parts.extend(hubs.map(|hub| (hub, "water-wheel")));
+        assert_eq!(Shop::settle("net", &parts, &[]), [240, 0]);
+    }
+
+    impl Shop {
+        /// Let a headless server take over, in which nobody is near and the clock runs.
+        fn open(self, name: &str, machinery: Machinery) -> Harness {
+            let mut h = Harness::new(name);
+            let world = h.app.world_mut();
+            let clock = world.resource::<WorldClock>();
+            let awake = WorldClock::builder().time(clock.time());
+            let awake = awake.calendar(clock.calendar()).paused(false).build();
+            world.insert_resource(awake);
+            world.insert_resource(self.chunks);
+            world.insert_resource(machinery);
+            h
+        }
+    }
+
+    /// Pumps far away from everybody, all in the same rhythm, take turns with their pools.
+    #[test]
+    fn every_pump_gets_its_turn() {
+        let mut shop = Shop::new();
+        for x in 1..6 {
+            for z in -3..1 {
+                let air = voxelith_core::Chunk::uniform(BlockId::AIR);
+                shop.chunks.0.insert(ChunkPos(IVec3::new(x, 6, z)), air);
+            }
+        }
+        let (mut parts, mut ponds) = (Vec::new(), Vec::new());
+        for n in 0..48 {
+            let base = IVec3::new(32 * (n % 6), 0, 12 * (n / 6) - 91);
+            for (x, z) in (1..=8).flat_map(|x| (-3..=4).map(move |z| (x, z))) {
+                let at = base + IVec3::new(x, 213, z);
+                shop.put(BlockPos(at), "water-fresh");
+            }
+            for x in 9..=13 {
+                let at = base + IVec3::new(x, 213, 1);
+                shop.put(BlockPos(at), "water-channel-wet");
+            }
+            parts.extend(
+                [
+                    ([13, 211, 1], "water-wheel"),
+                    ([13, 211, 0], "angle-gear"),
+                    ([13, 210, 0], "large-gear-upright"),
+                    ([15, 210, 0], "pinion-upright"),
+                    ([15, 209, 0], "screw-pump"),
+                ]
+                .map(|(at, code)| (base + IVec3::from(at), code)),
+            );
+            let pond = (15..30).map(|x| BlockPos(base + IVec3::new(x, 208, 0)));
+            let pond: Vec<_> = pond.collect();
+            for &at in &pond {
+                shop.put(at, "water-fresh");
+            }
+            ponds.push(pond);
+        }
+        let machinery = shop.rig(&parts);
+        let mut h = shop.open("every-pump", machinery);
+        let world = h.app.world_mut();
+        for _ in 0..500 {
+            let step = std::time::Duration::from_millis(50);
+            world.resource_mut::<Time<Fixed>>().advance_by(step);
+            world.run_system_cached(Machinery::run).unwrap();
+        }
+        let chunks = world.resource::<ChunkMap>();
+        let gone = ponds.iter().map(|pond| {
+            let gone =
+                |at: &&BlockPos| chunks.block(**at) == Some(BlockId::AIR);
+            pond.iter().filter(gone).count()
+        });
+        let gone: Vec<_> = gone.collect();
+        let [least, most] = [gone.iter().min(), gone.iter().max()];
+        assert!(
+            least > Some(&1)
+                && most.zip(least).unwrap().0 - least.unwrap() <= 2,
+            "{gone:?}"
+        );
+    }
+
+    /// Many pumps that have stopped do not wait for their networks again, and each step of a
+    /// skipped night dries their channels right away.
+    #[test]
+    fn far_pumps_stop_in_a_row() {
+        let mut shop = Shop::new();
+        let mut parts = Vec::new();
+        for (x, n) in (0..10).flat_map(|x| (0..10).map(move |n| (x, n))) {
+            let at = IVec3::new(1 + 3 * x, 200, -4 * n);
+            parts.push((at, "screw-pump-pouring"));
+            shop.put(BlockPos(at + IVec3::X), "water-channel-wet");
+        }
+        let machinery = shop.rig(&parts);
+        let content = Arc::clone(&shop.content);
+        let mut h = shop.open("far-pumps", machinery);
+        let world = h.app.world_mut();
+        // Without anybody the clock would stop.
+        let player = world.spawn_empty().id();
+        let allowance = default();
+        world.spawn(crate::session::Session { player, allowance });
+        let left = |world: &World, wet: bool| {
+            let chunks = world.resource::<ChunkMap>();
+            let is_left = |at: &IVec3| {
+                let at = if wet { at + IVec3::X } else { *at };
+                let block = chunks.block(BlockPos(at)).unwrap();
+                let def = content.blocks.def(block).unwrap();
+                def.code.contains(if wet { "wet" } else { "pouring" })
+            };
+            parts.iter().filter(|it| is_left(&it.0)).count()
+        };
+        let mut counts = Vec::new();
+        for _ in 0..200 {
+            let step = std::time::Duration::from_millis(50);
+            world.resource_mut::<Time<Fixed>>().advance_by(step);
+            world.run_schedule(crate::step::Step::World);
+            // The shafts stay as they are, so nobody searches them again.
+            let machinery = world.resource::<Machinery>();
+            assert!(machinery.changed.is_empty());
+            assert_eq!(machinery.networks.len(), 100);
+            counts.push(left(world, false));
+            assert_eq!(left(world, true), counts[counts.len() - 1]);
+        }
+        let first = counts.iter().position(|it| *it < 100).expect("a stop");
+        let last = counts.iter().position(|it| *it == 0).expect("an end");
+        assert_eq!(last - first, 24, "{counts:?}");
+    }
+
+    /// A pump that begins to turn does not go on with the long pauses of one that rests.
+    #[test]
+    fn pumps_search_as_often_as_they_turn() {
+        let mut shop = Shop::new();
+        // One cell too many for a pool.
+        let cells = (0..=Machine::POOL as i32)
+            .map(|n| IVec3::new(1 + n % 25, 199, -1 - n / 25));
+        let cells: Vec<_> = cells.collect();
+        for &at in &cells {
+            shop.put(BlockPos(at), "water-fresh");
+        }
+        let pump = cells[60] + IVec3::Y;
+        let machinery = shop.rig(&[(pump, "screw-pump")]);
+        let mut h = shop.open("search-pump", machinery);
+        let world = h.app.world_mut();
+        let state = |world: &mut World, rpm: f32, steps: u32| {
+            for _ in 0..steps {
+                let mut machinery = world.resource_mut::<Machinery>();
+                for network in machinery.networks.values_mut() {
+                    network.rpm = rpm;
+                }
+                let step = std::time::Duration::from_millis(50);
+                world.resource_mut::<Time<Fixed>>().advance_by(step);
+                world.run_system_cached(Machinery::run).unwrap();
+            }
+            let machinery = world.resource::<Machinery>();
+            machinery.networks.values().next().unwrap().engines[0].state
+        };
+        let endless = EngineState::Lacks(voxelith_protocol::Hitch::Endless);
+        assert_eq!(state(world, 0., 30), endless);
+        let mut chunks = world.resource_mut::<ChunkMap>();
+        let last = BlockPos(cells[Machine::POOL]);
+        let chunk = chunks.0.get_mut(&last.chunk()).unwrap();
+        chunk.set_environment(last.local(), BlockId::AIR);
+        assert_eq!(state(world, 0., 20), endless);
+        assert_ne!(state(world, 30., 41), endless);
+    }
+
+    /// A pump that rests gets its turn as well, however many others turn beside it.
+    #[test]
+    fn resting_pumps_get_their_turn() {
+        let mut shop = Shop::new();
+        for (x, z) in (1..30).flat_map(|x| (0..30).map(move |z| (x, z))) {
+            shop.put(BlockPos(IVec3::new(x, 199, -z)), "water-fresh");
+        }
+        let parts: Vec<_> = (0..14 * 14)
+            .map(|n| IVec3::new(1 + 2 * (n % 14), 200, -1 - 2 * (n / 14)))
+            .map(|at| (at, "screw-pump"))
+            .collect();
+        let machinery = shop.rig(&parts);
+        let mut h = shop.open("rest-pumps", machinery);
+        let world = h.app.world_mut();
+        let rest = BlockPos(parts[195].0);
+        for _ in 0..400 {
+            let mut machinery = world.resource_mut::<Machinery>();
+            for network in machinery.networks.values_mut() {
+                let turns = network.engines[0].pos != rest;
+                network.rpm = if turns { 30. } else { 0. };
+            }
+            let step = std::time::Duration::from_millis(50);
+            world.resource_mut::<Time<Fixed>>().advance_by(step);
+            world.run_system_cached(Machinery::run).unwrap();
+        }
+        let machinery = world.resource::<Machinery>();
+        let engines = machinery.networks.values().flat_map(|it| &it.engines);
+        let endless = EngineState::Lacks(voxelith_protocol::Hitch::Endless);
+        for engine in engines {
+            assert_eq!(engine.state, endless, "{:?}", engine.pos);
+        }
+    }
+
+    /// A wheel in a network that changes all the time keeps its place in the line. Only one that
+    /// looks another way gets a new look at once.
+    #[test]
+    fn wheels_wait_for_their_turn() {
+        let mut shop = Shop::new();
+        let pos = BlockPos(IVec3::new(8, 200, 8));
+        let mut machinery = shop.rig(&[(pos.0, "water-wheel")]);
+        let content = Arc::clone(&shop.content);
+        let patrol = |machinery: &mut Machinery| {
+            let mut networks = machinery.networks.values_mut();
+            networks.next().unwrap().wheels[0].patrol
+        };
+        machinery.rebuild(&shop.chunks, &content);
+        assert!(patrol(&mut machinery) < -1e9);
+        let network = machinery.networks.values_mut().next().unwrap();
+        network.wheels[0].patrol = 1.5;
+        for (code, left) in
+            [("water-wheel-silted", 1.5), ("water-wheel-east", -1.)]
+        {
+            shop.put(pos, code);
+            machinery.changed.insert(pos);
+            machinery.rebuild(&shop.chunks, &content);
+            let patrol = patrol(&mut machinery);
+            assert!((patrol - left).abs() < 0.1 || patrol < left, "{patrol}");
+            assert_eq!(patrol < 0., left < 0., "{code}");
+        }
+    }
+
+    /// A storm tears four sails off, whether they are new, worn or below snow, and the others
+    /// stay as old as they were.
+    #[test]
+    fn storms_leave_the_other_sails() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut h = Harness::new("storm-sails");
+        let world = h.app.world_mut();
+        let pos = BlockPos(IVec3::new(8, 200, 8));
+        for (before, after) in [
+            ("8", Some("4")),
+            ("8-snowy", Some("4")),
+            ("8-worn", Some("4-worn")),
+            ("4", None),
+            ("4-worn", None),
+        ] {
+            let mut shop = Shop::new();
+            shop.put(pos, &format!("windmill-rotor-{before}"));
+            let mut network = shop.network(pos);
+            network.mills[0].wind = Windmill::STORM + 0.5;
+            network.balance = network.rest();
+            let piece = network.weaken(Network::STORM).expect("a storm");
+            let chunk = shop.chunks.0.get_mut(&pos.chunk()).unwrap();
+            chunk.tended.insert(pos.local(), 17);
+            let chunk = shop.chunks.0.remove(&pos.chunk()).unwrap();
+            let mut chunks = world.resource_mut::<ChunkMap>();
+            chunks.0.insert(pos.chunk(), chunk);
+            let wreck =
+                move |mut terrain: TerrainWriter<'_, '_>,
+                      mut sky: ResMut<'_, Environment>| {
+                    terrain.wreck(&mut sky, piece).expect("news");
+                };
+            world.run_system_once(wreck).unwrap();
+            let chunks = world.resource::<ChunkMap>();
+            let left = chunks.block(pos).unwrap();
+            let left = &shop.content.blocks.def(left).unwrap().code;
+            let hub = after.map_or("base:windmill-rotor".into(), |it| {
+                format!("base:windmill-rotor-{it}")
+            });
+            assert_eq!(left.as_str(), hub, "{before}");
+            let age = chunks.0[&pos.chunk()].tended.get(&pos.local());
+            assert_eq!(age.copied(), Some(17), "{before}");
+        }
     }
 
     impl Shop {

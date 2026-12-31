@@ -1922,6 +1922,441 @@ def quench_crack() -> np.ndarray:
     return one_pole_hp(y, 180.0)
 
 
+def water_wheel() -> np.ndarray:
+    """Synthesize a water wheel: falling water, four paddle slaps, and slow axle creaks (loop)."""
+    rng = np.random.default_rng(750)
+    dur = 1.60
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    u = t / dur
+    xfade = 0.22
+    n_xf = int(xfade * SR)
+
+    # Circularly crossfaded rushing water bed so the loop seam stays completely flat.
+    raw_a = rng.standard_normal(n + n_xf).astype(np.float32)
+    raw_b = rng.standard_normal(n + n_xf).astype(np.float32)
+    churn_ext = biquad_bandpass(raw_a, 340.0, q=0.9) * 0.88
+    fall_ext = biquad_bandpass(raw_a, 880.0, q=0.95) * 0.72
+    splash_ext = biquad_bandpass(raw_b, 1920.0, q=0.9) * 0.44
+    spray_ext = biquad_bandpass(raw_b, 3250.0, q=0.95) * 0.16
+    bed_ext = one_pole_hp(
+        one_pole_lp(churn_ext + fall_ext + splash_ext + spray_ext, 4200.0), 85.0
+    )
+    w_in = np.sin(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    w_out = np.cos(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    bed = bed_ext[:n].copy()
+    bed[:n_xf] = bed_ext[:n_xf] * w_in + bed_ext[n : n + n_xf] * w_out
+    bed *= 0.90 - 0.10 * np.cos(2.0 * np.pi * 4.0 * u)
+    y = bed
+
+    # Four steady paddle slaps entering the tailrace (every 0.40 s, centered away from seam).
+    for idx, t0 in enumerate((0.14, 0.54, 0.94, 1.34)):
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.24 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        amp = 0.96 if idx % 2 == 0 else 0.86
+        thump_f = 138.0 * np.exp(-s * 18.0) + 64.0
+        thump = np.sin(2.0 * np.pi * np.cumsum(thump_f) / SR) * np.exp(-s * 16.0)
+        sn = rng.standard_normal(m).astype(np.float32)
+        slap_low = biquad_bandpass(sn, 560.0, q=1.0) * np.exp(-s * 18.0) * 0.82
+        slap_mid = biquad_bandpass(sn, 1420.0, q=1.1) * np.exp(-s * 24.0) * 0.68
+        slap_hi = biquad_bandpass(sn, 2650.0, q=1.2) * np.exp(-s * 34.0) * 0.36
+        y[i0 : i0 + m] += amp * (0.48 * thump + slap_low + slap_mid + slap_hi)
+
+        # Tiny bucket drop bubbling right behind each paddle splash.
+        bd = i0 + int(0.11 * SR)
+        mb = min(n - bd, int(0.065 * SR))
+        if mb > 0:
+            sb = np.arange(mb, dtype=np.float32) / SR
+            bf = (390.0 + 55.0 * (idx % 2)) * (1.0 + 0.9 * (1.0 - np.exp(-sb * 42.0)))
+            drop = np.sin(2.0 * np.pi * np.cumsum(bf) / SR) * np.exp(-sb * 58.0)
+            y[bd : bd + mb] += 0.24 * drop
+
+    # Two slow, audible wooden wheel-axle creaks underneath the rushing water.
+    for start_s, c_dur, amp, f_formant in (
+        (0.24, 0.44, 0.96, 365.0),
+        (1.04, 0.42, 0.88, 332.0),
+    ):
+        i0 = int(start_s * SR)
+        m = min(n - i0, int(c_dur * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        uc = s / c_dur
+        rate = 44.0 + 18.0 * np.sin(np.pi * uc)
+        ph = np.cumsum(rate) / SR
+        slip = (np.exp(-((ph % 1.0) * 9.0)) - 0.14).astype(np.float32)
+        arch_f = f_formant * (0.94 + 0.18 * np.sin(np.pi * uc))
+        arch_ph = 2.0 * np.pi * np.cumsum(arch_f) / SR
+        arch = (np.sin(arch_ph) + 0.35 * np.sin(2.0 * arch_ph)) * (
+            0.52 + 0.48 * np.clip(slip * 1.4, -0.5, 1.0)
+        )
+        creak = (
+            biquad_bandpass(slip, f_formant, q=3.8) * 1.05
+            + biquad_bandpass(slip, f_formant * 1.9, q=4.2) * 0.56
+            + biquad_bandpass(arch.astype(np.float32), f_formant * 1.05, q=3.2) * 0.30
+        )
+        c_env = np.sin(np.pi * uc) ** 1.25
+        y[i0 : i0 + m] += amp * creak * c_env
+
+    # Circular smooth floor preserves full 1.60 s while matching head and tail energy.
+    fade_n = int(0.08 * SR)
+    ramp = np.sin(np.linspace(0.0, 0.5 * np.pi, fade_n, dtype=np.float32)) ** 2
+    env = np.ones(n, dtype=np.float32)
+    env[:fade_n] = 0.35 + 0.65 * ramp
+    env[-fade_n:] = 0.35 + 0.65 * ramp[::-1]
+    return one_pole_hp(one_pole_lp(y * env, 4300.0), 75.0)
+
+
+def screw_pump() -> np.ndarray:
+    """Synthesize an Archimedes screw pump: steady enclosed wood-tube churn and gurgles (loop)."""
+    rng = np.random.default_rng(751)
+    dur = 1.60
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    u = t / dur
+    xfade = 0.22
+    n_xf = int(xfade * SR)
+
+    # Wet wooden cylinder noise bed with circular crossfade for flat loop boundaries.
+    raw_a = rng.standard_normal(n + n_xf).astype(np.float32)
+    raw_b = rng.standard_normal(n + n_xf).astype(np.float32)
+    tube_lo = biquad_bandpass(raw_a, 185.0, q=2.8) * 1.25
+    tube_mid = biquad_bandpass(raw_a, 365.0, q=2.1) * 0.95
+    slosh = biquad_bandpass(raw_b, 760.0, q=1.2) * 0.62
+    auger_rub = biquad_bandpass(raw_b, 1280.0, q=1.7) * 0.22
+    bed_ext = one_pole_hp(
+        one_pole_lp(tube_lo + tube_mid + slosh + auger_rub, 2800.0), 82.0
+    )
+    w_in = np.sin(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    w_out = np.cos(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    bed = bed_ext[:n].copy()
+    bed[:n_xf] = bed_ext[:n_xf] * w_in + bed_ext[n : n + n_xf] * w_out
+
+    # Steady helical lift rhythm (4 evenly spaced turns per 1.60 s loop).
+    helix_mod = 0.80 - 0.20 * np.cos(2.0 * np.pi * 4.0 * u)
+    rub_pulse = 0.88 + 0.12 * np.cos(2.0 * np.pi * 8.0 * u)
+    y = bed * helix_mod * rub_pulse
+
+    # Soft periodic wet-wood screw hum reinforcing the steady mechanical cadence.
+    hum_ph = 2.0 * np.pi * 80.0 * t
+    hum = (np.sin(hum_ph) + 0.35 * np.sin(2.0 * hum_ph)) * 0.10 * helix_mod
+    y += hum
+
+    # Steady rising hollow gurgles ("gu-lu gu-lu") as water packets spill upward each turn.
+    gurgles = (
+        (0.09, 0.56, 225.0, 0.11, 30.0),
+        (0.24, 0.44, 305.0, 0.09, 36.0),
+        (0.49, 0.58, 240.0, 0.11, 29.0),
+        (0.65, 0.46, 330.0, 0.09, 36.0),
+        (0.89, 0.54, 218.0, 0.11, 31.0),
+        (1.06, 0.45, 315.0, 0.09, 35.0),
+        (1.29, 0.56, 236.0, 0.11, 30.0),
+        (1.44, 0.42, 345.0, 0.085, 38.0),
+    )
+    for t0, amp, f0, g_dur, decay in gurgles:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(g_dur * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        freq = f0 * (1.0 + 1.15 * (1.0 - np.exp(-s * 26.0)))
+        ph = 2.0 * np.pi * np.cumsum(freq) / SR
+        env_g = np.clip(s / 0.010, 0.0, 1.0) * np.exp(-s * decay)
+        glug = np.sin(ph) * env_g
+        splash = (
+            biquad_bandpass(rng.standard_normal(m).astype(np.float32), f0 * 2.2, q=2.0)
+            * np.exp(-s * 52.0)
+            * 0.25
+        )
+        y[i0 : i0 + m] += amp * (glug + splash)
+
+    fade_n = int(0.08 * SR)
+    ramp = np.sin(np.linspace(0.0, 0.5 * np.pi, fade_n, dtype=np.float32)) ** 2
+    env = np.ones(n, dtype=np.float32)
+    env[:fade_n] = 0.52 + 0.48 * ramp
+    env[-fade_n:] = 0.52 + 0.48 * ramp[::-1]
+    return one_pole_hp(one_pole_lp(y * env, 2900.0), 75.0)
+
+
+def screw_press() -> np.ndarray:
+    """Synthesize a wooden screw press: slow tightening creaks over thin trickling juice (loop)."""
+    rng = np.random.default_rng(752)
+    dur = 1.60
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    u = t / dur
+    xfade = 0.20
+    n_xf = int(xfade * SR)
+
+    # Fine steady juice trickle flowing continuously beneath and between the screw turns.
+    raw_t = rng.standard_normal(n + n_xf).astype(np.float32)
+    trickle_mid = biquad_bandpass(raw_t, 1420.0, q=1.15) * 0.34
+    trickle_hi = biquad_bandpass(raw_t, 2550.0, q=1.25) * 0.22
+    trickle_air = biquad_bandpass(raw_t, 3650.0, q=1.45) * 0.08
+    body_low = biquad_bandpass(raw_t, 310.0, q=1.4) * 0.28
+    t_ext = one_pole_hp(
+        one_pole_lp(trickle_mid + trickle_hi + trickle_air + body_low, 3850.0), 115.0
+    )
+    w_in = np.sin(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    w_out = np.cos(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    trickle = t_ext[:n].copy()
+    trickle[:n_xf] = t_ext[:n_xf] * w_in + t_ext[n : n + n_xf] * w_out
+    trickle *= 0.88 - 0.12 * np.cos(2.0 * np.pi * 2.0 * u)
+    y = trickle
+
+    # Delicate sparse juice drops plinking into the open barrel underneath.
+    drops = (
+        (0.06, 0.28, 760.0),
+        (0.34, 0.24, 920.0),
+        (0.67, 0.32, 810.0),
+        (0.76, 0.22, 1080.0),
+        (1.02, 0.25, 860.0),
+        (1.38, 0.30, 740.0),
+        (1.50, 0.24, 980.0),
+    )
+    for t0, amp, f0 in drops:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.065 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        freq = f0 * (1.0 + 0.72 * (1.0 - np.exp(-s * 48.0)))
+        drop = (
+            np.sin(2.0 * np.pi * np.cumsum(freq) / SR)
+            * np.clip(s / 0.003, 0.0, 1.0)
+            * np.exp(-s * 70.0)
+        )
+        y[i0 : i0 + m] += amp * drop
+
+    # Two slow, heavy wooden-screw tightening creaks (leading clearly over the juice trickle).
+    for start_s, c_dur, amp, f0, f1, formant in (
+        (0.11, 0.48, 1.32, 42.0, 68.0, 380.0),
+        (0.91, 0.46, 1.24, 38.0, 62.0, 340.0),
+    ):
+        i0 = int(start_s * SR)
+        m = min(n - i0, int(c_dur * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        uc = s / c_dur
+        jitter = one_pole_lp(rng.standard_normal(m).astype(np.float32), 28.0) * 6.0
+        rate = f0 + (f1 - f0) * np.sin(np.pi * uc) + jitter
+        ph = np.cumsum(np.maximum(24.0, rate)) / SR
+        slip = (np.exp(-((ph % 1.0) * 9.5)) - 0.14).astype(np.float32)
+        groan_f = formant * (0.90 + 0.24 * np.sin(np.pi * uc))
+        groan_ph = 2.0 * np.pi * np.cumsum(groan_f) / SR
+        groan = (np.sin(groan_ph) + 0.36 * np.sin(2.0 * groan_ph)) * (
+            0.48 + 0.52 * np.clip(slip, 0.0, 1.0)
+        )
+        wood = (
+            biquad_bandpass(slip, 235.0, q=3.2) * 0.82
+            + biquad_bandpass(slip, formant, q=4.0) * 1.12
+            + biquad_bandpass(slip, formant * 2.05, q=4.3) * 0.52
+            + biquad_bandpass(groan.astype(np.float32), formant * 1.05, q=3.0) * 0.28
+        )
+        c_env = (np.sin(np.pi * uc) ** 1.2) * (
+            0.85 + 0.15 * np.sin(2.0 * np.pi * 5.0 * s)
+        )
+        y[i0 : i0 + m] += amp * wood * c_env
+
+    fade_n = int(0.08 * SR)
+    ramp = np.sin(np.linspace(0.0, 0.5 * np.pi, fade_n, dtype=np.float32)) ** 2
+    env = np.ones(n, dtype=np.float32)
+    env[:fade_n] = 0.28 + 0.72 * ramp
+    env[-fade_n:] = 0.28 + 0.72 * ramp[::-1]
+    return one_pole_hp(one_pole_lp(y * env, 4300.0), 90.0)
+
+
+def mill_bellows() -> np.ndarray:
+    """Synthesize a mechanical bellows: two steady hide-and-board puffs matching bellows-puff."""
+    rng = np.random.default_rng(753)
+    dur = 1.60
+    n = int(dur * SR)
+    y = np.zeros(n, dtype=np.float32)
+
+    # Circularly crossfaded workshop draft keeps full 1.60 s and flat loop boundaries.
+    xfade = 0.18
+    n_xf = int(xfade * SR)
+    air_ext = rng.standard_normal(n + n_xf).astype(np.float32)
+    fl_ext = (
+        biquad_bandpass(air_ext, 380.0, q=1.0) * 0.24
+        + biquad_bandpass(air_ext, 780.0, q=1.1) * 0.11
+    )
+    w_in = np.sin(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    w_out = np.cos(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    floor = fl_ext[:n].copy()
+    floor[:n_xf] = fl_ext[:n_xf] * w_in + fl_ext[n : n + n_xf] * w_out
+    y += floor
+
+    # Two balanced lift-and-press cycles (at 0.05 s and 0.85 s) sharing bellows_puff's timbre.
+    for idx, (t0, amp, pitch_scale) in enumerate(
+        (
+            (0.05, 1.00, 1.00),
+            (0.85, 0.95, 0.94),
+        )
+    ):
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.68 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+
+        # Muffled wooden board press + folded leather hide flex opening the puff.
+        board_f = (132.0 * pitch_scale) * np.exp(-s * 24.0) + 56.0 * pitch_scale
+        board_thump = np.sin(2.0 * np.pi * np.cumsum(board_f) / SR) * np.exp(-s * 28.0)
+        hide_n = rng.standard_normal(m).astype(np.float32)
+        hide_flex = (
+            biquad_bandpass(hide_n, 240.0 * pitch_scale, q=1.6) * 0.85
+            + biquad_bandpass(hide_n, 520.0 * pitch_scale, q=1.9) * 0.44
+        )
+        hide_env = np.clip(s / 0.014, 0.0, 1.0) * np.exp(-(((s - 0.042) / 0.040) ** 2))
+        y[i0 : i0 + m] += amp * (0.68 * board_thump + 0.78 * hide_flex * hide_env)
+
+        # Pressurized rushing air jet ("hu——") blowing steadily through the tuyere.
+        jet_env = (
+            np.clip((s - 0.03) / 0.075, 0.0, 1.0)
+            * np.exp(-(((np.maximum(s - 0.20, 0.0)) / 0.30) ** 1.5))
+            * (0.92 + 0.08 * np.sin(2.0 * np.pi * 6.0 * s))
+        )
+        jet_n = rng.standard_normal(m).astype(np.float32)
+        jet = (
+            biquad_bandpass(jet_n, 430.0 * pitch_scale, q=0.95) * 0.96
+            + biquad_bandpass(jet_n, 850.0 * pitch_scale, q=1.05) * 0.50
+            + biquad_bandpass(jet_n, 1620.0 * pitch_scale, q=0.9) * 0.16
+        )
+        y[i0 : i0 + m] += amp * jet * jet_env
+
+        # Soft wooden stop-knock and brief intake sigh as the paddle rebounds upward.
+        i_up = i0 + int(0.46 * SR)
+        mu = min(n - i_up, int(0.20 * SR))
+        if mu > 0:
+            su = np.arange(mu, dtype=np.float32) / SR
+            clack_f = 158.0 * pitch_scale + (idx * 8.0)
+            clack = (
+                np.sin(2.0 * np.pi * clack_f * su) * np.exp(-su * 36.0) * 0.28
+                + biquad_bandpass(
+                    rng.standard_normal(mu).astype(np.float32), 480.0, q=1.8
+                )
+                * np.exp(-su * 52.0)
+                * 0.26
+            )
+            inhale = (
+                biquad_bandpass(
+                    rng.standard_normal(mu).astype(np.float32), 620.0, q=1.2
+                )
+                * np.sin(np.pi * su / 0.20) ** 1.4
+                * 0.26
+            )
+            y[i_up : i_up + mu] += amp * (clack + inhale)
+
+    fade_n = int(0.07 * SR)
+    ramp = np.sin(np.linspace(0.0, 0.5 * np.pi, fade_n, dtype=np.float32)) ** 2
+    env = np.ones(n, dtype=np.float32)
+    env[:fade_n] = 0.40 + 0.60 * ramp
+    env[-fade_n:] = 0.40 + 0.60 * ramp[::-1]
+    return one_pole_hp(one_pole_lp(one_pole_lp(y * env, 2600.0), 3300.0), 75.0)
+
+
+def hopper() -> np.ndarray:
+    """Synthesize items sliding briefly down a wooden hopper: soft rustle and one wood knock."""
+    rng = np.random.default_rng(754)
+    dur = 0.37
+    n = int(dur * SR)
+    y = np.zeros(n, dtype=np.float32)
+
+    # Relaxed granular slide down the slanted wood boards (soft, non-fatiguing on repeats).
+    slides = (
+        (0.012, 0.48, 880.0, 0.088),
+        (0.068, 0.60, 1180.0, 0.085),
+        (0.128, 0.58, 1020.0, 0.082),
+        (0.184, 0.48, 1340.0, 0.075),
+    )
+    for t0, amp, center_hz, s_dur in slides:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(s_dur * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        u = s / s_dur
+        env_s = (np.sin(np.pi * u) ** 1.15) * (
+            0.76 + 0.24 * np.sin(2.0 * np.pi * 24.0 * s)
+        )
+        sn = rng.standard_normal(m).astype(np.float32)
+        rustle = (
+            biquad_bandpass(sn, center_hz * 0.62, q=1.5) * 0.66
+            + biquad_bandpass(sn, center_hz, q=1.7) * 0.68
+            + biquad_bandpass(sn, center_hz * 1.48, q=2.0) * 0.24
+        )
+        y[i0 : i0 + m] += amp * rustle * env_s
+
+    # One warm, dry hollow wooden knock as the last item drops through (woody noise-led body).
+    i_kn = int(0.245 * SR)
+    mk = n - i_kn
+    sk = np.arange(mk, dtype=np.float32) / SR
+    body_f = 228.0 * np.exp(-sk * 18.0) + 148.0
+    body = (
+        np.sin(2.0 * np.pi * np.cumsum(body_f) / SR) * np.exp(-sk * 34.0) * 0.44
+        + np.sin(2.0 * np.pi * 384.0 * sk) * np.exp(-sk * 52.0) * 0.16
+    )
+    kn_n = rng.standard_normal(mk).astype(np.float32)
+    wood_tap = (
+        biquad_bandpass(kn_n, 430.0, q=1.6) * np.exp(-sk * 42.0) * 1.18
+        + biquad_bandpass(kn_n, 860.0, q=1.8) * np.exp(-sk * 58.0) * 0.78
+        + biquad_bandpass(kn_n, 1520.0, q=2.1) * np.exp(-sk * 84.0) * 0.30
+    )
+    y[i_kn:] += 0.96 * (body + wood_tap)
+    return one_pole_hp(one_pole_lp(one_pole_lp(y, 2200.0), 2800.0), 95.0)
+
+
+def grease() -> np.ndarray:
+    """Synthesize greasing a bearing: one thick viscous smear followed by a smooth lubricated spin."""
+    rng = np.random.default_rng(755)
+    dur = 0.60
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+
+    # Phase 1 (0.00..0.28 s): thick tacky grease squelch packed into the bearing seat.
+    m1 = int(0.28 * SR)
+    s1 = np.arange(m1, dtype=np.float32) / SR
+    u1 = s1 / 0.28
+    squelch_env = (np.sin(np.pi * u1) ** 1.05) * (
+        0.64 + 0.36 * np.sin(2.0 * np.pi * 17.5 * s1 + 0.5)
+    )
+    n1 = rng.standard_normal(m1).astype(np.float32)
+    smear = (
+        biquad_bandpass(n1, 250.0, q=1.4) * 1.15
+        + biquad_bandpass(n1, 560.0, q=1.6) * 0.98
+        + biquad_bandpass(n1, 1080.0, q=1.9) * 0.52
+    )
+    y[:m1] += smear * squelch_env
+
+    # Two tiny sticky suction pops inside the grease smear.
+    for t0, amp, f0 in ((0.09, 0.42, 260.0), (0.18, 0.48, 355.0)):
+        i0 = int(t0 * SR)
+        mp = min(n - i0, int(0.055 * SR))
+        sp = np.arange(mp, dtype=np.float32) / SR
+        fp = f0 * (1.0 + 1.05 * (1.0 - np.exp(-sp * 38.0)))
+        pop = (
+            np.sin(2.0 * np.pi * np.cumsum(fp) / SR)
+            * np.clip(sp / 0.004, 0.0, 1.0)
+            * np.exp(-sp * 58.0)
+        )
+        y[i0 : i0 + mp] += amp * pop
+
+    # Phase 2 (0.27..0.59 s): one silky, hushed, squeak-free greased bearing turn.
+    i2 = int(0.27 * SR)
+    m2 = n - i2
+    s2 = np.arange(m2, dtype=np.float32) / SR
+    u2 = s2 / (m2 / SR)
+    spin_env = (np.sin(np.pi * u2) ** 1.05) * (
+        0.90 + 0.10 * np.sin(2.0 * np.pi * 3.5 * s2)
+    )
+    spin_f = 165.0 + 38.0 * np.sin(np.pi * u2)
+    spin_ph = 2.0 * np.pi * np.cumsum(spin_f) / SR
+    hum = (0.34 * np.sin(spin_ph) + 0.12 * np.sin(2.0 * spin_ph)) * spin_env
+    n2 = rng.standard_normal(m2).astype(np.float32)
+    glide = (
+        biquad_bandpass(n2, 340.0, q=1.5) * 0.88
+        + biquad_bandpass(n2, 680.0, q=1.35) * 0.72
+        + biquad_bandpass(n2, 1220.0, q=1.5) * 0.32
+    ) * spin_env
+    y[i2:] += hum + glide
+
+    # Subtle trailing oil-settle tick right as the axle settles smoothly at 0.56 s.
+    _ = t
+    return one_pole_hp(one_pole_lp(one_pole_lp(y, 2400.0), 3100.0), 80.0)
+
+
 # Every sound, with the length of its fade-out in milliseconds
 SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "rabbit-alarm": (rabbit_alarm, 40.0),
@@ -1967,6 +2402,12 @@ SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "crusher": (crusher, 12.0),
     "quench": (quench, 35.0),
     "quench-crack": (quench_crack, 25.0),
+    "water-wheel": (water_wheel, 12.0),
+    "screw-pump": (screw_pump, 12.0),
+    "screw-press": (screw_press, 12.0),
+    "mill-bellows": (mill_bellows, 12.0),
+    "hopper": (hopper, 35.0),
+    "grease": (grease, 55.0),
 }
 
 

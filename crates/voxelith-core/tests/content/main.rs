@@ -14,6 +14,8 @@ mod containers;
 mod crops;
 mod fire;
 mod handbook;
+// Slide things from one container into another.
+mod hopper;
 mod items;
 mod kilns;
 mod knapping;

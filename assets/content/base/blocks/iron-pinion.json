@@ -1,0 +1,15 @@
+{
+  "code": "iron-pinion",
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true, "upright": "iron-pinion-upright"},
+  "item_texture": "item/iron_pinion",
+  "shape": {
+    "boxes": [
+      [3, 3, 0, 13, 13, 16]
+    ]
+  },
+  "textures": {"all": "block/clear"}
+}

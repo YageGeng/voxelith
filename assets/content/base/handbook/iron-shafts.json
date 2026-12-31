@@ -1,0 +1,24 @@
+{
+  "code": "iron-shafts",
+  "order": 49,
+  "icon": "iron-large-gear",
+  "about": [
+    "iron-axle",
+    "iron-bearing",
+    "iron-hanger",
+    "iron-large-gear",
+    "iron-pinion",
+    "iron-angle-gear",
+    "iron-gears",
+    "iron-gearbox",
+    "steel-chain"
+  ],
+  "goals": [
+    {
+      "code": "axle",
+      "obtain": [
+        "iron-axle"
+      ]
+    }
+  ]
+}

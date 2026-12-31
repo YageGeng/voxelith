@@ -7,7 +7,7 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{BlockPos, ColumnPos, PartKind, PowerPart};
 use voxelith_protocol::{
     EngineState, EngineView, LinkView, MillView, ShaftPace, ShaftPart,
-    ShaftParts,
+    ShaftParts, WheelView,
 };
 
 use super::{Machinery, Network};
@@ -203,6 +203,15 @@ impl Network {
             let view = MillView::builder().pos(mill.pos).wind(wind);
             Some(view.site(mill.site?).build())
         });
+        let wheels = self.wheels.iter().filter(|it| it.pos.column() == column);
+        let wheels = wheels.filter_map(|wheel| {
+            let known = old.and_then(|it| it.wheel(wheel.pos));
+            Some(WheelView {
+                pos: wheel.pos,
+                kw: steady(wheel.kw(), known.map(|it| it.kw)),
+                site: wheel.site?,
+            })
+        });
         let slipping = self.balance.slipping().into_iter();
         let slipping = slipping.flat_map(ends);
         let engines = self.engines.iter();
@@ -223,8 +232,9 @@ impl Network {
         // The sum of nothing would be a zero below zero. Every breath of wind changes this one in
         // all columns, so it can be further off than the rest.
         let peaks = self.mills.iter().map(|it| it.kind.peak(it.wind));
-        let rests = [EngineState::Idle, EngineState::Cold];
-        let busy = self.engines.iter().filter(|it| !rests.contains(&it.state));
+        let wet = self.wheels.iter().map(|it| it.kind.peak(it.kw()));
+        let peaks = peaks.chain(wet);
+        let busy = self.engines.iter().filter(|it| !it.state.is_resting());
         ShaftPace::builder()
             .rpm(rpm)
             .strain(strain.collect())
@@ -238,6 +248,7 @@ impl Network {
             .links(links.collect())
             .slipping(slipping.collect())
             .mills(mills.collect())
+            .wheels(wheels.collect())
             .engines(engines.collect())
             .build()
     }

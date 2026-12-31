@@ -109,6 +109,18 @@ pub enum Feat {
     Quench,
     /// Hammered an ingot of steel.
     Steel,
+    /// Was near when water turned a wheel.
+    Wheel,
+    /// Was near when a mill squeezed something.
+    Press,
+    /// Was near when a mill blew into a forge.
+    Draft,
+    /// Was near when a pump lifted water.
+    Pump,
+    /// Greased, mended or cleaned a part of a mill.
+    Tend,
+    /// Was near when a hopper passed something on.
+    Haul,
 }
 
 /// Everything that a player has done for the first time in survival mode.

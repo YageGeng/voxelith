@@ -1,0 +1,8 @@
+{
+  "blocks": ["iron-large-gear", "iron-large-gear-upright"],
+  "part": "large-gear",
+  "loss": 0.015,
+  "limit": 11000,
+  "model": "power/iron-large-gear",
+  "scrap": [{"item": "iron-bits", "count": 20}]
+}

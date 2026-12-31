@@ -11,7 +11,7 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, COLUMN_CELLS, CellState, Chunk, ChunkPos, ColumnPos,
-    Flow, Span,
+    Flow, Machine, Span,
 };
 
 use crate::{
@@ -54,6 +54,29 @@ impl Course {
     }
 }
 
+impl TerrainWriter<'_, '_> {
+    /// Write down what all edits since the last time do to the channels around them. Tells how many
+    /// have changed, and how many more there is time to look at.
+    fn follow_channels(
+        &mut self,
+        environment: &mut Environment,
+    ) -> (usize, usize) {
+        let Self {
+            channels, chunks, ..
+        } = self;
+        let edits = channels.edits.len();
+        let (cells, left) = channels.follow_edits(chunks);
+        let written = cells.len();
+        if written > 0 {
+            tracing::debug!(
+                "{edits} edits changed the water in {written} channels"
+            );
+            self.commit(environment, &cells);
+        }
+        (written, left)
+    }
+}
+
 /// The channels that somebody has to look at again.
 #[derive(Resource, TypedBuilder)]
 #[builder(builder_method(vis = ""), builder_type(vis = ""))]
@@ -74,6 +97,9 @@ pub(crate) struct Channels {
     /// Published channels that are wrong, by their columns, and whether they should be full.
     #[builder(default)]
     flips: HashMap<ColumnPos, HashMap<BlockPos, bool>>,
+    /// How many channels the steps of this tick have changed and looked at so far.
+    #[builder(default)]
+    rushed: (usize, usize),
 }
 
 impl FromWorld for Channels {
@@ -83,8 +109,11 @@ impl FromWorld for Channels {
         let lakes =
             [simulation.model.blocks.water, simulation.model.blocks.ice];
         let blocks = &world.resource::<Registry>().0.blocks;
+        let power = &world.resource::<Registry>().0.power;
+        // Water runs out of the top of a pump as out of a lake.
+        let pours = |id| power.machine(id).is_some_and(Machine::pours);
         let courses = blocks.iter().map(|(id, def)| match def.flow() {
-            _ if lakes.contains(&id) => Course::Lake,
+            _ if lakes.contains(&id) || pours(id) => Course::Lake,
             Some(Flow::Dry(other)) => Course::Channel { full: false, other },
             Some(Flow::Wet(other)) => Course::Channel { full: true, other },
             Some(Flow::Shut) | None => Course::Dam,
@@ -170,6 +199,8 @@ impl Channels {
         mut terrain: TerrainWriter<'_, '_>,
         mut environment: ResMut<'_, Environment>,
     ) {
+        // The steps of this tick have used up some of the time already.
+        let (before, looked) = std::mem::take(&mut terrain.channels.rushed);
         let channels = &*terrain.channels;
         if channels.edits.is_empty()
             && channels.queue.is_empty()
@@ -177,18 +208,9 @@ impl Channels {
         {
             return;
         }
-        let TerrainWriter {
-            channels, chunks, ..
-        } = &mut terrain;
-        let edits = channels.edits.len();
-        let (cells, left) = channels.follow_edits(chunks);
-        let written = cells.len();
-        if written > 0 {
-            tracing::debug!(
-                "{edits} edits changed the water in {written} channels"
-            );
-            terrain.commit(&mut environment, &cells);
-        }
+        let (mut written, mut left) = terrain.follow_channels(&mut environment);
+        written += before;
+        left = left.saturating_sub(looked);
         let TerrainWriter {
             channels, chunks, ..
         } = &mut terrain;
@@ -201,6 +223,25 @@ impl Channels {
                 cells.len()
             );
             terrain.commit(&mut environment, &cells);
+        }
+    }
+
+    /// Begin with all time for the next tick, whatever the steps of a night have taken.
+    pub(crate) fn rest(&mut self) {
+        self.rushed = (0, 0);
+    }
+
+    /// Fill and empty the channels around the edits of one step, but leave everything else to
+    /// [`Self::settle`], which only has so much time in each tick.
+    pub(crate) fn rush(
+        mut terrain: TerrainWriter<'_, '_>,
+        mut environment: ResMut<'_, Environment>,
+    ) {
+        if !terrain.channels.edits.is_empty() {
+            let (written, left) = terrain.follow_channels(&mut environment);
+            let rushed = &mut terrain.channels.rushed;
+            rushed.0 += written;
+            rushed.1 += Self::SEARCH - left;
         }
     }
 

@@ -108,6 +108,28 @@
     {
       "code": "quench",
       "feat": "quench"
+    },
+    {
+      "code": "wheel",
+      "feat": "wheel"
+    },
+    {
+      "code": "pump",
+      "feat": "pump"
+    },
+    {
+      "code": "iron-axle",
+      "obtain": [
+        "iron-axle"
+      ]
+    },
+    {
+      "code": "haul",
+      "feat": "haul"
+    },
+    {
+      "code": "tend",
+      "feat": "tend"
     }
   ]
 }

@@ -1,10 +1,12 @@
 //! What players make at querns, presses, bins and pans.
 use bevy::prelude::*;
 use voxelith_core::{
-    BlockPos, BlockRole, GameMode, HeldSlot, Ingredient, Process, ToolKind,
+    BlockId, BlockPos, BlockRole, Feat, GameMode, HeldSlot, Ingredient,
+    ItemStack, PartKind, PowerPart, Process, ToolKind, Tub,
 };
 use voxelith_protocol::{Noise, PlayerPose};
 
+use crate::power::Yard;
 use crate::reports::Why;
 use crate::{Edits, PlayerInventory};
 
@@ -52,10 +54,31 @@ impl Edits<'_, '_> {
         if !process.is_wielded(tool, &content.items) {
             return Err(Why::Rule("the other hand lacks the tool"));
         }
+        if process.is_wet(&content.items)
+            && self.tub(pos, process, held).is_none()
+        {
+            return Err("press.tub".into());
+        }
         if !process.is_fed_by(held) {
             return Err(Why::Rule("too little in the hand for one batch"));
         }
         Ok(process)
+    }
+
+    /// Let everything liquid in one batch run into the barrel below a station, if there is room
+    /// for all of it.
+    fn tub(
+        &self,
+        pos: BlockPos,
+        process: &Process,
+        held: Option<&ItemStack>,
+    ) -> Option<Tub> {
+        let below = BlockPos(pos.0 - IVec3::Y);
+        let tub = Tub {
+            holds: self.terrain.barrel_holds(below)?,
+            barrel: self.terrain.chunks.barrel(below),
+        };
+        process.runs_into(tub, held, self.content())
     }
 
     /// Turn one batch out of the hand into its products, which never get lost: what finds
@@ -80,8 +103,28 @@ impl Edits<'_, '_> {
         let becomes =
             block.and_then(|block| process.next(block, &content.blocks));
         let wears = process.tool.is_some();
+        let power = &content.power;
+        let tends = block.is_some_and(|it| {
+            power.mended(it).is_some() && power.mended(it) == becomes
+        });
+        let part = block.and_then(|it| power.part(it));
+        // Whatever stays on a hub is as old as before, whether somebody sweeps the snow off it or
+        // changes some of its sails. Only a new sail makes worn ones good again.
+        let sails = |block: Option<BlockId>| {
+            let part = block.and_then(|it| power.part(it));
+            part.is_some_and(|it| it.kind.sails() > 0)
+        };
+        let sweeps = block.is_some_and(|it| power.is_snowy(it));
+        let stays = sails(block) && sails(becomes) && (sweeps || !tends);
+        let age = stays.then(|| self.terrain.tended(pos)).flatten();
+        let greases =
+            tends && part.is_some_and(|it| it.kind == PartKind::Bearing);
+        let wet = process.is_wet(&content.items);
+        let tub =
+            wet.then(|| self.tub(pos, process, inventory.inventory.held(slot)));
         let noise = match process.tool {
             _ if process.crushes => Some(Noise::Crushing),
+            _ if greases => Some(Noise::Grease),
             Some(Ingredient::Tool(ToolKind::Hammer, _)) => {
                 Some(Noise::Crushing)
             },
@@ -94,7 +137,9 @@ impl Edits<'_, '_> {
         let held = inventory.inventory.held(slot);
         let full = held.filter(|_| inventory.mode == GameMode::Creative);
         let left = full.and_then(|full| content.emptied(full.item));
-        products.retain(|made| Some(made.item) != left);
+        products.retain(|made| {
+            Some(made.item) != left && !content.items.is_liquid(made.item)
+        });
         tracing::debug!("{player} made {products:?} at {pos:?}");
         if let Some(input) = process.input {
             inventory.spend(slot, input.count);
@@ -117,8 +162,45 @@ impl Edits<'_, '_> {
                 self.tend(pos);
             }
         }
+        if let Some(tub) = tub.flatten() {
+            let below = BlockPos(pos.0 - IVec3::Y);
+            self.terrain.set_barrel(below, tub.barrel);
+        }
+        if let Some(hour) = age {
+            self.terrain.tend(pos, hour);
+        } else if tends {
+            self.tend(pos);
+        }
+        if tends {
+            self.reports.did(player, Feat::Tend);
+        }
+        if greases {
+            self.grease(pos);
+        }
         self.stir(player, pos, station);
         self.no_room(player, pose, rest);
         noise
+    }
+
+    /// Go on with the same lump of grease to the nearest dry bearings of the network.
+    fn grease(&mut self, first: BlockPos) {
+        let yard = Yard {
+            chunks: &self.terrain.chunks,
+            content: self.content(),
+        };
+        let dry = self.terrain.machinery.dry_around(first, &yard);
+        let fresh = |&pos: &BlockPos| {
+            let block = yard.chunks.block(pos)?;
+            Some((pos, yard.content.power.mended(block)?))
+        };
+        let others = dry.iter().filter(|it| **it != first).filter_map(fresh);
+        let cells: Vec<_> = others
+            .take(PowerPart::GREASED - 1)
+            .map(|(pos, it)| (pos, it.into()))
+            .collect();
+        self.apply_all(&cells);
+        for (pos, _) in cells {
+            self.tend(pos);
+        }
     }
 }

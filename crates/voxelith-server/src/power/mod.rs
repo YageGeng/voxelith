@@ -7,6 +7,10 @@
 mod levers;
 mod publish;
 mod run;
+mod upkeep;
+mod water;
+
+use std::collections::VecDeque;
 
 use bevy::{
     math::DVec3,
@@ -22,6 +26,8 @@ use voxelith_core::{
 use voxelith_protocol::EngineState;
 
 use crate::ChunkMap;
+use upkeep::Chore;
+use water::{Paddle, Pump};
 
 /// Everything that turns in the loaded land.
 #[derive(Resource, Default)]
@@ -39,6 +45,8 @@ pub(crate) struct Machinery {
     last: u32,
     /// Parts that have just changed by themselves, and for how many seconds they stay so.
     settled: HashMap<BlockPos, f32>,
+    /// Pumps that have to begin or to stop pouring, the ones that have waited the longest first.
+    spouts: VecDeque<BlockPos>,
     /// What clients see of networks that are gone.
     retired: Vec<Entity>,
     /// Pulleys with a strap whose other end is gone.
@@ -103,7 +111,13 @@ struct Network {
     /// The block of each part, for the clients.
     blocks: Vec<BlockId>,
     mills: Vec<Mill>,
+    wheels: Vec<Paddle>,
     engines: Vec<Engine>,
+    /// What gets worse here if nobody looks after it.
+    chores: Vec<Chore>,
+    /// The seconds until the next look at those.
+    #[builder(default)]
+    rest: f32,
     /// The parts that need free cells around.
     sweepers: Vec<usize>,
     /// The parts that change by themselves.
@@ -164,6 +178,9 @@ struct Mill {
     /// How many seconds a storm has torn at the sails.
     #[builder(default)]
     torn: f32,
+    /// For how many hours snow has fallen on them, and the last hour that counts for that.
+    #[builder(default)]
+    snow: (f64, Option<f64>),
 }
 
 /// A machine in a network.
@@ -175,9 +192,12 @@ struct Engine {
     /// The slots of a machine that has any.
     #[builder(default)]
     layout: Option<Container>,
-    /// Where the anvil of a hammer belongs.
+    /// What it faces: the anvil of a hammer, or the forge of some bellows.
     #[builder(default)]
-    anvil: Option<BlockPos>,
+    ahead: Option<BlockPos>,
+    /// The column of a pump, of which this is the highest part.
+    #[builder(default)]
+    pump: Option<Pump>,
     /// What the present batch is, and the seconds of handwork that have gone into it. A hammer
     /// keeps the blows here that it has not told about yet.
     #[builder(default)]
@@ -198,6 +218,8 @@ struct Before {
     parts: HashMap<BlockPos, Motion>,
     #[builder(default)]
     mills: HashMap<BlockPos, Mill>,
+    #[builder(default)]
+    wheels: HashMap<BlockPos, Paddle>,
     #[builder(default)]
     engines: HashMap<BlockPos, Engine>,
     /// For how many seconds each piece that bears too much has done so. Chains are always the
@@ -262,6 +284,14 @@ impl Machinery {
             return;
         }
         let parts = [old, new].map(|it| book.part(it));
+        if let [Some(before), Some(after)] = parts
+            && matches!(after.kind, PartKind::Machine(it) if it.lifts())
+            && before.turns_into(after)
+            && [old, new].iter().all(|&it| book.wears(it).is_none())
+            && self.repaint(pos, new, *after)
+        {
+            return;
+        }
         if parts.iter().any(Option::is_some) {
             self.changed.insert(pos);
         }
@@ -271,6 +301,38 @@ impl Machinery {
         if !same {
             self.disturb(pos);
         }
+    }
+
+    /// Take over that water comes out of a pump now, or no longer. All shafts hang together as
+    /// before, so nobody has to search them again as long as neither of the two wears. Tells whether the pump is known.
+    fn repaint(
+        &mut self,
+        pos: BlockPos,
+        block: BlockId,
+        part: PowerPart,
+    ) -> bool {
+        let Some(&(number, place)) = self.owners.get(&pos) else {
+            return false;
+        };
+        let Some(network) = self.networks.get_mut(&number) else {
+            return false;
+        };
+        let nodes = &mut network.shafts.nodes;
+        let (Some(node), Some(look)) =
+            (nodes.get_mut(place), network.blocks.get_mut(place))
+        else {
+            return false;
+        };
+        (node.part, *look) = (part, block);
+        network.outdated = true;
+        let engines = &mut network.engines;
+        if let Ok(at) = engines.binary_search_by_key(&place, |it| it.node)
+            && let Some(engine) = engines.get_mut(at)
+            && let PartKind::Machine(kind) = part.kind
+        {
+            engine.kind.task = kind.task;
+        }
+        true
     }
 
     /// Remember that something else is in a cell, which can be in the way of sails, gears or
@@ -333,6 +395,9 @@ impl Machinery {
         before
             .mills
             .extend(old.mills.iter().map(|it| (it.pos, *it)));
+        before
+            .wheels
+            .extend(old.wheels.iter().map(|it| (it.pos, *it)));
         let engines = old.engines.iter().map(|it| (it.pos, *it));
         before.engines.extend(engines);
         before.networks.insert(number, old);
@@ -414,16 +479,24 @@ impl Machinery {
             if let Some(old) = before.mills.get(&mill.pos) {
                 (mill.site, mill.wind) = (old.site, old.wind);
                 (mill.patrol, mill.torn) = (old.patrol, old.torn);
+                mill.snow = old.snow;
+            }
+        }
+        for wheel in &mut network.wheels {
+            if let Some(old) = before.wheels.get(&wheel.pos) {
+                wheel.follow(old);
             }
         }
         for engine in &mut network.engines {
             // Another machine in the same place counts something else.
             let old = before.engines.get(&engine.pos).filter(|old| {
-                (old.kind, old.anvil) == (engine.kind, engine.anvil)
+                let same = old.kind == engine.kind && old.ahead == engine.ahead;
+                same || engine.is_same_pump(old)
             });
             if let Some(old) = old {
                 (engine.done, engine.state) = (old.done, old.state);
                 (engine.batch, engine.spent) = (old.batch, old.spent);
+                engine.pump = old.pump;
             }
         }
         let yard = Yard { chunks, content };
@@ -459,6 +532,7 @@ impl Network {
     /// Sort the parts of a network by what they do.
     fn new(shafts: PowerNetwork, chunks: &ChunkMap, content: &Content) -> Self {
         let (mut mills, mut engines) = (Vec::new(), Vec::new());
+        let (mut wheels, mut chores) = (Vec::new(), Vec::new());
         let (mut sweepers, mut levers) = (Vec::new(), Vec::new());
         let mut braked = false;
         let mut blocks = Vec::with_capacity(shafts.nodes.len());
@@ -470,6 +544,7 @@ impl Network {
             braked |= part.kind.holds();
             let block = chunks.block(pos).unwrap_or(BlockId::AIR);
             blocks.push(block);
+            chores.extend(Chore::of(it, block, chunks, content));
             let [min, max] = bounds;
             let at = pos.0.as_dvec3();
             bounds = [min.min(at), max.max(at)];
@@ -477,6 +552,13 @@ impl Network {
                 PartKind::Rotor(kind) => {
                     let mill = Mill::builder().node(node).pos(pos);
                     mills.push(mill.kind(kind).build());
+                },
+                PartKind::Wheel(kind) => {
+                    wheels.push(Paddle::new((node, it), kind));
+                },
+                PartKind::Machine(kind) if kind.lifts() => {
+                    let yard = Yard { chunks, content };
+                    engines.extend(Engine::pump(node, pos, kind, &yard));
                 },
                 PartKind::Machine(kind) => {
                     let def = content.blocks.def(block);
@@ -487,16 +569,20 @@ impl Network {
                         .pos(pos)
                         .kind(kind)
                         .layout(def.and_then(|def| def.container))
-                        .anvil(ahead.map(|way| BlockPos(pos.0 + way)));
+                        .ahead(ahead.map(|way| BlockPos(pos.0 + way)));
                     engines.push(engine.build());
                 },
                 _ => {},
             }
         }
+        // Clients look them up by their places.
+        wheels.sort_unstable_by_key(|it| it.pos.0.to_array());
         Self::builder()
             .shafts(shafts)
             .blocks(blocks)
             .mills(mills)
+            .wheels(wheels)
+            .chores(chores)
             .engines(engines)
             .sweepers(sweepers)
             .levers(levers)
@@ -519,10 +605,12 @@ impl Network {
     /// Go on in the place of a network that had the same first part. Clients keep what they
     /// have seen of that until somebody compares it with the new parts.
     fn follow(&mut self, old: Self) {
-        self.outdated =
-            self.shafts.nodes != old.shafts.nodes || self.blocks != old.blocks;
+        let is_same =
+            self.shafts.nodes == old.shafts.nodes && self.blocks == old.blocks;
+        // Water in a pump can have changed since clients have heard of it.
+        self.outdated = !is_same || old.outdated;
         self.shown = old.shown;
-        if !self.outdated {
+        if is_same {
             self.balance = old.balance;
             self.trouble = old.trouble;
             self.silent = old.silent;

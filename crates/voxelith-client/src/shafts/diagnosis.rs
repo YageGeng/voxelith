@@ -5,7 +5,9 @@ use bevy::{
     prelude::*,
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, Content, ItemId, PartKind, Trouble};
+use voxelith_core::{
+    BlockId, BlockPos, Content, ItemId, PartKind, Trouble, WaterFlaw,
+};
 use voxelith_protocol::{EngineState, Noise};
 
 use super::{Drivetrain, Shafts};
@@ -45,6 +47,10 @@ pub(crate) enum Finding {
     },
     /// This machine is too much for the mills.
     Heavy(BlockPos, BlockId),
+    /// Water gives nothing to this wheel, or less than it could.
+    Water(BlockPos, WaterFlaw),
+    /// So many parts need some care. This one is the first of them.
+    Worn(BlockPos, BlockId, usize),
     /// No sails turn it, or no wind turns the sails.
     Calm,
     /// No machine has anything to do.
@@ -87,7 +93,12 @@ impl Finding {
     fn is_trouble(&self) -> bool {
         !matches!(
             self,
-            Self::Calm | Self::Idle | Self::Fine(..) | Self::FineStrap(..)
+            Self::Calm
+                | Self::Water(..)
+                | Self::Worn(..)
+                | Self::Idle
+                | Self::Fine(..)
+                | Self::FineStrap(..)
         )
     }
 }
@@ -167,6 +178,8 @@ impl Drivetrain<'_, '_> {
         };
         let mut weakest = None;
         let mut machines = Vec::new();
+        let (mut water, mut worn) = (Vec::new(), Vec::new());
+        let mut belts = HashSet::new();
         let mut trouble = None;
         let mut most: Option<(u8, BlockPos, BlockId)> = None;
         let mut tight: Option<(u8, BlockPos)> = None;
@@ -184,6 +197,14 @@ impl Drivetrain<'_, '_> {
                     most = Some((share, part.pos, part.block));
                 }
                 let (pos, block) = (part.pos, part.block);
+                // Both ends of a worn belt count as one.
+                let straps = &self.content.0.straps;
+                let belt = part.strap;
+                let belt = belt.filter(|it| straps.fresh(it.item).is_some());
+                let frays = belt.is_some_and(|it| belts.insert(it.owner(pos)));
+                if power.mended(block).is_some() || frays {
+                    worn.push((pos, block));
+                }
                 let mut engines = pace.engines.iter();
                 let news = engines.find(|it| it.pos == pos);
                 if news.is_some_and(|it| it.state == EngineState::Slow)
@@ -204,6 +225,9 @@ impl Drivetrain<'_, '_> {
                     });
                 }
             }
+            water.extend(pace.wheels.iter().filter_map(|it| {
+                Some(Finding::Water(it.pos, it.site.flaw()?))
+            }));
             for it in &pace.links {
                 if it.strain > 100 && is_new(it.pos, "taut") {
                     taut.push((it.pos, it.strain));
@@ -265,9 +289,15 @@ impl Drivetrain<'_, '_> {
             if !calm {
                 found.extend(machines);
                 found.extend((state.takes <= 0.).then_some(Finding::Idle));
-            } else if found.is_empty() {
+            } else if found.is_empty() && water.is_empty() {
                 found.push(Finding::Calm);
             }
+            found.extend(water);
+            let count = worn.len();
+            let first = worn.first();
+            found.extend(
+                first.map(|&(pos, block)| Finding::Worn(pos, block, count)),
+            );
         } else {
             found.extend(broken);
         }
@@ -412,6 +442,17 @@ impl Diagnosis {
                 },
                 Finding::Heavy(pos, block) => {
                     ("diagnosis.heavy", part(pos, block))
+                },
+                Finding::Water(at, flaw) => {
+                    let mut args = place(at);
+                    let why = words.text(flaw.reason()).to_owned();
+                    args.push(("why", why));
+                    ("diagnosis.water", args)
+                },
+                Finding::Worn(pos, block, count) => {
+                    let mut args = part(pos, block);
+                    args.push(("count", count.to_string()));
+                    ("diagnosis.worn", args)
                 },
                 Finding::Calm => ("diagnosis.calm", Vec::new()),
                 Finding::Idle => ("diagnosis.idle", Vec::new()),

@@ -274,7 +274,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 79);
+        assert_eq!(texts.len(), 85);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -301,6 +301,50 @@ fn shipped_guides_are_filled_in() {
     assert!(find(&zh, "坑窑").contains("先盖 8 份干草，再盖 8 根树枝"));
     assert!(find(&en, "Pit Kiln").contains("after 8 hours"));
     assert!(find(&en, "Pit Kiln").contains("press [<use>]"));
+    for (title, facts) in [
+        (
+            "水车和引水渠",
+            &[
+                "最多 3 kW",
+                "这样只有 1.5 kW",
+                "湖面要有 64 格以上",
+                "有 110%。夏天枯水，只剩 75%",
+            ][..],
+        ),
+        (
+            "螺旋泵",
+            &[
+                "合成 2 节螺旋泵",
+                "最多 8 节",
+                "每一节要 0.25 kW",
+                "还能撑 30 秒",
+            ],
+        ),
+        ("压榨机和机械风箱", &["每 2 份榨 1 升", "5 天就是果酒"]),
+        (
+            "铁轴和铁齿轮",
+            &["撑得住 12000 N·m，木轴只有 6000", "得 4 根铁轴"],
+        ),
+        ("漏斗和溜槽", &["最多 16 段"]),
+        (
+            "照看作坊",
+            &[
+                "过 12 天就干了",
+                "损耗从 1% 变成 4%",
+                "一份够用 8 个",
+                "八面帆从 4 kW 降到 3 kW",
+                "就只剩 2.4 kW",
+                "最多只传 1500 N·m",
+                "2 根旧皮带加一根麻线，能修回 2 根好的",
+                "从 3 kW 降到 1.8 kW",
+            ],
+        ),
+    ] {
+        let page = find(&zh, title);
+        for fact in facts {
+            assert!(page.contains(fact), "{fact}: {page}");
+        }
+    }
     // One bowl costs far less than any large piece of pottery.
     assert!(find(&zh, "陶锅和餐食").contains("用 5 块黏土捏一叠生碗"));
     assert!(find(&zh, "密封陶罐").contains("腐烂速度是 0.1 倍"));
@@ -1194,7 +1238,14 @@ fn sources_keep_their_word() {
                     let batch = process.duration.as_secs_f32()
                         / machine.speed(machine.rated_rpm);
                     (seconds - batch).abs() < 1e-4
-                        && made.any(|it| it == (id, *count.start()))
+                        && made.any(|it| {
+                            // The first product counts for itself, and names all others.
+                            let first = way.output.as_ref().map(|it| it.0);
+                            let main = first == Some(id);
+                            it.0 == id
+                                && (!main || it.1 == *count.start())
+                                && (main || way.also.contains(&it))
+                        })
                 },
                 Step::Process { seconds, days } => {
                     let wanted = *inputs[0];
@@ -1344,6 +1395,13 @@ fn sources_keep_their_word() {
                 Step::Plant { .. } | Step::Sow { .. } => false,
                 // The new block stays in the world.
                 Step::Change => false,
+                Step::Fray { days } => {
+                    let old = inputs[0].item;
+                    content.straps.fraying().any(|(item, wears, worn)| {
+                        old == Ingredient::Item(item)
+                            && (wears, worn) == (*days, id)
+                    })
+                },
                 Step::Rot => inputs.iter().all(|input| {
                     let Ingredient::Item(food) = input.item else {
                         return false;

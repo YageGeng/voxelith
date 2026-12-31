@@ -29,8 +29,8 @@ pub use session::*;
 pub use terrain::*;
 pub use trade::*;
 
-/// Version 46 shows what bakes in a furnace for steel, and how fine a hardened piece is.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// Version 47 shows water wheels with their water, and what pumps and presses are missing.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

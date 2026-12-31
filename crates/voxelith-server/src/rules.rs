@@ -52,6 +52,10 @@ pub struct WorldRules {
     /// Prospecting picks can count the ore around a sample, not only read the land.
     #[builder(default = WorldRules::DEFAULT_NODES)]
     pub nodes: bool,
+    /// Bearings run dry, belts and sails wear, and wheels fill with mud unless somebody looks
+    /// after them.
+    #[builder(default = WorldRules::DEFAULT_WEAR)]
+    pub wear: bool,
 }
 
 impl WorldRules {
@@ -60,6 +64,8 @@ impl WorldRules {
     pub const DEFAULT_PVP: bool = true;
     /// Prospecting picks have both of their uses unless somebody wants a harder world.
     pub const DEFAULT_NODES: bool = true;
+    /// Mills need some care now and then.
+    pub const DEFAULT_WEAR: bool = true;
     // Creation and every later reading of the save share the limits of the menu.
     pub const MINUTES_PER_DAY: RangeInclusive<f64> = 10.0..=120.0;
     pub const DAYS_PER_MONTH: RangeInclusive<u32> = 3..=30;

@@ -1,0 +1,15 @@
+{
+  "code": "iron-axle",
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true, "upright": "iron-axle-upright"},
+  "item_texture": "item/iron_axle",
+  "shape": {
+    "boxes": [
+      [6, 6, 0, 10, 10, 16]
+    ]
+  },
+  "textures": {"all": "block/clear"}
+}

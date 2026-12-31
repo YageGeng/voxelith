@@ -518,6 +518,12 @@ impl Interaction<'_, '_> {
                     Some(_) if !process.is_wielded(other, items) => {
                         Verdict::Stop(Some("station.tool"))
                     },
+                    Some(stack)
+                        if process.is_fed_by(Some(stack))
+                            && !self.target.catches(pos, (process, stack)) =>
+                    {
+                        Verdict::Stop(Some("press.tub"))
+                    },
                     Some(stack) if process.is_fed_by(Some(stack)) => {
                         let hold = process.hold(pos, stack.item);
                         Verdict::Act(RightClick::Hold(slot, hold))

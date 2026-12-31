@@ -108,9 +108,9 @@ fn broken_parts_are_refused() {
         // Only what faces some way has sides.
         ("power/axle", "shaft", json!("side"), "blocks[1]", "facing"),
         (
-            "power/bearing",
+            "power/pinion",
             "blocks",
-            json!(["bearing", "axle"]),
+            json!(["pinion", "axle"]),
             "blocks[1]",
             "another",
         ),
@@ -371,6 +371,127 @@ fn broken_parts_are_refused() {
             "item",
             "another",
         ),
+        // Whatever wears stays the same part, and there is only one way back.
+        (
+            "power/bearing",
+            "wears.into",
+            json!("axle"),
+            "wears.into",
+            "another look",
+        ),
+        (
+            "power/shaft-hanger",
+            "wears.into",
+            json!("bearing-dry"),
+            "wears.into",
+            "another look",
+        ),
+        (
+            "power/bearing",
+            "wears.days",
+            json!(0),
+            "wears.days",
+            "1 to",
+        ),
+        (
+            "power/windmill-rotor-4",
+            "snows",
+            json!("water-wheel-silted"),
+            "snows",
+            "another look",
+        ),
+        (
+            "power/water-wheel",
+            "water_wheel.under_kw",
+            json!(0),
+            "water_wheel",
+            "both ways",
+        ),
+        (
+            "power/axle",
+            "water_wheel",
+            json!({"over_kw": 3, "under_kw": 1, "rated_rpm": 10}),
+            "water_wheel",
+            "only there",
+        ),
+        (
+            "power/millstone",
+            "machine.pours",
+            json!(true),
+            "machine.pours",
+            "for a pump",
+        ),
+        (
+            "power/mill-bellows",
+            "machine.pace",
+            json!(2),
+            "machine",
+            "nothing more",
+        ),
+        (
+            "straps/leather-belt",
+            "wears.into",
+            json!("leather-belt"),
+            "wears",
+            "another item",
+        ),
+        (
+            "straps/leather-belt",
+            "wears.into",
+            json!("stone"),
+            "wears.into",
+            "not wear any further",
+        ),
+        // The worn one bears as much, and carries as many sails.
+        (
+            "power/bearing",
+            "limit",
+            json!(5000),
+            "wears.into",
+            "another look",
+        ),
+        (
+            "power/windmill-rotor-8",
+            "wears.into",
+            json!("windmill-rotor-4-worn"),
+            "wears.into",
+            "another look",
+        ),
+        (
+            "power/mill-bellows",
+            "machine.tool",
+            json!({"tool": "hammer", "tier": 1}),
+            "machine.tool",
+            "at a station",
+        ),
+        (
+            "power/water-wheel",
+            "shaft",
+            json!("up"),
+            "blocks[0]",
+            "a level shaft",
+        ),
+        // Two liquids, or more than one barrel holds, never get done.
+        (
+            "processing/juice",
+            "outputs",
+            json!([
+                {"item": "liquid-juice", "count": 1},
+                {"item": "liquid-water", "count": 1},
+            ]),
+            "outputs",
+            "a single liquid",
+        ),
+        (
+            "processing/juice",
+            "outputs",
+            json!([
+                {"item": "liquid-juice", "count": 50},
+                {"item": "liquid-juice", "count": 1},
+            ]),
+            "outputs",
+            "a single liquid",
+        ),
         // Every step of a chain names its own block.
         (
             "processing/sails-set",
@@ -428,4 +549,94 @@ fn broken_parts_are_refused() {
     let message = error.to_string();
     assert!(message.contains("power/frame-saw.json at machine.station: "));
     assert!(message.contains("log-oak needs 5 slots"), "{message}");
+}
+
+/// Storms, hands and labels follow the same files, so whatever they need from each other has to
+/// fit together.
+#[test]
+fn care_and_storms_need_their_ways() {
+    let barrel = json!({"item": "liquid-juice", "count": 21});
+    let pump = json!({"facing": true});
+    for (edits, path, reason) in [
+        (
+            vec![(
+                "processing/sails-take",
+                "chain.1",
+                json!("windmill-rotor-8-worn"),
+            )],
+            "windmill.sails",
+            "four sails off",
+        ),
+        // Nobody sweeps worn sails, and nobody mends snow.
+        (
+            vec![
+                (
+                    "power/windmill-rotor-8",
+                    "wears.into",
+                    json!("windmill-rotor-8-snowy"),
+                ),
+                (
+                    "power/windmill-rotor-8",
+                    "snows",
+                    json!("windmill-rotor-8-worn"),
+                ),
+            ],
+            "wears.into",
+            "turns it back",
+        ),
+        (
+            vec![
+                ("blocks/screw-pump", "state", pump.clone()),
+                ("blocks/screw-pump-pouring", "state", pump),
+                ("power/screw-pump", "shaft", json!("front")),
+                ("power/screw-pump-pouring", "shaft", json!("front")),
+            ],
+            "blocks[0]",
+            "an upright shaft",
+        ),
+        (
+            vec![("power/windmill-rotor", "windmill.sails", json!(252))],
+            "windmill.sails",
+            "four sails off",
+        ),
+        // What a pump holds would fall out as soon as water comes.
+        (
+            vec![("blocks/screw-pump", "container", json!({"slots": 4}))],
+            "blocks[0]",
+            "no container",
+        ),
+        (
+            vec![(
+                "straps/iron-chain",
+                "wears",
+                json!({"days": 9, "into": "worn-leather-belt"}),
+            )],
+            "wears.into",
+            "no other strap",
+        ),
+        // The largest barrel of this pack holds less.
+        (
+            vec![
+                ("blocks/barrel", "craft.barrel", json!(20)),
+                ("processing/juice", "outputs", json!([barrel])),
+            ],
+            "outputs",
+            "a single liquid",
+        ),
+        // A worn belt would get better all by itself.
+        (
+            vec![(
+                "straps/worn-leather-belt",
+                "wears",
+                json!({"days": 1, "into": "leather-belt"}),
+            )],
+            "wears.into",
+            "not wear any further",
+        ),
+    ] {
+        let error = Fixtures::shipped_with(&edits).expect_err(reason);
+        let error = error.to_string();
+        let found = error.contains(path) && error.contains(reason);
+        assert!(found, "{path}: {error}");
+    }
 }

@@ -1,0 +1,6 @@
+{
+  "code": "liquid-spoiled-juice",
+  "tags": ["liquid"],
+  "texture": "block/liquid_spoiled_juice",
+  "max_stack": 50
+}

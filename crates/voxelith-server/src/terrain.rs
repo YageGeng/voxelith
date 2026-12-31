@@ -22,6 +22,7 @@ use crate::{
     ducts::Ducts,
     environment::Environment,
     fire::Fires,
+    hoppers::Hoppers,
     luck::Luck,
     power::Machinery,
     rooms::ServerRooms,
@@ -49,6 +50,7 @@ pub(crate) struct TerrainWriter<'w, 's> {
     /// Shafts and gears hang together anew in the next step.
     pub(crate) machinery: ResMut<'w, Machinery>,
     pub(crate) ducts: ResMut<'w, Ducts>,
+    pub(crate) hoppers: ResMut<'w, Hoppers>,
     hives: MessageWriter<'w, HiveChanged>,
     // Metal in a mould is hard only after a while.
     clock: Res<'w, WorldClock>,
@@ -462,6 +464,7 @@ impl TerrainWriter<'_, '_> {
         self.machinery.note(pos, [old.block, cell.block], power);
         let looks = [old.block, cell.block];
         self.ducts.note(pos, looks, &self.registry.0);
+        self.hoppers.note(pos, looks, &self.registry.0);
         if let Some(bees) = &self.registry.0.bees
             && [old.block, cell.block]
                 .iter()

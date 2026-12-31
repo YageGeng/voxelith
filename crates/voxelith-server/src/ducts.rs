@@ -12,7 +12,7 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, ColumnPos, Content, Duct, Face, Facing, Feat,
-    Flow, ItemId, ItemStack,
+    Flow, ItemId, ItemStack, Machine,
 };
 use voxelith_protocol::{BarrelChanged, PlayerPose, Runnel, TerrainEvent};
 
@@ -322,8 +322,10 @@ impl Plumbing<'_> {
         if def.fluid {
             return self.content.liquids.of_source(block);
         }
+        let machine = self.content.power.machine(block);
+        let pours = machine.is_some_and(Machine::pours);
         self.lake
-            .filter(|_| matches!(def.flow(), Some(Flow::Wet(_))))
+            .filter(|_| pours || matches!(def.flow(), Some(Flow::Wet(_))))
     }
 
     /// Find what runs into this very cell from outside of the ducts.

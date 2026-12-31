@@ -1,0 +1,17 @@
+{
+  "code": "water-wheel",
+  "order": 49,
+  "icon": "water-wheel",
+  "about": [
+    "water-wheel",
+    "water-channel",
+    "sluice-gate",
+    "freewheel"
+  ],
+  "goals": [
+    {
+      "code": "wheel",
+      "feat": "wheel"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "code": "iron-hanger",
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "support": "above",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true},
+  "item_texture": "item/iron_hanger",
+  "shape": {
+    "boxes": [
+      [1, 14, 3, 15, 16, 13],
+      [2, 7, 5, 5, 14, 11],
+      [11, 7, 5, 14, 14, 11],
+      {"box": [5, 3, 5, 11, 6, 11], "texture": "block/iron_bearing_face"},
+      {"box": [4, 6, 5, 6, 10, 11], "texture": "block/iron_bearing_face"},
+      {"box": [10, 6, 5, 12, 10, 11], "texture": "block/iron_bearing_face"},
+      {"box": [6, 10, 5, 10, 11, 11], "texture": "block/iron_bearing_face"},
+      {"box": [4, 3, 6, 5, 5, 10], "texture": "block/iron_machined"},
+      {"box": [11, 3, 6, 12, 5, 10], "texture": "block/iron_machined"},
+      {"box": [6, 6, 0, 10, 10, 16], "texture": "block/clear"}
+    ]
+  },
+  "textures": {"all": "block/iron_cast"}
+}

@@ -79,6 +79,11 @@ impl Label<'_> {
                 let args = [("tool", tool), ("tier", tier.to_string())];
                 parts.push(locale.format("station.other_hand", &args));
             }
+            if let Insight::Tub(tub) = self.insight
+                && !process.is_caught(tub, Some(held), content)
+            {
+                parts.push(locale.text("press.tub").to_owned());
+            }
             return Some(parts);
         }
         // Only a hand with nothing for this place wonders what it can take out.

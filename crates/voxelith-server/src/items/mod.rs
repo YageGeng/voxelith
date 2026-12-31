@@ -16,7 +16,7 @@ use bevy_replicon::prelude::Replicated;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     Aabb, BlockPos, CellState, Chunk, ChunkPos, Force, Gear, Hull, ItemDef,
-    SavedItem, WORLD_HEIGHT,
+    ItemStack, SavedItem, WORLD_HEIGHT,
 };
 use voxelith_protocol::{DroppedItem, ItemHeading, ItemPosition, PlayerPose};
 
@@ -291,6 +291,13 @@ impl ItemBody {
         (next, blocked)
     }
 
+    /// Tell whether anybody can pick this stack up by now. Nobody catches a weapon in flight, or
+    /// repairs one by picking it up.
+    pub(crate) fn is_loose(&self, stack: &ItemStack) -> bool {
+        let flies = self.flight.as_ref().is_some_and(|it| !it.spent);
+        self.age >= self.pickup_delay && !flies && !Self::is_worn_out(stack)
+    }
+
     /// Offer each remainder to nearby owners and acknowledge only actual transfers.
     pub(crate) fn pickup(
         mut commands: Commands<'_, '_>,
@@ -314,12 +321,7 @@ impl ItemBody {
         mut notes: MessageWriter<'_, Note>,
     ) {
         for (entity, pos, mut item, mut body) in &mut items {
-            // Nobody catches a weapon in flight, or repairs one by picking it up.
-            let flies = body.flight.as_ref().is_some_and(|it| !it.spent);
-            if body.age < body.pickup_delay
-                || flies
-                || Self::is_worn_out(&item.stack)
-            {
+            if !body.is_loose(&item.stack) {
                 continue;
             }
             for session in &sessions {

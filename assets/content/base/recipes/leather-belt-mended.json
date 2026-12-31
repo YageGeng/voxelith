@@ -1,0 +1,4 @@
+{
+  "ingredients": ["worn-leather-belt", "worn-leather-belt", "linen-thread"],
+  "output": {"item": "leather-belt", "count": 2}
+}

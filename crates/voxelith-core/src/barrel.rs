@@ -85,6 +85,27 @@ pub enum BarrelStop {
     Quench(QuenchStop),
 }
 
+/// A barrel right below whatever squeezes juice out of something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tub {
+    pub barrel: Barrel,
+    /// The liters that it has room for.
+    pub holds: u16,
+}
+
+impl Tub {
+    /// Let some liquid run in, unless there is a lid on it, something else in it or too little
+    /// room for all of it.
+    pub fn pour(&mut self, liquid: ItemStack) -> bool {
+        let Barrel { liquid: known, .. } = self.barrel;
+        let fits = self.barrel.sealed.is_none()
+            && self.barrel.goods.is_none()
+            && known.is_none_or(|it| it.item == liquid.item)
+            && self.barrel.liters() + liquid.count <= self.holds;
+        fits && self.barrel.fill(liquid, self.holds) == liquid.count
+    }
+}
+
 impl BarrelStop {
     /// Name the text that explains it.
     pub fn key(self) -> &'static str {

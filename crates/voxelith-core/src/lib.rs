@@ -29,6 +29,8 @@ mod fire;
 mod forge;
 // Let a herd grow and age by the same rules, whether or not anybody is near.
 mod herd;
+// Slide things along the same ways on the server and in the hints.
+mod hopper;
 // Keep predicted actions and authoritative checks on the same implementation.
 mod inventory;
 // Judge the same kiln on the server and in the hints of a client.
@@ -67,7 +69,7 @@ mod voxels;
 
 pub use aabb::{Aabb, Hull};
 pub use abundance::Abundance;
-pub use barrel::{Barrel, BarrelAction, BarrelClick, BarrelStop, Brew};
+pub use barrel::{Barrel, BarrelAction, BarrelClick, BarrelStop, Brew, Tub};
 pub use bees::{Apiary, Hive, HiveStage, Meadow};
 pub use blank::{Blank, Pattern, Work};
 pub use block::{BlockId, Face, Facing};
@@ -89,7 +91,7 @@ pub use content::{
     BlockArt, BlockAttachments, BlockCraft, BlockDef, BlockMining, BlockModel,
     BlockPlant, BlockRegistry, BlockRole, BlockState, BlockSupport, BlockTint,
     BowDef, Call, CastBook, Climate, Climb, Colormap, ColormapId, Container,
-    Content, ContentError, Crop, Crucible, DisplayScale, DisplaySize,
+    Content, ContentError, Crop, Crucible, Decay, DisplayScale, DisplaySize,
     DropEntry, Duct, FishSize, Flow, FoodCategory, FoodDef, FoodKind, Force,
     Furniture, Gait, Garment, GarmentSlot, Gear, Goal, Guide, GuideText,
     GuideWriter, Habit, Habitat, Handbook, Heat, Husbandry, Ingredient,
@@ -126,6 +128,7 @@ pub use forge::{Coal, Embers, Forge, ForgeAction, ForgeStop, ForgeView};
 pub use herd::{
     Care, Herd, Individual, Kin, Plight, Pregnancy, Sex, Sire, Traits,
 };
+pub use hopper::{Conveyor, Outlet, Stash};
 // Use the same hand identity in gameplay, requests and prediction.
 pub use inventory::{
     Blow, ChestSlots, ClickButton, ContainerMenu, GameMode, HeldSlot,
@@ -142,9 +145,10 @@ pub use metal::{Bar, Billet, Blend, Hot, Load, Melt, Quality};
 pub use night::Night;
 pub use pen::{Neighbour, Outcome, Pen, Spell, Store};
 pub use power::{
-    Balance, Drive, Labor, Machine, PartKind, PowerLand, PowerNetwork,
-    PowerNode, PowerPart, Pull, SiteFlaw, Strap, StrapAction, StrapStop,
-    Strung, Task, Trouble, WindSite, Windmill,
+    Balance, Bed, Bench, Drive, Labor, Machine, PartKind, PowerLand,
+    PowerNetwork, PowerNode, PowerPart, Pull, Race, SiteFlaw, Strap,
+    StrapAction, StrapStop, Strung, Task, Trouble, WaterFlaw, WaterSite,
+    WaterWheel, WindSite, Windmill,
 };
 // Sample rock by the same rules that the handbook quotes.
 pub use prospect::{Amount, Findings, ProspectMode, SampleFit, Samples};

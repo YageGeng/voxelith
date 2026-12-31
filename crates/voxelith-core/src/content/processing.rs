@@ -12,7 +12,7 @@ use super::{
     pack::{Known, PackBook, PackFile},
     recipes::{InputFile, OutputFile, RecipeLoader},
 };
-use crate::{BlockId, BlockPos, ItemId, ItemStack, UseAction};
+use crate::{BlockId, BlockPos, ItemId, ItemStack, Tub, UseAction};
 
 /// What a player does, whichever station of a chain is in front of it. Every step of a
 /// chain therefore has the same one, but no other process of this session.
@@ -149,6 +149,37 @@ impl Process {
         self.outputs.iter().copied().chain(crushed)
     }
 
+    /// Tell whether some liquid comes of it, which only a barrel below the station catches.
+    pub fn is_wet(&self, items: &ItemRegistry) -> bool {
+        self.outputs.iter().any(|it| items.is_liquid(it.0))
+    }
+
+    /// Let everything liquid in one batch run into the barrel below, if there is room for all of
+    /// it.
+    pub fn runs_into(
+        &self,
+        mut tub: Tub,
+        source: Option<&ItemStack>,
+        content: &Content,
+    ) -> Option<Tub> {
+        let mut wet = self.products(source, content).into_iter();
+        wet.all(|it| !content.items.is_liquid(it.item) || tub.pour(it))
+            .then_some(tub)
+    }
+
+    /// Tell whether nothing liquid in one batch gets lost at a station with this barrel below, or
+    /// with none.
+    pub fn is_caught(
+        &self,
+        tub: Option<Tub>,
+        source: Option<&ItemStack>,
+        content: &Content,
+    ) -> bool {
+        tub.map_or(!self.is_wet(&content.items), |tub| {
+            self.runs_into(tub, source, content).is_some()
+        })
+    }
+
     /// Tell whether the other hand holds the tool that the work takes, if any.
     pub fn is_wielded(
         &self,
@@ -215,8 +246,15 @@ impl Process {
         let turns = steps.iter().all(|(_, becomes)| becomes.is_some());
         let outputs = raw.outputs.iter().enumerate();
         let outputs = outputs
-            .map(|(i, it)| recipes.output(it, &format!("outputs[{i}]")))
+            .map(|(i, it)| {
+                // Juice runs into a barrel below, and nobody else hands out any liquid.
+                recipes.product(it, &format!("outputs[{i}]"), true)
+            })
             .collect::<Result<Vec<_>, _>>()?;
+        let wet = outputs.iter().filter(|it| items.is_liquid(it.0));
+        let wet: Vec<_> = wet.collect();
+        let barrels = blocks.iter().filter_map(|(_, def)| def.barrel());
+        let holds = barrels.max().unwrap_or_default();
         let seconds = raw.seconds.unwrap_or_default();
         let faced = "expected two blocks that both have a facing, or none";
         file.check([(turned.is_none(), place, faced)])?;
@@ -260,6 +298,19 @@ impl Process {
                 !raw.crushes || outputs.is_empty(),
                 "outputs",
                 "expected nothing besides what the input itself crushes into",
+            ),
+            (
+                input.is_some() || wet.is_empty(),
+                "outputs",
+                "expected no liquid when an empty hand takes something out",
+            ),
+            (
+                wet.windows(2).all(|it| {
+                    it.first().map(|it| it.0) == it.last().map(|it| it.0)
+                }) && wet.iter().map(|it| u32::from(it.1)).sum::<u32>()
+                    <= holds.into(),
+                "outputs",
+                "expected a single liquid that fits into one barrel",
             ),
             (
                 !outputs.is_empty() || turns || raw.crushes,

@@ -1,9 +1,8 @@
 {
-  "blocks": [
-    "bearing"
-  ],
+  "blocks": ["bearing"],
   "part": "bearing",
-  "loss": 0.01,
   "limit": 6000,
-  "model": "power/axle"
+  "model": "power/axle",
+  "loss": 0.01,
+  "wears": {"days": 12, "into": "bearing-dry"}
 }

@@ -4,9 +4,10 @@ use std::time::{Duration, Instant};
 use bevy::{ecs::schedule::ScheduleLabel, prelude::*, time::TimeSystems};
 
 use crate::{
-    ItemBody, PlayerInventory, PlayerVitals, WorldClock, charcoal::Kilns,
-    ducts::Ducts, fire::Fires, items::ItemSimulation, power::Machinery,
-    session::Session, sleep::Asleep, spoilage::Spoilage,
+    ItemBody, PlayerInventory, PlayerVitals, WorldClock, channels::Channels,
+    charcoal::Kilns, ducts::Ducts, fire::Fires, hoppers::Hoppers,
+    items::ItemSimulation, power::Machinery, session::Session, sleep::Asleep,
+    spoilage::Spoilage,
 };
 
 /// Everything that goes on by itself while the players only wait, in the order of one tick.
@@ -96,7 +97,10 @@ impl Plugin for StepPlugin {
                 Kilns::smoulder,
                 Fires::weather_walls,
                 Machinery::run,
+                // Pumps come and go, and none of the next steps may pile up their channels.
+                Channels::rush,
                 Ducts::run,
+                Hoppers::run,
                 PlayerInventory::cool,
                 // The food settles the hour for both.
                 PlayerInventory::wear_hourly,
@@ -182,6 +186,7 @@ impl Step {
         for mut session in world.query::<&mut Session>().iter_mut(world) {
             session.allowance.reset();
         }
+        world.resource_mut::<Channels>().rest();
         let mut clock = world.resource_mut::<WorldClock>();
         clock.resync();
         tracing::debug!(
@@ -342,8 +347,8 @@ mod tests {
                 ),
                 Self::new(
                     Channels::settle,
-                    "follows the edits of this tick. The steps of a night \
-                     change no channel and no lake",
+                    "follows the edits of awake players and new columns. \
+                     The steps rush after their pumps on their own",
                 ),
                 Self::new(Combat::receive, REQUEST),
                 Self::new(

@@ -298,6 +298,7 @@ struct Library<'w> {
     achieved: Res<'w, Achieved>,
     chart: Option<Res<'w, Chart>>,
     prospecting: Res<'w, Prospecting>,
+    shafts: Res<'w, Shafts>,
     diagnosis: Res<'w, Diagnosis>,
 }
 
@@ -543,6 +544,7 @@ impl Library<'_> {
             .deeds(&self.achieved.0)
             .mapped(Chart::exists(self.chart.as_ref().map(Res::clone)))
             .nodes(self.prospecting.has_nodes())
+            .wears(self.shafts.wears())
             .diagnosis(&self.diagnosis)
             .build()
     }
@@ -660,11 +662,12 @@ mod tests {
     use crate::{Settings, chunks::ClientChunks, tests::Harness, ui::Slot};
     use bevy::{text::EditableText, ui::UiGlobalTransform};
     use std::sync::Arc;
+    use voxelith_climate::GameTime;
     use voxelith_core::{
         BlockId, BlockPos, BlockRegistry, ChunkPos, ChunkStorage, Feat,
         GameMode, ItemId, MapRule, SlotRef,
     };
-    use voxelith_protocol::Pause;
+    use voxelith_protocol::{Pause, Welcome};
     use voxelith_server::{ServerConfig, ServerHandle, WorldRules};
 
     /// A session with a real layout, a mouse and a keyboard that writes.
@@ -1261,6 +1264,39 @@ mod tests {
             let mut icons = world.query::<&ImageNode>();
             let icons = icons.iter(world).filter(|it| it.image.id() == open);
             assert_eq!(icons.count(), boxes, "{nodes}");
+        }
+    }
+
+    /// Where nothing wears, nobody can look after anything.
+    #[test]
+    fn care_is_no_goal_where_nothing_wears() {
+        for (wear, boxes) in [(true, 1), (false, 0)] {
+            let mut desk = Desk::new();
+            let welcome = Welcome::builder()
+                .block_codes(Vec::new())
+                .item_codes(Vec::new())
+                .fingerprint(0)
+                .game_mode(GameMode::Survival)
+                .pose(desk.0.0.world().resource::<Motion>().pose)
+                .view_radius(1)
+                .border(100)
+                .calendar(default())
+                .time(GameTime { total_hours: 0. })
+                .climate_seed(0);
+            let shafts = Shafts::from(&welcome.wear(wear).build());
+            desk.0.0.insert_resource(shafts);
+            desk.tap(KeyCode::KeyH);
+            let world = desk.0.0.world_mut();
+            let guides = &world.resource::<ClientContent>().0.handbook.guides;
+            let index = guides.iter().position(|it| it.code == "base:upkeep");
+            let page = Page::Guide(index.unwrap());
+            world.resource_mut::<Reader>().visit(page);
+            desk.0.0.update();
+            let world = desk.0.0.world_mut();
+            let open = world.resource::<GoalIcons>().open.id();
+            let mut icons = world.query::<&ImageNode>();
+            let icons = icons.iter(world).filter(|it| it.image.id() == open);
+            assert_eq!(icons.count(), boxes, "{wear}");
         }
     }
 

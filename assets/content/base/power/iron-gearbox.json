@@ -1,0 +1,10 @@
+{
+  "blocks": ["iron-gearbox"],
+  "part": "gearbox",
+  "loss": 0.0075,
+  "limit": 11600,
+  "model": "power/iron-gearbox-half",
+  "ratio": 1,
+  "next": "iron-gearbox-high",
+  "scrap": [{"item": "gearbox-case", "count": 1}]
+}

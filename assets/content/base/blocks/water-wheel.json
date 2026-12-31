@@ -1,0 +1,15 @@
+{
+  "code": "water-wheel",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true},
+  "item_texture": "item/water_wheel",
+  "shape": {
+    "boxes": [
+      [2, 2, 2, 14, 14, 14]
+    ]
+  },
+  "textures": {"all": "block/clear"}
+}

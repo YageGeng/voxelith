@@ -1,0 +1,6 @@
+{
+  "station": "windmill-rotor-4-worn",
+  "input": {"item": "windmill-sail", "count": 1},
+  "becomes": "windmill-rotor-4",
+  "seconds": 1
+}

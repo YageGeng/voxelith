@@ -1,14 +1,9 @@
 {
-  "blocks": [
-    "windmill-rotor-4"
-  ],
+  "blocks": ["windmill-rotor-4"],
   "part": "windmill",
   "limit": 12000,
   "model": "power/sails-4",
-  "windmill": {
-    "sails": 4,
-    "sail_kw": 0.5,
-    "rated_wind": 8,
-    "rated_rpm": 10
-  }
+  "windmill": {"sails": 4, "sail_kw": 0.5, "rated_wind": 8, "rated_rpm": 10},
+  "wears": {"days": 24, "into": "windmill-rotor-4-worn"},
+  "snows": "windmill-rotor-4-snowy"
 }

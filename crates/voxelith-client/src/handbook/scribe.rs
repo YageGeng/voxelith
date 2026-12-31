@@ -283,6 +283,10 @@ impl<'a> Scribe<'a> {
             Step::Pour => self.words.format("handbook.pour", &[blocks()]),
             Step::Draw => self.words.format("handbook.draw", &[blocks()]),
             Step::Rot => plain("handbook.rot"),
+            Step::Fray { days } => {
+                let days = [("days", days.to_string())];
+                self.words.format("handbook.fray", &days)
+            },
             Step::Fish(_) => plain("handbook.fish"),
             Step::Junk { .. } => plain("handbook.junk"),
             Step::Load => plain("handbook.load_pan"),

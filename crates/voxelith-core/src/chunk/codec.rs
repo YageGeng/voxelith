@@ -254,8 +254,8 @@ impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
     ///
-    /// Version 40 has furnaces for steel and hardened tools.
-    pub const SAVE_FORMAT: u32 = 40;
+    /// Version 41 has worlds in which mills need some care, and juice.
+    pub const SAVE_FORMAT: u32 = 41;
 
     /// Every hour that a world can reach. Beyond that they get too coarse to count them one
     /// by one, and nobody could replay the time since a much earlier one.

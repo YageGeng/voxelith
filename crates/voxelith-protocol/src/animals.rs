@@ -359,6 +359,8 @@ pub enum Noise {
     Chain,
     /// Gears slide into each other, cams take another place, or a strap goes on or off.
     Shift,
+    /// Somebody greases a bearing.
+    Grease,
     /// Air rushes out of bellows into the coals.
     Bellows,
     /// The head of a helve hammer comes down on a bloom.
@@ -377,6 +379,8 @@ pub enum Noise {
     Quench,
     /// It cracks in there.
     Crack,
+    /// Something slides through a hopper.
+    Hopper,
 }
 
 impl Noise {

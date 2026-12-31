@@ -1,0 +1,15 @@
+{
+  "code": "hoppers",
+  "order": 49,
+  "icon": "hopper",
+  "about": [
+    "hopper",
+    "chute"
+  ],
+  "goals": [
+    {
+      "code": "haul",
+      "feat": "haul"
+    }
+  ]
+}

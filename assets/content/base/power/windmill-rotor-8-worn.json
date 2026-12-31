@@ -1,0 +1,7 @@
+{
+  "blocks": ["windmill-rotor-8-worn"],
+  "part": "windmill",
+  "limit": 12000,
+  "model": "power/sails-8-worn",
+  "windmill": {"sails": 8, "sail_kw": 0.375, "rated_wind": 8, "rated_rpm": 10}
+}

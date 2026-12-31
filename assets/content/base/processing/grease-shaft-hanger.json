@@ -1,0 +1,6 @@
+{
+  "station": "shaft-hanger-dry",
+  "input": {"tag": "fat"},
+  "becomes": "shaft-hanger",
+  "seconds": 0.6
+}

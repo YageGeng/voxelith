@@ -1,0 +1,8 @@
+{
+  "blocks": ["mill-bellows"],
+  "part": "machine",
+  "shaft": "side",
+  "model": "power/bellows-crank",
+  "slide": {"model": "power/bellows-board", "reach": 2},
+  "machine": {"labor": "blow", "kw": 0.5, "rated_rpm": 60, "least_rpm": 15}
+}

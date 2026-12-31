@@ -1,0 +1,19 @@
+{
+  "code": "windmill-rotor-4-worn",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "no_item": true,
+  "drops": [
+    {"item": "windmill-rotor", "count": [1, 1], "chance": 1.0},
+    {"item": "windmill-sail", "count": [4, 4], "chance": 1.0}
+  ],
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      [3, 3, 0, 13, 13, 14]
+    ]
+  },
+  "textures": {"all": "block/clear"}
+}

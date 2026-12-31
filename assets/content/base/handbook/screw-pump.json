@@ -1,0 +1,15 @@
+{
+  "code": "screw-pump",
+  "order": 49,
+  "icon": "screw-pump",
+  "about": [
+    "screw-pump",
+    "screw-pump-pouring"
+  ],
+  "goals": [
+    {
+      "code": "pump",
+      "feat": "pump"
+    }
+  ]
+}

@@ -163,6 +163,7 @@ impl Sounds {
             Noise::Chain => "chain-snap",
             Noise::Shift => "gear-shift",
             Noise::Bellows => "bellows-puff",
+            Noise::Grease => "grease",
             Noise::Helve => "helve-thud",
             Noise::Slag => "slag-crack",
             Noise::Pour => "liquid-pour",
@@ -171,6 +172,7 @@ impl Sounds {
             Noise::Quench => "quench",
             Noise::Crack => "quench-crack",
             Noise::Scrape => "hide-scrape",
+            Noise::Hopper => "hopper",
         }
     }
 
@@ -443,9 +445,11 @@ mod tests {
             Noise::Pour,
             Noise::Draw,
             Noise::Lid,
+            Noise::Grease,
             Noise::Scrape,
             Noise::Quench,
             Noise::Crack,
+            Noise::Hopper,
         ];
         let names = noises
             .map(Sounds::file)

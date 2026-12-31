@@ -213,6 +213,7 @@ impl Admission<'_> {
             .map(self.rules.map)
             .ore(self.rules.ore)
             .nodes(self.rules.nodes)
+            .wear(self.rules.wear)
             .build()
     }
 }

@@ -1,0 +1,30 @@
+{
+  "code": "mill-bellows",
+  "hardness": 2.0,
+  "tool": "axe",
+  "support": "below",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      [2, 0, 3, 14, 2, 15],
+      [4, 2, 3, 12, 8, 5],
+      {"box": [6, 4, 2, 10, 8, 3], "texture": "block/bellows_nozzle"},
+      {"box": [7, 5, 0, 9, 7, 2], "texture": "block/bellows_nozzle"},
+      {"box": [4, 2, 10, 12, 8, 14], "texture": "block/bellows_hide"},
+      {"box": [3, 2, 14, 13, 12, 16], "texture": "block/power_oak_dark"},
+      [0, 0, 3, 3, 12, 5],
+      [0, 0, 11, 3, 12, 13],
+      [13, 0, 3, 16, 12, 5],
+      [13, 0, 11, 16, 12, 13],
+      {"box": [0, 4, 5, 3, 6, 11], "texture": "block/power_bearing_face"},
+      {"box": [13, 4, 5, 16, 6, 11], "texture": "block/power_bearing_face"},
+      {"box": [0, 10, 5, 3, 11, 11], "texture": "block/power_bearing_face"},
+      {"box": [13, 10, 5, 16, 11, 11], "texture": "block/power_bearing_face"},
+      [0, 0, 5, 3, 2, 11],
+      [13, 0, 5, 16, 2, 11]
+    ]
+  },
+  "textures": {"all": "block/bellows_wood"}
+}

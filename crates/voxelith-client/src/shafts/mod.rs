@@ -5,6 +5,7 @@
 mod arms;
 mod diagnosis;
 mod strands;
+mod streams;
 
 use std::{f64::consts::TAU, sync::Arc, time::Duration};
 
@@ -18,18 +19,19 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockModel, BlockPos, Content, Face, Labor, PartKind, PowerPart,
-    RenderLayer, Strap, Trouble, approach,
+    BlockId, BlockModel, BlockPos, Content, Face, Labor, Machine, PartKind,
+    PowerPart, RenderLayer, Strap, Trouble, approach,
 };
 use voxelith_mesh::ChunkMeshData;
 use voxelith_protocol::{
     EngineState, EngineView, MillView, Noise, ShaftBreak, ShaftPace, ShaftPart,
-    ShaftParts,
+    ShaftParts, Welcome, WheelView,
 };
 
 use arms::{HelveArm, Slider};
 pub(crate) use diagnosis::Diagnosis;
 use strands::Strand;
+use streams::Stream;
 
 use crate::{
     AppState, ClientAssets, ClientContent, ClientLight, ClientSet, ClientState,
@@ -63,6 +65,7 @@ impl Plugin for ShaftPlugin {
                         HelveArm::swing,
                         Slider::slide,
                         Strand::run,
+                        Stream::fall,
                     ),
                     Rumble::listen
                         .run_if(not(Paused::is_paused))
@@ -76,7 +79,8 @@ impl Plugin for ShaftPlugin {
 }
 
 /// All parts that the server has told about.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, TypedBuilder)]
+#[builder(field_defaults(default))]
 pub(crate) struct Shafts {
     /// The replica of each part, and its place in there.
     places: HashMap<BlockPos, (Entity, usize)>,
@@ -98,6 +102,22 @@ pub(crate) struct Shafts {
     looking: bool,
     /// What has broken nearby, the latest at the end.
     broken: Vec<Broken>,
+    /// Nothing wears in this world.
+    carefree: bool,
+}
+
+impl From<&Welcome> for Shafts {
+    /// Follow the rules of the world.
+    fn from(welcome: &Welcome) -> Self {
+        Self::builder().carefree(!welcome.wear).build()
+    }
+}
+
+impl Shafts {
+    /// Tell whether mills need any care in this world.
+    pub(crate) fn wears(&self) -> bool {
+        !self.carefree
+    }
 }
 
 /// Something that has broken, as far as this client has heard of it.
@@ -112,8 +132,11 @@ pub(crate) struct Broken {
 
 /// How far a network has turned.
 #[derive(Default)]
-struct Wheel {
+pub(crate) struct Wheel {
     rpm: f32,
+    /// Whether everything goes the other way round than its numbers say, so that wheels follow
+    /// their water.
+    turns_back: bool,
     /// The angle of a part with a turn of one, in radians. It never wraps, because the gears
     /// turn at all kinds of ratios.
     angle: f64,
@@ -344,6 +367,10 @@ impl Shafts {
                         show(commands.spawn((look(&slide.model, 1), slider)));
                     }
                 }
+                if let Some(model) = power.stream(part.block) {
+                    let stream = Stream::new(part.pos);
+                    show(commands.spawn((look(model, 1), stream)));
+                }
                 let known = power.part(part.block);
                 let Some((known, model)) = known.zip(power.model(part.block))
                 else {
@@ -418,6 +445,7 @@ impl Shafts {
     fn turn(
         mut shafts: ResMut<'_, Self>,
         time: Res<'_, Time>,
+        content: Res<'_, ClientContent>,
         replicas: Query<'_, '_, (&ShaftParts, &ShaftPace)>,
     ) {
         if shafts.wheels.is_empty() {
@@ -426,10 +454,13 @@ impl Shafts {
         let seconds = time.delta_secs();
         // All columns of a network tell the same speed.
         let mut paces = HashMap::new();
+        let mut backwards = HashMap::new();
         shafts.tense.clear();
         shafts.slipping.clear();
         for (parts, pace) in &replicas {
             paces.insert(parts.network, pace);
+            let back = Stream::turns_back(parts, pace, &content.0);
+            backwards.extend(back.map(|back| (parts.network, back)));
             let own =
                 parts.parts.iter().map(|it| it.pos).zip(pace.strain.iter());
             let own = own.map(|(pos, &share)| (pos, share));
@@ -454,7 +485,11 @@ impl Shafts {
                 return false;
             };
             wheel.rpm += (pace.rpm - wheel.rpm) * approach(seconds, Self::EASE);
-            wheel.angle += f64::from(wheel.rpm * seconds) * TAU / 60.;
+            if let Some(back) = backwards.get(network) {
+                wheel.turns_back = *back;
+            }
+            let sense = if wheel.turns_back { -1. } else { 1. };
+            wheel.angle += f64::from(wheel.rpm * seconds) * sense * TAU / 60.;
             true
         });
     }
@@ -567,6 +602,8 @@ pub(crate) struct ShaftNews {
     #[builder(default)]
     pub(crate) mill: Option<MillView>,
     #[builder(default)]
+    pub(crate) wheel: Option<WheelView>,
+    #[builder(default)]
     pub(crate) engine: Option<EngineState>,
     /// The speed of the shaft in front of a gearbox, where another one turns at the back.
     #[builder(default)]
@@ -587,7 +624,16 @@ impl Drivetrain<'_, '_> {
         let &(replica, place) = self.shafts.places.get(&pos)?;
         let (parts, pace) = self.replicas.get(replica).ok()?;
         let part = parts.parts.get(place)?;
-        let engine = pace.engines.iter().find(|it| it.pos == pos);
+        let engines = pace.engines.iter();
+        // The highest part of a pump tells about all below it.
+        let lifts = self.content.0.power.machine(part.block);
+        let lifts = lifts.is_some_and(Machine::lifts);
+        let engine = engines
+            .filter(|it| {
+                let up = it.pos.0 - pos.0;
+                up == IVec3::ZERO || lifts && up.x == 0 && up.z == 0 && up.y > 0
+            })
+            .min_by_key(|it| it.pos.0.y);
         let link = pace.links.iter().find(|it| it.pos == pos);
         Some(
             ShaftNews::builder()
@@ -596,6 +642,7 @@ impl Drivetrain<'_, '_> {
                 .strain(pace.strain.get(place).copied().unwrap_or_default())
                 .trouble(pace.trouble)
                 .mill(pace.mills.iter().find(|it| it.pos == pos).copied())
+                .wheel(pace.wheel(pos).copied())
                 .engine(engine.map(|it| it.state))
                 .front(self.front(part, pace.rpm))
                 .strap(part.strap)
@@ -603,6 +650,12 @@ impl Drivetrain<'_, '_> {
                 .slips(pace.slipping.contains(&pos))
                 .build(),
         )
+    }
+
+    /// Look at the water of a wheel.
+    pub(super) fn wheel(&self, pos: BlockPos) -> Option<&WheelView> {
+        let &(replica, _) = self.shafts.places.get(&pos)?;
+        self.replicas.get(replica).ok()?.1.wheel(pos)
     }
 
     /// Tell how fast the front of a gearbox turns.
@@ -636,6 +689,7 @@ pub(crate) struct Rumble {
 
 impl Rumble {
     const TURN: &str = "mill-turn";
+    const SPLASH: &str = "water-wheel";
     const CREAK: &str = "shaft-creak";
     const SQUEAL: &str = "belt-squeal";
     /// A furnace that burns, which turns nothing at all.
@@ -654,6 +708,9 @@ impl Rumble {
             Labor::Saw if cranks => Some("frame-saw"),
             Labor::Saw => Some("mill-saw"),
             Labor::Crush => Some("crusher"),
+            Labor::Press => Some("screw-press"),
+            Labor::Blow => Some("mill-bellows"),
+            Labor::Lift => Some("screw-pump"),
             // The server tells about every blow.
             Labor::Hammer => None,
         }
@@ -707,9 +764,24 @@ impl Rumble {
             if let Some(at) = trouble.and_then(Trouble::place) {
                 hear(Self::CREAK, at);
             }
+            // Dry bearings complain as soon as they turn, whatever they bear.
+            for part in &parts.parts {
+                let power = &content.0.power;
+                if pace.rpm * part.turn.abs() > Self::LOUD
+                    && power.mended(part.block).is_some()
+                    && power
+                        .part(part.block)
+                        .is_some_and(|it| it.kind == PartKind::Bearing)
+                {
+                    hear(Self::CREAK, part.pos);
+                }
+            }
             if pace.rpm > Self::LOUD {
                 for mill in &pace.mills {
                     hear(Self::TURN, mill.pos);
+                }
+                for wheel in pace.wheels.iter().filter(|it| it.kw > 0.) {
+                    hear(Self::SPLASH, wheel.pos);
                 }
             }
         }
@@ -724,26 +796,34 @@ impl Rumble {
 #[cfg(test)]
 mod tests {
     use bevy::time::TimeUpdateStrategy;
-    use voxelith_core::WindSite;
+    use voxelith_core::{WaterFlaw, WaterSite, WindSite};
     use voxelith_protocol::{LinkView, WorldNoise};
 
     impl Rumble {
         /// List all recordings, which the pack has to have.
-        pub(crate) fn sounds() -> [&'static str; 8] {
+        pub(crate) fn sounds() -> [&'static str; 12] {
             let work = [
                 (Labor::Grind, false),
                 (Labor::Saw, false),
                 (Labor::Saw, true),
                 (Labor::Crush, true),
+                (Labor::Press, false),
+                (Labor::Blow, true),
+                (Labor::Lift, false),
             ];
             let work = work.map(|(labor, cranks)| Self::work(labor, cranks));
-            let [grind, saw, frame, crush] = work.map(Option::unwrap);
+            let [grind, saw, frame, crush, press, blow, lift] =
+                work.map(Option::unwrap);
             let [turn, creak] = [Self::TURN, Self::CREAK];
             [
                 grind,
                 saw,
                 frame,
                 crush,
+                press,
+                blow,
+                lift,
+                Self::SPLASH,
                 turn,
                 creak,
                 Self::SQUEAL,
@@ -1131,6 +1211,9 @@ mod tests {
             ("millstone-east", EngineState::Working, Some("mill-grind")),
             ("sawmill", EngineState::Working, Some("mill-saw")),
             ("sawmill-west", EngineState::Working, Some("mill-saw")),
+            ("screw-press", EngineState::Working, Some("screw-press")),
+            ("mill-bellows", EngineState::Working, Some("mill-bellows")),
+            ("screw-pump", EngineState::Working, Some("screw-pump")),
             ("sawmill-west", EngineState::Slow, None),
             ("millstone", EngineState::Held, None),
             ("millstone", EngineState::Starting, None),
@@ -1148,6 +1231,155 @@ mod tests {
             assert_eq!(work.copied(), sound, "{code} {state:?}");
             assert!(heard.contains(&Rumble::TURN));
         }
+        // A dry bearing creaks as long as it turns, without any load.
+        for (code, rpm, creaks) in [
+            ("bearing-dry", 10., true),
+            ("bearing", 10., false),
+            ("bearing-dry", 0., false),
+        ] {
+            let mut parts = world.get_mut::<ShaftParts>(bench.replica).unwrap();
+            parts.parts[2].block =
+                content.blocks.id(&format!("base:{code}")).unwrap();
+            let mut pace = world.get_mut::<ShaftPace>(bench.replica).unwrap();
+            pace.rpm = rpm;
+            world.resource_mut::<Messages<Rumble>>().clear();
+            world.run_system_once(Rumble::listen).unwrap();
+            let mut heard = world.resource_mut::<Messages<Rumble>>();
+            let heard = heard.drain().any(|it| it.sound == Rumble::CREAK);
+            assert_eq!(heard, creaks, "{code} {rpm}");
+        }
+    }
+
+    /// A wheel turns the way that its water pushes it, together with everything behind it, and
+    /// only water from above falls from the channel.
+    #[test]
+    fn wheels_follow_their_water() {
+        let mut bench = Bench::new();
+        let content = &bench.session.0.world().resource::<ClientContent>().0;
+        let wheel = content.blocks.id("base:water-wheel").unwrap();
+        let pos = BlockPos(Bench::HUB);
+        let part = |turn| ShaftPart::builder().pos(pos).block(wheel).turn(turn);
+        // The shaft lies from the north to the south.
+        for (top, over, turn) in [
+            (IVec3::X, true, 1.),
+            (IVec3::NEG_X, true, 1.),
+            (IVec3::X, false, -1.),
+        ] {
+            let site = WaterSite::builder().over(over).top(Ok(top)).build();
+            let world = bench.session.0.world_mut();
+            let parts = vec![part(turn).sides(0).build()];
+            let pace = ShaftPace::builder().rpm(10.).strain(vec![5]);
+            let pace = pace.gives(3.).takes(0.).mills(Vec::new());
+            let pace = pace.engines(Vec::new());
+            let pace = pace.wheels(vec![WheelView { pos, kw: 3., site }]);
+            let parts = ShaftParts { network: 9, parts };
+            let replica = world.spawn((parts, pace.build())).id();
+            for _ in 0..4 {
+                bench.session.0.update();
+            }
+            let world = bench.session.0.world_mut();
+            let angle = world.resource::<Shafts>().wheels[&9].angle_at(turn);
+            let turned = Quat::from_rotation_z(angle as f32) * Vec3::Y;
+            assert!(turned.dot(top.as_vec3()) > 0.01, "{top} {turned}");
+            let mut streams = world
+                .query_filtered::<(&Transform, &Visibility), With<Stream>>();
+            let (at, shows) = streams.single(world).unwrap();
+            assert_eq!(*shows == Visibility::Inherited, over);
+            if over {
+                let ahead = at.rotation * Vec3::NEG_Z;
+                assert!(ahead.dot(top.as_vec3()) > 0.99, "{ahead}");
+            }
+            world.entity_mut(replica).despawn();
+            bench.session.0.update();
+        }
+    }
+
+    /// A wheel tells what its water gives and what costs it the most, worn parts tell what they
+    /// need, and the page about the network gathers all of that.
+    #[test]
+    fn water_and_wear_are_explained() {
+        let mut bench = Bench::new();
+        let world = bench.session.0.world_mut();
+        let content = Arc::clone(&world.resource::<ClientContent>().0);
+        let id =
+            |code: &str| content.blocks.id(&format!("base:{code}")).unwrap();
+        let mut parts = world.get_mut::<ShaftParts>(bench.replica).unwrap();
+        parts.parts[0].block = id("water-wheel");
+        parts.parts[2].block = id("bearing-dry");
+        let pos = parts.parts[0].pos;
+        let site = WaterSite::builder().over(true).top(Ok(IVec3::X));
+        let good = site.clone().build();
+        let still = WaterSite::builder().over(false);
+        for (site, kw, label, page) in [
+            (good, 3., "上射，3.0 kW", None),
+            (
+                site.clone().sharers(2).build(),
+                1.5,
+                "2 座水车分一个进水口的水",
+                Some("另挖一条渠"),
+            ),
+            (
+                site.frozen(true).build(),
+                0.,
+                "进水口结冰了",
+                Some("结冰了，要等开春"),
+            ),
+            (
+                still.top(Err(WaterFlaw::Still)).build(),
+                0.,
+                "水是死的",
+                Some("让水落下去"),
+            ),
+        ] {
+            let world = bench.session.0.world_mut();
+            let mut pace = world.get_mut::<ShaftPace>(bench.replica).unwrap();
+            pace.mills.clear();
+            pace.gives = kw * 1.125;
+            pace.wheels = vec![WheelView { pos, kw, site }];
+            let shown = bench.label(Aim::Shaft, 0);
+            assert!(shown.contains(label), "{shown}");
+            let lines = bench.page().join("\n");
+            assert!(page.is_none_or(|it| lines.contains(it)), "{lines}");
+            assert!(
+                lines.contains("有 1 处要照看，先看缺油的轴承座"),
+                "{lines}"
+            );
+            assert!(!lines.contains("没有风力"), "{lines}");
+        }
+        let dry = |pos| Aim::Station {
+            pos,
+            block: id("bearing-dry"),
+        };
+        // Both ends of a worn belt count as one, wherever they are.
+        let world = bench.session.0.world_mut();
+        let item = content.items.id("base:worn-leather-belt").unwrap();
+        let way = IVec3::Y * 3;
+        let belt = content.straps.strap(item, way);
+        let back = content.straps.strap(item, -way);
+        assert!(belt.is_some());
+        let mut parts = world.get_mut::<ShaftParts>(bench.replica).unwrap();
+        let [low, high] = [3, 4].map(|at| parts.parts[at].pos);
+        parts.parts[3].strap = belt;
+        parts.parts[4].strap = back;
+        parts.parts[4].pos = BlockPos(low.0 + way);
+        let lines = bench.page().join("\n");
+        assert!(lines.contains("有 2 处要照看"), "{lines}");
+        let world = bench.session.0.world_mut();
+        let mut parts = world.get_mut::<ShaftParts>(bench.replica).unwrap();
+        parts.parts[4].pos = high;
+        for at in [3, 4] {
+            parts.parts[at].strap = None;
+        }
+        let shown = bench.label(dry, 2);
+        assert!(shown.contains("缺油的轴承座 · 缺油，白费力气"), "{shown}");
+        assert!(!shown.contains("手拿"), "{shown}");
+        // Nothing of that is an emergency, which would open the page by itself.
+        let world = bench.session.0.world_mut();
+        let place =
+            world.get::<ShaftParts>(bench.replica).unwrap().parts[1].pos;
+        let mut state =
+            bevy::ecs::system::SystemState::<Drivetrain<'_, '_>>::new(world);
+        assert!(!state.get(world).unwrap().ails(place));
     }
 
     /// Whoever holds more sails reads how to put them up, and an empty hand how to take them

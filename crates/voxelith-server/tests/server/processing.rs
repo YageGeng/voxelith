@@ -17,7 +17,11 @@ use super::harness::{Harness, TestWorld};
 
 impl Harness {
     /// Stand at a block to work at, with a stack in the first slot.
-    fn workshop(station: &str, code: &str, count: u16) -> (Self, BlockPos) {
+    pub(crate) fn workshop(
+        station: &str,
+        code: &str,
+        count: u16,
+    ) -> (Self, BlockPos) {
         let mut h = Self::shaft();
         h.player(0).mode = GameMode::Survival;
         let pos = h.plot();
@@ -34,7 +38,7 @@ impl Harness {
     }
 
     /// Hold the button at a block for some batches of this many seconds.
-    fn toil(&mut self, pos: BlockPos, slot: HeldSlot, seconds: f32) {
+    pub(crate) fn toil(&mut self, pos: BlockPos, slot: HeldSlot, seconds: f32) {
         let hold = Hold {
             slot,
             target: Some(pos),

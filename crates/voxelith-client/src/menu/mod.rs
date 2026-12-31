@@ -749,6 +749,7 @@ mod tests {
         ui.change(Toggle::Keep, true, true);
         ui.change(Toggle::Pvp, false, true);
         ui.change(Toggle::Nodes, false, true);
+        ui.change(Toggle::Wear, false, true);
         ui.change(SliderKind::Day, 120.0_f32, true);
         ui.change(SliderKind::Month, 3.0_f32, true);
         ui.pick(StartSeason::Spring);
@@ -763,7 +764,7 @@ mod tests {
         assert_eq!((c.name.as_str(), c.seed), ("春/天", -123));
         assert_eq!(c.game_mode, GameMode::Creative);
         assert_eq!(c.death_penalty, DeathPenalty::Keep);
-        assert!(!c.pvp && !c.nodes);
+        assert!(!c.pvp && !c.nodes && !c.wear);
         assert_eq!(c.calendar.days_per_month, 3);
         assert_eq!(c.calendar.minutes_per_day as i32, 120);
         assert_eq!(c.start_season, StartSeason::Spring);

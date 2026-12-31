@@ -3,7 +3,6 @@
   "hardness": 2.0,
   "tool": "axe",
   "tier": 0,
-  "support": "below",
   "solid": true,
   "shape": {
     "boxes": [

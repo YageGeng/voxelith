@@ -295,23 +295,23 @@ impl PowerNetwork {
 
     /// Follow the shafts and gears from one part to all that hang together with it.
     ///
-    /// The way of the power decides about the losses, so the search begins at the windmill
-    /// with the most sails if there is any.
+    /// The way of the power decides about the losses, so the search begins at the strongest
+    /// source if there is any.
     pub fn explore(
         start: BlockPos,
         book: &PowerBook,
         land: &impl PowerLand,
     ) -> Option<Self> {
         let network = Self::follow(start, book, land)?;
-        let sails = |node: &&PowerNode| match node.part.kind {
-            PartKind::Rotor(mill) => Some(mill.sails),
-            _ => None,
-        };
-        let mills = network.nodes.iter().filter(|it| sails(it).is_some());
+        let sources = network.nodes.iter();
+        let sources =
+            sources.filter_map(|it| Some((it.part.kind.gives()?, it.pos)));
         // The place decides between equals, so that every start finds the same network.
-        let best = mills
-            .max_by_key(|node| (sails(node), node.pos.0.to_array()))
-            .map(|node| node.pos);
+        let best = sources.max_by(|a, b| {
+            let places = [a, b].map(|it| it.1.0.to_array());
+            a.0.total_cmp(&b.0).then(places[0].cmp(&places[1]))
+        });
+        let best = best.map(|it| it.1);
         match best {
             Some(best) if best != start => Self::follow(best, book, land),
             _ => Some(network),
@@ -1433,7 +1433,9 @@ impl PowerNode {
     /// Tell how far from its shaft this part sweeps, which is nowhere for most of them.
     fn reach_around(&self) -> f32 {
         match self.part.kind {
-            PartKind::LargeGear | PartKind::Flywheel { .. } => 1.5,
+            PartKind::LargeGear
+            | PartKind::Flywheel { .. }
+            | PartKind::Wheel(_) => 1.5,
             PartKind::Rotor(_) => Windmill::REACH,
             _ => 0.,
         }

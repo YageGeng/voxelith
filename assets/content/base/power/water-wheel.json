@@ -1,0 +1,9 @@
+{
+  "blocks": ["water-wheel"],
+  "part": "water-wheel",
+  "limit": 12000,
+  "model": "power/water-wheel",
+  "stream": "power/wheel-stream",
+  "water_wheel": {"over_kw": 3, "under_kw": 1.5, "rated_rpm": 10},
+  "wears": {"days": 16, "into": "water-wheel-silted"}
+}

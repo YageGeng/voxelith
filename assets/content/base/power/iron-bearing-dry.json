@@ -1,0 +1,7 @@
+{
+  "blocks": ["iron-bearing-dry"],
+  "part": "bearing",
+  "limit": 12000,
+  "model": "power/iron-axle",
+  "loss": 0.034999999999999996
+}

@@ -1,6 +1,6 @@
 {
   "code": "oil",
   "texture": "item/oil",
-  "tags": ["fat"],
+  "tags": ["fat", "pressed"],
   "seasoning": 80
 }

@@ -58,7 +58,7 @@ impl Harness {
     }
 
     /// Stand in the middle of the nearest village, as soon as all of it is loaded.
-    fn village() -> (Self, IVec3) {
+    pub(crate) fn village() -> (Self, IVec3) {
         let mut h = Self::yard(1);
         let from = h.spawn.floor().as_ivec3().xz();
         let village = h.generator().nearest_village(from);

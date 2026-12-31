@@ -35,7 +35,7 @@ impl Harness {
     ];
 
     /// Hang a strap around two pulleys, as players would.
-    fn tie(&mut self, [a, b]: [[i32; 3]; 2], code: &str) {
+    pub(crate) fn tie(&mut self, [a, b]: [[i32; 3]; 2], code: &str) {
         let [a, b] = [a, b].map(|at| self.aloft(at));
         let item = self.item(&format!("base:{code}"));
         let content = std::sync::Arc::clone(&self.content);
@@ -56,7 +56,7 @@ impl Harness {
     }
 
     /// Click on something from close by with an empty hand.
-    fn press(&mut self, at: [i32; 3]) {
+    pub(crate) fn press(&mut self, at: [i32; 3]) {
         let pos = self.aloft(at);
         let home = self.pose(0).position;
         self.move_player(pos.0.as_dvec3() + DVec3::new(0.5, -1., 2.5));
@@ -67,7 +67,7 @@ impl Harness {
     }
 
     /// Tell what keeps a machine from its work.
-    fn engine(&mut self, at: [i32; 3]) -> EngineState {
+    pub(crate) fn engine(&mut self, at: [i32; 3]) -> EngineState {
         let pos = self.aloft(at);
         let seen = self.turning();
         let engine = seen.engines.iter().find(|it| it.pos == pos);

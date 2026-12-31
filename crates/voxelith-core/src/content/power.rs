@@ -1,5 +1,5 @@
 //! Read which blocks are shafts, gears, windmills and machines.
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
@@ -15,14 +15,15 @@ use super::{
 };
 use crate::{
     BlockId, Face, Ingredient, Labor, Machine, PartKind, PowerNetwork,
-    PowerPart, Task, WindSite, Windmill,
+    PowerPart, Race, Task, WaterSite, WaterWheel, WindSite, Windmill,
 };
 
 /// One block of a file, whichever way it lies, with whatever turns inside of it.
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct Powered {
     block: BlockId,
-    /// The other looks of a block come after this one.
+    /// The file names this look of the block, and the handbook only shows this one. The other
+    /// looks can come before it.
     first: bool,
     part: PowerPart,
     #[builder(default)]
@@ -33,12 +34,32 @@ pub struct Powered {
     /// What a crank moves up and down inside.
     #[builder(default)]
     slide: Option<Slide>,
+    /// The water that falls onto a wheel, right from the end of its channel.
+    #[builder(default)]
+    stream: Option<Arc<BlockModel>>,
     /// What the block turns into when somebody or something changes it.
     #[builder(default)]
     next: Option<BlockId>,
     /// What is left when it breaks, instead of the block itself.
     #[builder(default)]
     scrap: Vec<(ItemId, u16)>,
+    /// What becomes of it when nobody looks after it.
+    #[builder(default)]
+    wears: Option<Decay>,
+    /// What it looks like as good as new, if it is worn, dirty or below snow.
+    #[builder(default)]
+    mends: Option<BlockId>,
+    /// What it looks like with snow on it.
+    #[builder(default)]
+    snows: Option<BlockId>,
+}
+
+/// How a part gets worse all by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decay {
+    /// The days since somebody has built it or looked after it.
+    pub days: u32,
+    pub into: BlockId,
 }
 
 /// Something that a crank moves up and down, once in every turn of its shaft.
@@ -69,8 +90,12 @@ impl Entry for Powered {
             model,
             arm,
             slide,
+            stream,
             next,
             scrap,
+            wears,
+            mends,
+            snows,
         } = self;
         let mut part = *part;
         if let PartKind::Machine(Machine {
@@ -88,6 +113,7 @@ impl Entry for Powered {
                 .model(model.clone())
                 .arm(arm.clone())
                 .slide(slide.clone())
+                .stream(stream.clone())
                 // Without its other look a part stays as it is.
                 .next(next.and_then(|it| (ids.block)(it)))
                 .scrap(
@@ -98,6 +124,12 @@ impl Entry for Powered {
                         })
                         .collect(),
                 )
+                .wears(wears.and_then(|it| {
+                    let into = (ids.block)(it.into)?;
+                    Some(Decay { into, ..it })
+                }))
+                .mends(mends.and_then(|it| (ids.block)(it)))
+                .snows(snows.and_then(|it| (ids.block)(it)))
                 .build(),
         )
     }
@@ -136,6 +168,7 @@ enum PartName {
     Flywheel,
     Pulley,
     Windmill,
+    WaterWheel,
     Machine,
 }
 
@@ -156,6 +189,8 @@ struct PowerFile {
     arm: Option<String>,
     /// What goes up and down inside the block, which looks north.
     slide: Option<SlideFile>,
+    /// The water that falls onto a wheel. It shows it falling to the north.
+    stream: Option<String>,
     /// The next gear, the other place of the cams, or what the part turns into by itself.
     next: Option<String>,
     /// How many times as fast the front of a gearbox turns.
@@ -166,6 +201,11 @@ struct PowerFile {
     #[serde(default)]
     scrap: Vec<OutputFile>,
     windmill: Option<WindmillFile>,
+    water_wheel: Option<WheelFile>,
+    /// What becomes of the part after some days.
+    wears: Option<WearFile>,
+    /// What the part looks like with snow on it.
+    snows: Option<String>,
     machine: Option<MachineFile>,
 }
 
@@ -188,6 +228,21 @@ struct WindmillFile {
     rated_rpm: f32,
 }
 
+#[derive(Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+struct WheelFile {
+    over_kw: f32,
+    under_kw: f32,
+    rated_rpm: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WearFile {
+    days: u32,
+    into: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MachineFile {
@@ -206,6 +261,9 @@ struct MachineFile {
     /// By which share of a stroke its cams sit ahead.
     #[serde(default)]
     phase: f32,
+    /// Whether water comes out of a pump.
+    #[serde(default)]
+    pours: bool,
 }
 
 impl WindmillFile {
@@ -236,6 +294,33 @@ impl WindmillFile {
         ])?;
         let mill = Windmill::builder().sails(sails).sail_kw(sail_kw);
         Ok(mill.rated_wind(rated_wind).rated_rpm(rated_rpm).build())
+    }
+}
+
+impl WheelFile {
+    /// Refuse numbers that make no wheel.
+    fn load(self, file: &PackFile<'_>) -> Result<WaterWheel, ContentError> {
+        let Self {
+            over_kw,
+            under_kw,
+            rated_rpm,
+        } = self;
+        file.check([
+            (
+                [over_kw, under_kw]
+                    .iter()
+                    .all(|it| (0.01..=100.).contains(it)),
+                "water_wheel",
+                "expected 0.01 to 100 kW both ways",
+            ),
+            (
+                (1. ..=1000.).contains(&rated_rpm),
+                "water_wheel.rated_rpm",
+                "expected 1 to 1000",
+            ),
+        ])?;
+        let wheel = WaterWheel::builder().over_kw(over_kw).under_kw(under_kw);
+        Ok(wheel.rated_rpm(rated_rpm).build())
     }
 }
 
@@ -279,6 +364,16 @@ impl MachineFile {
                 "machine.phase",
                 "expected a share below one, and only with cams",
             ),
+            (
+                self.tool.is_none() || self.station.is_some(),
+                "machine.tool",
+                "expected this only for the work at a station",
+            ),
+            (
+                !self.pours || self.labor == Labor::Lift,
+                "machine.pours",
+                "expected this only for a pump",
+            ),
         ])?;
         let station = self.station.as_ref();
         let station = station
@@ -294,15 +389,17 @@ impl MachineFile {
             "machine.tool",
             "expected a kind of tool, and none for a hammer",
         )])?;
+        let own =
+            matches!(self.labor, Labor::Hammer | Labor::Blow | Labor::Lift);
         let task = match (station, self.pace, self.tier, self.cams) {
-            (Some(station), Some(pace), None, None)
-                if self.labor != Labor::Hammer =>
-            {
-                Task::Batches {
-                    station,
-                    pace,
-                    tool,
-                }
+            (None, None, None, None) if self.labor == Labor::Blow => Task::Blow,
+            (None, None, None, None) if self.labor == Labor::Lift => {
+                Task::Lift { pours: self.pours }
+            },
+            (Some(station), Some(pace), None, None) if !own => Task::Batches {
+                station,
+                pace,
+                tool,
             },
             (None, None, Some(tier), Some(cams))
                 if self.labor == Labor::Hammer =>
@@ -311,8 +408,9 @@ impl MachineFile {
                 Task::Beats { tier, cams, phase }
             },
             _ => {
-                let reason = "expected a tier and cams for a hammer, and a \
-                              station and a pace for anything else";
+                let reason = "expected a tier and cams for a hammer, nothing \
+                              more for bellows and pumps, and a station and \
+                              a pace for anything else";
                 return Err(file.invalid("machine", reason));
             },
         };
@@ -349,12 +447,13 @@ impl Machine {
                 if !input.is_some_and(|input| input.matches(id, def)) {
                     continue;
                 }
-                // The same things of one batch share their slots, as in [`Self::carry_out`].
+                // The same things of one batch share their slots, as in [`Bench::carry_out`].
                 let mut made = HashMap::<_, usize>::new();
                 for (it, count) in process.made_of(Some(id), items) {
                     *made.entry(it).or_default() += usize::from(count);
                 }
-                let made = made.into_iter();
+                // Liquids run into a barrel below.
+                let made = made.into_iter().filter(|it| !items.is_liquid(it.0));
                 let made = made.filter_map(|(it, count)| {
                     let def = items.def(it)?;
                     Some((def, count.div_ceil(def.max_stack.into())))
@@ -400,6 +499,12 @@ impl PowerFile {
                 "expected the numbers of a windmill for one, and only there",
             ),
             (
+                self.water_wheel.is_some()
+                    == (self.part == PartName::WaterWheel),
+                "water_wheel",
+                "expected the numbers of a water wheel for one, and only there",
+            ),
+            (
                 self.machine.is_some() == (self.part == PartName::Machine),
                 "machine",
                 "expected the numbers of a machine for one, and only there",
@@ -419,6 +524,9 @@ impl PowerFile {
         ])?;
         let mill = self.windmill.map(|it| it.load(file)).transpose()?;
         let machine = self.machine.as_ref().map(|it| it.load(file, known));
+        if let Some(wheel) = self.water_wheel {
+            return Ok(PartKind::Wheel(wheel.load(file)?));
+        }
         Ok(match (self.part, mill, machine.transpose()?) {
             (_, Some(mill), _) => PartKind::Rotor(mill),
             (_, _, Some(machine)) => PartKind::Machine(machine),
@@ -444,9 +552,13 @@ impl PowerFile {
                 mass: self.mass.unwrap_or_default(),
             },
             // The checks above leave only this one.
-            (PartName::Axle | PartName::Windmill | PartName::Machine, ..) => {
-                PartKind::Axle
-            },
+            (
+                PartName::Axle
+                | PartName::Windmill
+                | PartName::WaterWheel
+                | PartName::Machine,
+                ..,
+            ) => PartKind::Axle,
         })
     }
 
@@ -466,7 +578,10 @@ impl PowerFile {
             PartKind::Rotor(_)
                 | PartKind::Clutch { open: true }
                 | PartKind::Freewheel { loose: true }
-        ) || self.shaft == Shaft::Up;
+        );
+        // A pump goes on above and below, and anything else stands on the ground.
+        let pump = matches!(kind, PartKind::Machine(it) if it.lifts());
+        let ends = ends || self.shaft == Shaft::Up && !pump;
         PowerPart::builder()
             .kind(kind)
             .front(front)
@@ -494,10 +609,108 @@ impl PowerBook {
             book.read(file, known, processing)?;
         }
         // The other look of a part can be in a later file.
-        for (file, first) in files.iter().zip(firsts) {
+        for (file, &first) in files.iter().zip(&firsts) {
             book.check_next(file, first, known.blocks)?;
         }
+        let ends = firsts.iter().skip(1).copied();
+        let ends: Vec<_> = ends.chain([book.entries.len()]).collect();
+        for ((file, &first), &end) in files.iter().zip(&firsts).zip(&ends) {
+            book.check_care(file, first..end, known, processing)?;
+        }
+        for ((file, first), end) in files.iter().zip(firsts).zip(ends) {
+            book.check_sails(file, first..end, known, processing)?;
+        }
         Ok(book)
+    }
+
+    /// Require that empty hands take the sails of a windmill off four by four, because storms do
+    /// the same.
+    fn check_sails(
+        &self,
+        file: &PackFile<'_>,
+        range: Range<usize>,
+        Known { blocks, items, .. }: Known<'_>,
+        processing: &ProcessBook,
+    ) -> Result<(), ContentError> {
+        let own = self.entries.get(range).unwrap_or_default();
+        for it in own.iter().filter(|it| it.mends.is_none()) {
+            let PartKind::Rotor(mill) = it.part.kind else {
+                continue;
+            };
+            let bare = processing.find(it.block, None, items);
+            let bare = bare.and_then(|way| way.next(it.block, blocks));
+            let bare = bare.and_then(|bare| self.part(bare));
+            let fits = bare.is_some_and(|bare| {
+                matches!(bare.kind, PartKind::Rotor(_))
+                    && bare.front == it.part.front
+                    && mill.sails.checked_sub(4) == Some(bare.kind.sails())
+            });
+            file.check([(
+                mill.sails == 0 || fits,
+                "windmill.sails",
+                "expected some processing that takes four sails off with empty hands",
+            )])?;
+        }
+        Ok(())
+    }
+
+    /// Require that whatever wears or gets below snow is still the same thing, and that hands
+    /// bring it back. Remember how it was before that.
+    fn check_care(
+        &mut self,
+        file: &PackFile<'_>,
+        range: Range<usize>,
+        Known { blocks, .. }: Known<'_>,
+        processing: &ProcessBook,
+    ) -> Result<(), ContentError> {
+        let drops = |id| blocks.def(id).map(|def| &def.mining.drops);
+        let own = self.entries.get(range).unwrap_or_default();
+        let own = own.iter().map(|it| (it.block, it.part, it.wears, it.snows));
+        for (block, part, wears, snows) in own.collect::<Vec<_>>() {
+            let worn = wears.map(|it| it.into);
+            file.check([(
+                snows.is_none()
+                    || worn != snows && matches!(part.kind, PartKind::Rotor(_)),
+                "snows",
+                "expected this only for a windmill, and another look than a worn one",
+            )])?;
+            for (key, into) in [("wears.into", worn), ("snows", snows)] {
+                let Some(into) = into else { continue };
+                let ways = processing.at(into);
+                // Hands alone sweep snow and mud off, and everything else takes some material.
+                let bare = match part.kind {
+                    PartKind::Rotor(_) => key == "snows",
+                    PartKind::Wheel(_) => true,
+                    _ => false,
+                };
+                let ways =
+                    ways.filter(|it| it.next(into, blocks) == Some(block));
+                let ways: Vec<_> = ways.map(|it| it.input.is_none()).collect();
+                let back =
+                    !ways.is_empty() && ways.iter().all(|it| *it == bare);
+                let mut others = self.entries.iter_mut();
+                let other = others.find(|it| it.block == into);
+                let other = other.filter(|it| {
+                    it.block != block
+                        && it.part.is_same_piece(&part)
+                        && it.part.limit == part.limit
+                        && it.part.kind.sails() == part.kind.sails()
+                        && drops(into) == drops(block)
+                        && it.mends.is_none_or(|it| it == block)
+                        // Nothing gets any better by itself.
+                        && it.wears.is_none()
+                        && it.snows.is_none()
+                });
+                let Some(other) = other else {
+                    let reason = "expected another look of the same part, and of no other one";
+                    return Err(file.invalid(key, reason));
+                };
+                other.mends = Some(block);
+                let reason = "expected some processing that turns it back";
+                file.check([(back, key, reason)])?;
+            }
+        }
+        Ok(())
     }
 
     /// Require that whatever changes stays the same piece with the same drops, and comes back
@@ -534,7 +747,7 @@ impl PowerBook {
         file.check([(
             changes && at.block == entry.block && !stuck,
             "next",
-            "expected other states of the same gearbox, hammer, freewheel or storm brake, one after the other in a circle",
+            "expected other states of the same gearbox, hammer, pump, freewheel or storm brake, one after the other in a circle",
         )])
     }
 
@@ -564,12 +777,20 @@ impl PowerBook {
                 "limit",
                 "expected a torque above zero",
             ),
+            (
+                raw.wears
+                    .as_ref()
+                    .is_none_or(|it| (1..=1000).contains(&it.days)),
+                "wears.days",
+                "expected 1 to 1000 days",
+            ),
         ])?;
         let slide = raw.slide.as_ref();
-        let [model, arm, slid] = [
+        let [model, arm, slid, stream] = [
             ("model", raw.model.as_ref()),
             ("arm", raw.arm.as_ref()),
             ("slide.model", slide.map(|it| &it.model)),
+            ("stream", raw.stream.as_ref()),
         ]
         .map(|(key, name)| {
             name.map(|name| {
@@ -578,7 +799,7 @@ impl PowerBook {
             })
             .transpose()
         });
-        let (model, arm) = (model?, arm?);
+        let (model, arm, stream) = (model?, arm?, stream?);
         let slide = slid?.zip(slide).map(|(model, it)| Slide {
             model,
             reach: it.reach / 16.,
@@ -590,6 +811,11 @@ impl PowerBook {
                 .is_none_or(|it| (0.1..=16.).contains(&it.reach)),
             "slide.reach",
             "expected 0.1 to 16 pixels",
+        )])?;
+        file.check([(
+            stream.is_none() || raw.water_wheel.is_some(),
+            "stream",
+            "expected this only for a water wheel",
         )])?;
         let mut scrap = Vec::with_capacity(raw.scrap.len());
         for (index, output) in raw.scrap.iter().enumerate() {
@@ -607,21 +833,28 @@ impl PowerBook {
             let looks = state.map(|state| state.looks.to_vec());
             let looks = looks.filter(|looks| !looks.is_empty());
             let looks = looks.unwrap_or_else(|| vec![id]);
-            let next = raw.next.as_ref();
-            let next = next.map(|it| file.block("next", it, blocks));
-            let next = next.transpose()?.map(|next| {
-                let state = blocks.def(next).and_then(|def| def.state.as_ref());
-                let looks = state.map(|state| state.looks.to_vec());
-                let looks = looks.filter(|looks| !looks.is_empty());
-                looks.unwrap_or_else(|| vec![next])
-            });
-            file.check([(
-                next.as_ref().is_none_or(|it| {
-                    it.len() == looks.len() && raw.blocks.len() == 1
-                }),
-                "next",
-                "expected a single block that faces as many ways as this one",
-            )])?;
+            let count = looks.len();
+            // Every look of a block turns into the one of the other that faces the same way.
+            let other = |key: &str, name: Option<&String>| {
+                let id = name.map(|it| file.block(key, it, blocks));
+                let looks = id.transpose()?.map(|id| {
+                    let state =
+                        blocks.def(id).and_then(|def| def.state.as_ref());
+                    let looks = state.map(|state| state.looks.to_vec());
+                    let looks = looks.filter(|looks| !looks.is_empty());
+                    looks.unwrap_or_else(|| vec![id])
+                });
+                let fits = looks.as_ref().is_none_or(|it| {
+                    it.len() == count && raw.blocks.len() == 1
+                });
+                let reason = "expected a single block that faces as many ways as this one";
+                file.check([(fits, key, reason)])?;
+                Ok::<_, ContentError>(looks.unwrap_or_default())
+            };
+            let next = other("next", raw.next.as_ref())?;
+            let worn = raw.wears.as_ref().map(|it| &it.into);
+            let worn = other("wears.into", worn)?;
+            let snowy = other("snows", raw.snows.as_ref())?;
             for (look, block) in looks.into_iter().enumerate() {
                 let Some(def) = blocks.def(block) else {
                     continue;
@@ -637,6 +870,30 @@ impl PowerBook {
                         &key,
                         "only a block with a facing has sides",
                     ),
+                    (
+                        def.facing().is_some()
+                            || !matches!(
+                                kind,
+                                PartKind::Machine(Machine {
+                                    task: Task::Blow,
+                                    ..
+                                })
+                            ),
+                        &key,
+                        "expected a facing for bellows, which blow ahead",
+                    ),
+                    (
+                        !matches!(kind, PartKind::Wheel(_))
+                            || raw.shaft != Shaft::Up && def.facing().is_some(),
+                        &key,
+                        "expected a level shaft for a water wheel",
+                    ),
+                    (
+                        !matches!(kind, PartKind::Machine(it) if it.lifts())
+                            || raw.part(kind, def).front == Face::Up,
+                        &key,
+                        "expected an upright shaft for a pump",
+                    ),
                 ])?;
                 let beats = matches!(
                     kind,
@@ -651,8 +908,14 @@ impl PowerBook {
                     "arm",
                     "expected the hammer of a machine with cams and a facing",
                 )])?;
+                file.check([(
+                    !matches!(kind, PartKind::Machine(it) if it.lifts())
+                        || def.container.is_none(),
+                    &key,
+                    "expected no container for a pump, which changes by itself",
+                )])?;
                 if let PartKind::Machine(machine) = &kind
-                    && !beats
+                    && machine.station().is_some()
                 {
                     let sorted =
                         def.container.filter(|it| it.sections.is_some());
@@ -670,9 +933,16 @@ impl PowerBook {
                         .model(model.clone())
                         .arm(arm.clone())
                         .slide(slide.clone())
-                        .next(
-                            next.as_ref().and_then(|it| it.get(look)).copied(),
-                        )
+                        .stream(stream.clone())
+                        .next(next.get(look).copied())
+                        .wears(raw.wears.as_ref().and_then(|it| {
+                            let into = *worn.get(look)?;
+                            Some(Decay {
+                                days: it.days,
+                                into,
+                            })
+                        }))
+                        .snows(snowy.get(look).copied())
                         .scrap(scrap.clone())
                         .build(),
                 );
@@ -705,6 +975,11 @@ impl PowerBook {
         self.entry(block)?.slide.as_ref()
     }
 
+    /// Lend the water that falls onto a wheel.
+    pub fn stream(&self, block: BlockId) -> Option<&Arc<BlockModel>> {
+        self.entry(block)?.stream.as_ref()
+    }
+
     /// Name what a part turns into when it changes, whoever does that.
     pub fn next(&self, block: BlockId) -> Option<BlockId> {
         self.entry(block)?.next
@@ -714,6 +989,27 @@ impl PowerBook {
     pub fn shifted(&self, block: BlockId) -> Option<BlockId> {
         let entry = self.entry(block)?;
         entry.next.filter(|_| !entry.part.kind.is_automatic())
+    }
+
+    /// Tell what becomes of a part that nobody looks after.
+    pub fn wears(&self, block: BlockId) -> Option<Decay> {
+        self.entry(block)?.wears
+    }
+
+    /// Name the same part as good as new, if this one is worn, dirty or below snow.
+    pub fn mended(&self, block: BlockId) -> Option<BlockId> {
+        self.entry(block)?.mends
+    }
+
+    /// Name the same part with snow on it.
+    pub fn snowy(&self, block: BlockId) -> Option<BlockId> {
+        self.entry(block)?.snows
+    }
+
+    /// Tell whether there is snow on this part.
+    pub fn is_snowy(&self, block: BlockId) -> bool {
+        let bare = self.mended(block);
+        bare.is_some_and(|bare| self.snowy(bare) == Some(block))
     }
 
     /// List what is left of a part that breaks, or nothing if it stays whole.
@@ -727,6 +1023,7 @@ impl PowerBook {
         entries.flat_map(|it| {
             let slide = it.slide.as_ref().map(|it| &it.model);
             let models = it.model.iter().chain(&it.arm).chain(slide);
+            let models = models.chain(&it.stream);
             models.map(|model| (it.block, model))
         })
     }
@@ -776,6 +1073,15 @@ impl Quotable for PowerPart {
             "ratio" => Self::RATIO.into(),
             "span" => Self::SPAN.into(),
             "storm" => Windmill::STORM.into(),
+            "lift" => Machine::LIFT.into(),
+            "pool" => Machine::POOL as f64,
+            "cell" => Machine::CELL.into(),
+            "lull" => Machine::LULL.into(),
+            "snowed" => Windmill::SNOWED,
+            "greased" => Self::GREASED as f64,
+            "thaw" => Self::percent(WaterSite::SEASONS[0]),
+            "drought" => Self::percent(WaterSite::SEASONS[1]),
+            "lake" => Race::LAKE as f64,
             "apart" => Windmill::APART,
             "view" => WindSite::VIEW.into(),
             "shift" => Self::SHIFT.into(),
@@ -790,6 +1096,10 @@ impl Quotable for PowerPart {
         match (field, self.kind) {
             ("limit", _) => self.limit.map(|it| it.to_string()),
             ("loss", _) => Some(Self::percent(self.loss).to_string()),
+            ("over", PartKind::Wheel(wheel)) => Some(wheel.over_kw.to_string()),
+            ("under", PartKind::Wheel(wheel)) => {
+                Some(wheel.under_kw.to_string())
+            },
             // Players know a gear by the larger number.
             ("ratio", PartKind::Gearbox { ratio }) => {
                 let round = (ratio.max(1. / ratio) * 10.).round() / 10.;

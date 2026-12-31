@@ -10,7 +10,7 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     Barrel, BlockDef, BlockId, BlockPos, Content, Duct, Face, ItemId,
-    RenderLayer, ShapeBox, VoxelFace,
+    RenderLayer, ShapeBox, Tub, VoxelFace,
 };
 use voxelith_light::PackedLight;
 use voxelith_mesh::{ChunkMeshData, PackedTint, UvRect};
@@ -45,6 +45,20 @@ impl Notes<Barrel> {
     /// Look into a barrel. The empty ones have no note.
     pub(crate) fn at(&self, pos: BlockPos) -> Barrel {
         self.get(pos).copied().unwrap_or_default()
+    }
+
+    /// Find the barrel below a station, into which juice runs.
+    pub(crate) fn below(
+        &self,
+        station: BlockPos,
+        terrain: &TerrainQuery<'_>,
+        content: &Content,
+    ) -> Option<Tub> {
+        let pos = BlockPos(station.0 - IVec3::Y);
+        let def = terrain.target(pos).and_then(|it| content.blocks.def(it));
+        let holds = def.and_then(BlockDef::barrel)?;
+        let barrel = self.at(pos);
+        Some(Tub { barrel, holds })
     }
 
     /// Take over what is in a barrel now, if there is one.

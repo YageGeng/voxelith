@@ -1,0 +1,6 @@
+{
+  "station": "bearing-dry",
+  "input": {"tag": "fat"},
+  "becomes": "bearing",
+  "seconds": 0.6
+}

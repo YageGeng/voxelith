@@ -1,0 +1,6 @@
+{
+  "station": "oil-press",
+  "input": {"tag": "berries", "count": 2},
+  "outputs": [{"item": "liquid-juice", "count": 1}],
+  "seconds": 3
+}

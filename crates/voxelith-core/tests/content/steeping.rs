@@ -14,7 +14,7 @@ fn shipped_liquids_are_carried() {
     let bucket = items.id("base:bucket").unwrap();
     let liquids = items.iter().filter(|it| items.is_liquid(it.0));
     let liquids: Vec<_> = liquids.collect();
-    assert_eq!(liquids.len(), 10);
+    assert_eq!(liquids.len(), 12);
     for (id, def) in liquids {
         let full = content.liquids.vessel(bucket, id).expect(&def.code);
         assert_eq!((full.liters, full.empty), (10, bucket));

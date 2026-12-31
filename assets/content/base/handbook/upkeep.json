@@ -1,0 +1,23 @@
+{
+  "code": "upkeep",
+  "order": 49,
+  "icon": "fat",
+  "about": [
+    "worn-leather-belt",
+    "bearing-dry",
+    "shaft-hanger-dry",
+    "iron-bearing-dry",
+    "iron-hanger-dry",
+    "water-wheel-silted",
+    "windmill-rotor-4-worn",
+    "windmill-rotor-8-worn",
+    "windmill-rotor-4-snowy",
+    "windmill-rotor-8-snowy"
+  ],
+  "goals": [
+    {
+      "code": "tend",
+      "feat": "tend"
+    }
+  ]
+}

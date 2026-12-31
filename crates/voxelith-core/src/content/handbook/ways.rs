@@ -163,6 +163,10 @@ pub enum Step {
     /// Fill a vessel out of a barrel.
     Draw,
     Rot,
+    /// Leave it on two pulleys for so many days.
+    Fray {
+        days: u32,
+    },
 }
 
 /// One way from some things to another.
@@ -898,6 +902,15 @@ impl Ways {
                     .width(6)
                     .inputs(foods)
                     .output((rot, 1..=1))
+                    .build(),
+            );
+        }
+        for (item, days, worn) in content.straps.fraying() {
+            self.all.push(
+                Way::builder()
+                    .step(Step::Fray { days })
+                    .inputs(vec![Some(Ingredient::Item(item).into())])
+                    .output((worn, 1..=1))
                     .build(),
             );
         }

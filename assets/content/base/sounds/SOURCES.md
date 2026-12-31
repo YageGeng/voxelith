@@ -89,3 +89,9 @@ Only **Public Domain**, **CC0**, and **procedurally synthesized** sounds are inc
 | `crusher.ogg` | Procedurally synthesized two alternating pestle drops into a stone mortar with rock-cracking bursts and axle creaks (loop-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `quench.ogg` | Procedurally synthesized red-hot iron plunged into water: fierce steam hiss thinning to trailing bubbles | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `quench-crack.ogg` | Procedurally synthesized thermal quench crack: brief hiss cut by sharp tempered-steel split and sparse shard drops | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `water-wheel.ogg` | Procedurally synthesized water wheel: falling water, four paddle slaps, and slow wooden axle creaks (loop-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `screw-pump.ogg` | Procedurally synthesized Archimedes screw pump: enclosed wet wooden-tube churn and steady gurgles (loop-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `screw-press.ogg` | Procedurally synthesized wooden screw press: slow tightening creaks over fine trickling juice and drops (loop-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `mill-bellows.ogg` | Procedurally synthesized mechanical bellows: two steady hide-and-board puffs with soft intake breaths (loop-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `hopper.ogg` | Procedurally synthesized items sliding softly down a wooden hopper ending in one muted wood knock | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `grease.ogg` | Procedurally synthesized bearing greasing: thick viscous smear followed by one smooth lubricated turn | `tools/soundgen.py` | CC0 / Public Domain (self-made) |

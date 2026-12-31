@@ -1,6 +1,6 @@
 {
   "code": "blueberry",
-  "tags": ["berries"],
+  "tags": ["berries", "pressable"],
   "texture": "item/blueberry",
   "display_size": 0.26,
   "model": {"boxes": [

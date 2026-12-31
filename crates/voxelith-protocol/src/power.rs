@@ -3,7 +3,9 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, Face, Strap, Trouble, WindSite};
+use voxelith_core::{
+    BlockId, BlockPos, Face, Strap, Trouble, WaterSite, WindSite,
+};
 
 use crate::Noise;
 
@@ -48,7 +50,7 @@ pub struct ShaftPace {
     pub strain: Vec<u8>,
     #[builder(default)]
     pub trouble: Option<Trouble>,
-    /// The most that the wind could give to the whole network, and what all of its machines
+    /// The most that wind and water could give to the whole network, and what all of its machines
     /// with work would take at their rated speed, in kW.
     pub gives: f32,
     pub takes: f32,
@@ -59,6 +61,9 @@ pub struct ShaftPace {
     #[builder(default)]
     pub slipping: Vec<BlockPos>,
     pub mills: Vec<MillView>,
+    /// In the order of their places, so that nobody has to look through all of them.
+    #[builder(default)]
+    pub wheels: Vec<WheelView>,
     pub engines: Vec<EngineView>,
 }
 
@@ -71,6 +76,24 @@ pub struct MillView {
     /// In meters per second.
     pub wind: f32,
     pub site: WindSite,
+}
+
+/// A water wheel as its players see it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WheelView {
+    pub pos: BlockPos,
+    /// What the water gives at the rated speed.
+    pub kw: f32,
+    pub site: WaterSite,
+}
+
+impl ShaftPace {
+    /// Find a water wheel.
+    pub fn wheel(&self, pos: BlockPos) -> Option<&WheelView> {
+        let order = |it: &WheelView| it.pos.0.to_array();
+        let place = self.wheels.binary_search_by_key(&pos.0.to_array(), order);
+        self.wheels.get(place.ok()?)
+    }
 }
 
 /// Something in a network has broken.
@@ -129,5 +152,54 @@ pub enum EngineState {
     Cold,
     /// The strap on the way here slips.
     Slipping,
+    /// Something around it is missing or in the way.
+    Lacks(Hitch),
     Working,
+}
+
+impl EngineState {
+    /// Tell whether the machine has nothing to do, however fast the shaft is.
+    pub fn is_resting(self) -> bool {
+        matches!(self, Self::Idle | Self::Cold | Self::Lacks(_))
+    }
+}
+
+/// What a pump or a press needs before it does anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Hitch {
+    /// There is no open barrel with room for the juice below the press.
+    Tub,
+    /// The foot of the pump does not reach any water.
+    Thirsty,
+    /// Salt water does no channel any good.
+    Salty,
+    /// More parts lie above each other than one pump lifts.
+    High,
+    /// Everything around the top is walled up.
+    Walled,
+    /// The gate beside the top is shut.
+    Shut,
+    /// The water belongs to people who live there.
+    Claimed,
+    /// Some of the water lies in land that is not in memory.
+    Unseen,
+    /// Nobody can pump out a lake, and there is no channel for its water.
+    Endless,
+}
+
+impl Hitch {
+    /// Name the text that explains it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Tub => "press.tub",
+            Self::Thirsty => "pump.thirsty",
+            Self::Salty => "pump.salty",
+            Self::High => "pump.high",
+            Self::Walled => "pump.walled",
+            Self::Shut => "pump.shut",
+            Self::Claimed => "pump.claimed",
+            Self::Unseen => "pump.unseen",
+            Self::Endless => "pump.endless",
+        }
+    }
 }

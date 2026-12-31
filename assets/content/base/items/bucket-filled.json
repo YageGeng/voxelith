@@ -35,6 +35,21 @@
       "texture": "item/bucket_sour_milk",
       "model.boxes[8].texture": "item3d/bucket_sour_milk"
     },
+    "juice": {
+      "texture": "item/bucket_juice",
+      "model.boxes[8].texture": "item3d/bucket_juice",
+      "food": {
+        "cook_only": true,
+        "category": "fruit",
+        "fresh_hours": 96,
+        "rot_hours": 48,
+        "rots_into": "bucket-spoiled-juice"
+      }
+    },
+    "spoiled-juice": {
+      "texture": "item/bucket_spoiled_juice",
+      "model.boxes[8].texture": "item3d/bucket_spoiled_juice"
+    },
     "fruit-wine": {
       "texture": "item/bucket_fruit_wine",
       "model.boxes[8].texture": "item3d/bucket_fruit_wine"

@@ -1,0 +1,9 @@
+{
+  "blocks": ["screw-pump"],
+  "part": "machine",
+  "shaft": "up",
+  "model": "power/pump-screw",
+  "next": "screw-pump-pouring",
+  "loss": 0.005,
+  "machine": {"labor": "lift", "kw": 0.25, "rated_rpm": 60, "least_rpm": 20}
+}

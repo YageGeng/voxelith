@@ -8,9 +8,9 @@ use voxelith_core::{
     PartKind, PowerLand, PowerNetwork, PowerNode, PowerPart, Strap,
     StrapAction, StrapStop, Strung, Trouble, Windmill,
 };
-use voxelith_protocol::{EngineState, PlayerPose};
+use voxelith_protocol::PlayerPose;
 
-use super::{Machinery, Network, Piece, Yard};
+use super::{Machinery, Network, Piece, Yard, water::Paddle};
 use crate::{Edits, PlayerInventory, reports::Why, terrain::TerrainWriter};
 
 /// The land as it would be with some levers the other way.
@@ -34,7 +34,7 @@ impl PowerLand for Shut<'_> {
 
 impl Machinery {
     /// How many seconds a part stays as it is after it has changed by itself.
-    const PAUSE: f32 = 1.;
+    pub(super) const PAUSE: f32 = 1.;
     /// How many seconds a freewheel waits that would not keep hold for long.
     const AGAIN: f32 = 10.;
     /// One step tries freewheels out until it has looked at so many parts. The rest waits for the
@@ -43,11 +43,12 @@ impl Machinery {
     /// A shaft that catches up with the front of a freewheel is a little faster than that.
     const AHEAD: f32 = 1.01;
 
-    /// List the parts that change by themselves now: brakes in and after a storm, and
-    /// freewheels whenever the other end becomes the faster one.
+    /// List the parts that change by themselves now: brakes in and after a storm, freewheels
+    /// whenever the other end becomes the faster one. Pumps get in line for [`Self::pour`].
     ///
     /// Whether one of them keeps hold depends on everything that it joins. So each network only
-    /// joins one other in a step, and nothing else in both of them changes then.
+    /// joins one other in a step, and nothing else in both of them changes
+    /// then that others hang on. Water in a pump makes no difference to the shafts.
     pub(super) fn flips(
         &mut self,
         seconds: f32,
@@ -61,7 +62,7 @@ impl Machinery {
         let mut taken = HashSet::new();
         let mut flips = Vec::new();
         let mut waits = Vec::new();
-        let mut looked = 0;
+        let (mut looked, mut pumps) = (0, Vec::new());
         for &number in due {
             let Some(network) = self.networks.get(&number) else {
                 continue;
@@ -75,9 +76,20 @@ impl Machinery {
                 .partition(|it| it.1.is_some());
             let pos =
                 |place: usize| network.shafts.nodes.get(place).map(|it| it.pos);
-            if !changes.is_empty() {
+            let before = flips.len();
+            for (place, _) in changes {
+                let Some(node) = network.shafts.nodes.get(place) else {
+                    continue;
+                };
+                if let PartKind::Machine(_) = node.part.kind {
+                    pumps.push(node.pos);
+                } else {
+                    flips.push(node.pos);
+                }
+            }
+            // Water changes nothing about how the parts hang together, but all others do.
+            if flips.len() > before {
                 taken.insert(number);
-                flips.extend(changes.iter().filter_map(|it| pos(it.0)));
             }
             for (place, back) in joins {
                 let both = [Some(number), back].into_iter().flatten();
@@ -95,6 +107,11 @@ impl Machinery {
                     waits.push((pos, Self::AGAIN));
                 }
             }
+        }
+        if !pumps.is_empty() {
+            let known: HashSet<_> = self.spouts.iter().copied().collect();
+            pumps.retain(|it| !known.contains(it));
+            self.spouts.extend(pumps);
         }
         self.settled.extend(waits);
         self.settled
@@ -157,13 +174,17 @@ impl Machinery {
                         free: kind.free_rpm(wind),
                     });
                 },
-                PartKind::Machine(machine) => {
+                PartKind::Wheel(_) => {
+                    let mut wheels = network.wheels.iter();
+                    let wheel = wheels.find(|wheel| wheel.pos == it.pos);
+                    let drive = wheel.map(Paddle::drive);
+                    drives.extend(drive.map(|it| Drive { node, ..it }));
+                },
+                PartKind::Machine(_) => {
                     let mut engines = network.engines.iter();
                     let engine = engines.find(|engine| engine.pos == it.pos);
-                    let rests = [EngineState::Idle, EngineState::Cold];
-                    if engine.is_some_and(|it| !rests.contains(&it.state)) {
-                        pulls.push(machine.pull(node));
-                    }
+                    let engine = engine.filter(|it| !it.state.is_resting());
+                    pulls.extend(engine.map(|it| it.kind.pull(node)));
                 },
                 _ => {},
             }
@@ -227,6 +248,7 @@ impl Machinery {
                     let flips = fits && ahead;
                     return flips.then_some((place, Some(back)));
                 },
+                PartKind::Machine(kind) => network.pours_on(place, &kind),
                 _ => false,
             };
             flips.then_some((place, None))
@@ -302,6 +324,18 @@ impl TerrainWriter<'_, '_> {
         (whole || own).then_some(strung.stack)
     }
 
+    /// Hang a strap around two pulleys, and remember since when it is there.
+    pub(super) fn string(&mut self, pos: BlockPos, strung: Strung, hour: u32) {
+        let Strung { way, stack } = strung;
+        let far = BlockPos(pos.0 + way);
+        for (at, way) in [(pos, way), (far, -way)] {
+            let note = Some(CellNote::Strap(Strung { way, stack }));
+            self.amend(at, None, |chunk, index| chunk.set_note(index, note));
+            self.tend(at, hour);
+            self.machinery.tie(at);
+        }
+    }
+
     /// Forget the strap at one end. The other one can be out of memory, and then it holds
     /// nothing as long as this one is gone.
     fn loosen(&mut self, pos: BlockPos) {
@@ -367,15 +401,29 @@ impl Edits<'_, '_> {
                         self.no_room(id, pose, [old]);
                     }
                 }
-                for (at, way) in [(pos, way), (far, -way)] {
-                    let note = Some(CellNote::Strap(Strung { way, stack }));
-                    let terrain = &mut self.terrain;
-                    terrain.amend(at, None, |chunk, index| {
-                        chunk.set_note(index, note);
-                    });
-                    terrain.machinery.tie(at);
-                }
+                let hour = self.environment.hour();
+                self.terrain.string(pos, Strung { way, stack }, hour);
                 self.reports.did(id, Feat::Belt);
+            },
+            (StrapAction::Renew { pieces }, Some(_)) => {
+                if !yard.is_whole(pos) {
+                    return Err(Why::NotLoaded);
+                }
+                let chunk = self.terrain.chunks.0.get(&pos.chunk());
+                let way = chunk.and_then(|it| it.strap(pos.local()));
+                let way = way.ok_or(Why::Idle)?.way;
+                self.reach().unclaimed(BlockPos(pos.0 + way))?;
+                let stack = player.spend(slot, pieces).ok_or(Why::Idle)?;
+                let old = self.terrain.untie(pos);
+                let hour = self.environment.hour();
+                self.terrain.string(pos, Strung { way, stack }, hour);
+                if player.mode == GameMode::Survival {
+                    let content = &self.terrain.registry.0;
+                    let rest = old
+                        .and_then(|old| player.inventory.insert(old, content));
+                    self.no_room(id, pose, rest);
+                }
+                self.reports.did(id, Feat::Tend);
             },
             (StrapAction::Take, None) => {
                 if !yard.is_whole(pos) {

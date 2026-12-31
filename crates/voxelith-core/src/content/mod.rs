@@ -78,7 +78,7 @@ use pack::{Known, PackBook, PackLoader};
 pub use particles::{ParticleColor, Particles};
 pub use patterns::PatternBook;
 use patterns::PatternLinks;
-pub use power::{PowerBook, Slide};
+pub use power::{Decay, PowerBook, Slide};
 pub use processing::{Process, ProcessBook, ProcessId};
 pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeInput, RecipeShape};

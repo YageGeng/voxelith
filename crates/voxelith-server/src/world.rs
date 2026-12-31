@@ -24,6 +24,7 @@ use crate::{
     ducts::Ducts,
     environment::{Environment, Simulation},
     fire::Fires,
+    hoppers::Hoppers,
     items::{ItemSnapshots, LiveItem},
     power::Machinery,
     rooms::ServerRooms,
@@ -226,6 +227,7 @@ pub(crate) struct Eviction<'w, 's> {
     // Shafts stand still as soon as a part of them is gone.
     machinery: ResMut<'w, Machinery>,
     ducts: ResMut<'w, Ducts>,
+    hoppers: ResMut<'w, Hoppers>,
     herds: HerdSnapshots<'w, 's>,
 }
 
@@ -508,6 +510,7 @@ impl ChunkMap {
             mut fires,
             mut machinery,
             mut ducts,
+            mut hoppers,
             mut herds,
         } = eviction;
         // All layers of a column have the same answer. Moving within the retention ring
@@ -529,6 +532,7 @@ impl ChunkMap {
         for &column in &leaving {
             rooms.unload(column);
             ducts.unload(column);
+            hoppers.unload(column);
             if let Some(fauna) = herds.unload(column, &mut commands) {
                 queue.enqueue_fauna(column, fauna);
             }

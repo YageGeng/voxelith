@@ -13,8 +13,8 @@ use super::{
     Particles, Quotable, TagId, TextureRef, ToolKind, pack::PackFile,
 };
 use crate::{
-    BlockId, BlockPos, BlockShape, Face, Facing, Fertility, HOURS_PER_DAY,
-    VoxelLayer, Work,
+    BlockId, BlockPos, BlockShape, Conveyor, Face, Facing, Fertility,
+    HOURS_PER_DAY, VoxelLayer, Work,
 };
 
 /// Separate face visibility from collision and fluid behavior.
@@ -596,6 +596,9 @@ pub struct BlockCraft {
     /// How liquid runs through it.
     #[builder(default)]
     pub(crate) duct: Option<Duct>,
+    /// How it leads things on to a container.
+    #[builder(default)]
+    pub(crate) conveys: Option<Conveyor>,
     /// How it blows into the forge in front of it.
     #[builder(default)]
     pub(crate) bellows: Option<Bellows>,
@@ -866,6 +869,7 @@ impl BlockCraft {
             anvil: _,
             barrel: _,
             duct: _,
+            conveys: _,
             bellows: _,
         } = self;
         *fires_into = fires_into.and_then(ids.block);
@@ -1032,6 +1036,11 @@ impl BlockDef {
     /// Tell how liquid runs through it.
     pub fn duct(&self) -> Option<Duct> {
         self.craft.as_ref()?.duct
+    }
+
+    /// Tell how things slide through it.
+    pub fn conveys(&self) -> Option<Conveyor> {
+        self.craft.as_ref()?.conveys
     }
 
     /// Tell how it blows into a forge.

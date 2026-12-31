@@ -1,0 +1,17 @@
+{
+  "code": "worn-leather-belt",
+  "texture": "item/worn_leather_belt",
+  "display_size": 0.34,
+  "model": {
+    "boxes": [
+      [4, 0, 4, 12, 2, 5],
+      [4, 0, 11, 12, 2, 12],
+      [4, 0, 5, 5, 2, 11],
+      [11, 0, 5, 12, 2, 11],
+      [5, 0, 5, 11, 1, 6],
+      {"box": [6, 0, 3, 10, 2, 4], "texture": "item3d/worn_leather_belt_buckle"},
+      {"box": [7, 0, 2, 9, 2, 3], "texture": "item3d/worn_leather_belt_buckle"}
+    ]
+  },
+  "textures": {"all": "item3d/worn_leather_belt"}
+}

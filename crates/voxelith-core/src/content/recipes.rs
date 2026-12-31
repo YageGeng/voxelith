@@ -581,9 +581,22 @@ impl RecipeLoader<'_> {
         output: &OutputFile,
         path: &str,
     ) -> Result<(ItemId, u16), ContentError> {
+        self.product(output, path, false)
+    }
+
+    /// Resolve what comes out of some work, which can be a liquid only where something catches
+    /// that.
+    pub(super) fn product(
+        &self,
+        output: &OutputFile,
+        path: &str,
+        wet: bool,
+    ) -> Result<(ItemId, u16), ContentError> {
         let made = self.stack(output, path)?;
-        let key = format!("{path}.item");
-        self.file.check_product(&key, made.0, self.items)?;
+        if !wet || !self.items.is_liquid(made.0) {
+            let key = format!("{path}.item");
+            self.file.check_product(&key, made.0, self.items)?;
+        }
         Ok(made)
     }
 

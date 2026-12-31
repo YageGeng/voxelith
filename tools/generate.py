@@ -48,6 +48,7 @@ from blocks import (
     traps,
     vessels,
     walls,
+    waterworks,
     weaving,
     workbenches,
 )
@@ -82,6 +83,7 @@ from items import (
     steel,
     textiles,
     tools,
+    water_items,
 )
 from references import References
 
@@ -110,6 +112,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
             ironworks,
             cooperage,
             steelworks,
+            waterworks,
         ),
         *(
             produce,
@@ -129,6 +132,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
             textiles,
             power_items,
             gearing_items,
+            water_items,
         ),
         *(rabbit, chicken, pig, deer, wolf, sheep, goat, cow, bear),
         *(figure, skin, garments, traders, sky, ui, soundgen),

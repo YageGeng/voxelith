@@ -147,6 +147,7 @@ struct LoadedColumn {
     powered: Vec<BlockPos>,
     /// Gutters, pipes and taps.
     ducts: Vec<BlockPos>,
+    hoppers: Vec<BlockPos>,
     resident: Resident,
     // Nothing if their file is damaged, and an error if nobody could read it.
     fauna: Result<Option<Fauna>, ServerError>,
@@ -245,6 +246,7 @@ impl ColumnJob {
         };
         let powered = find(&|id| registry.power.part(id).is_some());
         let ducts = find(&|id| registry.is_duct(id));
+        let hoppers = find(&|id| registry.is_hopper(id));
         let fauna = match fauna {
             Some(fauna) => Ok(Some(Arc::unwrap_or_clone(fauna))),
             None => save.fauna(column, &registry, time),
@@ -254,6 +256,7 @@ impl ColumnJob {
             .changed(changed)
             .powered(powered)
             .ducts(ducts)
+            .hoppers(hoppers)
             .resident(Resident::new(generator, column))
             .fauna(fauna)
             .potentials(potentials)
@@ -366,6 +369,7 @@ impl ColumnLoader {
                 changed,
                 powered,
                 ducts,
+                hoppers,
                 resident,
                 fauna,
                 potentials,
@@ -421,6 +425,7 @@ impl ColumnLoader {
             }
             terrain.machinery.load(column, powered);
             terrain.ducts.load(column, ducts);
+            terrain.hoppers.load(column, hoppers);
             // Use the final block, since an earlier settlement may have removed it.
             for pos in changed {
                 if let Some(cell) = terrain.cell(pos) {

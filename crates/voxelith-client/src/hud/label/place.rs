@@ -39,10 +39,19 @@ impl Label<'_> {
         Some(parts)
     }
 
-    /// Name a container and how fast food spoils there. A room that is no cellar tells why.
+    /// Name a container and how fast food spoils there. A room that is no cellar tells why, and a
+    /// hopper where it leads.
     pub(super) fn container(&self, block: BlockId) -> Option<Vec<String>> {
         let locale = self.locale;
         let mut parts = vec![self.block(block)?];
+        if let Insight::Outlet(goal) = self.insight {
+            let goal = goal.and_then(|goal| self.block(goal));
+            parts.push(goal.map_or_else(
+                || locale.text("hopper.nowhere").to_owned(),
+                |goal| locale.format("hopper.into", &[("block", goal)]),
+            ));
+            return Some(parts);
+        }
         // The climate can arrive after the terrain.
         let Insight::Keeping(keeping) = self.insight else {
             return Some(parts);

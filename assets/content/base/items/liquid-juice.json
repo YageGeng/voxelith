@@ -1,0 +1,13 @@
+{
+  "code": "liquid-juice",
+  "tags": ["liquid"],
+  "texture": "block/liquid_juice",
+  "max_stack": 50,
+  "food": {
+    "cook_only": true,
+    "category": "fruit",
+    "fresh_hours": 96,
+    "rot_hours": 48,
+    "rots_into": "liquid-spoiled-juice"
+  }
+}

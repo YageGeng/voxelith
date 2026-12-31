@@ -1,0 +1,25 @@
+{
+  "code": "pressing",
+  "order": 49,
+  "icon": "screw-press",
+  "about": [
+    "screw-press",
+    "mill-bellows",
+    "oil-press",
+    "juice-bowl",
+    "liquid-juice",
+    "liquid-spoiled-juice",
+    "bucket-juice",
+    "bucket-spoiled-juice"
+  ],
+  "goals": [
+    {
+      "code": "press",
+      "feat": "press"
+    },
+    {
+      "code": "draft",
+      "feat": "draft"
+    }
+  ]
+}

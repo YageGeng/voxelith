@@ -1,0 +1,27 @@
+{
+  "code": "steel-chain",
+  "texture": "item/steel_chain",
+  "display_size": 0.40,
+  "max_stack": 16,
+  "model": {
+    "boxes": [
+      [2, 0, 2, 9, 2, 3],
+      [2, 0, 7, 9, 2, 8],
+      [2, 0, 3, 3, 2, 7],
+      [8, 0, 3, 9, 2, 7],
+      {"box": [7, 1, 5, 13, 2, 6], "texture": "item3d/steel_chain_hi"},
+      {"box": [7, 4, 5, 13, 5, 6], "texture": "item3d/steel_chain_hi"},
+      {"box": [7, 2, 5, 8, 4, 6], "texture": "item3d/steel_chain_hi"},
+      {"box": [12, 2, 5, 13, 4, 6], "texture": "item3d/steel_chain_hi"},
+      [7, 0, 8, 14, 2, 9],
+      [7, 0, 13, 14, 2, 14],
+      [7, 0, 9, 8, 2, 13],
+      [13, 0, 9, 14, 2, 13],
+      {"box": [3, 1, 10, 9, 2, 11], "texture": "item3d/steel_chain_hi"},
+      {"box": [3, 4, 10, 9, 5, 11], "texture": "item3d/steel_chain_hi"},
+      {"box": [3, 2, 10, 4, 4, 11], "texture": "item3d/steel_chain_hi"},
+      {"box": [8, 2, 10, 9, 4, 11], "texture": "item3d/steel_chain_hi"}
+    ]
+  },
+  "textures": {"all": "item3d/steel_chain"}
+}

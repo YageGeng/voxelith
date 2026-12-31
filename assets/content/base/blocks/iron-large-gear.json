@@ -1,0 +1,15 @@
+{
+  "code": "iron-large-gear",
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true, "upright": "iron-large-gear-upright"},
+  "item_texture": "item/iron_large_gear",
+  "shape": {
+    "boxes": [
+      [2, 2, 2, 14, 14, 14]
+    ]
+  },
+  "textures": {"all": "block/clear"}
+}

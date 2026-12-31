@@ -1,10 +1,17 @@
 //! What the handbook and the notes on play know.
+use bevy::prelude::Mut;
 use voxelith_core::{Deeds, InventoryAction};
 use voxelith_protocol::{InventoryRequest, Noise, Progress, WorldNoise};
+use voxelith_server::WorldRules;
 
 use super::Harness;
 
 impl Harness {
+    /// Change the rules of the open world.
+    pub fn rules(&mut self) -> Mut<'_, WorldRules> {
+        self.server.world_mut().resource_mut()
+    }
+
     /// Count the noises of one kind that the first player has heard.
     pub fn heard(&self, noise: Noise) -> usize {
         let noises = self.received::<WorldNoise>(0).iter();

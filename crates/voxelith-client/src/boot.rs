@@ -29,6 +29,7 @@ use crate::{
     player::Motion,
     prospecting::Prospecting,
     render::{IconAtlas, MeshQueue, Terrain},
+    shafts::Shafts,
     sky::Environment,
     sounds::Sounds,
 };
@@ -302,6 +303,7 @@ impl Handshake {
         commands.insert_resource(ClientClimate::from(welcome));
         commands.insert_resource(Chart::from(welcome.map));
         commands.insert_resource(Prospecting::from(welcome));
+        commands.insert_resource(Shafts::from(welcome));
         // Public replicas carry names, so retain the local identity past the handshake.
         commands.insert_resource(crate::vitals::LocalVitals {
             name: self.0.player_name.clone(),

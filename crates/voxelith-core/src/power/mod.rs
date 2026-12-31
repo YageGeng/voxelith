@@ -4,6 +4,7 @@
 //! single speed, that of its first part. All others turn along at fixed ratios.
 mod curve;
 mod network;
+mod race;
 mod site;
 mod strap;
 
@@ -12,10 +13,12 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    AnvilView, BlockId, BlockPos, ChestSlots, Container, Content, Face, Feat,
-    Forgework, Ingredient, ItemStack, Process, Workpiece, content::Quotable,
+    AnvilView, Barrel, BlockId, BlockPos, ChestSlots, Container, Content, Face,
+    Feat, Forgework, Ingredient, ItemStack, Process, Tub, Workpiece,
+    content::Quotable,
 };
 pub use network::{Balance, Drive, PowerNetwork, PowerNode, Pull};
+pub use race::{Bed, Race, WaterFlaw, WaterSite};
 pub use site::{SiteFlaw, WindSite};
 pub use strap::{PowerLand, Strap, StrapAction, StrapStop, Strung};
 
@@ -62,6 +65,8 @@ pub enum PartKind {
     Pulley,
     /// The hub of a windmill.
     Rotor(Windmill),
+    /// Water turns it, from above or from below.
+    Wheel(WaterWheel),
     /// Does the work.
     Machine(Machine),
 }
@@ -69,7 +74,32 @@ pub enum PartKind {
 impl PartKind {
     /// Tell whether this changes by itself, so that hands cannot do it.
     pub fn is_automatic(self) -> bool {
-        matches!(self, Self::Governor { .. } | Self::Freewheel { .. })
+        matches!(
+            self,
+            Self::Governor { .. }
+                | Self::Freewheel { .. }
+                | Self::Machine(Machine {
+                    task: Task::Lift { .. },
+                    ..
+                })
+        )
+    }
+
+    /// Count the sails on a hub.
+    pub fn sails(self) -> u8 {
+        match self {
+            Self::Rotor(mill) => mill.sails,
+            _ => 0,
+        }
+    }
+
+    /// Tell how much this gives at its rated speed at best, if it turns the others.
+    pub fn gives(self) -> Option<f32> {
+        match self {
+            Self::Rotor(mill) => Some(mill.sail_kw * f32::from(mill.sails)),
+            Self::Wheel(wheel) => Some(wheel.over_kw),
+            _ => None,
+        }
     }
 
     /// Tell whether hands can shift this, once it stands still.
@@ -115,6 +145,16 @@ pub struct Windmill {
     pub rated_rpm: f32,
 }
 
+/// The curve of a water wheel, which is a straight line like that of a windmill.
+#[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
+pub struct WaterWheel {
+    /// What it gives at its rated speed if water falls into its buckets.
+    pub over_kw: f32,
+    /// The same if water only runs along below it.
+    pub under_kw: f32,
+    pub rated_rpm: f32,
+}
+
 /// What a machine does, whatever it is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -127,6 +167,12 @@ pub enum Labor {
     Hammer,
     /// Breaks stones into powder.
     Crush,
+    /// Squeezes oil and juice out of plants.
+    Press,
+    /// Blows into a forge.
+    Blow,
+    /// Lifts water.
+    Lift,
 }
 
 /// Where a machine finds its work.
@@ -149,6 +195,13 @@ pub enum Task {
         cams: f32,
         /// By which share of a stroke the cams sit ahead of those of other hammers.
         phase: f32,
+    },
+    /// Into the burning forge in front of it, for as long as it runs.
+    Blow,
+    /// Up a column of such machines, of which the highest one counts for all.
+    Lift {
+        /// Water comes out here, as good as that of a lake for channels and gutters.
+        pours: bool,
     },
 }
 
@@ -191,7 +244,8 @@ impl PowerPart {
             | [PartKind::Governor { .. }, PartKind::Governor { .. }]
             | [PartKind::Freewheel { .. }, PartKind::Freewheel { .. }]
             | [PartKind::Gearbox { .. }, PartKind::Gearbox { .. }]
-            | [PartKind::Rotor(_), PartKind::Rotor(_)] => true,
+            | [PartKind::Rotor(_), PartKind::Rotor(_)]
+            | [PartKind::Wheel(_), PartKind::Wheel(_)] => true,
             [PartKind::Machine(old), PartKind::Machine(new)] => {
                 old.labor == new.labor
             },
@@ -239,6 +293,8 @@ impl Windmill {
     pub const STORM: f32 = 15.;
     /// Below this wind a storm is over.
     pub const CALM: f32 = Self::STORM * 0.85;
+    /// So many hours of falling snow cover the sails.
+    pub const SNOWED: f64 = 3.;
     /// How far the sails reach from the middle of the hub, in blocks.
     pub const REACH: f32 = 3.5;
     /// Mills closer than this many blocks take the wind from each other.
@@ -256,17 +312,44 @@ impl Windmill {
 
     /// Tell the torque with which the wind pushes against sails that stand still.
     pub fn stall(&self, wind: f32) -> f32 {
+        let rated = self.sail_kw * f32::from(self.sails);
+        Self::start(rated, self.rated_rpm) * (wind / self.rated_wind).powi(2)
+    }
+
+    /// Tell the torque at a standstill of something that gives this power at its rated speed.
+    fn start(kw: f32, rated_rpm: f32) -> f32 {
         // The straight line passes the rated point at a share of the free speed.
-        let share = 1. - 1. / Self::FREE;
-        let rated = Machine::torque(
-            self.sail_kw * f32::from(self.sails),
-            self.rated_rpm,
-        );
-        rated / share * (wind / self.rated_wind).powi(2)
+        Machine::torque(kw, rated_rpm) / (1. - 1. / Self::FREE)
+    }
+}
+
+impl WaterWheel {
+    /// Tell how fast the wheel turns without any load, however much water there is.
+    pub fn free_rpm(&self) -> f32 {
+        self.rated_rpm * Windmill::FREE
+    }
+
+    /// Tell the torque with which water of this power pushes against a wheel that stands still.
+    pub fn stall(&self, kw: f32) -> f32 {
+        Windmill::start(kw, self.rated_rpm)
+    }
+
+    /// Tell the most that the wheel gives with water of this power, at the best speed.
+    pub fn peak(&self, kw: f32) -> f32 {
+        Machine::power(self.stall(kw) / 2., self.free_rpm() / 2.)
     }
 }
 
 impl Machine {
+    /// The most parts of a pump that lift water in one go, one above the other.
+    pub const LIFT: u32 = 8;
+    /// So many cells of water are a lake, which nobody can pump out.
+    pub const POOL: usize = 600;
+    /// A pump takes so many seconds of its rated speed for one cell of a pool.
+    pub const CELL: f32 = 4.;
+    /// A channel stays full for so many seconds after its pump has stopped, so that no lull of
+    /// the wind lays a field dry.
+    pub const LULL: f32 = 30.;
     /// Beyond this many times the rated speed nothing gets any faster.
     const RUSH: f32 = 1.5;
 
@@ -295,17 +378,33 @@ impl Machine {
             Task::Batches { pace, .. } => {
                 pace * (rpm / self.rated_rpm).min(Self::RUSH)
             },
+            Task::Blow | Task::Lift { .. } => {
+                (rpm / self.rated_rpm).min(Self::RUSH)
+            },
             // Every cam that passes lifts the arm, however fast the shaft is.
             Task::Beats { cams, .. } => cams * rpm / 60.,
         }
     }
 
-    /// Leave out when its cams come, which is all that hands change about a machine.
+    /// Leave out when its cams come and whether water comes out, which is all that ever changes
+    /// about a machine.
     fn in_step(mut self) -> Self {
-        if let Task::Beats { phase, .. } = &mut self.task {
-            *phase = 0.;
+        match &mut self.task {
+            Task::Beats { phase, .. } => *phase = 0.,
+            Task::Lift { pours } => *pours = false,
+            Task::Batches { .. } | Task::Blow => {},
         }
         self
+    }
+
+    /// Tell whether water comes out of this part of a pump.
+    pub fn pours(&self) -> bool {
+        self.task == Task::Lift { pours: true }
+    }
+
+    /// Tell whether this is a part of a pump.
+    pub fn lifts(&self) -> bool {
+        matches!(self.task, Task::Lift { .. })
     }
 
     /// Tell how many strokes a hammer has begun after so many turns of its shaft.
@@ -314,7 +413,7 @@ impl Machine {
             Task::Beats { cams, phase, .. } => {
                 turns.abs() * f64::from(cams) + f64::from(phase)
             },
-            Task::Batches { .. } => 0.,
+            _ => 0.,
         }
     }
 
@@ -326,7 +425,7 @@ impl Machine {
             Task::Beats { phase, .. } => {
                 Vec2::from_angle(phase * std::f32::consts::TAU) * torque
             },
-            Task::Batches { .. } => Vec2::ZERO,
+            _ => Vec2::ZERO,
         };
         let pull = Pull::builder().node(node).torque(torque);
         pull.least(self.least_rpm).jerk(jerk).build()
@@ -336,7 +435,7 @@ impl Machine {
     pub fn station(&self) -> Option<BlockId> {
         match self.task {
             Task::Batches { station, .. } => Some(station),
-            Task::Beats { .. } => None,
+            _ => None,
         }
     }
 
@@ -361,43 +460,74 @@ impl Machine {
             .then_some((metal, shape, billet))
     }
 
-    /// Find the next batch that has everything it takes and room for what comes of it: the
-    /// slot of the material and the process.
+    /// List every batch that has everything it takes, whether there is room for what comes of it
+    /// or not: the slot of the material and the process.
     ///
     /// The first half of the slots is for material, the second one for the products.
-    pub fn batch<'a>(
+    fn ready<'a>(
         &self,
-        slots: &ChestSlots,
-        layout: Container,
+        bench: &Bench,
         content: &'a Content,
-    ) -> Option<(usize, &'a Process)> {
-        let station = self.station()?;
-        let half = usize::from(layout.slots) / 2;
-        let material = slots.0.iter().take(half).enumerate();
+    ) -> impl Iterator<Item = (usize, &'a Process)> {
+        let station = self.station();
+        let half = usize::from(bench.layout.slots) / 2;
+        let material = bench.slots.0.iter().take(half).enumerate();
         material
             .filter_map(|(slot, stack)| Some((slot, stack.as_ref()?)))
-            .filter_map(|(slot, stack)| {
+            .filter_map(move |(slot, stack)| {
                 let items = &content.items;
                 let process =
-                    content.processing.find(station, Some(stack), items)?;
+                    content.processing.find(station?, Some(stack), items)?;
                 let ready =
                     self.does(process) && process.is_fed_by(Some(stack));
                 ready.then_some((slot, process))
             })
-            .find(|&(slot, process)| {
-                let mut slots = *slots;
-                Self::carry_out(&mut slots, layout, (slot, process), content)
-            })
     }
 
+    /// Find the next batch for which there is also room.
+    pub fn batch<'a>(
+        &self,
+        bench: &Bench,
+        content: &'a Content,
+    ) -> Option<(usize, &'a Process)> {
+        self.ready(bench, content).find(|&batch| {
+            let mut bench = *bench;
+            bench.carry_out(batch, content)
+        })
+    }
+
+    /// Tell whether a machine without any batch only misses a barrel for its juice.
+    pub fn lacks_tub(&self, bench: &Bench, content: &Content) -> bool {
+        let mut ready = self.ready(bench, content);
+        ready.any(|batch| {
+            let mut bench = *bench;
+            bench.tub = Some(Tub {
+                barrel: Barrel::default(),
+                holds: Barrel::MOST,
+            });
+            batch.1.is_wet(&content.items) && bench.carry_out(batch, content)
+        })
+    }
+}
+
+/// Everything that a machine has to work with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bench {
+    pub layout: Container,
+    pub slots: ChestSlots,
+    /// The barrel below it, if there is one.
+    pub tub: Option<Tub>,
+}
+
+impl Bench {
     /// Turn the material of one batch into its products. Without room for all of them the
-    /// slots are of no use afterwards.
+    /// bench is of no use afterwards.
     pub fn carry_out(
-        slots: &mut ChestSlots,
-        layout: Container,
+        &mut self,
         (slot, process): (usize, &Process),
         content: &Content,
     ) -> bool {
+        let Self { layout, slots, tub } = self;
         let count = process.input.map_or(0, |input| input.count);
         let Some(source) = slots
             .0
@@ -412,6 +542,9 @@ impl Machine {
         };
         let mut products = process.products(Some(&source), content).into_iter();
         products.all(|stack| {
+            if content.items.is_liquid(stack.item) {
+                return tub.as_mut().is_some_and(|tub| tub.pour(stack));
+            }
             let def = content.items.def(stack.item);
             let room = |_, slot| {
                 let fits = def.filter(|def| layout.takes(half + slot, def));
@@ -430,6 +563,9 @@ impl Labor {
             Self::Saw => Feat::Saw,
             Self::Hammer => Feat::Helve,
             Self::Crush => Feat::Crush,
+            Self::Press => Feat::Press,
+            Self::Blow => Feat::Draft,
+            Self::Lift => Feat::Pump,
         }
     }
 }
@@ -464,6 +600,8 @@ impl PowerPart {
     const MESH: i32 = 2;
     /// So many bare shafts carry each other between two stands.
     pub const SPAN: u32 = 4;
+    /// The most bearings that one lump of grease is good for.
+    pub const GREASED: usize = 8;
     /// The share that every further one costs in addition.
     pub const SAG: f32 = 0.02;
     /// Gears and cams only change while their own shaft is slower than this, in rpm.

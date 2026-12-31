@@ -25,6 +25,8 @@ pub(super) struct Sheet<'a> {
     mapped: bool,
     /// Whether prospecting picks can count the ore nearby.
     nodes: bool,
+    /// Whether mills need any care.
+    wears: bool,
     /// What is wrong with the shafts nearby.
     diagnosis: &'a Diagnosis,
 }
@@ -162,6 +164,7 @@ impl Sheet<'_> {
                         let vain = match goal.feat {
                             Some(Feat::Mark) => !self.mapped,
                             Some(Feat::Probe) => !self.nodes,
+                            Some(Feat::Tend) => !self.wears,
                             _ => false,
                         };
                         if vain {

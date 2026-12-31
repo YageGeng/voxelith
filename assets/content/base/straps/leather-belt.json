@@ -4,5 +4,6 @@
   "limit": 2000,
   "slips": true,
   "strand": "power/strand-belt",
-  "ring": "power/ring-belt"
+  "ring": "power/ring-belt",
+  "wears": {"days": 24, "into": "worn-leather-belt"}
 }

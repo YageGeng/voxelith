@@ -30,6 +30,8 @@ mod bloomery;
 mod fire;
 // The coals take metal instead of food, and give it back hot.
 mod forge;
+// Things slide from container to container without any hands.
+mod hoppers;
 // Harvesting shares the seasonal IDs and terrain edit path.
 mod harvest;
 // Pits and ovens take fuel, food and pots, one click at a time.
@@ -173,6 +175,7 @@ impl Plugin for ServerPlugin {
             .init_resource::<Channels>()
             .init_resource::<power::Machinery>()
             .init_resource::<ducts::Ducts>()
+            .init_resource::<hoppers::Hoppers>()
             // Worker state is independent of immutable world identity.
             .init_resource::<ColumnLoader>()
             .init_resource::<save::SaveQueue>()

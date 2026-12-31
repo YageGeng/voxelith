@@ -1,0 +1,14 @@
+{
+  "blocks": ["screw-press"],
+  "part": "machine",
+  "shaft": "up",
+  "model": "power/press-screw",
+  "machine": {
+    "labor": "press",
+    "kw": 1,
+    "rated_rpm": 15,
+    "least_rpm": 4,
+    "station": "oil-press",
+    "pace": 4
+  }
+}

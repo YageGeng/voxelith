@@ -1,6 +1,8 @@
 //! Tell how something turns, and what keeps it from doing so.
-use voxelith_core::{PartKind, PowerPart, SEA_LEVEL, SiteFlaw, Task, Trouble};
-use voxelith_protocol::{EngineState, MillView};
+use voxelith_core::{
+    BlockId, PartKind, PowerPart, SEA_LEVEL, SiteFlaw, Task, Trouble, WaterFlaw,
+};
+use voxelith_protocol::{EngineState, MillView, WheelView};
 
 use super::Label;
 use crate::{interaction::Aim, shafts::ShaftNews};
@@ -14,11 +16,17 @@ impl Label<'_> {
         news: &ShaftNews,
     ) -> Option<Vec<String>> {
         let locale = self.locale;
+        let care = self.upkeep(news.block);
         let mut parts = match *aim {
-            Aim::Station { block, .. } => self.station(block)?,
+            // Whatever is worn needs only one thing.
+            Aim::Station { block, .. } if care.is_none() => {
+                self.station(block)?
+            },
             _ => vec![self.block(news.block)?],
         };
+        parts.extend(care);
         parts.extend(news.mill.iter().flat_map(|mill| self.wind(mill)));
+        parts.extend(news.wheel.iter().flat_map(|wheel| self.water(wheel)));
         // Whole numbers will do for everything that turns quickly.
         let write = |rpm: f32| {
             let digits = usize::from(rpm < 10.);
@@ -51,8 +59,14 @@ impl Label<'_> {
                     Task::Batches { tool: Some(_), .. } => "power.capped",
                     Task::Batches { .. } => "power.idle",
                     Task::Beats { .. } => "power.anvil",
+                    Task::Blow => "power.draft",
+                    // Pumps always tell what they miss.
+                    Task::Lift { .. } => "power.idle",
                 };
                 parts.push(locale.text(key).to_owned());
+            },
+            (PartKind::Machine(_), Some(EngineState::Lacks(hitch))) => {
+                parts.push(locale.text(hitch.key()).to_owned());
             },
             (PartKind::Machine(_), Some(EngineState::Starting)) => {
                 parts.push(locale.text("power.starting").to_owned());
@@ -145,7 +159,49 @@ impl Label<'_> {
         };
         let mut parts = vec![locale.format(key, &[("name", name)])];
         parts.extend(self.load(news.pull, Some(strap.limit)));
+        // A new one takes the place of a worn one right away.
+        let fresh = self.content.straps.fresh(strap.item);
+        parts.extend(fresh.and_then(|item| {
+            let name = locale.item(self.content.items.def(item)?);
+            let name = [("name", name.to_owned())];
+            Some(locale.format("strap.worn", &name))
+        }));
         parts
+    }
+
+    /// Tell what is wrong with a part that is worn, dirty or below snow, and what to do about it.
+    fn upkeep(&self, block: BlockId) -> Option<String> {
+        let power = &self.content.power;
+        power.mended(block)?;
+        let key = match power.part(block)?.kind {
+            PartKind::Rotor(_) if power.is_snowy(block) => "care.snow",
+            PartKind::Rotor(_) => "care.sails",
+            PartKind::Wheel(_) => "care.wheel",
+            _ => "care.bearing",
+        };
+        Some(self.locale.text(key).to_owned())
+    }
+
+    /// Tell what the water does at a wheel, and what costs it the most.
+    fn water(&self, wheel: &WheelView) -> Vec<String> {
+        let locale = self.locale;
+        let site = wheel.site;
+        let kw = [("kw", format!("{:.1}", wheel.kw))];
+        let key = if site.over {
+            "water.over"
+        } else {
+            "water.under"
+        };
+        let speed = (wheel.kw > 0.).then(|| locale.format(key, &kw));
+        let flaw = site.flaw().map(|flaw| {
+            let value = match flaw {
+                WaterFlaw::Shared => site.sharers.to_string(),
+                WaterFlaw::Low => format!("{:.0}", site.level * 100.),
+                _ => String::new(),
+            };
+            locale.format(flaw.key(), &[("value", value)])
+        });
+        speed.into_iter().chain(flaw).collect()
     }
 
     /// Tell the wind at a hub, and what costs it the most.

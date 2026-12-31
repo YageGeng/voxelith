@@ -61,6 +61,9 @@ pub struct Welcome {
     /// Whether prospecting picks can count the ore around a sample.
     #[builder(default = true)]
     pub nodes: bool,
+    /// Whether mills need care, which the handbook only asks for if they do.
+    #[builder(default = true)]
+    pub wear: bool,
 }
 
 #[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]

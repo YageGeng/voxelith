@@ -1,0 +1,15 @@
+{
+  "code": "iron-pinion-upright",
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "solid": true,
+  "render": "cutout",
+  "no_item": true,
+  "drops": [{"item": "iron-pinion", "count": [1, 1], "chance": 1.0}],
+  "shape": {
+    "boxes": [
+      [3, 0, 3, 13, 16, 13]
+    ]
+  },
+  "textures": {"all": "block/clear"}
+}

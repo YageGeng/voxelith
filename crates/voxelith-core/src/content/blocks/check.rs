@@ -4,8 +4,8 @@ use super::{
     SupportFile, SupportSide,
 };
 use crate::{
-    Bar, Barrel, BlockShape, Container, ContentError, Duct, Facing, Furniture,
-    RenderLayer, ShapeBox, ToolKind, VoxelLayer, WaterUse, Work,
+    Bar, Barrel, BlockShape, Container, ContentError, Conveyor, Duct, Facing,
+    Furniture, RenderLayer, ShapeBox, ToolKind, VoxelLayer, WaterUse, Work,
     content::{pack::PackFile, variants::Template},
     shape::ShapeFile,
 };
@@ -254,6 +254,25 @@ impl Block {
                 }),
                 "craft.duct",
                 "expected a facing for a tap, and for nothing else, and no water around it",
+            ),
+            // A hopper stores what it passes on, and a chute only points the way.
+            (
+                craft.and_then(|craft| craft.conveys).is_none_or(|part| {
+                    let hopper = part == Conveyor::Hopper;
+                    let facing = state.is_some_and(|it| it.facing);
+                    let holds = self.container.as_ref();
+                    let plain = holds.is_none_or(|it| {
+                        it.sections.is_none() && !Container::from(it).carried
+                    });
+                    hopper == holds.is_some()
+                        && plain
+                        && hopper != facing
+                        && !self.fluid
+                        && self.water == WaterUse::Displaces
+                        && craft.is_some_and(|craft| craft.duct.is_none())
+                }),
+                "craft.conveys",
+                "expected a plain container for a hopper, a facing without one for a chute, and no liquid",
             ),
         ])
     }

@@ -374,7 +374,6 @@ fn only_rooted_blocks_need_support() {
                 "base:sign",
                 "base:wild-",
                 "base:quern",
-                "base:oil-press",
                 "base:oven",
                 "base:compost-bin",
                 "base:salt-pan",
@@ -430,6 +429,8 @@ fn only_rooted_blocks_need_support() {
                 "base:sawmill",
                 "base:frame-saw",
                 "base:shaft-hanger",
+                "base:iron-hanger",
+                "base:mill-bellows",
                 "base:old-table",
                 "base:old-chair",
                 "base:painted-vessel",
@@ -450,7 +451,10 @@ fn only_rooted_blocks_need_support() {
         let support = match block.family() {
             "base:wild-beehive"
             | "base:lantern-hanging"
-            | "base:shaft-hanger" => BlockSupport::Above,
+            | "base:shaft-hanger"
+            | "base:shaft-hanger-dry"
+            | "base:iron-hanger"
+            | "base:iron-hanger-dry" => BlockSupport::Above,
             "base:ladder" => BlockSupport::Wall,
             "base:bloomery-chimney" => {
                 BlockSupport::BelowAny(Box::new(furnace))

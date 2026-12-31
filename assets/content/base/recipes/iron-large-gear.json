@@ -1,0 +1,5 @@
+{
+  "shape": ["BIB", "IAI", "BIB"],
+  "keys": {"I": "iron-ingot", "A": "iron-axle", "B": {"item": "iron-bits", "count": 5}},
+  "output": {"item": "iron-large-gear", "count": 1}
+}

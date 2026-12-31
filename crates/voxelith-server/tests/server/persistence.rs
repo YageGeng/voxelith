@@ -190,7 +190,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 40,
+            "format_version": 41,
             "stalls": [],
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 1518.0,
@@ -206,7 +206,8 @@ fn new_world_metadata_records_current_format() {
                 "map": "full",
                 "panning": "standard",
                 "ore": "standard",
-                "nodes": true
+                "nodes": true,
+                "wear": true
             }
         })
     );
@@ -243,7 +244,7 @@ fn incompatible_world_files_remain_untouched() {
     save.wait_for_writer();
     // A complete header alone cannot guarantee that all chunk tables are present.
     fs::write(save.chunk_path(ChunkPos(IVec3::ZERO)), b"old chunk").unwrap();
-    assert_eq!(Chunk::SAVE_FORMAT, 40);
+    assert_eq!(Chunk::SAVE_FORMAT, 41);
     let dir = &save.0.world_dir;
     let files = || -> BTreeMap<_, _> {
         let dirs = [dir.clone(), dir.join("chunks"), dir.join("players")];
@@ -324,7 +325,7 @@ fn saved_calendar_controls_clock_and_welcome() {
             "game_mode": "survival", "death_penalty": "drop", "pvp": true,
             "calendar": calendar,
             "start_season": "spring", "map": "full", "panning": "standard",
-            "ore": "rich", "nodes": false
+            "ore": "rich", "nodes": false, "wear": false
         }
     });
     save.write_metadata(&metadata);

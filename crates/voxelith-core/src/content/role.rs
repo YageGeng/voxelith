@@ -3,7 +3,7 @@ use super::{
     BlockRegistry, Content, ContentError, Furniture, StoreKind, Trap,
     pack::PackLoader,
 };
-use crate::{BlockId, Hearth, PartKind, Task};
+use crate::{BlockId, Conveyor, Hearth, PartKind, Task};
 
 /// What a right click on a block is about, before anybody looks at the hands.
 ///
@@ -274,8 +274,8 @@ impl Content {
         BlockRole::Plain
     }
 
-    /// Refuse bellows, barrels, levers and pulleys that hands need for something else, or that
-    /// have something else to remember. Only all books together tell.
+    /// Refuse bellows, barrels, hoppers, chutes, levers and pulleys that hands need for something
+    /// else, or that have something else to remember. Only all books together tell.
     pub(super) fn check_roles(
         &self,
         packs: &[PackLoader],
@@ -284,6 +284,16 @@ impl Content {
             let uses = [
                 (def.bellows().is_some(), "craft.bellows", BlockRole::Bellows),
                 (def.barrel().is_some(), "craft.barrel", BlockRole::Barrel),
+                (
+                    def.conveys() == Some(Conveyor::Hopper),
+                    "craft.conveys",
+                    BlockRole::Container,
+                ),
+                (
+                    def.conveys() == Some(Conveyor::Chute),
+                    "craft.conveys",
+                    BlockRole::Plain,
+                ),
             ];
             let machine = self.power.machine(id).is_some();
             let role = self.role(id);

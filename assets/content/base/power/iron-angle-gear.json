@@ -1,0 +1,8 @@
+{
+  "blocks": ["iron-angle-gear"],
+  "part": "bevel",
+  "loss": 0.015,
+  "limit": 11000,
+  "model": "power/iron-bevel",
+  "scrap": [{"item": "iron-bits", "count": 10}]
+}

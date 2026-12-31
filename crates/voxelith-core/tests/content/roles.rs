@@ -90,13 +90,17 @@ fn every_block_has_its_role() {
              copper-water-trough copper-water-trough-1 copper-water-trough-2 \
              copper-water-trough-3 copper-water-trough-4 copper-water-trough-5 \
              copper-water-trough-6 copper-water-trough-7 copper-water-trough-8 \
-             windmill-rotor windmill-rotor-4 windmill-rotor-8",
+             windmill-rotor windmill-rotor-4 windmill-rotor-8 \
+             windmill-rotor-4-worn windmill-rotor-4-snowy \
+             windmill-rotor-8-worn windmill-rotor-8-snowy \
+             water-wheel-silted bearing-dry shaft-hanger-dry \
+             iron-bearing-dry iron-hanger-dry",
         ),
         (
             "Container",
             "tin-bronze-crusher bismuth-bronze-crusher black-bronze-crusher \
-             iron-crusher steel-crusher basket chest frame-saw granary leather-backpack millstone mineral-bin painted-vessel reed-chest \
-             sawmill storage-vessel",
+             iron-crusher steel-crusher basket chest frame-saw granary hopper leather-backpack millstone mineral-bin painted-vessel reed-chest \
+             sawmill screw-press storage-vessel",
         ),
         ("Pot", "flowerpot"),
         ("Blank", "clay-lump stone-blank"),
@@ -110,7 +114,8 @@ fn every_block_has_its_role() {
         (
             "Lever",
             "gearbox gearbox-high bronze-gearbox bronze-gearbox-high \
-             bronze-gearbox-low helve-hammer helve-hammer-late",
+             bronze-gearbox-low iron-gearbox iron-gearbox-high \
+             iron-gearbox-low helve-hammer helve-hammer-late",
         ),
         ("Pulley", "pulley"),
         (

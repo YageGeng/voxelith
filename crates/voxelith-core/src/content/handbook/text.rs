@@ -6,11 +6,11 @@ use typed_builder::TypedBuilder;
 use super::{Guide, Larder, Quotable};
 use crate::{
     Angling, Armor, BlockDef, BlockId, BowDef, Call, CellarFlaw, Charring,
-    Content, ContentError, Duct, Exposure, Farm, Flow, FoodDef, Forge, Garment,
-    HOURS_PER_DAY, Hive, Individual, Ingredient, ItemDef, ItemId, ItemStack,
-    MapTile, Night, Nutrition, Pen, PowerPart, Quality, Readings, RecipeInput,
-    Room, Samples, SignText, Stall, Strap, Temper, Territory, Translations,
-    UseAction, Vitals, Waypoints, WeaponDef,
+    Content, ContentError, Conveyor, Duct, Exposure, Farm, Flow, FoodDef,
+    Forge, Garment, HOURS_PER_DAY, Hive, Individual, Ingredient, ItemDef,
+    ItemId, ItemStack, MapTile, Night, Nutrition, Pen, PowerPart, Quality,
+    Readings, RecipeInput, Room, Samples, SignText, Stall, Strap, Temper,
+    Territory, Translations, UseAction, Vitals, Waypoints, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -68,11 +68,14 @@ impl GuideText {
 /// - `{armor.least}`, `{mend.lost}`, `{mend.salvage}`: how armor stops blows, and what repairs
 ///   and a chisel leave of the metal
 /// - `{shaft.ratio}`, `{axle.limit}`, `{millstone.least}`: how gears, shafts and machines turn
+/// - `{bearing.days}`, `{leather-belt.days}`: how long a part does without any care
 /// - `{leather.days.half-tanned-hide}`, `{soaked-hide.hours.raw-hide}`: how long something stays
 ///   in a barrel before it is something else
 /// - `{soaked-hide.liters.raw-hide}`, `{cheese.pieces.salt}`, `{cheese.gives.salt}`: the liquid
 ///   and the goods of one batch in a barrel, and what comes of it
 /// - `{duct.length}`, `{duct.flow}`, `{hide-bellows.puff}`: how gutters and bellows work
+/// - `{conveyor.length}`, `{conveyor.pace}`: how many chutes lead on from a hopper, and how many
+///   things get through in a second
 /// - `{hour.seconds}`, `{night.hunger}`: what depends on the length of a day in this world
 /// - `{winter.days}`, `{winter.sheep}`: how long the winter is in this world, and the portions
 ///   that an animal eats in it
@@ -349,6 +352,7 @@ impl GuideWriter<'_> {
             ("bell", field) => Individual::rule(field),
             ("channel", field) => Flow::rule(field),
             ("duct", field) => Duct::rule(field),
+            ("conveyor", field) => Conveyor::rule(field),
             ("shaft", field) => PowerPart::rule(field),
             ("strap", field) => Strap::rule(field),
             ("territory", field) => Territory::rule(field),
@@ -442,6 +446,11 @@ impl GuideWriter<'_> {
             .or_else(|| metals.get(item?)?.quote(field))
             .or_else(|| self.content.liquids.full(item?)?.quote(field))
             .or_else(|| self.content.straps.kind(item?)?.quote(field))
+            .or_else(|| {
+                let power = &self.content.power;
+                let days = power.wears(block?)?.days.to_string();
+                (field == "days").then_some(days)
+            })
             .or_else(|| traps.of(block?)?.quote(field))
             .or_else(|| animals.def(animals.id(code)?)?.quote(field));
         if quoted.is_some() {

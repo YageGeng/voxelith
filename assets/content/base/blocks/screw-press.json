@@ -1,0 +1,29 @@
+{
+  "code": "screw-press",
+  "container": {"slots": 8, "sections": ["pressable", "pressed"]},
+  "hardness": 2.5,
+  "tool": "axe",
+  "solid": true,
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      [1, 0, 5, 3, 16, 11],
+      [13, 0, 5, 15, 16, 11],
+      [1, 1, 2, 15, 3, 5],
+      [1, 1, 11, 15, 3, 14],
+      [3, 1, 5, 5, 3, 11],
+      [11, 1, 5, 13, 3, 11],
+      {"box": [6, 0, 6, 10, 2, 10], "texture": "block/pump_wet_wood"},
+      {"box": [4, 2, 4, 12, 3, 12], "texture": "block/pump_wet_wood"},
+      {"box": [4, 3, 4, 12, 9, 5], "texture": "block/press_barrel"},
+      {"box": [4, 3, 11, 12, 9, 12], "texture": "block/press_barrel"},
+      {"box": [4, 3, 5, 5, 9, 11], "texture": "block/press_barrel"},
+      {"box": [11, 3, 5, 12, 9, 11], "texture": "block/press_barrel"},
+      [3, 13, 5, 6, 16, 11],
+      [10, 13, 5, 13, 16, 11],
+      {"box": [6, 13, 5, 10, 16, 6], "texture": "block/iron_cast"},
+      {"box": [6, 13, 10, 10, 16, 11], "texture": "block/iron_cast"}
+    ]
+  },
+  "textures": {"all": "block/power_oak"}
+}

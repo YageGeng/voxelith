@@ -18,7 +18,7 @@ impl Harness {
     }
 
     /// Look into a barrel.
-    fn cask(&self, pos: BlockPos) -> Barrel {
+    pub(crate) fn cask(&self, pos: BlockPos) -> Barrel {
         let known = self.layer(pos).barrel(pos.local());
         known.copied().unwrap_or_default()
     }
@@ -55,7 +55,7 @@ impl Harness {
     }
 
     /// Replace everything in a barrel.
-    fn put_cask(&mut self, pos: BlockPos, barrel: Barrel) {
+    pub(crate) fn put_cask(&mut self, pos: BlockPos, barrel: Barrel) {
         let layer = self.layer_mut(pos);
         layer.set_note(pos.local(), Some(CellNote::Barrel(barrel)));
         layer.dirty = true;

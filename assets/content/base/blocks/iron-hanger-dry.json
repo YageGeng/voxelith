@@ -1,0 +1,26 @@
+{
+  "code": "iron-hanger-dry",
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "support": "above",
+  "solid": true,
+  "render": "cutout",
+  "no_item": true,
+  "drops": [{"item": "iron-hanger", "count": [1, 1], "chance": 1.0}],
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      [1, 14, 3, 15, 16, 13],
+      [2, 7, 5, 5, 14, 11],
+      [11, 7, 5, 14, 14, 11],
+      {"box": [5, 3, 5, 11, 6, 11], "texture": "block/iron_bearing_dry_face"},
+      {"box": [4, 6, 5, 6, 10, 11], "texture": "block/iron_bearing_dry_face"},
+      {"box": [10, 6, 5, 12, 10, 11], "texture": "block/iron_bearing_dry_face"},
+      {"box": [6, 10, 5, 10, 11, 11], "texture": "block/iron_bearing_dry_face"},
+      {"box": [4, 3, 6, 5, 5, 10], "texture": "block/iron_dry"},
+      {"box": [11, 3, 6, 12, 5, 10], "texture": "block/iron_dry"},
+      {"box": [6, 6, 0, 10, 10, 16], "texture": "block/clear"}
+    ]
+  },
+  "textures": {"all": "block/iron_dry"}
+}

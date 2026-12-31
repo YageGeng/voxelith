@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use glam::IVec3;
 use voxelith_core::{
-    BlockId, BlockPos, ChestSlots, Content, Drive, ItemStack, Machine,
+    Bench, BlockId, BlockPos, ChestSlots, Content, Drive, ItemStack, Machine,
     PartKind, PowerLand, PowerNetwork, PowerPart, Pull, SEA_LEVEL, SiteFlaw,
     Strap, WindSite, Windmill,
 };
@@ -509,30 +509,32 @@ fn machines_fill_their_lower_row() {
         let item = content.items.id(&format!("base:{code}")).unwrap();
         ItemStack::fresh(item, count, &content)
     };
-    let mut slots = ChestSlots::default();
-    slots.0[0] = stack("grain", 1);
-    assert!(mill.batch(&slots, layout, &content).is_none());
-    slots.0[2] = stack("grain", 5);
-    slots.0[4] = stack("bone-meal", 3);
+    let slots = ChestSlots::default();
+    let tub = None;
+    let mut bench = Bench { layout, slots, tub };
+    bench.slots.0[0] = stack("grain", 1);
+    assert!(mill.batch(&bench, &content).is_none());
+    bench.slots.0[2] = stack("grain", 5);
+    bench.slots.0[4] = stack("bone-meal", 3);
     let mut batches = 0;
-    while let Some(batch) = mill.batch(&slots, layout, &content) {
+    while let Some(batch) = mill.batch(&bench, &content) {
         assert_eq!(batch.0, 2);
-        assert!(Machine::carry_out(&mut slots, layout, batch, &content));
+        assert!(bench.carry_out(batch, &content));
         batches += 1;
     }
     assert_eq!(batches, 2);
-    let counts = slots.0.map(|slot| slot.map_or(0, |it| it.count));
+    let counts = bench.slots.0.map(|slot| slot.map_or(0, |it| it.count));
     assert_eq!(counts[..8], [1, 0, 1, 0, 3, 4, 0, 0]);
     // No room is left for flour.
-    slots.0[2] = stack("grain", 2);
+    bench.slots.0[2] = stack("grain", 2);
     let full = stack("bone-meal", 1).unwrap();
     let limit = content.items.def(full.item).unwrap().max_stack;
-    for slot in &mut slots.0[4..8] {
+    for slot in &mut bench.slots.0[4..8] {
         *slot = stack("bone-meal", limit);
     }
-    assert!(mill.batch(&slots, layout, &content).is_none());
-    slots.0[1] = stack("lime", 1);
-    assert!(mill.batch(&slots, layout, &content).is_none());
+    assert!(mill.batch(&bench, &content).is_none());
+    bench.slots.0[1] = stack("lime", 1);
+    assert!(mill.batch(&bench, &content).is_none());
     // Half the speed does half the work, and a rush counts only up to a limit.
     assert_eq!(mill.speed(30.), 2.);
     assert_eq!(mill.speed(4.), 0.);

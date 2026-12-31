@@ -57,6 +57,7 @@ pub(super) enum Toggle {
     Keep,
     Pvp,
     Nodes,
+    Wear,
     Fullscreen,
     Vsync,
     Invert,
@@ -641,6 +642,7 @@ impl Toggle {
             ),
             Self::Pvp => ("create.pvp", switch),
             Self::Nodes => ("create.nodes", switch),
+            Self::Wear => ("create.wear", switch),
             Self::Fullscreen => ("settings.fullscreen", switch),
             Self::Vsync => ("settings.vsync", switch),
             Self::Invert => ("settings.invert_y", switch),
@@ -655,6 +657,7 @@ impl Toggle {
             Self::Keep => DeathPenalty::default() == DeathPenalty::Keep,
             Self::Pvp => WorldRules::DEFAULT_PVP,
             Self::Nodes => WorldRules::DEFAULT_NODES,
+            Self::Wear => WorldRules::DEFAULT_WEAR,
             Self::Fullscreen => settings.fullscreen,
             Self::Vsync => settings.vsync,
             Self::Invert => settings.invert_y,
@@ -669,7 +672,11 @@ impl Toggle {
             Self::Vsync => settings.vsync = on,
             Self::Invert => settings.invert_y = on,
             Self::Hints => settings.hints = on,
-            Self::Creative | Self::Keep | Self::Pvp | Self::Nodes => {},
+            Self::Creative
+            | Self::Keep
+            | Self::Pvp
+            | Self::Nodes
+            | Self::Wear => {},
         }
     }
 

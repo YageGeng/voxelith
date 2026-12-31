@@ -1,0 +1,8 @@
+{
+  "item": "worn-leather-belt",
+  "loss": 0.05,
+  "limit": 1500,
+  "slips": true,
+  "strand": "power/strand-belt-worn",
+  "ring": "power/ring-belt-worn"
+}

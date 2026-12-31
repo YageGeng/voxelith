@@ -1,0 +1,10 @@
+{
+  "shape": ["PAP", "LLL", "PSP"],
+  "keys": {
+    "P": {"tag": "planks"},
+    "A": "axle",
+    "L": "leather",
+    "S": {"item": "iron-bits", "count": 5}
+  },
+  "output": {"item": "mill-bellows", "count": 1}
+}

@@ -455,6 +455,12 @@ impl Environment {
         self.cache.retain(|&column, _| resident(column));
     }
 
+    /// Tell whether the surface of a lake freezes at this hour, whoever breaks the ice.
+    pub(crate) fn freezes(&self, lake: BlockPos) -> bool {
+        let env = self.cache.get(&lake.column());
+        env.is_some_and(|it| it.frozen(lake.local().column(), 0.))
+    }
+
     /// Record a removal against the last visible potential and return what it exposes.
     pub fn break_block(
         &self,

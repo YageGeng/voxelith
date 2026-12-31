@@ -1,0 +1,5 @@
+{
+  "shape": ["BB", "BB"],
+  "keys": {"B": {"item": "steel-bits", "count": 5}},
+  "output": {"item": "steel-chain", "count": 4}
+}

@@ -1,0 +1,7 @@
+{
+  "item": "steel-chain",
+  "loss": 0.01,
+  "limit": 9000,
+  "strand": "power/strand-steel",
+  "ring": "power/ring-steel"
+}

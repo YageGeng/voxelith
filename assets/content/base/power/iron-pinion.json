@@ -1,0 +1,8 @@
+{
+  "blocks": ["iron-pinion", "iron-pinion-upright"],
+  "part": "pinion",
+  "loss": 0.015,
+  "limit": 11000,
+  "model": "power/iron-pinion",
+  "scrap": [{"item": "iron-bits", "count": 5}]
+}

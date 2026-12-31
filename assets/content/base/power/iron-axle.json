@@ -1,0 +1,7 @@
+{
+  "blocks": ["iron-axle", "iron-axle-upright"],
+  "part": "axle",
+  "loss": 0.005,
+  "limit": 12000,
+  "model": "power/iron-axle"
+}

@@ -277,6 +277,8 @@ pub(super) struct Targeting<'w, 's> {
     pub(super) clock: Res<'w, ClientClock>,
     casts: Res<'w, Casts>,
     barrels: Res<'w, Barrels>,
+    /// What is beside the target.
+    land: TerrainQuery<'w>,
     pub(super) train: Drivetrain<'w, 's>,
     pub(super) quarry: Quarry<'w, 's>,
 }
@@ -830,7 +832,19 @@ impl Targeting<'_, '_> {
             (at, process.id) == (pos, begun)
                 && process.is_fed_by(Some(stack))
                 && process.is_wielded(other, items)
+                && self.catches(pos, (process, stack))
         })
+    }
+
+    /// Tell whether whatever is liquid in one batch finds a barrel below the station.
+    pub(super) fn catches(
+        &self,
+        station: BlockPos,
+        (process, stack): (&Process, &ItemStack),
+    ) -> bool {
+        let content = &self.content.0;
+        let tub = self.barrels.below(station, &self.land, content);
+        process.is_caught(tub, Some(stack), content)
     }
 
     /// Find what a stack would light under the crosshair, and with what. This is the only place

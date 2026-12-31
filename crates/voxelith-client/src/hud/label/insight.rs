@@ -4,8 +4,8 @@ use std::time::Duration;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Barrel, BlockId, BlockPos, Charring, Climate, Firmness, Hot, ItemId,
-    ItemStack, Meadow, Regrowth, Smoulder,
+    Barrel, BlockId, BlockPos, Charring, Climate, Conveyor, Firmness, Hot,
+    ItemId, ItemStack, Meadow, Outlet, Regrowth, Smoulder, Tub,
 };
 use voxelith_protocol::{FarmView, FirePit};
 
@@ -41,6 +41,10 @@ pub(in crate::hud) enum Insight {
     Days(u32),
     /// How long food keeps in a container.
     Keeping(Keeping),
+    /// The barrel below a press, if there is one.
+    Tub(Option<Tub>),
+    /// The container that a hopper fills, if its way leads to any.
+    Outlet(Option<BlockId>),
     /// What the bees find around their hive.
     Meadow(Meadow),
     /// How long a kiln still burns.
@@ -116,6 +120,15 @@ impl Surroundings<'_, '_> {
         let (mean, rain) = self.climate.annual_at(pos)?;
         let climate = growth.climate(blocks, mean, rain);
         Some(Insight::Cutting { climate, days })
+    }
+
+    /// Look for the barrel below a station that makes something liquid.
+    fn tub(&self, pos: BlockPos, block: BlockId) -> Option<Insight> {
+        let content = &self.content.0;
+        let mut works = content.processing.at(block);
+        works.any(|it| it.is_wet(&content.items)).then(|| {
+            Insight::Tub(self.barrels.below(pos, &self.terrain, content))
+        })
     }
 
     /// Look around a hive or a kiln, but at the same one only every now and then.
@@ -238,6 +251,18 @@ impl Surroundings<'_, '_> {
         Insight::Barrel(news.tenths(tenths).dip(dip).build())
     }
 
+    /// Follow the way out of a hopper by the rule of the server. What is in the container there
+    /// only the server knows.
+    fn outlet(&self, hopper: BlockPos) -> Option<Insight> {
+        let block = |at| Some(self.terrain.cell(at)?.occupant());
+        let blocks = &self.content.0.blocks;
+        match Conveyor::outlet(hopper, |at| blocks.def(block(at)?)) {
+            Outlet::Into(goal) => Some(Insight::Outlet(block(goal))),
+            Outlet::Nowhere => Some(Insight::Outlet(None)),
+            Outlet::Unknown => None,
+        }
+    }
+
     /// Tell whether somebody can dip steel into a barrel.
     fn has_water(&self, barrel: &Barrel) -> bool {
         let liquids = &self.content.0.liquids;
@@ -270,13 +295,17 @@ impl Surroundings<'_, '_> {
             return Some(Insight::Shaft(news));
         }
         match *aim {
-            Aim::Cutting { pos, block } | Aim::Station { pos, block } => {
-                self.growth(pos, block)
+            Aim::Cutting { pos, block } => self.growth(pos, block),
+            Aim::Station { pos, block } => {
+                self.growth(pos, block).or_else(|| self.tub(pos, block))
             },
             Aim::Hive { pos, block } => self.meadow(pos, block),
             Aim::Container { pos, block } => {
-                let container =
-                    self.content.0.blocks.def(block)?.container.as_ref()?;
+                let def = self.content.0.blocks.def(block)?;
+                if def.conveys() == Some(Conveyor::Hopper) {
+                    return self.outlet(pos);
+                }
+                let container = def.container.as_ref()?;
                 let factor = container.spoilage;
                 self.larder.keeping(pos, factor).map(Insight::Keeping)
             },
@@ -380,6 +409,69 @@ mod tests {
             let days = voxelith_core::days_left(growth.due(pos, 0) - now);
             let insight = *world.resource::<Insight>();
             assert_eq!(insight, Insight::Days(days), "{}", about.code);
+        }
+    }
+
+    /// The label of a hopper follows its chutes to the container at the end.
+    #[test]
+    fn hoppers_tell_where_they_lead() {
+        let mut session = Harness::bundled(None);
+        session.block(ChunkPos(IVec3::ZERO), BlockId::AIR);
+        let content =
+            Arc::clone(&session.0.world().resource::<ClientContent>().0);
+        let id = |code: &str| content.blocks.id(&format!("base:{code}"));
+        let block = id("hopper").unwrap();
+        let pos = BlockPos(IVec3::new(7, 7, 9));
+        session.0.insert_resource(Aim::Container { pos, block });
+        for (way, code, goal) in [
+            (IVec3::ZERO, "hopper", None),
+            (IVec3::NEG_Y, "chute-east", None),
+            (IVec3::new(1, -1, 0), "millstone", id("millstone")),
+            (IVec3::NEG_Y, "chest", id("chest")),
+            (IVec3::NEG_Y, "barrel", None),
+        ] {
+            let cell = CellState::from(id(code).unwrap());
+            let at = BlockPos(pos.0 + way);
+            session.0.world_mut().write_message(Harness::edit(at, cell));
+            session.0.update();
+            let insight = *session.0.world().resource::<Insight>();
+            assert_eq!(insight, Insight::Outlet(goal), "{code}");
+        }
+        // The land around has not come yet.
+        let pos = BlockPos(IVec3::new(7, 0, 9));
+        session.0.insert_resource(Aim::Container { pos, block });
+        session.0.update();
+        assert_eq!(*session.0.world().resource::<Insight>(), Insight::None);
+    }
+
+    /// A press only offers to make juice above a barrel with room for it.
+    #[test]
+    fn presses_look_for_a_barrel() {
+        let mut session = Harness::bundled(None);
+        session.block(ChunkPos(IVec3::ZERO), BlockId::AIR);
+        let content =
+            Arc::clone(&session.0.world().resource::<ClientContent>().0);
+        let id = |code: &str| content.blocks.id(&format!("base:{code}"));
+        let block = id("oil-press").unwrap();
+        let pos = BlockPos(IVec3::new(7, 7, 9));
+        session.0.insert_resource(Aim::Station { pos, block });
+        let berries = session.stack("base:blueberry", 2).unwrap();
+        let process = content
+            .processing
+            .find(block, Some(&berries), &content.items)
+            .unwrap();
+        for (code, catches) in [("chest", false), ("barrel", true)] {
+            let cell = CellState::from(id(code).unwrap());
+            let at = BlockPos(pos.0 - IVec3::Y);
+            session.0.world_mut().write_message(Harness::edit(at, cell));
+            session.0.update();
+            let insight = *session.0.world().resource::<Insight>();
+            let Insight::Tub(tub) = insight else {
+                panic!("{insight:?}");
+            };
+            assert_eq!(tub.is_some(), catches, "{code}");
+            let caught = process.is_caught(tub, Some(&berries), &content);
+            assert_eq!(caught, catches, "{code}");
         }
     }
 

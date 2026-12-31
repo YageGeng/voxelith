@@ -13,6 +13,7 @@ mod power;
 mod room;
 mod steelwork;
 mod vitals;
+mod water;
 
 use std::{path::Path, sync::LazyLock};
 

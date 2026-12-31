@@ -24,7 +24,9 @@ use super::{
     patterns::PatternLinks,
     variants::{Template, Variants},
 };
-use crate::{BlockId, Face, Facing, Fertility, Work, shape::ShapeFile};
+use crate::{
+    BlockId, Conveyor, Face, Facing, Fertility, Work, shape::ShapeFile,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -187,6 +189,7 @@ struct CraftFile {
     // How many liters the block holds, which makes it a barrel.
     barrel: Option<u16>,
     duct: Option<Duct>,
+    conveys: Option<Conveyor>,
     bellows: Option<Bellows>,
 }
 
@@ -410,6 +413,7 @@ impl From<&CraftFile> for BlockCraft {
             .anvil(file.anvil)
             .barrel(file.barrel)
             .duct(file.duct)
+            .conveys(file.conveys)
             .bellows(file.bellows)
             .build()
     }

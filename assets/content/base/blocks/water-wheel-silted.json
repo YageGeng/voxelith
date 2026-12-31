@@ -1,0 +1,16 @@
+{
+  "code": "water-wheel-silted",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "no_item": true,
+  "drops": [{"item": "water-wheel", "count": [1, 1], "chance": 1.0}],
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      [2, 2, 2, 14, 14, 14]
+    ]
+  },
+  "textures": {"all": "block/clear"}
+}

@@ -76,6 +76,8 @@ pub enum StrapAction {
     Hang { way: IVec3, pieces: u16 },
     /// Take the strap down.
     Take,
+    /// Hang up so many new pieces in the place of worn ones.
+    Renew { pieces: u16 },
 }
 
 /// Why nobody can hang a strap up here.
@@ -174,13 +176,21 @@ impl Strap {
         content: &Content,
         land: &impl PowerLand,
     ) -> Option<Result<StrapAction, StrapStop>> {
-        let hangs = land.strap(pos).is_some();
+        let hangs = land.strap(pos);
         let Some(held) = held else {
-            return hangs.then_some(Ok(StrapAction::Take));
+            return hangs.map(|_| Ok(StrapAction::Take));
         };
-        content.straps.kind(held.item)?;
-        if hangs {
-            return Some(Err(StrapStop::Taken));
+        let kind = content.straps.kind(held.item)?;
+        if let Some(old) = hangs {
+            let pieces = Self::pieces(old.way);
+            let renews = kind.wears.is_some_and(|it| it.1 == old.item);
+            return Some(if !renews {
+                Err(StrapStop::Taken)
+            } else if held.count < pieces {
+                Err(StrapStop::Short)
+            } else {
+                Ok(StrapAction::Renew { pieces })
+            });
         }
         let Some(way) = Self::partner(pos, content, land) else {
             return Some(Err(StrapStop::Alone));
