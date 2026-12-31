@@ -1,0 +1,23 @@
+{
+  "code": "gearbox-case",
+  "texture": "item/gearbox_case",
+  "max_stack": 16,
+  "model": {
+    "boxes": [
+      [2, 2, 3, 14, 3, 13],
+      {"box": [2, 3, 3, 3, 5, 13], "texture": "item3d/gearbox_case_end"},
+      {"box": [2, 8, 3, 3, 10, 13], "texture": "item3d/gearbox_case_end"},
+      {"box": [2, 5, 3, 3, 8, 6], "texture": "item3d/gearbox_case_end"},
+      {"box": [2, 5, 10, 3, 8, 13], "texture": "item3d/gearbox_case_end"},
+      {"box": [13, 3, 3, 14, 5, 13], "texture": "item3d/gearbox_case_end"},
+      {"box": [13, 8, 3, 14, 10, 13], "texture": "item3d/gearbox_case_end"},
+      {"box": [13, 5, 3, 14, 8, 6], "texture": "item3d/gearbox_case_end"},
+      {"box": [13, 5, 10, 14, 8, 13], "texture": "item3d/gearbox_case_end"},
+      [3, 9, 3, 13, 10, 4],
+      [3, 9, 12, 13, 10, 13],
+      [3, 3, 3, 13, 4, 4],
+      [3, 3, 12, 13, 4, 13]
+    ]
+  },
+  "textures": {"all": "item3d/gearbox_case"}
+}

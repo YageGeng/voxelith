@@ -1,0 +1,15 @@
+{
+  "blocks": ["frame-saw"],
+  "part": "machine",
+  "shaft": "side",
+  "model": "power/saw-crank",
+  "slide": {"model": "power/saw-frame", "reach": 3},
+  "machine": {
+    "labor": "saw",
+    "kw": 1,
+    "rated_rpm": 60,
+    "least_rpm": 15,
+    "station": "sawmill",
+    "pace": 0.5
+  }
+}

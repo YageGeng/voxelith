@@ -1,5 +1,5 @@
 //! Tell how something turns, and what keeps it from doing so.
-use voxelith_core::{PartKind, SEA_LEVEL, SiteFlaw, Task};
+use voxelith_core::{PartKind, PowerPart, SEA_LEVEL, SiteFlaw, Task, Trouble};
 use voxelith_protocol::{EngineState, MillView};
 
 use super::Label;
@@ -20,21 +20,21 @@ impl Label<'_> {
         };
         parts.extend(news.mill.iter().flat_map(|mill| self.wind(mill)));
         // Whole numbers will do for everything that turns quickly.
-        let rpm = if news.rpm < 10. {
-            format!("{:.1}", news.rpm)
-        } else {
-            format!("{:.0}", news.rpm)
+        let write = |rpm: f32| {
+            let digits = usize::from(rpm < 10.);
+            format!("{rpm:.digits$}")
         };
-        parts.push(if news.rpm > 0. {
+        let rpm = write(news.rpm);
+        parts.push(if let Some(front) = news.front.filter(|it| *it > 0.) {
+            let args = [("rpm", rpm), ("front", write(front))];
+            locale.format("power.gears", &args)
+        } else if news.rpm > 0. {
             locale.format("power.speed", &[("rpm", rpm)])
         } else {
             locale.text("power.still").to_owned()
         });
-        if news.strain > 0 {
-            let strain = [("strain", news.strain.to_string())];
-            parts.push(locale.format("power.load", &strain));
-        }
         let part = self.content.power.part(news.block)?;
+        parts.extend(self.load(news.strain, part.limit));
         match (part.kind, news.engine) {
             // It has let go of a shaft that is fast enough without it.
             (PartKind::Machine(machine), Some(EngineState::Slow))
@@ -53,8 +53,24 @@ impl Label<'_> {
                 };
                 parts.push(locale.text(key).to_owned());
             },
+            (PartKind::Machine(_), Some(EngineState::Starting)) => {
+                parts.push(locale.text("power.starting").to_owned());
+            },
             (PartKind::Machine(_), Some(EngineState::Cold)) => {
                 parts.push(locale.text("power.cold").to_owned());
+            },
+            (PartKind::Machine(_), Some(EngineState::Slipping)) => {
+                parts.push(locale.text("power.slipping").to_owned());
+            },
+            (PartKind::Gearbox { .. }, _) => {
+                let gear = [("gear", part.gear().unwrap_or_default())];
+                parts.push(locale.format("power.gear", &gear));
+            },
+            (PartKind::Freewheel { loose: true }, _) => {
+                parts.push(locale.text("power.loose").to_owned());
+            },
+            (PartKind::Governor { set: true }, _) => {
+                parts.push(locale.text("power.governed").to_owned());
             },
             (PartKind::Clutch { open }, _) => {
                 let key = if open { "power.close" } else { "power.open" };
@@ -66,7 +82,23 @@ impl Label<'_> {
             },
             _ => {},
         }
-        parts.extend(news.trouble.map(|it| {
+        if self.content.power.shifted(news.block).is_some() {
+            let turns = news.rpm >= PowerPart::SHIFT;
+            let key = if turns {
+                "power.turning"
+            } else {
+                "power.shift"
+            };
+            parts.push(locale.text(key).to_owned());
+        }
+        if part.kind == PartKind::Pulley {
+            parts.extend(self.strap(news));
+        }
+        // Whoever looks at the belt itself has just read that.
+        let trouble = news
+            .trouble
+            .filter(|it| !(news.slips && matches!(it, Trouble::Slip(_))));
+        parts.extend(trouble.map(|it| {
             let place = it.place().filter(|_| self.places);
             let at = place.map(|at| {
                 let [x, y, z] = at.0.to_array();
@@ -77,6 +109,42 @@ impl Label<'_> {
             locale.format(it.key(), &at).trim_end().to_owned()
         }));
         Some(parts)
+    }
+
+    /// Tell how much something bears, in percent of its limit in N·m, and what is left of that.
+    fn load(&self, strain: u8, limit: Option<f32>) -> Option<String> {
+        let strained = ("strain", strain.to_string());
+        // Nobody could tell the last few of so many N·m apart.
+        let left = limit.map(|limit| {
+            let left = limit * (1. - f32::from(strain) / 100.);
+            (left / 50.).round() * 50.
+        });
+        let text = match left.filter(|left| *left > 0.) {
+            Some(left) => {
+                let left = ("left", left.to_string());
+                self.locale.format("power.margin", &[strained, left])
+            },
+            None => self.locale.format("power.load", &[strained]),
+        };
+        (strain > 0).then_some(text)
+    }
+
+    /// Tell what goes around a pulley and what that bears, or how to hang something up there.
+    fn strap(&self, news: &ShaftNews) -> Vec<String> {
+        let locale = self.locale;
+        let Some(strap) = news.strap else {
+            return vec![locale.text("strap.off").to_owned()];
+        };
+        let def = self.content.items.def(strap.item);
+        let name = def.map_or("", |def| locale.item(def)).to_owned();
+        let key = if news.slips {
+            "strap.slips"
+        } else {
+            "strap.on"
+        };
+        let mut parts = vec![locale.format(key, &[("name", name)])];
+        parts.extend(self.load(news.pull, Some(strap.limit)));
+        parts
     }
 
     /// Tell the wind at a hub, and what costs it the most.

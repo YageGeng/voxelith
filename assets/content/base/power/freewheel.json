@@ -1,0 +1,8 @@
+{
+  "blocks": ["freewheel"],
+  "part": "freewheel",
+  "loss": 0.01,
+  "limit": 6000,
+  "model": "power/freewheel",
+  "next": "freewheel-loose"
+}

@@ -1,0 +1,5 @@
+{
+  "shape": ["LPL", "IAI", "LPL"],
+  "keys": {"L": {"tag": "logs"}, "P": {"tag": "planks"}, "I": "iron-ingot", "A": "axle"},
+  "output": {"item": "flywheel", "count": 1}
+}

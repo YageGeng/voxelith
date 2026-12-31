@@ -29,8 +29,8 @@ pub use session::*;
 pub use terrain::*;
 pub use trade::*;
 
-/// Version 44 shows barrels, whatever runs into them, and more slots on the back.
-pub const PROTOCOL_VERSION: u32 = 44;
+/// Version 45 shows the straps on pulleys and tells when they slip.
+pub const PROTOCOL_VERSION: u32 = 45;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -93,6 +93,8 @@ impl Plugin for ProtocolPlugin {
             .add_server_message::<WaypointList>(Channel::Ordered)
             .add_server_message::<ReadingList>(Channel::Ordered)
             .add_server_message::<ProspectNews>(Channel::Ordered)
+            // Somebody has to mend that, so nobody may miss it.
+            .add_server_message::<ShaftBreak>(Channel::Ordered)
             // A sound that comes too late is worth nothing.
             .add_server_message::<AnimalCall>(Channel::Unreliable)
             .add_server_message::<WorldNoise>(Channel::Unreliable)

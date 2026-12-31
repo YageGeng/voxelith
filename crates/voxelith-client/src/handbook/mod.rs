@@ -6,13 +6,14 @@ mod list;
 mod page;
 mod scribe;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bevy::{
     ecs::system::SystemParam,
     input_focus::{InputFocus, tab_navigation::TabGroup},
     picking::hover::Hovered,
     prelude::*,
+    time::common_conditions::on_timer,
     ui::{InteractionDisabled, RelativeCursorPosition},
     ui_widgets::{Activate, ScrollArea, ScrollbarDragState},
 };
@@ -30,12 +31,14 @@ use crate::{
     MenuScreen, Motion,
     chunks::TerrainQuery,
     climate::ClientClimate,
+    hud::Notice,
     i18n::{Lang, Locale, LocalizedText, Words},
     input::{Action, Input, Keymap},
     interaction::Pointer,
     map::Chart,
     prospecting::Prospecting,
     session::SessionResources,
+    shafts::{Diagnosis, Drivetrain, Shafts},
     ui::{Displayed, Embedded, ItemIcons, ScrollTrack, Style, UiFont, palette},
 };
 
@@ -66,10 +69,19 @@ impl Plugin for HandbookPlugin {
                         .before(Reader::turn)
                         .run_if(resource_exists::<Achieved>),
                     (
+                        // Whoever opens the page reads what is wrong right now.
+                        Diagnosis::update.run_if(
+                            state_changed::<MenuScreen>
+                                .or_else(on_timer(Reader::NEWS)),
+                        ),
                         Reader::turn.run_if(
-                            resource_exists_and_changed::<Reader>.or_else(
-                                resource_exists_and_changed::<Achieved>,
-                            ),
+                            resource_exists_and_changed::<Reader>
+                                .or_else(
+                                    resource_exists_and_changed::<Achieved>,
+                                )
+                                .or_else(
+                                    resource_exists_and_changed::<Diagnosis>,
+                                ),
                         ),
                         Reader::go_on.run_if(any_with_component::<Unfinished>),
                         BackButton::follow
@@ -246,6 +258,8 @@ struct Subject<'w, 's> {
     slots: Query<'w, 's, (&'static Displayed, &'static RelativeCursorPosition)>,
     motion: Res<'w, Motion>,
     terrain: TerrainQuery<'w>,
+    train: Drivetrain<'w, 's>,
+    notice: Res<'w, Notice>,
 }
 
 impl Subject<'_, '_> {
@@ -256,6 +270,15 @@ impl Subject<'_, '_> {
             let mut slots = self.slots.iter();
             let (shown, _) = slots.find(|(_, pos)| pos.cursor_over())?;
             return Some(Page::Item(shown.0?.item));
+        }
+        // Something has broken a moment ago, or the player looks at a mill that does not work
+        // as it should.
+        let aimed = self.train.aimed().is_some_and(|at| self.train.ails(at));
+        let broken = self.notice.key().is_some_and(Shafts::is_break);
+        if aimed || broken {
+            let mut guides = content.handbook.guides.iter();
+            let page = guides.position(|it| it.diagnosis);
+            return page.map(Page::Guide);
         }
         let block = Pointer::aimed(&self.motion, &self.terrain)?;
         content.handbook.page(block, content)
@@ -275,6 +298,7 @@ struct Library<'w> {
     achieved: Res<'w, Achieved>,
     chart: Option<Res<'w, Chart>>,
     prospecting: Res<'w, Prospecting>,
+    diagnosis: Res<'w, Diagnosis>,
 }
 
 impl Reader {
@@ -282,6 +306,8 @@ impl Reader {
     const HEIGHT: f32 = 580.;
     /// The panel sits above the middle, so that the hotbar stays in view below it.
     const RAISED: f32 = 20.;
+    /// How often the page about the shafts looks at them again.
+    const NEWS: Duration = Duration::from_millis(500);
 
     /// Go to a page and remember the last one.
     fn visit(&mut self, page: Page) {
@@ -422,7 +448,11 @@ impl Reader {
                 rows.follow(&mut contents, open, book);
             }
             scroll.y = 0.;
-        } else if matches!(open, Page::Item(_)) {
+        } else if matches!(open, Page::Item(_))
+            || !reader.is_changed()
+                && !library.achieved.is_changed()
+                && !library.examines(open)
+        {
             // It has no goals, and a long one would start over.
             return;
         }
@@ -481,6 +511,15 @@ impl Reader {
 }
 
 impl Library<'_> {
+    /// Tell whether a page shows what is wrong with the shafts.
+    fn examines(&self, page: Page) -> bool {
+        let Page::Guide(index) = page else {
+            return false;
+        };
+        let guide = self.content.0.handbook.guides.get(index);
+        guide.is_some_and(|it| it.diagnosis)
+    }
+
     /// Collect everything that this page can show.
     fn sheet<'a>(&'a self, book: &'a Book, open: Page) -> Sheet<'a> {
         let scribe = Scribe {
@@ -504,6 +543,7 @@ impl Library<'_> {
             .deeds(&self.achieved.0)
             .mapped(Chart::exists(self.chart.as_ref().map(Res::clone)))
             .nodes(self.prospecting.has_nodes())
+            .diagnosis(&self.diagnosis)
             .build()
     }
 

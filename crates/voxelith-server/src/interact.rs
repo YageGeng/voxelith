@@ -196,6 +196,16 @@ impl Interactions<'_, '_> {
                 let at = pos.0.as_dvec3() + DVec3::new(0.5, 1., 0.5);
                 self.voices.noise(noise, at);
             },
+            BlockRole::Lever => {
+                let moved = self.edits.shift(pos);
+                moved.map_err(|reason| ("shift", reason))?;
+                self.voices.noise(Noise::Shift, pos.0.as_dvec3() + 0.5);
+            },
+            BlockRole::Pulley => {
+                let done = self.edits.strap(id, pos, player, pose, slot);
+                done.map_err(|reason| ("strap", reason))?;
+                self.voices.noise(Noise::Shift, pos.0.as_dvec3() + 0.5);
+            },
             BlockRole::Pile => self.edits.tend_pile(id, pos, slot, player),
             BlockRole::Mould => {
                 // Pouring takes a timed HoldUse. A click only takes the piece out.

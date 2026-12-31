@@ -705,7 +705,8 @@ impl ChunkMessages<'_, '_> {
                 CellNote::Barrel(barrel) => {
                     barrels.insert(index, barrel);
                 },
-                CellNote::Rope(_) => {},
+                // Straps come together with their shafts.
+                CellNote::Rope(_) | CellNote::Strap(_) => {},
             }
         }
         let blocks = &self.content.0.blocks;

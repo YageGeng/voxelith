@@ -1,0 +1,17 @@
+{
+  "blocks": ["helve-hammer-late"],
+  "part": "machine",
+  "shaft": "side",
+  "model": "power/helve-cam",
+  "arm": "power/helve-arm",
+  "next": "helve-hammer",
+  "machine": {
+    "labor": "hammer",
+    "kw": 3,
+    "rated_rpm": 10,
+    "least_rpm": 4,
+    "tier": 3,
+    "cams": 3,
+    "phase": 0.5
+  }
+}

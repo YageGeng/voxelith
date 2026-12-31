@@ -461,7 +461,7 @@ fn duplicate_work_is_corrupt() {
         "test:blank",
         [0u8; 4],
         0f64,
-        [0u8; 6],
+        [0u8; 7],
         vec![work; 2],
         [0u8; 4],
     ))

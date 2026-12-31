@@ -1,0 +1,5 @@
+{
+  "shape": ["IAI"],
+  "keys": {"I": {"tag": "bronze-ingots"}, "A": "axle"},
+  "output": {"item": "bronze-gears", "count": 1}
+}

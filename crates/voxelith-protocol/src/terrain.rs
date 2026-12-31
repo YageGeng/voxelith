@@ -321,6 +321,7 @@ impl TerrainEvent {
                     CellNote::Barrel(_) => Self::BARREL,
                     CellNote::Blank(_)
                     | CellNote::Rope(_)
+                    | CellNote::Strap(_)
                     | CellNote::Sign(_) => 1,
                 };
                 data.cells.inner.len()

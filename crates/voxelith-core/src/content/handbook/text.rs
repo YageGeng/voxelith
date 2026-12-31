@@ -9,8 +9,8 @@ use crate::{
     Content, ContentError, Duct, Exposure, Farm, Flow, FoodDef, Forge, Garment,
     HOURS_PER_DAY, Hive, Individual, Ingredient, ItemDef, ItemId, ItemStack,
     MapTile, Night, Nutrition, Pen, PowerPart, Quality, Readings, RecipeInput,
-    Room, Samples, SignText, Stall, Territory, Translations, UseAction, Vitals,
-    Waypoints, WeaponDef,
+    Room, Samples, SignText, Stall, Strap, Territory, Translations, UseAction,
+    Vitals, Waypoints, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -349,6 +349,7 @@ impl GuideWriter<'_> {
             ("channel", field) => Flow::rule(field),
             ("duct", field) => Duct::rule(field),
             ("shaft", field) => PowerPart::rule(field),
+            ("strap", field) => Strap::rule(field),
             ("territory", field) => Territory::rule(field),
             ("sign", field) => SignText::rule(field),
             ("quality", field) => Quality::rule(field),
@@ -438,6 +439,7 @@ impl GuideWriter<'_> {
             .or_else(|| self.content.power.part(block?)?.quote(field))
             .or_else(|| metals.get(item?)?.quote(field))
             .or_else(|| self.content.liquids.full(item?)?.quote(field))
+            .or_else(|| self.content.straps.kind(item?)?.quote(field))
             .or_else(|| traps.of(block?)?.quote(field))
             .or_else(|| animals.def(animals.id(code)?)?.quote(field));
         if quoted.is_some() {

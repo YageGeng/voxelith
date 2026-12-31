@@ -3,7 +3,7 @@ use super::{
     BlockRegistry, Content, ContentError, Furniture, StoreKind, Trap,
     pack::PackLoader,
 };
-use crate::{BlockId, Hearth, Task};
+use crate::{BlockId, Hearth, PartKind, Task};
 
 /// What a right click on a block is about, before anybody looks at the hands.
 ///
@@ -42,6 +42,10 @@ pub enum BlockRole {
     Bellows,
     /// Holds liquid and whatever soaks in it.
     Barrel,
+    /// Changes its gear or its cams, but only while its shaft stands still.
+    Lever,
+    /// Carries a belt or a chain.
+    Pulley,
     /// Firewood in a pile, cold or burning.
     Pile,
     /// A mould on the ground, with or without metal in it.
@@ -84,6 +88,8 @@ impl BlockRole {
             | Self::Anvil
             | Self::Bellows
             | Self::Barrel
+            | Self::Lever
+            | Self::Pulley
             | Self::Kiln
             | Self::Pile
             | Self::Mould => true,
@@ -122,6 +128,8 @@ impl BlockRole {
             | Self::Blank
             | Self::Bellows
             | Self::Barrel
+            | Self::Lever
+            | Self::Pulley
             | Self::Kiln
             | Self::Field
             | Self::Ground
@@ -135,8 +143,22 @@ impl BlockRole {
 }
 
 impl Content {
-    /// Find out what a block is there for. The first role counts if several would fit.
+    /// Find out what a block is there for. Whatever moves a shaft is there for nothing else,
+    /// see [`Self::check_roles`].
     pub fn role(&self, block: BlockId) -> BlockRole {
+        let part = self.power.part(block);
+        if self.power.shifted(block).is_some() {
+            BlockRole::Lever
+        } else if part.is_some_and(|it| it.kind == PartKind::Pulley) {
+            BlockRole::Pulley
+        } else {
+            self.other_role(block)
+        }
+    }
+
+    /// Find out what a block is there for if nobody asks about gears and straps. The first role
+    /// counts if several would fit.
+    fn other_role(&self, block: BlockId) -> BlockRole {
         let Some(def) = self.blocks.def(block) else {
             return BlockRole::Plain;
         };
@@ -193,11 +215,9 @@ impl Content {
         }
         // Hands only fill and empty a machine, whatever it does with that. A hammer has nothing
         // for them.
-        if let Some(machine) = self.power.machine(block) {
-            return match machine.task {
-                Task::Batches { .. } => BlockRole::Container,
-                Task::Beats { .. } => BlockRole::Plain,
-            };
+        let machine = self.power.machine(block);
+        if machine.is_some_and(|it| matches!(it.task, Task::Batches { .. })) {
+            return BlockRole::Container;
         }
         // A full trough and an empty nest have nothing for the hands, but a name.
         let store = self.stables.at(block).next();
@@ -243,8 +263,8 @@ impl Content {
         BlockRole::Plain
     }
 
-    /// Refuse bellows and barrels that hands need for something else. Only all books together
-    /// tell.
+    /// Refuse bellows, barrels, levers and pulleys that hands need for something else, or that
+    /// have something else to remember. Only all books together tell.
     pub(super) fn check_roles(
         &self,
         packs: &[PackLoader],
@@ -255,10 +275,15 @@ impl Content {
                 (def.barrel().is_some(), "craft.barrel", BlockRole::Barrel),
             ];
             let machine = self.power.machine(id).is_some();
-            let taken = uses.into_iter().find(|(wanted, _, role)| {
-                *wanted && (machine || self.role(id) != *role)
-            });
-            if let Some((_, key, _)) = taken {
+            let role = self.role(id);
+            let taken = uses
+                .into_iter()
+                .find(|(wanted, _, own)| *wanted && (machine || role != *own))
+                .map(|it| it.1);
+            let moves = matches!(role, BlockRole::Lever | BlockRole::Pulley);
+            let busy = moves && self.other_role(id) != BlockRole::Plain;
+            let taken = taken.or(busy.then_some("state"));
+            if let Some(key) = taken {
                 let reason = "the block has another use";
                 return BlockRegistry::blame(
                     packs,

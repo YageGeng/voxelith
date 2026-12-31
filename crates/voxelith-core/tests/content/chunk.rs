@@ -1,11 +1,11 @@
 //! Chunk cell state and the trailing tables in saved chunks.
 use std::{path::Path, sync::Arc};
 
-use glam::{DVec3, Vec3};
+use glam::{DVec3, IVec3, Vec3};
 use voxelith_core::{
-    BlockId, CELL_COUNT, CellState, ChestSlots, Chunk, ChunkCells,
+    BlockId, CELL_COUNT, CellNote, CellState, ChestSlots, Chunk, ChunkCells,
     ChunkStorage, CodecError, Content, ContentError, EnvOffset, ItemStack,
-    LocalIndex, Meal, SavedItem,
+    LocalIndex, Meal, SavedItem, Strung,
 };
 
 use super::Fixtures;
@@ -526,4 +526,28 @@ fn saved_items_survive_content_reorder() {
     assert!(
         matches!(content.reordered(&blocks, &codes), Err(ContentError::MissingItems(missing)) if missing == ["test:missing"])
     );
+}
+
+/// A strap comes back from the disk only as players could have hung it up: with as many pieces
+/// as its way takes, and across the shaft of its pulley.
+#[test]
+fn only_sound_straps_come_back() {
+    let content = Fixtures::bundled();
+    let pulley = content.blocks.id("base:pulley").unwrap();
+    let chain = content.items.id("base:iron-chain").unwrap();
+    let hang = |way: IVec3, count: u16| {
+        let at = LocalIndex(9);
+        let mut chunk = Chunk::uniform(BlockId::AIR);
+        chunk.set_environment(at, pulley);
+        let stack = ItemStack::fresh(chain, count, &content).unwrap();
+        let strung = Strung { way, stack };
+        chunk.set_note(at, Some(CellNote::Strap(strung)));
+        let bytes = chunk.to_saved_bytes(&content);
+        let read = Chunk::from_saved_bytes(&bytes, &content).unwrap();
+        read.strap(at).map(|it| it.stack.count)
+    };
+    let across = IVec3::X * 6;
+    assert_eq!(hang(across, 2), Some(2));
+    assert_eq!(hang(across, 17), None);
+    assert_eq!(hang(IVec3::Z * 6, 2), None);
 }

@@ -353,6 +353,12 @@ pub enum Noise {
     Crushing,
     /// A shaft breaks, or a storm takes sails away.
     Snap,
+    /// The teeth of a gear break off.
+    Strip,
+    /// A chain breaks.
+    Chain,
+    /// Gears slide into each other, cams take another place, or a strap goes on or off.
+    Shift,
     /// Air rushes out of bellows into the coals.
     Bellows,
     /// The head of a helve hammer comes down on a bloom.

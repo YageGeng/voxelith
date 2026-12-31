@@ -13,8 +13,8 @@ use super::{
     AnimalBook, BlockRegistry, CastBook, ContentError, Crop, FoodDef, Handbook,
     ItemId, ItemRegistry, LiquidBook, MealBook, MetalBook, MotionBook,
     PatternLinks, PowerBook, ProcessBook, RecipeBook, SmithingBook, StableBook,
-    SteepBook, TagId, TraderBook, Translations, TrapBook, blocks::BlockLinks,
-    colormap::Colormaps, def::Remap,
+    SteepBook, StrapBook, TagId, TraderBook, Translations, TrapBook,
+    blocks::BlockLinks, colormap::Colormaps, def::Remap,
 };
 use crate::{Apiary, BlockId, FireContent, Kiln};
 
@@ -79,7 +79,7 @@ impl PackLoader {
     const TEXTURES: &str = "textures";
     const WORLDGEN: &str = "worldgen";
     /// The directories that give a pack a purpose.
-    const CONTENT: [&str; 27] = [
+    const CONTENT: [&str; 28] = [
         AnimalBook::DIRECTORY,
         <Option<Apiary>>::DIRECTORY,
         BlockRegistry::DIRECTORY,
@@ -94,6 +94,7 @@ impl PackLoader {
         PatternLinks::STONE,
         Translations::DIRECTORY,
         LiquidBook::DIRECTORY,
+        StrapBook::DIRECTORY,
         MealBook::DIRECTORY,
         MetalBook::DIRECTORY,
         Self::MODELS,

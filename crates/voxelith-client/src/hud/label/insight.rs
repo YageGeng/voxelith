@@ -241,6 +241,8 @@ impl Surroundings<'_, '_> {
         if let Aim::Station { pos, .. }
         | Aim::Container { pos, .. }
         | Aim::Fixture(pos)
+        | Aim::Lever(pos)
+        | Aim::Pulley(pos)
         | Aim::Shaft(pos) = *aim
             && let Some(news) = self.train.at(pos)
         {

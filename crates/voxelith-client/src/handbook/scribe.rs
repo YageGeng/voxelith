@@ -524,6 +524,14 @@ impl<'a> Scribe<'a> {
                 facts.push(self.words.format("handbook.rows", &args));
             }
         }
+        if let Some(strap) = self.content.straps.kind(id) {
+            let loss = (strap.loss * 1000.).round() / 10.;
+            let args = [
+                ("loss", loss.to_string()),
+                ("limit", strap.limit.to_string()),
+            ];
+            facts.push(self.words.format("handbook.strap", &args));
+        }
         if let Some(food) = def.food {
             facts.extend(self.food(&food));
         }
@@ -745,6 +753,8 @@ impl<'a> Scribe<'a> {
                 } else {
                     "handbook.places"
                 }
+            } else if self.content.straps.kind(id).is_some() {
+                "handbook.hooks"
             } else if self.is_for_later(def) {
                 "handbook.keeps"
             } else {
@@ -1009,6 +1019,7 @@ mod tests {
             ),
             ("base:arrow", "弓射出去的箭，没断的还能捡回来。"),
             ("base:windmill-sail", "对准风车轮毂按住右键装上去。"),
+            ("base:iron-chain", "对准带轮按右键挂上去。"),
         ] {
             let id = content.items.id(code).unwrap();
             assert_eq!(scribe.idle(id), use_, "{code}");

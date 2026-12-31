@@ -7,16 +7,17 @@ use bevy::{
     platform::collections::HashMap,
     prelude::*,
 };
+use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{GameTime, Latitude, Season, WeatherInstant};
 use voxelith_core::{
     AnvilView, Balance, BlockId, BlockPos, ChestSlots, Content, Drive, Feat,
-    ItemStack, Load, Machine, PartKind, PowerNode, Pull, Task, Trouble,
-    WindSite, Windmill, approach,
+    ItemStack, Load, Machine, PartKind, PowerLand, PowerNetwork, PowerNode,
+    Task, Trouble, WindSite, Windmill, approach,
 };
-use voxelith_protocol::{EngineState, Noise, PlayerPose};
+use voxelith_protocol::{EngineState, Noise, PlayerPose, ShaftBreak};
 
-use super::{Engine, Machinery, Network};
+use super::{Engine, Machinery, Network, Piece, Yard};
 use crate::{
     ChunkMap, ColumnLoader, DropSpawn, PlayerInventory, WorldClock,
     environment::Environment, reports::Reports, terrain::TerrainWriter,
@@ -33,6 +34,7 @@ pub(crate) struct Bystanders<'w, 's> {
     >,
     reports: Reports<'w>,
     voices: Voices<'w, 's>,
+    breaks: MessageWriter<'w, ToClients<ShaftBreak>>,
 }
 
 /// The land and the sky around the mills at one moment.
@@ -60,6 +62,8 @@ enum Done {
         slots: ChestSlots,
         /// What players learn from it.
         feat: Feat,
+        /// Another kind of machine works on the same network.
+        mixed: bool,
     },
     /// A hammer has come down on an anvil so many times.
     Blows {
@@ -98,6 +102,17 @@ impl Machinery {
         } = &mut terrain;
         let machinery = &mut **machinery;
         machinery.rebuild(chunks, &registry.0);
+        let frayed = std::mem::take(&mut machinery.frayed);
+        if !frayed.is_empty() {
+            for pos in frayed {
+                if let Some(strap) = terrain.untie(pos) {
+                    let drop = DropSpawn::at_block(pos, strap);
+                    terrain.drops.writer.write(drop);
+                }
+            }
+            // The next step searches these networks again.
+            return;
+        }
         if clock.paused() || machinery.networks.is_empty() {
             return;
         }
@@ -109,7 +124,7 @@ impl Machinery {
         let time = clock.time();
         let mut breaks = Vec::new();
         let mut worked = Vec::new();
-        {
+        let flips = {
             let land = Land::builder()
                 .chunks(chunks)
                 .content(&registry.0)
@@ -120,8 +135,8 @@ impl Machinery {
                 .hubs(&hubs)
                 .build();
             machinery.look_around(fixed.delta_secs(), &land);
-            for number in due {
-                let Some(network) = machinery.networks.get_mut(&number) else {
+            for number in &due {
+                let Some(network) = machinery.networks.get_mut(number) else {
                     continue;
                 };
                 let seconds = std::mem::take(&mut network.waited);
@@ -129,12 +144,25 @@ impl Machinery {
                 breaks.extend(network.weaken(seconds));
                 worked.extend(network.work(seconds, &land));
             }
-        }
+            let yard = Yard {
+                chunks,
+                content: &registry.0,
+            };
+            machinery.flips(fixed.delta_secs(), &due, &yard)
+        };
         for done in worked {
             match done {
-                Done::Batch { pos, slots, feat } => {
+                Done::Batch {
+                    pos,
+                    slots,
+                    feat,
+                    mixed,
+                } => {
                     terrain.chunks.set_chest(pos, slots, &terrain.registry.0);
                     around.notice(pos, feat);
+                    if mixed {
+                        around.notice(pos, Feat::Workshop);
+                    }
                 },
                 Done::Blows {
                     pos,
@@ -166,9 +194,24 @@ impl Machinery {
                 },
             }
         }
-        for pos in breaks {
-            around.voices.noise(Noise::Snap, pos.0.as_dvec3() + 0.5);
-            terrain.wreck(&mut environment, pos);
+        for it in breaks {
+            if let Some(news) = terrain.wreck(&mut environment, it) {
+                let at = it.pos.0.as_dvec3() + 0.5;
+                around.voices.noise(news.noise, at);
+                around.tell(news);
+            }
+        }
+        for pos in flips {
+            let next = terrain.block(pos).and_then(|block| {
+                let next = terrain.registry.0.power.next(block)?;
+                Some((pos, next.into()))
+            });
+            // It can have broken in the same step.
+            if let Some(next) = next {
+                tracing::debug!("the part at {pos:?} changes by itself");
+                terrain.commit(&mut environment, &[next]);
+                around.voices.noise(Noise::Shift, pos.0.as_dvec3() + 0.5);
+            }
         }
     }
 
@@ -245,6 +288,13 @@ impl TerrainWriter<'_, '_> {
 }
 
 impl Bystanders<'_, '_> {
+    /// Tell everybody what has broken. Whoever has the network in sight can use that, however far
+    /// away it is.
+    fn tell(&mut self, message: ShaftBreak) {
+        let targets = SendTargets::CLIENTS_ONLY;
+        self.breaks.write(ToClients { targets, message });
+    }
+
     /// Refresh the screens of those who look into a machine, and tell its work to everybody
     /// around. Only the first time counts for each of them.
     fn notice(&mut self, pos: BlockPos, feat: Feat) {
@@ -261,10 +311,33 @@ impl Bystanders<'_, '_> {
 }
 
 impl TerrainWriter<'_, '_> {
-    /// Take away what has borne too much: the sails of a mill four by four, or else the whole
-    /// part, which falls down where it was.
-    fn wreck(&mut self, environment: &mut Environment, pos: BlockPos) {
-        let Some(block) = self.block(pos) else { return };
+    /// Take away what has borne too much: the sails of a mill four by four, a chain, or else
+    /// the whole part, which falls down where it was. Of a gear only some wood is left. Say
+    /// what is gone now, unless it was gone already.
+    fn wreck(
+        &mut self,
+        environment: &mut Environment,
+        Piece { pos, chain }: Piece,
+    ) -> Option<ShaftBreak> {
+        let block = self.block(pos)?;
+        let yard = Yard {
+            chunks: &self.chunks,
+            content: &self.registry.0,
+        };
+        let news = ShaftBreak::builder().pos(pos).block(block);
+        if chain {
+            tracing::info!("the chain at {pos:?} broke");
+            let end = yard.strap(pos).map(|it| BlockPos(pos.0 + it.way));
+            if let Some(strap) = self.untie(pos) {
+                self.drops.writer.write(DropSpawn::at_block(pos, strap));
+            }
+            let news = news.columns(self.machinery.columns_of(pos));
+            let near = std::iter::once(pos).chain(end).collect();
+            return Some(news.noise(Noise::Chain).near(near).build());
+        }
+        let near = PowerNetwork::joined(pos, &yard.content.power, &yard);
+        let mut near: Vec<_> = near.collect();
+        let news = news.columns(self.machinery.columns_of(pos));
         let content = &self.registry.0;
         let part = content.power.part(block);
         let mill = part.is_some_and(|it| matches!(it.kind, PartKind::Rotor(_)));
@@ -277,11 +350,23 @@ impl TerrainWriter<'_, '_> {
             "the {} at {pos:?} broke",
             content.blocks.def(block).map_or("part", |def| &def.code)
         );
+        // A hub stays where it is, and may stand alone.
+        near.extend(bare.map(|_| pos));
+        let news = news.near(near);
         let left = bare.unwrap_or(BlockId::AIR);
-        if bare.is_none() {
+        let scrap = content.power.scrap(block);
+        let stripped = !scrap.is_empty();
+        for &(item, count) in scrap {
+            if let Some(stack) = ItemStack::fresh(item, count, content) {
+                self.drops.writer.write(DropSpawn::at_block(pos, stack));
+            }
+        }
+        if bare.is_none() && !stripped {
             self.spill(pos, left.into(), pos, None, true);
         }
         self.commit(environment, &[(pos, left.into())]);
+        let noise = if stripped { Noise::Strip } else { Noise::Snap };
+        Some(news.noise(noise).build())
     }
 }
 
@@ -384,7 +469,7 @@ impl Network {
             if let Task::Beats { .. } = engine.kind.task {
                 engine.state = land.hammered(engine);
                 if engine.state == EngineState::Idle {
-                    engine.done = 0.;
+                    (engine.done, engine.spent) = (0., false);
                 }
                 continue;
             }
@@ -403,7 +488,10 @@ impl Network {
             }
             engine.state = match batch {
                 Some(_) => EngineState::Working,
-                None => EngineState::Idle,
+                None => {
+                    engine.spent = false;
+                    EngineState::Idle
+                },
             };
         }
         if !std::mem::replace(&mut self.clear, true) {
@@ -421,18 +509,38 @@ impl Network {
         if self.trouble.is_some_and(Trouble::holds) {
             // Whatever still turns only runs out.
             for engine in &mut self.engines {
-                engine.state = EngineState::Held;
+                if engine.state == EngineState::Working {
+                    engine.state = EngineState::Held;
+                }
             }
         }
+        self.turn(seconds)
+    }
+
+    /// Find out where the network comes to rest, and come nearer to that. Return the seconds
+    /// that count. Whatever a freewheel is about to let go of does nothing any more, because the
+    /// front of that must not turn it back.
+    fn turn(&mut self, seconds: f32) -> f32 {
         self.balance = self.rest();
+        if !self.balance.loose.is_empty() {
+            return 0.;
+        }
+        self.ease(seconds);
+        seconds
+    }
+
+    /// Come nearer to the speed at which everything is at rest. Flywheels make that slower.
+    fn ease(&mut self, seconds: f32) {
         let [quick, slow] = Self::EASE;
         let ease = if self.trouble.is_some() { quick } else { slow };
+        let ease = ease * (1. + self.balance.heft);
+        let before = self.rpm;
         self.rpm += (self.balance.speed - self.rpm) * approach(seconds, ease);
         // Nobody waits for the very end of a stop.
         if self.balance.speed <= 0. && self.rpm < 0.2 {
             self.rpm = 0.;
         }
-        seconds
+        self.advance(before, seconds);
     }
 
     /// Name what holds the network, whatever the wind does.
@@ -448,7 +556,8 @@ impl Network {
     /// Find the speed at which the network comes to rest under its present wind and work.
     fn rest(&mut self) -> Balance {
         if self.trouble.is_some_and(Trouble::holds) {
-            return Balance::default();
+            let still = Balance::builder().loaded(0.);
+            return still.heft(self.shafts.heft).build();
         }
         let drives = self.mills.iter().map(|mill| Drive {
             node: mill.node,
@@ -459,16 +568,102 @@ impl Network {
         let busy = self.engines.iter_mut();
         let mut busy: Vec<_> =
             busy.filter(|it| it.state == EngineState::Working).collect();
-        let pulls = busy.iter().map(|engine| Pull {
-            node: engine.node,
-            torque: Machine::torque(engine.kind.kw, engine.kind.rated_rpm),
-            least: engine.kind.least_rpm,
-        });
-        let balance = self.shafts.balance(&drives, &pulls.collect::<Vec<_>>());
-        for &place in &balance.shed {
-            if let Some(engine) = busy.get_mut(place) {
-                engine.state = EngineState::Slow;
+        let (nodes, rpm) = (&self.shafts.nodes, self.rpm);
+        let wheels = self.shafts.heft > 0.;
+        let pulls = busy.iter().map(|it| it.kind.pull(it.node));
+        let pulls: Vec<_> = pulls.collect();
+        let mut balance = self.shafts.balance(&drives, &pulls);
+        let mut states = vec![EngineState::Working; busy.len()];
+        let slipped = balance.slipped.iter().map(|it| it.0).collect();
+        for (places, state) in [
+            (&balance.shed, EngineState::Slow),
+            (&slipped, EngineState::Slipping),
+        ] {
+            for &place in places {
+                if let Some(here) = states.get_mut(place) {
+                    *here = state;
+                }
             }
+        }
+        // What the wind can do decides about the work, whatever the speed is, so that nothing ever
+        // comes and goes in the same wind. A flywheel only keeps the others at work until the
+        // shaft really is too slow, and only once. Afterwards they wait until it goes without.
+        let mut extras = Vec::new();
+        for (place, (engine, state)) in busy.iter_mut().zip(&states).enumerate()
+        {
+            let turn = nodes.get(engine.node).map_or(0., |it| it.turn.abs());
+            engine.spent &= *state != EngineState::Working;
+            if *state == EngineState::Working {
+                continue;
+            }
+            let runs = engine.kind.runs_at(rpm * turn);
+            if wheels && !engine.spent && runs {
+                extras.push(place);
+            } else {
+                engine.spent = true;
+            }
+        }
+        let helped = (!extras.is_empty()).then(|| self.shafts.runs_out());
+        extras.retain(|&place| {
+            let node = pulls.get(place).map(|it| it.node);
+            let helps = helped.as_ref().zip(node);
+            let helps = helps.and_then(|(helped, at)| helped.get(at).copied());
+            let helps = helps.unwrap_or_default();
+            if let Some(engine) = busy.get_mut(place) {
+                engine.spent |= !helps;
+            }
+            helps
+        });
+        while !extras.is_empty() {
+            let stays = states.iter().enumerate().filter(|&(place, state)| {
+                *state == EngineState::Working || extras.contains(&place)
+            });
+            let stays: Vec<_> = stays.map(|it| it.0).collect();
+            let some = stays.iter().filter_map(|place| {
+                let mut pull = *pulls.get(*place)?;
+                // The shaft is fast enough for them now.
+                pull.least = 0.;
+                pull.rank = u8::from(extras.contains(place));
+                Some(pull)
+            });
+            let some: Vec<_> = some.collect();
+            let mut coast = self.shafts.coast(rpm, &drives, &some);
+            // Nobody goes on whose strap is too weak, or whom only something in front of a
+            // freewheel could help.
+            let behind = self.shafts.behind(&coast.loose);
+            let gone = |place: usize| {
+                let mut slipped = coast.slipped.iter();
+                let node = pulls.get(place).map(|it| it.node);
+                slipped.any(|it| stays.get(it.0) == Some(&place))
+                    || node.and_then(|it| behind.get(it)).is_some_and(|it| *it)
+            };
+            let before = extras.len();
+            extras.retain(|&place| {
+                let is_gone = gone(place);
+                if let Some(engine) = busy.get_mut(place) {
+                    engine.spent |= is_gone;
+                }
+                !is_gone
+            });
+            if extras.len() < before {
+                continue;
+            }
+            for place in &extras {
+                if let Some(state) = states.get_mut(*place) {
+                    *state = EngineState::Working;
+                }
+            }
+            // Nobody gets faster by more work, and all straps that slip still do.
+            coast.speed = coast.speed.min(balance.speed);
+            coast.loaded = balance.loaded;
+            coast.loose.clone_from(&balance.loose);
+            coast.slipped.clone_from(&balance.slipped);
+            coast.slipped.retain(|it| !extras.contains(&it.0));
+            balance = coast;
+            break;
+        }
+        for (engine, state) in busy.iter_mut().zip(states) {
+            engine.state = state;
         }
         balance
     }
@@ -494,20 +689,55 @@ impl Network {
             self.recover(seconds);
             return;
         }
-        let nodes = &self.shafts.nodes;
-        for (node, &share) in nodes.iter().zip(&self.balance.strain) {
-            if let Some(borne) = self.strained.get_mut(&node.pos) {
+        let pieces: Vec<_> = self.pieces().collect();
+        for (piece, share, _) in pieces {
+            if let Some(borne) = self.strained.get_mut(&piece) {
                 *borne = (*borne + seconds * Self::wear(share)).max(0.);
             }
         }
+        let nodes = &self.shafts.nodes;
         for engine in &mut self.engines {
             if let Some(node) = nodes.get(engine.node)
                 && engine.state == EngineState::Working
+                && let Task::Batches { .. } = engine.kind.task
             {
                 let rpm = self.rpm * node.turn.abs();
                 engine.done += engine.kind.speed(rpm) * seconds;
             }
         }
+        self.advance(self.rpm, seconds);
+    }
+
+    /// Turn for some seconds on the way from an old speed to the present one, and let every
+    /// hammer at work count the cams that go by. Below its least speed the arm does not come up,
+    /// so only the time above that counts.
+    fn advance(&mut self, before: f32, seconds: f32) {
+        let start = self.turned;
+        // The first part has turned so often after some share of the time.
+        let after = |part: f32| {
+            let mean = before + (self.rpm - before) * part / 2.;
+            start + f64::from(mean * part * seconds / 60.)
+        };
+        for engine in &mut self.engines {
+            let turn = self.shafts.nodes.get(engine.node);
+            let turn = turn.map_or(0., |it| it.turn.abs());
+            let [old, new] = [before, self.rpm].map(|it| it * turn);
+            let least = (engine.kind.least_rpm - old) / (new - old);
+            let part = match [old, new].map(|it| engine.kind.runs_at(it)) {
+                [true, true] => [0., 1.],
+                [true, false] => [0., least],
+                [false, true] => [least, 1.],
+                [false, false] => continue,
+            };
+            if engine.state != EngineState::Working {
+                continue;
+            }
+            let [old, new] = part.map(|it| {
+                engine.kind.strokes(after(it) * f64::from(turn)).floor()
+            });
+            engine.done += (new - old) as f32;
+        }
+        self.turned = after(1.);
     }
 
     /// Let everything recover for some seconds in which nothing turns.
@@ -518,8 +748,26 @@ impl Network {
         });
     }
 
+    /// List everything that can break with what it bears, as a share of what it stands, and how
+    /// to call it when that is too much.
+    fn pieces(&self) -> impl Iterator<Item = (Piece, f32, Trouble)> {
+        let nodes = &self.shafts.nodes;
+        let parts = nodes.iter().zip(&self.balance.strain);
+        let parts = parts.map(|(node, &share)| {
+            let (pos, chain) = (node.pos, false);
+            (Piece { pos, chain }, share, Trouble::Strain(pos))
+        });
+        let chains = self.balance.links.iter().filter_map(|&(at, share)| {
+            let node = nodes.get(at)?;
+            let strap = node.strap.filter(|it| !it.slips)?;
+            let (pos, chain) = (strap.owner(node.pos), true);
+            Some((Piece { pos, chain }, share, Trouble::Taut(pos)))
+        });
+        parts.chain(chains)
+    }
+
     /// Count how long something has borne too much, and name what gives way now.
-    fn weaken(&mut self, seconds: f32) -> Option<BlockPos> {
+    fn weaken(&mut self, seconds: f32) -> Option<Piece> {
         if self.trouble.is_some_and(Trouble::holds) {
             self.recover(seconds);
             for mill in &mut self.mills {
@@ -530,15 +778,14 @@ impl Network {
         self.trouble = None;
         let [patience, _] = Self::PATIENCE;
         let mut strained = HashMap::new();
-        let mut first: Option<(f32, f32, BlockPos)> = None;
-        for (&share, node) in self.balance.strain.iter().zip(&self.shafts.nodes)
-        {
+        let mut first: Option<(f32, f32, Piece, Trouble)> = None;
+        for (piece, share, trouble) in self.pieces() {
             let pace = Self::wear(share);
-            let borne = self.strained.get(&node.pos).copied();
+            let borne = self.strained.get(&piece).copied();
             let borne = borne.unwrap_or_default();
             let worn = borne + seconds * pace;
             if worn > 0. {
-                strained.insert(node.pos, worn);
+                strained.insert(piece, worn);
             }
             // A short rest between two loads does not make up for them.
             if pace < 0. {
@@ -549,16 +796,16 @@ impl Network {
             // shaft than a gear.
             let left = (patience - borne) / pace;
             if first.is_none_or(|it| (left, -share) < (it.0, it.1)) {
-                first = Some((left, -share, node.pos));
+                first = Some((left, -share, piece, trouble));
             }
         }
         self.strained = strained;
-        if let Some((left, _, at)) = first {
-            self.trouble = Some(Trouble::Strain(at));
+        if let Some((left, _, piece, trouble)) = first {
+            self.trouble = Some(trouble);
             if left <= seconds {
                 // Whatever is left bears something else from now on.
                 self.strained.clear();
-                return Some(at);
+                return Some(piece);
             }
         }
         for mill in &mut self.mills {
@@ -571,8 +818,16 @@ impl Network {
             mill.torn += seconds;
             if mill.torn >= Self::STORM {
                 mill.torn = 0.;
-                return Some(mill.pos);
+                return Some(Piece {
+                    pos: mill.pos,
+                    chain: false,
+                });
             }
+        }
+        if let Some(belt) = self.balance.slipping().first()
+            && let Some(node) = self.shafts.nodes.get(*belt)
+        {
+            self.trouble = self.trouble.or(Some(Trouble::Slip(node.pos)));
         }
         None
     }
@@ -581,11 +836,18 @@ impl Network {
     fn work(&mut self, seconds: f32, land: &Land<'_>) -> Vec<Done> {
         let rpm = self.rpm;
         let nodes = &self.shafts.nodes;
+        let busy = self.engines.iter().filter(|it| {
+            let turn = nodes.get(it.node).map_or(0., |it| it.turn.abs());
+            it.state == EngineState::Working && it.kind.runs_at(rpm * turn)
+        });
+        let mut labors = busy.map(|it| it.kind.labor);
+        let first = labors.next();
+        let mixed = labors.any(|it| Some(it) != first);
         let engines = self.engines.iter_mut();
         engines
             .filter_map(|engine| {
                 let turn = nodes.get(engine.node)?.turn.abs();
-                engine.work(rpm * turn, seconds, land)
+                engine.work(rpm * turn, (seconds, mixed), land)
             })
             .collect()
     }
@@ -596,14 +858,13 @@ impl Engine {
     fn work(
         &mut self,
         rpm: f32,
-        seconds: f32,
+        (seconds, mixed): (f32, bool),
         land: &Land<'_>,
     ) -> Option<Done> {
         // Whatever is half done waits for the shaft.
         if self.state != EngineState::Working {
             return None;
         }
-        self.done += self.kind.speed(rpm) * seconds;
         if let Task::Beats { .. } = self.kind.task {
             let count = self.done.floor();
             self.done -= count;
@@ -618,6 +879,7 @@ impl Engine {
             };
             return (count > 0).then_some(blows);
         }
+        self.done += self.kind.speed(rpm) * seconds;
         let layout = self.layout?;
         let mut slots = land.chunks.chest(self.pos);
         let mut finished = false;
@@ -631,7 +893,12 @@ impl Engine {
             finished = true;
         }
         let (pos, feat) = (self.pos, self.kind.labor.feat());
-        finished.then_some(Done::Batch { pos, slots, feat })
+        finished.then_some(Done::Batch {
+            pos,
+            slots,
+            feat,
+            mixed,
+        })
     }
 }
 
@@ -639,9 +906,10 @@ impl Engine {
 mod tests {
     use std::time::Instant;
 
-    use voxelith_core::{ChunkPos, PowerNetwork};
+    use voxelith_core::{CellNote, ChunkPos, PowerNetwork, Strap, Strung};
 
     use super::*;
+    use crate::power::Yard;
     use crate::tests::Harness;
 
     /// Blocks in the air that belong to no server.
@@ -669,13 +937,34 @@ mod tests {
             chunk.set_environment(pos.local(), id.unwrap());
         }
 
+        /// Look at the blocks like a shaft.
+        fn yard(&self) -> Yard<'_> {
+            Yard {
+                chunks: &self.chunks,
+                content: &self.content,
+            }
+        }
+
+        /// Hang a strap up between two pulleys.
+        fn tie(&mut self, at: IVec3, way: IVec3, code: &str) {
+            let item = self.content.items.id(&format!("base:{code}")).unwrap();
+            let count = Strap::pieces(way);
+            let stack = ItemStack::fresh(item, count, &self.content).unwrap();
+            for (at, way) in [(at, way), (at + way, -way)] {
+                let pos = BlockPos(at);
+                let chunk = self.chunks.0.get_mut(&pos.chunk()).unwrap();
+                let note = CellNote::Strap(Strung { way, stack });
+                chunk.set_note(pos.local(), Some(note));
+            }
+        }
+
         /// Search the network from a cell.
         fn network(&self, pos: BlockPos) -> Network {
-            let shafts =
-                PowerNetwork::explore(pos, &self.content.power, |at| {
-                    self.chunks.block(at)
-                });
-            Network::new(shafts.unwrap(), &self.chunks, &self.content)
+            let yard = self.yard();
+            let shafts = PowerNetwork::explore(pos, &self.content.power, &yard);
+            let shafts = shafts.unwrap();
+            assert_eq!(shafts.edge, None);
+            Network::new(shafts, &self.chunks, &self.content)
         }
     }
 
@@ -691,8 +980,8 @@ mod tests {
         let blow = |network: &mut Network, wind: f32, seconds: u32| {
             network.mills[0].wind = wind;
             network.balance = network.rest();
-            let broken =
-                (0..seconds).filter_map(|_| network.weaken(1.)).collect();
+            let broken = (0..seconds).filter_map(|_| network.weaken(1.));
+            let broken: Vec<_> = broken.map(|it| it.pos).collect();
             (network.trouble, broken)
         };
         let calm = Windmill::STORM - 0.5;
@@ -727,16 +1016,989 @@ mod tests {
         network.balance.strain = vec![1.05, 1.8];
         assert_eq!([1.; 3].map(|it| network.weaken(it)), [None; 3]);
         assert_eq!(network.trouble, Some(Trouble::Strain(second)));
-        assert_eq!(network.weaken(1.), Some(second));
+        let whole = |pos| Piece { pos, chain: false };
+        assert_eq!(network.weaken(1.), Some(whole(second)));
         // The other one begins anew, because the break has changed what it bears.
         assert!(network.strained.is_empty());
         // Long steps break the same one as short steps.
         for step in [1., 0.1] {
-            let worn = [(first, 11.8), (second, 10.8)];
+            let worn = [(whole(first), 11.8), (whole(second), 10.8)];
             network.strained = worn.into_iter().collect();
             let broken = (0..10).find_map(|_| network.weaken(step));
-            assert_eq!(broken, Some(first), "{step}");
+            assert_eq!(broken, Some(whole(first)), "{step}");
         }
+    }
+
+    /// Hammers follow the angle of their shaft, so that two of them with half a stroke between
+    /// their cams take turns, however long the steps are.
+    #[test]
+    #[expect(clippy::cast_sign_loss, reason = "no hammer takes a blow back")]
+    fn hammers_take_turns() {
+        for step in [0.1, 0.05, 0.5] {
+            let mut shop = Shop::new();
+            let first = BlockPos(IVec3::new(8, 200, 8));
+            let second = BlockPos(first.0 - IVec3::X);
+            shop.put(first, "helve-hammer");
+            shop.put(second, "helve-hammer-late");
+            let mut network = shop.network(first);
+            network.rpm = 10.;
+            // No cam stands right at the arm, where the last digit of a sum would decide.
+            network.turned = 0.01;
+            for engine in &mut network.engines {
+                engine.state = EngineState::Working;
+            }
+            let mut blows = Vec::new();
+            let mut time = 0_f64;
+            while time < 20. {
+                network.advance(network.rpm, step as f32);
+                time += step;
+                for engine in &mut network.engines {
+                    let count = engine.done.floor();
+                    engine.done -= count;
+                    let blow = (time, engine.pos);
+                    blows.extend(std::iter::repeat_n(blow, count as usize));
+                }
+            }
+            // Three cams at ten turns in a minute give ten blows of each.
+            for pos in [first, second] {
+                let own = blows.iter().filter(|it| it.1 == pos).count();
+                assert!((9..=11).contains(&own), "{own} in steps of {step}");
+            }
+            // One comes a second after the other, and never both at once.
+            for pair in blows.windows(2) {
+                let [(before, one), (after, other)] = pair else {
+                    continue;
+                };
+                assert_ne!(one, other, "{step}");
+                assert!((after - before - 1.).abs() < step + 1e-6, "{pair:?}");
+            }
+        }
+    }
+
+    /// A flywheel makes a network slow to start and to stop, and keeps a machine at work for a
+    /// while that the wind can no longer turn. Afterwards that waits for enough wind.
+    #[test]
+    fn flywheels_carry_on() {
+        let run = |wheel: &str| {
+            let mut shop = Shop::new();
+            let hub = BlockPos(IVec3::new(8, 200, 8));
+            for (z, code) in
+                ["windmill-rotor-8", "gearbox-high", wheel, "angle-gear"]
+                    .into_iter()
+                    .enumerate()
+            {
+                shop.put(BlockPos(hub.0 - IVec3::Z * z as i32), code);
+            }
+            let saw = BlockPos(hub.0 + IVec3::new(1, 0, -3));
+            shop.put(saw, "frame-saw");
+            let mut network = shop.network(hub);
+            let mut step = |wind: f32, seconds: f32| {
+                network.mills[0].wind = wind;
+                network.engines[0].state = EngineState::Working;
+                network.balance = network.rest();
+                network.ease(seconds);
+                (network.engines[0].state, network.rpm)
+            };
+            let start = step(8., 2.).1;
+            for _ in 0..200 {
+                step(8., 1.);
+            }
+            assert_eq!(step(8., 1.).0, EngineState::Working);
+            // In this wind the saw is too much from the start.
+            let mut lasts = 0;
+            while step(2.6, 1.).0 == EngineState::Working {
+                lasts += 1;
+                assert!(lasts < 300);
+            }
+            for _ in 0..100 {
+                assert_eq!(step(2.6, 1.).0, EngineState::Slow);
+            }
+            assert_eq!(step(8., 1.).0, EngineState::Working);
+            (start, lasts)
+        };
+        let [bare, heavy] = ["axle", "flywheel"].map(run);
+        assert!(heavy.0 < bare.0 / 3., "{bare:?} {heavy:?}");
+        assert!(bare.1 == 0 && heavy.1 > 8, "{bare:?} {heavy:?}");
+    }
+
+    /// The brake with the flyballs holds on its own from the storm to the calm after it, and
+    /// changes only once at a time.
+    #[test]
+    fn storms_set_their_brake() {
+        let mut shop = Shop::new();
+        let hub = BlockPos(IVec3::new(8, 200, 8));
+        let brake = BlockPos(hub.0 - IVec3::Z);
+        let mut machinery = Machinery::default();
+        let content = Arc::clone(&shop.content);
+        let id =
+            |code: &str| content.blocks.id(&format!("base:{code}")).unwrap();
+        for (pos, code) in [(hub, "windmill-rotor-8"), (brake, "storm-brake")] {
+            shop.put(pos, code);
+            machinery.note(pos, [BlockId::AIR, id(code)], &content.power);
+        }
+        machinery.rebuild(&shop.chunks, &content);
+        let mut looks = Vec::new();
+        for wind in [14., 15.5, 15.5, 14., 14., 12., 12., 14.] {
+            let number = machinery.owners[&hub].0;
+            let network = machinery.networks.get_mut(&number).unwrap();
+            network.mills[0].wind = wind;
+            for pos in machinery.flips(1.1, &[number], &shop.yard()) {
+                let old = shop.chunks.block(pos).unwrap();
+                let new = content.power.next(old).unwrap();
+                let chunk = shop.chunks.0.get_mut(&pos.chunk()).unwrap();
+                chunk.set_environment(pos.local(), new);
+                machinery.note(pos, [old, new], &content.power);
+                machinery.rebuild(&shop.chunks, &content);
+            }
+            let number = machinery.owners[&hub].0;
+            looks.push(machinery.networks[&number].braked);
+        }
+        let held = [false, true, true, true, true, false, false, false];
+        assert_eq!(looks, held);
+    }
+
+    impl Machinery {
+        /// Let some seconds pass in a wind that never changes, and count the parts that have
+        /// changed by themselves in the meantime. Every machine has something to do.
+        fn blow(
+            &mut self,
+            shop: &mut Shop,
+            winds: &[(BlockPos, f32)],
+            seconds: u32,
+        ) -> usize {
+            const STEP: f32 = 0.1;
+            let content = Arc::clone(&shop.content);
+            let mut flips = 0;
+            for _ in 0..seconds * 10 {
+                self.rebuild(&shop.chunks, &content);
+                let due: Vec<_> = self.networks.keys().copied().collect();
+                for network in self.networks.values_mut() {
+                    for mill in &mut network.mills {
+                        let known = winds.iter().find(|it| it.0 == mill.pos);
+                        mill.wind = known.map_or(0., |it| it.1);
+                    }
+                    for engine in &mut network.engines {
+                        engine.state = EngineState::Working;
+                    }
+                    network.trouble = network.hindrance();
+                    // Otherwise the test would watch something that never turns.
+                    assert_ne!(network.trouble, Some(Trouble::Edge));
+                    network.turn(STEP);
+                }
+                for pos in self.flips(STEP, &due, &shop.yard()) {
+                    let old = shop.chunks.block(pos).unwrap();
+                    let new = content.power.next(old).unwrap();
+                    let chunk = shop.chunks.0.get_mut(&pos.chunk()).unwrap();
+                    chunk.set_environment(pos.local(), new);
+                    self.note(pos, [old, new], &content.power);
+                    flips += 1;
+                }
+            }
+            flips
+        }
+    }
+
+    impl Shop {
+        /// Put several blocks up, and tell the machinery.
+        fn rig(&mut self, parts: &[(IVec3, &str)]) -> Machinery {
+            let mut machinery = Machinery::default();
+            for &(at, code) in parts {
+                self.put(BlockPos(at), code);
+                let block = self.chunks.block(BlockPos(at)).unwrap();
+                let looks = [BlockId::AIR, block];
+                machinery.note(BlockPos(at), looks, &self.content.power);
+            }
+            machinery
+        }
+    }
+
+    /// A mill that cannot lift its own hammer runs free and fast, but would take help for that
+    /// as soon as it held on to the front again. So its freewheel stays loose.
+    #[test]
+    fn freewheels_make_up_their_mind() {
+        let hub = IVec3::new(8, 200, 8);
+        let back = hub - IVec3::Z * 8;
+        let mut shop = Shop::new();
+        let parts = [
+            (hub, "windmill-rotor-8"),
+            (hub - IVec3::Z, "axle"),
+            // Its front looks towards the larger mill.
+            (hub - IVec3::Z * 2, "freewheel-south"),
+            (hub - IVec3::Z * 3, "angle-gear"),
+            (hub - IVec3::Z * 3 + IVec3::X, "helve-hammer"),
+            (hub - IVec3::Z * 4, "axle"),
+            (hub - IVec3::Z * 5, "axle"),
+            (hub - IVec3::Z * 6, "axle"),
+            (hub - IVec3::Z * 7, "axle"),
+            (back, "windmill-rotor-4-south"),
+        ];
+        let mut machinery = shop.rig(&parts);
+        let winds = [(BlockPos(hub), 5.), (BlockPos(back), 6.)];
+        let flips = machinery.blow(&mut shop, &winds, 30);
+        assert!((1..=2).contains(&flips), "{flips} flips in half a minute");
+        let gap = BlockPos(hub - IVec3::Z * 2);
+        let wheel = shop.chunks.block(gap).unwrap();
+        let loose = shop.content.power.part(wheel).unwrap().kind;
+        assert_eq!(loose, PartKind::Freewheel { loose: true });
+        assert_eq!(machinery.networks.len(), 2);
+        let hammer = BlockPos(hub - IVec3::Z * 3 + IVec3::X);
+        let owner = machinery.owners[&hammer].0;
+        // Nobody helps the smaller mill with it.
+        let engine = &machinery.networks[&owner].engines[0];
+        assert_eq!(engine.state, EngineState::Slow);
+        // Without the hammer it helps the larger one, and stays with it.
+        let old = shop.chunks.block(hammer).unwrap();
+        let chunk = shop.chunks.0.get_mut(&hammer.chunk()).unwrap();
+        chunk.set_environment(hammer.local(), BlockId::AIR);
+        machinery.note(hammer, [old, BlockId::AIR], &shop.content.power);
+        let flips = machinery.blow(&mut shop, &winds, 30);
+        assert!(flips <= 1, "{flips} flips");
+        assert_eq!(machinery.networks.len(), 1);
+    }
+
+    /// A circle that jams behind a freewheel holds only what is behind it.
+    #[test]
+    fn freewheels_let_go_of_a_jam() {
+        let hub = IVec3::new(8, 200, 8);
+        let mut shop = Shop::new();
+        let mut parts = vec![
+            (hub, "windmill-rotor-8"),
+            (hub - IVec3::Z, "freewheel-south"),
+            (hub - IVec3::Z * 2, "angle-gear"),
+        ];
+        // Two boxes side by side in different gears.
+        let near = hub - IVec3::Z * 2;
+        for (x, code) in [(0, "gearbox"), (2, "gearbox-high")] {
+            parts.push((near + IVec3::new(x, 0, -1), code));
+        }
+        for z in [0, -2] {
+            parts.push((near + IVec3::new(1, 0, z), "axle-east"));
+            parts.push((near + IVec3::new(2, 0, z), "angle-gear"));
+        }
+        parts.push((near - IVec3::Z * 2, "angle-gear"));
+        let mut machinery = shop.rig(&parts);
+        let winds = [(BlockPos(hub), 8.)];
+        assert_eq!(machinery.blow(&mut shop, &winds, 10), 1);
+        let front = &machinery.networks[&machinery.owners[&BlockPos(hub)].0];
+        assert!(front.trouble.is_none() && front.rpm > 5., "{}", front.rpm);
+    }
+
+    /// A freewheel in a circle of shafts lets go for good if both ways want another speed,
+    /// wherever the mill is and whichever way the wheel looks.
+    #[test]
+    fn freewheels_open_a_jammed_circle() {
+        let near = IVec3::new(8, 200, 6);
+        for wheel in ["freewheel", "freewheel-south"] {
+            for side in [0, 2] {
+                let mut shop = Shop::new();
+                let hub = near + IVec3::new(side, 0, 1);
+                let mut parts = vec![
+                    (hub, "windmill-rotor-8"),
+                    (near - IVec3::Z, wheel),
+                    (near + IVec3::new(2, 0, -1), "gearbox-high"),
+                ];
+                for z in [0, -2] {
+                    parts.push((near + IVec3::new(0, 0, z), "angle-gear"));
+                    parts.push((near + IVec3::new(1, 0, z), "axle-east"));
+                    parts.push((near + IVec3::new(2, 0, z), "angle-gear"));
+                }
+                let mut machinery = shop.rig(&parts);
+                let winds = [(BlockPos(hub), 8.)];
+                let flips = machinery.blow(&mut shop, &winds, 30);
+                assert_eq!(flips, 1, "{wheel} with the mill at {side}");
+                let owner = machinery.owners[&BlockPos(hub)].0;
+                let network = &machinery.networks[&owner];
+                assert!(network.trouble.is_none() && network.rpm > 5.);
+            }
+        }
+    }
+
+    /// Two freewheels that catch hold in the same step close no circle that would jam.
+    #[test]
+    fn freewheels_close_no_circle_at_once() {
+        let near = IVec3::new(8, 200, 6);
+        let hub = near + IVec3::Z;
+        let mut shop = Shop::new();
+        let mut parts = vec![
+            (hub, "windmill-rotor-8"),
+            (near - IVec3::Z, "axle"),
+            (near - IVec3::Z * 2, "freewheel-loose"),
+            (near + IVec3::new(2, 0, -1), "gearbox-high"),
+            (near + IVec3::new(2, 0, -2), "freewheel-loose"),
+        ];
+        for z in [0, -3] {
+            parts.push((near + IVec3::new(0, 0, z), "angle-gear"));
+            parts.push((near + IVec3::new(1, 0, z), "axle-east"));
+            parts.push((near + IVec3::new(2, 0, z), "angle-gear"));
+        }
+        let mut machinery = shop.rig(&parts);
+        let winds = [(BlockPos(hub), 8.)];
+        assert_eq!(machinery.blow(&mut shop, &winds, 30), 1);
+        assert_eq!(machinery.networks.len(), 1);
+        let owner = machinery.owners[&BlockPos(hub)].0;
+        assert!(machinery.networks[&owner].trouble.is_none());
+    }
+
+    /// Two halves that are fine on their own can be too much for one network. The freewheel
+    /// between them finds that out once and for all.
+    #[test]
+    fn freewheels_refuse_wild_gears() {
+        for code in ["bronze-gearbox-high", "bronze-gearbox-low"] {
+            let mut shop = Shop::new();
+            let hub = IVec3::new(8, 200, 8);
+            let mut parts = vec![(hub, "windmill-rotor-8")];
+            for z in 1..=10 {
+                let code = if z == 5 { "freewheel" } else { code };
+                parts.push((hub - IVec3::Z * z, code));
+            }
+            parts.push((hub - IVec3::Z * 11, "axle"));
+            let mut machinery = shop.rig(&parts);
+            let winds = [(BlockPos(hub), 8.)];
+            let flips = machinery.blow(&mut shop, &winds, 60);
+            assert_eq!(flips, 1, "{code}");
+            let owner = machinery.owners[&BlockPos(hub)].0;
+            assert!(machinery.networks[&owner].rpm > 5.);
+        }
+    }
+
+    /// A storm brake behind a freewheel minds the mill that it can hold. A storm at the front is
+    /// none of its business, and one at the back does not stop the front.
+    #[test]
+    fn storm_brakes_mind_their_own_mill() {
+        // The search begins at the larger one, so both ways matter.
+        for [near, far] in [
+            ["windmill-rotor-8", "windmill-rotor-4-south"],
+            ["windmill-rotor-4", "windmill-rotor-8-south"],
+        ] {
+            let mut shop = Shop::new();
+            let front = IVec3::new(8, 200, 8);
+            let back = front - IVec3::Z * 9;
+            let brake = BlockPos(front - IVec3::Z * 3);
+            let parts = [
+                (front, near),
+                (front - IVec3::Z, "axle"),
+                (front - IVec3::Z * 2, "freewheel-south"),
+                (brake.0, "storm-brake"),
+                (front - IVec3::Z * 4, "axle"),
+                (front - IVec3::Z * 5, "axle"),
+                (front - IVec3::Z * 6, "axle"),
+                // Three times as fast to the front of it.
+                (front - IVec3::Z * 7, "gearbox-high-south"),
+                (front - IVec3::Z * 8, "axle"),
+                (back, far),
+            ];
+            let mut machinery = shop.rig(&parts);
+            let holds = |shop: &Shop| {
+                let block = shop.chunks.block(brake).unwrap();
+                shop.content.power.part(block).unwrap().kind.holds()
+            };
+            let storm = [(BlockPos(front), 15.5), (BlockPos(back), 10.)];
+            let flips = machinery.blow(&mut shop, &storm, 60);
+            assert!(flips <= 2, "{flips} flips in a minute");
+            assert!(!holds(&shop) && machinery.networks.len() == 1);
+            // The other way round the brake holds, and the front goes on alone.
+            let storm = [(BlockPos(front), 8.), (BlockPos(back), 15.5)];
+            assert_eq!(machinery.blow(&mut shop, &storm, 60), 2);
+            assert!(holds(&shop));
+            let owner = machinery.owners[&BlockPos(front)].0;
+            assert!(machinery.networks[&owner].rpm > 5.);
+        }
+    }
+
+    /// Once a steady wind has blown for a while nothing comes and goes any more, however mills,
+    /// flywheels, freewheels, belts and machines are put together, and whatever wind there was
+    /// before. No belt bears more than it can, and nobody rests who could work as well.
+    #[test]
+    fn steady_winds_bring_rest() {
+        const PARTS: [&str; 11] = [
+            "axle",
+            "flywheel",
+            "flywheel",
+            "freewheel",
+            "freewheel-south",
+            "helve-hammer-east",
+            "helve-hammer-late-east",
+            "gearbox-high",
+            "bronze-gearbox-low",
+            "storm-brake",
+            "angle-gear",
+        ];
+        for case in 0..120 {
+            // The digits of a simple generator, the same ones every time.
+            let mut seed = case * 7919 + 17;
+            let mut pick = |many: usize| {
+                seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648_u64;
+                (seed >> 12) as usize % many
+            };
+            let mut shop = Shop::new();
+            let mut parts = Vec::new();
+            let mut hubs = Vec::new();
+            let mut plan = String::new();
+            // Two or three shafts side by side, with belts between them anywhere.
+            let lines = 2 + pick(2);
+            let slots = [1 + pick(5), 1 + pick(5)];
+            let place = |line: usize, slot: usize| {
+                IVec3::new(4 + 6 * line as i32, 200, 14 - slot as i32)
+            };
+            for line in 0..lines {
+                let hub = place(line, 0);
+                hubs.push(BlockPos(hub));
+                let sails = ["windmill-rotor-8", "windmill-rotor-4"][pick(2)];
+                parts.push((hub, sails));
+                plan += &format!("| {sails}");
+                let ties = [line < 2, line > 0 && lines > 2];
+                let ties = ties.into_iter().zip(slots);
+                let ties: Vec<_> =
+                    ties.filter(|it| it.0).map(|it| it.1).collect();
+                for slot in 1..=6 {
+                    let at = place(line, slot);
+                    let code = if ties.contains(&slot) {
+                        "pulley"
+                    } else {
+                        PARTS[pick(PARTS.len())]
+                    };
+                    parts.push((at, code));
+                    if code == "angle-gear" {
+                        parts.push((at - IVec3::Y, "millstone"));
+                    }
+                    plan += &format!(" {code}");
+                }
+            }
+            let mut machinery = shop.rig(&parts);
+            // Each pulley only has room for one of them.
+            let ties = if slots[0] == slots[1] { 1 } else { lines - 1 };
+            for (line, &slot) in slots.iter().enumerate().take(ties) {
+                let strap = ["leather-belt", "iron-chain"][pick(2)];
+                shop.tie(place(line, slot), IVec3::X * 6, strap);
+                plan += &format!(" {strap}");
+            }
+            let mut wind = || {
+                let winds =
+                    hubs.iter().map(|&it| (it, 3. + pick(28) as f32 / 2.));
+                winds.collect::<Vec<_>>()
+            };
+            let [before, after] = [wind(), wind()];
+            machinery.blow(&mut shop, &before, 40);
+            machinery.blow(&mut shop, &after, 240);
+            let states = |machinery: &Machinery| {
+                let all =
+                    machinery.networks.values().flat_map(|it| &it.engines);
+                let mut all: Vec<_> =
+                    all.map(|it| (it.pos.0.to_array(), it.state)).collect();
+                all.sort_unstable_by_key(|it| it.0);
+                format!("{all:?}")
+            };
+            // Nobody rests who could work together with all that do.
+            for network in machinery.networks.values() {
+                let drives = network.mills.iter().map(|mill| Drive {
+                    node: mill.node,
+                    stall: mill.kind.stall(mill.wind),
+                    free: mill.kind.free_rpm(mill.wind),
+                });
+                let drives: Vec<_> = drives.collect();
+                let (busy, idle): (Vec<&Engine>, Vec<&Engine>) = network
+                    .engines
+                    .iter()
+                    .partition(|it| it.state == EngineState::Working);
+                for own in idle {
+                    let all = busy.iter().copied().chain([own]);
+                    let pulls: Vec<_> =
+                        all.map(|it| it.kind.pull(it.node)).collect();
+                    let balance = network.shafts.balance(&drives, &pulls);
+                    assert!(
+                        !balance.shed.is_empty() || !balance.slipped.is_empty(),
+                        "case {case}: {plan} in {after:?}: {:?} could work",
+                        own.pos
+                    );
+                }
+            }
+            let old = states(&machinery);
+            for _ in 0..10 {
+                let flips = machinery.blow(&mut shop, &after, 1);
+                for network in machinery.networks.values() {
+                    let nodes = &network.shafts.nodes;
+                    let slips = network.balance.links.iter().filter(|it| {
+                        nodes[it.0].strap.is_some_and(|it| it.slips)
+                    });
+                    let most = slips.map(|it| it.1).fold(0., f32::max);
+                    assert!(most <= 1.0001, "case {case}: {plan} {most}");
+                }
+                let new = states(&machinery);
+                assert!(
+                    flips == 0 && old == new,
+                    "case {case}: {plan} in {before:?} and then {after:?}: {flips} flips, {old} {new}"
+                );
+            }
+            // Once the wind dies only those go on that some flywheel can reach.
+            let calm: Vec<_> = hubs.iter().map(|&it| (it, 0.)).collect();
+            for _ in 0..3 {
+                machinery.blow(&mut shop, &calm, 1);
+                for network in machinery.networks.values() {
+                    let helped = network.shafts.runs_out();
+                    let cheats = network.engines.iter().find(|it| {
+                        it.state == EngineState::Working && !helped[it.node]
+                    });
+                    let cheats = cheats.map(|it| it.pos);
+                    assert_eq!(cheats, None, "case {case}: {plan}");
+                }
+            }
+        }
+    }
+
+    /// Two flywheels share the work behind a freewheel only if both are there. Otherwise the belt
+    /// would carry less than it has to, and the hammer would go on after the wind.
+    #[test]
+    fn flywheels_do_not_cheat_together() {
+        for (code, works) in [("freewheel", false), ("clutch", true)] {
+            let mut shop = Shop::new();
+            let hub = IVec3::new(8, 200, 8);
+            let side = hub + IVec3::X * 5;
+            let parts = [
+                (hub, "windmill-rotor-8"),
+                (hub - IVec3::Z, "pulley"),
+                (side - IVec3::Z, "pulley"),
+                (side - IVec3::Z * 2, "flywheel"),
+                (hub - IVec3::Z * 2, "helve-hammer-east"),
+                (hub - IVec3::Z * 3, code),
+                (hub - IVec3::Z * 4, "flywheel"),
+            ];
+            drop(shop.rig(&parts));
+            shop.tie(hub - IVec3::Z, IVec3::X * 5, "leather-belt");
+            let mut network = shop.network(BlockPos(hub));
+            for step in 0..620 {
+                network.mills[0].wind = if step < 600 { 10. } else { 0. };
+                network.engines[0].state = EngineState::Working;
+                network.turn(0.1);
+            }
+            let goes_on = network.engines[0].state == EngineState::Working;
+            assert_eq!(goes_on, works, "{code}");
+        }
+    }
+
+    /// What gears make of the torque at a freewheel does not hide that something in front of it
+    /// does the work behind it.
+    #[test]
+    fn gears_hide_no_help_from_the_front() {
+        for box_code in ["gearbox", "gearbox-high"] {
+            let mut shop = Shop::new();
+            let hub = IVec3::new(8, 200, 8);
+            let stone = BlockPos(hub - IVec3::Z - IVec3::Y);
+            let parts = [
+                (hub, "windmill-rotor-8"),
+                (hub - IVec3::Z, "angle-gear"),
+                (stone.0, "millstone"),
+                (hub - IVec3::Z * 2, box_code),
+                (hub - IVec3::Z * 3, "freewheel"),
+                (hub - IVec3::Z * 4, "flywheel"),
+                (hub - IVec3::Z * 5, "helve-hammer-east"),
+            ];
+            drop(shop.rig(&parts));
+            let mut network = shop.network(BlockPos(hub));
+            for step in 0..620 {
+                network.mills[0].wind = if step < 600 { 9. } else { 0. };
+                // The work only comes once the wind is gone.
+                for engine in &mut network.engines {
+                    engine.state = [EngineState::Idle, EngineState::Working]
+                        [usize::from(step >= 600)];
+                }
+                network.turn(0.1);
+            }
+            let mut engines = network.engines.iter();
+            let stone = engines.find(|it| it.pos == stone).unwrap();
+            assert_eq!(stone.state, EngineState::Slow, "{box_code}");
+        }
+    }
+
+    /// Many weak mills that all have to let go do not keep a strong one from joining.
+    #[test]
+    fn a_strong_mill_joins_many_weak_ones() {
+        let mut parts = Vec::new();
+        let mut winds = Vec::new();
+        for n in 0..8 {
+            let at = IVec3::new(5 + n * 3, 200, 8);
+            parts.push((at, "angle-gear"));
+            parts.push((at - IVec3::Y, "millstone"));
+            for x in (1..3).filter(|_| n < 7) {
+                parts.push((at + IVec3::X * x, "axle-east"));
+            }
+            parts.push((at + IVec3::Z, "freewheel"));
+            let hub = at + IVec3::Z * 2;
+            let strong = n == 0;
+            let code =
+                ["windmill-rotor-4", "windmill-rotor-8"][usize::from(strong)];
+            parts.push((hub, code));
+            winds.push((BlockPos(hub), if strong { 0. } else { 4.5 }));
+        }
+        let mut shop = Shop::new();
+        let mut machinery = shop.rig(&parts);
+        machinery.blow(&mut shop, &winds, 40);
+        winds[0].1 = 14.;
+        machinery.blow(&mut shop, &winds, 60);
+        let owner = |pos: BlockPos| machinery.owners[&pos].0;
+        let shaft = BlockPos(IVec3::new(5, 200, 8));
+        assert_eq!(owner(winds[0].0), owner(shaft));
+    }
+
+    /// A flywheel in front of a freewheel does not even slow down how fast a hammer behind it
+    /// loses its speed once the wind is gone.
+    #[test]
+    fn flywheels_in_front_change_nothing_behind() {
+        let lasts = ["axle", "flywheel"].map(|front| {
+            let mut shop = Shop::new();
+            let hub = IVec3::new(8, 200, 8);
+            let codes = [
+                "windmill-rotor-8",
+                "flywheel",
+                "helve-hammer-east",
+                "freewheel",
+                front,
+            ];
+            let parts = codes.iter().enumerate();
+            let parts = parts.map(|(z, it)| (hub - IVec3::Z * z as i32, *it));
+            drop(shop.rig(&parts.collect::<Vec<_>>()));
+            let mut network = shop.network(BlockPos(hub));
+            let mut lasts = 0;
+            for step in 0..1500 {
+                network.mills[0].wind = if step < 900 { 10. } else { 0. };
+                network.engines[0].state = EngineState::Working;
+                network.turn(0.1);
+                let works = network.engines[0].state == EngineState::Working;
+                lasts += u32::from(step >= 900 && works);
+            }
+            lasts
+        });
+        assert!(
+            lasts[0] > 20 && lasts[0].abs_diff(lasts[1]) < 3,
+            "{lasts:?}"
+        );
+    }
+
+    /// A branch that somebody holds lets the others go on, in whichever order that happens.
+    #[test]
+    fn held_branches_hold_nobody_else() {
+        let middle = IVec3::new(16, 200, 2);
+        let mut parts = vec![(middle, "angle-gear")];
+        parts.push((middle - IVec3::Y, "millstone"));
+        let ways = [
+            (IVec3::Z, ["windmill-rotor-8", "brake", "axle"]),
+            (
+                IVec3::X,
+                ["windmill-rotor-4-west", "brake-east", "freewheel-west"],
+            ),
+            (
+                IVec3::NEG_X,
+                ["windmill-rotor-4-east", "brake-west", "freewheel-east"],
+            ),
+        ];
+        let mut brakes = Vec::new();
+        for (way, [mill, brake, first]) in ways {
+            parts.push((middle + way, first));
+            parts.push((middle + way * 2, brake));
+            parts.push((middle + way * 3, mill));
+            brakes.push(BlockPos(middle + way * 2));
+        }
+        let hub = BlockPos(middle + IVec3::Z * 3);
+        let winds = parts.iter().map(|it| (BlockPos(it.0), 8.));
+        let winds: Vec<_> = winds.collect();
+        // The main brake is set before anything else, and comes loose at some time.
+        for order in [[0, 1, 2, 0], [0, 1, 0, 2], [0, 0, 1, 2]] {
+            let mut shop = Shop::new();
+            let mut machinery = shop.rig(&parts);
+            let content = Arc::clone(&shop.content);
+            for branch in order {
+                let pos = brakes[branch];
+                let old = shop.chunks.block(pos).unwrap();
+                let new = content.blocks.def(old).unwrap().toggles().unwrap();
+                let chunk = shop.chunks.0.get_mut(&pos.chunk()).unwrap();
+                chunk.set_environment(pos.local(), new);
+                machinery.note(pos, [old, new], &content.power);
+                machinery.blow(&mut shop, &winds, 20);
+            }
+            assert_eq!(machinery.networks.len(), 3, "{order:?}");
+            let owner = machinery.owners[&hub].0;
+            let network = &machinery.networks[&owner];
+            assert!(network.rpm > 5., "{order:?} {}", network.rpm);
+        }
+    }
+
+    /// A flywheel on a branch does not keep the mill from the hammer on its own shaft, and a
+    /// belt that slips says so for as long as it does.
+    #[test]
+    fn flywheels_take_no_work_away() {
+        for (wheel, hammer, state) in [
+            // The hammer on the main shaft, and the flywheel behind the belt.
+            (
+                IVec3::new(5, 0, -2),
+                IVec3::new(0, 0, -2),
+                EngineState::Working,
+            ),
+            // The other way round it is too much for the belt.
+            (
+                IVec3::new(0, 0, -2),
+                IVec3::new(5, 0, -2),
+                EngineState::Slipping,
+            ),
+        ] {
+            let mut shop = Shop::new();
+            let hub = IVec3::new(8, 200, 8);
+            let ends = [hub - IVec3::Z, hub - IVec3::Z + IVec3::X * 5];
+            let parts = [
+                (hub, "windmill-rotor-8"),
+                (ends[0], "pulley"),
+                (ends[1], "pulley"),
+                (hub + wheel, "flywheel"),
+                (hub + hammer, "helve-hammer-east"),
+            ];
+            drop(shop.rig(&parts));
+            shop.tie(ends[0], IVec3::X * 5, "leather-belt");
+            let mut network = shop.network(BlockPos(hub));
+            assert_eq!(network.shafts.nodes.len(), 5);
+            network.mills[0].wind = 10.;
+            for _ in 0..600 {
+                network.turn(0.1);
+            }
+            for step in 0..600 {
+                network.mills[0].wind = if step < 300 { 10. } else { 8. };
+                network.engines[0].state = EngineState::Working;
+                network.turn(0.1);
+                let news = network.engines[0].state;
+                assert!(step < 100 || news == state, "{step}: {news:?}");
+                let slips = !network.balance.slipping().is_empty();
+                assert_eq!(slips, news == EngineState::Slipping, "{step}");
+            }
+        }
+    }
+
+    /// A lull leaves enough for one of two hammers. The flywheel keeps both at work all the same
+    /// until the shaft is too slow, as it does without any wind.
+    #[test]
+    fn flywheels_carry_everybody() {
+        for lull in [0., 5., 6.5, 7.] {
+            let mut shop = Shop::new();
+            let hub = BlockPos(IVec3::new(8, 200, 8));
+            for (z, code) in [
+                "windmill-rotor-8",
+                "flywheel",
+                "helve-hammer-east",
+                "helve-hammer-late-east",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                shop.put(BlockPos(hub.0 - IVec3::Z * z as i32), code);
+            }
+            let mut network = shop.network(hub);
+            let mut run = |wind: f32, steps: u32| {
+                let mut lasts = 0;
+                for _ in 0..steps {
+                    network.mills[0].wind = wind;
+                    for engine in &mut network.engines {
+                        engine.state = EngineState::Working;
+                    }
+                    network.turn(0.1);
+                    let mut engines = network.engines.iter();
+                    let all =
+                        engines.all(|it| it.state == EngineState::Working);
+                    lasts += u32::from(all);
+                }
+                (lasts, network.rpm)
+            };
+            let (_, rpm) = run(9., 600);
+            assert!(rpm > 9., "{rpm}");
+            let (lasts, rpm) = run(lull, 50);
+            assert_eq!(lasts, 50, "{lull} m/s, {rpm} rpm");
+        }
+    }
+
+    /// Behind a belt that is too weak for it a flywheel keeps a hammer at work once, and not
+    /// again and again.
+    #[test]
+    fn flywheels_help_only_once() {
+        let mut shop = Shop::new();
+        let hub = IVec3::new(8, 200, 8);
+        let (first, second) = (hub - IVec3::Z, hub - IVec3::Z + IVec3::X * 4);
+        let hammer = BlockPos(second - IVec3::Z * 2);
+        let parts = [
+            (hub, "windmill-rotor-8"),
+            (first, "pulley"),
+            (second, "pulley"),
+            (second - IVec3::Z, "flywheel"),
+            (hammer.0, "helve-hammer-east"),
+        ];
+        drop(shop.rig(&parts));
+        let belt = shop.content.items.id("base:leather-belt").unwrap();
+        let stack = ItemStack::fresh(belt, 1, &shop.content).unwrap();
+        for (at, way) in [(first, IVec3::X * 4), (second, IVec3::NEG_X * 4)] {
+            let pos = BlockPos(at);
+            let chunk = shop.chunks.0.get_mut(&pos.chunk()).unwrap();
+            let note = CellNote::Strap(Strung { way, stack });
+            chunk.set_note(pos.local(), Some(note));
+        }
+        let mut network = shop.network(BlockPos(hub));
+        network.mills[0].wind = 8.;
+        // Without any work the shaft gets fast.
+        for _ in 0..600 {
+            network.turn(0.1);
+        }
+        let mut states = Vec::new();
+        for _ in 0..600 {
+            network.engines[0].state = EngineState::Working;
+            network.turn(0.1);
+            states.push(network.engines[0].state);
+        }
+        states.dedup();
+        let once = [EngineState::Working, EngineState::Slipping];
+        assert_eq!(states, once);
+    }
+
+    /// Nothing at the front of a freewheel ever does the work behind it, neither a mill in more
+    /// wind nor a flywheel that runs out.
+    #[test]
+    fn freewheels_turn_nothing_back() {
+        let hub = IVec3::new(8, 200, 8);
+        let back = hub - IVec3::Z * 9;
+        let mut shop = Shop::new();
+        let parts = [
+            (hub, "windmill-rotor-8"),
+            (hub - IVec3::Z, "axle"),
+            (hub - IVec3::Z * 2, "flywheel"),
+            (hub - IVec3::Z * 3, "freewheel-south"),
+            (hub - IVec3::Z * 4, "angle-gear"),
+            (hub - IVec3::Z * 4 + IVec3::X, "helve-hammer"),
+            (hub - IVec3::Z * 5, "axle"),
+            (hub - IVec3::Z * 6, "axle"),
+            (hub - IVec3::Z * 7, "axle"),
+            (hub - IVec3::Z * 8, "axle"),
+            (back, "windmill-rotor-8-south"),
+        ];
+        let mut machinery = shop.rig(&parts);
+        let hammer = BlockPos(hub - IVec3::Z * 4 + IVec3::X);
+        let blows = |machinery: &Machinery| {
+            let owner = machinery.owners[&hammer].0;
+            let mut engines = machinery.networks[&owner].engines.iter();
+            engines.find(|it| it.pos == hammer).unwrap().done
+        };
+        let winds =
+            |front, behind| [(BlockPos(hub), front), (BlockPos(back), behind)];
+        machinery.blow(&mut shop, &winds(4., 12.), 120);
+        assert_eq!(machinery.networks.len(), 1);
+        assert!(blows(&machinery) > 20., "{}", blows(&machinery));
+        // The wind behind dies, and the rest runs out.
+        let before = blows(&machinery);
+        assert_eq!(machinery.blow(&mut shop, &winds(3., 0.), 10), 1);
+        assert!((blows(&machinery) - before).abs() < 1e-6);
+        // In half of the wind the hammer goes on by itself, and nothing has to open.
+        machinery.blow(&mut shop, &winds(4., 12.), 120);
+        assert_eq!(machinery.networks.len(), 1);
+        assert_eq!(machinery.blow(&mut shop, &winds(4., 8.), 60), 0);
+    }
+
+    /// Only the cams that go by while the shaft is fast enough lift the arm, in whichever part
+    /// of a step that is.
+    #[test]
+    fn hammers_only_come_down_in_time() {
+        for (before, after, blows) in
+            [(3.9, 4.021, 0.), (4.1, 3.939, 1.), (4.1, 4.2, 1.)]
+        {
+            let mut shop = Shop::new();
+            let pos = BlockPos(IVec3::new(8, 200, 8));
+            shop.put(pos, "helve-hammer");
+            let mut network = shop.network(pos);
+            // The next cam comes by after a third of a turn, right at the start of the step.
+            (network.turned, network.rpm) = (0.333, after);
+            network.engines[0].state = EngineState::Working;
+            network.advance(before, 0.1);
+            let done = network.engines[0].done;
+            assert!((done - blows).abs() < 1e-6, "{before} {after}: {done}");
+        }
+    }
+
+    /// The same chain counts as one piece, from whichever end the power comes.
+    #[test]
+    fn chains_keep_their_clock() {
+        let mut pieces = Vec::new();
+        for lead in [0, 4] {
+            let mut shop = Shop::new();
+            let at = IVec3::new(8, 200, 8);
+            let (way, end) = (IVec3::X * 4, at + IVec3::X * 4);
+            let parts = [
+                (at, "pulley"),
+                (end, "pulley"),
+                (at + IVec3::new(lead, 0, 1), "windmill-rotor-8"),
+                (at + IVec3::new(4 - lead, 0, -1), "angle-gear"),
+                (at + IVec3::new(4 - lead, -1, -1), "millstone"),
+            ];
+            drop(shop.rig(&parts));
+            let chain = shop.content.items.id("base:iron-chain").unwrap();
+            let stack = ItemStack::fresh(chain, 1, &shop.content).unwrap();
+            for (at, way) in [(at, way), (end, -way)] {
+                let pos = BlockPos(at);
+                let chunk = shop.chunks.0.get_mut(&pos.chunk()).unwrap();
+                let note = CellNote::Strap(Strung { way, stack });
+                chunk.set_note(pos.local(), Some(note));
+            }
+            let mut network = shop.network(BlockPos(at));
+            network.mills[0].wind = 8.;
+            network.engines[0].state = EngineState::Working;
+            network.balance = network.rest();
+            let chains = network.pieces().filter(|it| it.0.chain);
+            let chains: Vec<_> = chains.map(|it| (it.0, it.1)).collect();
+            assert_eq!(chains.len(), 1);
+            pieces.extend(chains);
+        }
+        let [(first, one), (second, other)] = pieces[..] else {
+            panic!("two chains");
+        };
+        assert_eq!(first, second);
+        assert!((one - other).abs() < 1e-4, "{one} {other}");
+    }
+
+    /// A chain that has borne too much for a while goes on from there if a larger mill takes
+    /// the lead at its other end.
+    #[test]
+    fn tired_chains_stay_tired() {
+        let mut shop = Shop::new();
+        let at = IVec3::new(8, 200, 8);
+        let (way, end) = (IVec3::X * 4, at + IVec3::X * 4);
+        let parts = [
+            (at, "pulley"),
+            (end, "pulley"),
+            (at + IVec3::Z, "windmill-rotor-4"),
+            (end - IVec3::Z, "axle"),
+        ];
+        let mut machinery = shop.rig(&parts);
+        let chain = shop.content.items.id("base:iron-chain").unwrap();
+        let stack = ItemStack::fresh(chain, 1, &shop.content).unwrap();
+        for (at, way) in [(at, way), (end, -way)] {
+            let pos = BlockPos(at);
+            let chunk = shop.chunks.0.get_mut(&pos.chunk()).unwrap();
+            let note = CellNote::Strap(Strung { way, stack });
+            chunk.set_note(pos.local(), Some(note));
+        }
+        let content = Arc::clone(&shop.content);
+        machinery.rebuild(&shop.chunks, &content);
+        let hub = BlockPos(at + IVec3::Z);
+        let piece = {
+            let owner = machinery.owners[&hub].0;
+            let network = machinery.networks.get_mut(&owner).unwrap();
+            assert_eq!(network.shafts.nodes[0].pos, hub);
+            let node =
+                network.shafts.nodes.iter().find(|it| it.strap.is_some());
+            let node = node.unwrap();
+            let pos = node.strap.unwrap().owner(node.pos);
+            let piece = Piece { pos, chain: true };
+            network.strained.insert(piece, 5.);
+            piece
+        };
+        let larger = BlockPos(end + IVec3::Z);
+        shop.put(larger, "windmill-rotor-8");
+        let block = shop.chunks.block(larger).unwrap();
+        machinery.note(larger, [BlockId::AIR, block], &content.power);
+        machinery.rebuild(&shop.chunks, &content);
+        let owner = machinery.owners[&hub].0;
+        let network = &machinery.networks[&owner];
+        assert_eq!(network.shafts.nodes[0].pos, larger);
+        assert_eq!(network.strained.get(&piece), Some(&5.));
     }
 
     /// Whatever bears too much breaks in time, however often somebody builds beside it or on
@@ -778,7 +2040,7 @@ mod tests {
         let mut searches = 0;
         let mut broken = None;
         for second in 1..=12 {
-            broken = broken.or(bear(&mut machinery).map(|at| (second, at)));
+            broken = broken.or(bear(&mut machinery).map(|it| (second, it.pos)));
             let place = if second % 2 == 0 { beside } else { end };
             for (old, new) in [(air, axle), (axle, air)] {
                 let chunk = shop.chunks.0.get_mut(&place.chunk()).unwrap();
@@ -795,7 +2057,8 @@ mod tests {
         // An upright shaft holds on to neither the frame two blocks away nor its far end.
         assert_eq!(searches, 0);
         let (second, at) = broken.expect("something breaks");
-        assert_eq!((second, at.0.z), (12, hub.0.z - 1));
+        // The teeth of the gear are weaker than the shaft before it.
+        assert_eq!((second, at.0.z), (12, hub.0.z - 2));
     }
 
     /// A lever mends nothing. While the brake holds, everything recovers by the second.
@@ -805,6 +2068,10 @@ mod tests {
             let mut shop = Shop::new();
             let hub = BlockPos(IVec3::new(8, 200, 8));
             let at = BlockPos(hub.0 - IVec3::Z);
+            let piece = Piece {
+                pos: at,
+                chain: false,
+            };
             let id = |shop: &Shop, code: &str| {
                 shop.content.blocks.id(&format!("base:{code}")).unwrap()
             };
@@ -824,18 +2091,18 @@ mod tests {
                 machinery.note(pos, looks, &shop.content.power);
                 machinery.rebuild(&shop.chunks, &shop.content);
                 if new == code {
-                    let number = machinery.owners[&at];
+                    let number = machinery.owners[&at].0;
                     let network = machinery.networks.get_mut(&number);
-                    network.unwrap().strained.insert(at, 8.);
+                    network.unwrap().strained.insert(piece, 8.);
                 }
             }
-            let number = machinery.owners[&at];
+            let number = machinery.owners[&at].0;
             let network = machinery.networks.get_mut(&number).unwrap();
-            assert_eq!(network.strained.get(&at), Some(&8.), "{code}");
+            assert_eq!(network.strained.get(&piece), Some(&8.), "{code}");
             network.trouble = Some(Trouble::Braked);
             network.waited = 0.5;
             network.close();
-            assert_eq!(network.strained.get(&at), Some(&7.5));
+            assert_eq!(network.strained.get(&piece), Some(&7.5));
         }
     }
 
@@ -884,7 +2151,7 @@ mod tests {
                 machinery.note(clutch, [old, new].map(id), &content.power);
             }
             machinery.rebuild(&shop.chunks, &shop.content);
-            let number = machinery.owners[&gear];
+            let number = machinery.owners[&gear].0;
             leaders.insert(number);
             let network = machinery.networks.get_mut(&number).unwrap();
             for mill in &mut network.mills {
@@ -894,7 +2161,7 @@ mod tests {
                 engine.state = EngineState::Working;
             }
             network.balance = network.rest();
-            broken = broken.or(network.weaken(1.).map(|at| (second, at)));
+            broken = broken.or(network.weaken(1.).map(|it| (second, it.pos)));
         }
         assert!(leaders.len() > 1);
         assert_eq!(broken, Some((12, gear)));
@@ -933,13 +2200,13 @@ mod tests {
         machinery.rebuild(&shop.chunks, &shop.content);
         let edges = |machinery: &Machinery| {
             let edge = |at| {
-                let number = machinery.owners.get(&at).unwrap();
+                let (number, _) = machinery.owners.get(&at).unwrap();
                 machinery.networks[number].shafts.edge.is_some()
             };
             [end, far].map(edge)
         };
         assert_eq!(edges(&machinery), [true, false]);
-        let numbers = [end, far].map(|it| machinery.owners[&it]);
+        let numbers = [end, far].map(|it| machinery.owners[&it].0);
         for network in machinery.networks.values_mut() {
             network.waited = 0.9;
         }
@@ -956,7 +2223,7 @@ mod tests {
         machinery.unload(&[beyond.column()].into_iter().collect());
         machinery.rebuild(&shop.chunks, &shop.content);
         assert_eq!(edges(&machinery), [true, false]);
-        assert_eq!(numbers, [end, far].map(|it| machinery.owners[&it]));
+        assert_eq!(numbers, [end, far].map(|it| machinery.owners[&it].0));
         // Nothing is left of a network whose land is gone.
         shop.chunks.0.clear();
         let all = [end, far].map(|it| it.column()).into_iter().collect();
@@ -966,13 +2233,17 @@ mod tests {
         assert!(machinery.columns.is_empty());
     }
 
-    /// Two hundred workshops with a mill, five shafts and a busy stone each take less than a
-    /// millisecond in every tick, from the wind to the flour, also when they look around.
+    /// Four hundred workshops with a mill, five shafts and a busy stone each take less than a
+    /// millisecond in nearly every tick, from the wind to the flour, also when they look around.
     #[test]
-    fn two_hundred_workshops_fit_into_a_tick() {
+    fn many_workshops_fit_into_a_tick() {
         let mut parts = Vec::new();
-        for n in 0..200 {
+        for n in 0..400 {
+            // Two layers of them, far enough apart to leave each other the wind, and none
+            // right above another one.
+            let (layer, n) = (n / 200, n % 200);
             let base = IVec3::new(n % 15 * 16 + 4, 180, n / 15 * 16 + 4);
+            let base = base + IVec3::new(8, 50, 8) * layer;
             parts.push((base + IVec3::Y * 6 + IVec3::Z, "windmill-rotor-8"));
             parts.push((base + IVec3::Y * 6, "angle-gear"));
             for y in 1..=5 {
@@ -980,11 +2251,45 @@ mod tests {
             }
             parts.push((base, "millstone"));
         }
-        assert_eq!(Shop::settle("workshops", &parts), [200; 2]);
+        assert_eq!(Shop::settle("workshops", &parts, &[]), [400; 2]);
     }
 
-    /// The same number of mills and stones, with more than a thousand shafts between them,
-    /// takes no longer if all of them turn together.
+    /// Twice as many mills in a single network with more than twice the parts, and a belt to
+    /// every stone, still fit into the same millisecond. So close together the mills leave each
+    /// other so little wind that only a few stones turn fast enough, but all of them take part.
+    #[test]
+    fn a_doubled_network_fits_into_a_tick() {
+        let (mut parts, mut belts) = (Vec::new(), Vec::new());
+        for (x, z) in (0..20).flat_map(|x| (0..20).map(move |z| (x, z))) {
+            let base = IVec3::new(x, 0, z) * 8 + IVec3::new(12, 220, 4);
+            parts.push((base + IVec3::Z, "windmill-rotor-8"));
+            parts.push((base, "angle-gear"));
+            let (upper, down) = (base - IVec3::X, IVec3::NEG_Y * 3);
+            parts.push((upper, "pulley-east"));
+            parts.push((upper + down, "pulley-east"));
+            parts.push((upper + down - IVec3::X, "angle-gear"));
+            parts.push((upper + down - IVec3::X - IVec3::Y, "millstone"));
+            belts.push((upper, down));
+            for n in 2..8 {
+                parts.push((base - IVec3::X * n, "axle-east"));
+            }
+            if x == 0 {
+                let corner = base - IVec3::X * 8;
+                parts.push((corner, "angle-gear"));
+                if z > 0 {
+                    let way = (1..8).map(|n| corner - IVec3::Z * n);
+                    parts.extend(way.map(|at| (at, "axle")));
+                }
+            }
+        }
+        assert!(parts.len() > 2 * 2073);
+        let [networks, busy] = Shop::settle("doubled", &parts, &belts);
+        assert_eq!(networks, 1);
+        assert!(busy > 0);
+    }
+
+    /// Two hundred mills and stones, with more than a thousand shafts between them, take no
+    /// longer if all of them turn together.
     #[test]
     fn two_hundred_mills_turn_together() {
         let mut parts = Vec::new();
@@ -1007,15 +2312,49 @@ mod tests {
             }
         }
         // So close together the mills leave each other little wind, even up there.
-        let [networks, busy] = Shop::settle("mills-together", &parts);
+        let [networks, busy] = Shop::settle("mills-together", &parts, &[]);
         assert_eq!(networks, 1);
         assert!(busy > 0);
     }
 
+    /// Four hundred mills behind a freewheel each, all on one long shaft with a brake that is
+    /// set: finding out whether anybody has to let go takes one look at every part.
+    #[test]
+    fn many_freewheels_fit_into_a_tick() {
+        let mut parts = Vec::new();
+        for (row, n) in (0..20).flat_map(|row| (0..20).map(move |n| (row, n))) {
+            // The rows go there and back, so that all of them are one shaft in the end.
+            let base = IVec3::new(row, 0, n) * 8 + IVec3::new(12, 220, 4);
+            parts.push((base, "angle-gear"));
+            parts.push((base + IVec3::Y, "angle-gear"));
+            parts.push((base + IVec3::Y - IVec3::X, "freewheel-east"));
+            parts.push((
+                base + IVec3::Y - IVec3::X * 2,
+                "windmill-rotor-4-east",
+            ));
+            if n < 19 {
+                parts.extend((1..8).map(|z| (base + IVec3::Z * z, "axle")));
+            } else if row < 19 {
+                let turn = base - IVec3::Z * if row % 2 == 0 { 0 } else { 152 };
+                parts
+                    .extend((1..8).map(|x| (turn + IVec3::X * x, "axle-east")));
+            }
+        }
+        let brake = IVec3::new(12, 220, 3);
+        parts.push((brake, "brake-set"));
+        // It holds the workshop in front of the wheels, so that none of them lets go.
+        assert_eq!(Shop::settle("freewheels", &parts, &[]), [1, 0]);
+    }
+
     impl Shop {
         /// Have many stones ground at once, and tell in how many networks they are and how many
-        /// of them work. No tick may take longer than a millisecond.
-        fn settle(name: &str, parts: &[(IVec3, &str)]) -> [usize; 2] {
+        /// of them work. Of twenty ticks no more than one may take longer than a millisecond,
+        /// or some more without optimization.
+        fn settle(
+            name: &str,
+            parts: &[(IVec3, &str)],
+            belts: &[(IVec3, IVec3)],
+        ) -> [usize; 2] {
             use bevy::ecs::system::RunSystemOnce;
             let mut h = Harness::new(name);
             let world = h.app.world_mut();
@@ -1045,6 +2384,16 @@ mod tests {
                     let pos = BlockPos(at);
                     let chunk = chunks.0.get_mut(&pos.chunk()).unwrap();
                     chunk.set_environment(pos.local(), id(code));
+                }
+                let belt = content.items.id("base:leather-belt").unwrap();
+                let stack = ItemStack::fresh(belt, 1, &content).unwrap();
+                for &(at, way) in belts {
+                    for (at, way) in [(at, way), (at + way, -way)] {
+                        let pos = BlockPos(at);
+                        let note = CellNote::Strap(Strung { way, stack });
+                        let chunk = chunks.0.get_mut(&pos.chunk()).unwrap();
+                        chunk.set_note(pos.local(), Some(note));
+                    }
                 }
             }
             let mut machinery = world.resource_mut::<Machinery>();

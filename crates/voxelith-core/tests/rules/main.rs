@@ -3,6 +3,7 @@ mod alloys;
 mod barrel;
 mod bees;
 mod fire;
+mod gearing;
 mod herd;
 mod ironwork;
 mod metalwork;

@@ -31,6 +31,7 @@ mod role;
 mod smithing;
 mod stables;
 mod steeping;
+mod straps;
 mod traders;
 mod traps;
 mod variants;
@@ -77,7 +78,7 @@ use pack::{Known, PackBook, PackLoader};
 pub use particles::{ParticleColor, Particles};
 pub use patterns::PatternBook;
 use patterns::PatternLinks;
-pub use power::PowerBook;
+pub use power::{PowerBook, Slide};
 pub use processing::{Process, ProcessBook, ProcessId};
 pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeInput, RecipeShape};
@@ -86,6 +87,7 @@ pub use role::BlockRole;
 pub use smithing::SmithingBook;
 pub use stables::{StableBook, StoreKind};
 pub use steeping::{LiquidBook, Steep, SteepBook, Vessel};
+pub use straps::{StrapBook, StrapKind};
 use thiserror::Error;
 pub use traders::{Trader, TraderBook, Ware, Wares};
 pub use traps::{Trap, TrapBook};
@@ -161,6 +163,8 @@ pub struct Content {
     pub steeping: SteepBook,
     /// Shafts, gears, windmills and machines. Packs can do without any.
     pub power: PowerBook,
+    /// Belts and chains. Packs can do without any.
+    pub straps: StrapBook,
     pub patterns: PatternBook,
     pub animals: AnimalBook,
     pub traps: TrapBook,
@@ -231,6 +235,7 @@ impl Content {
         let liquids = LiquidBook::load(&packs, known)?;
         let steeping = SteepBook::load(&packs, known)?;
         let power = PowerBook::load(&packs, known, &processing)?;
+        let straps = StrapBook::load(&packs, known)?;
         let animals = AnimalBook::load(&packs, known)?;
         let traps = TrapBook::load(&packs, known)?;
         let stables = StableBook::load(&packs, known)?;
@@ -251,6 +256,7 @@ impl Content {
             .liquids(liquids)
             .steeping(steeping)
             .power(power)
+            .straps(straps)
             .patterns(patterns)
             .fire(fire.map(|fire| fire.with_kiln(kiln.as_ref())))
             .kiln(kiln)
@@ -376,6 +382,7 @@ impl Content {
             .liquids(self.liquids.remapped(&ids))
             .steeping(self.steeping.remapped(&ids))
             .power(self.power.remapped(&ids))
+            .straps(self.straps.remapped(&ids))
             .patterns(self.patterns.remapped(&ids))
             .fire(fire.map(|fire| fire.with_kiln(kiln.as_ref())))
             .kiln(kiln)

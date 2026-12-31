@@ -4,6 +4,7 @@
   ],
   "part": "bevel",
   "loss": 0.03,
-  "limit": 6000,
-  "model": "power/bevel"
+  "limit": 5500,
+  "model": "power/bevel",
+  "scrap": [{"item": "planks", "count": 2}]
 }

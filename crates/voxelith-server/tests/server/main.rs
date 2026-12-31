@@ -51,6 +51,7 @@ mod fences;
 mod fishing;
 // Put flowers into pots, and get both back.
 mod flowerpot;
+mod gearing;
 mod harness;
 // Hunt, trap and carry animals, and get through a night with wolves.
 mod hunting;

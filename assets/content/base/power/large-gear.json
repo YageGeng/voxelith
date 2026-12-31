@@ -5,6 +5,7 @@
   ],
   "part": "large-gear",
   "loss": 0.03,
-  "limit": 6000,
-  "model": "power/large-gear"
+  "limit": 5500,
+  "model": "power/large-gear",
+  "scrap": [{"item": "planks", "count": 4}]
 }

@@ -1,0 +1,7 @@
+{
+  "blocks": ["pulley", "pulley-upright"],
+  "part": "pulley",
+  "loss": 0.01,
+  "limit": 6000,
+  "model": "power/pulley"
+}

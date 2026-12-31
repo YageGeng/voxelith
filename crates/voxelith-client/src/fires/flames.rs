@@ -1,5 +1,5 @@
 //! Let nearby fires give off flames, sparks and smoke.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::{
     asset::AssetEventSystems, ecs::system::SystemParam, math::DVec3, prelude::*,
@@ -11,8 +11,8 @@ use bevy_hanabi::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::Wind;
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CharStage, Charring, Face, PitTop, Pot,
-    Smoulder,
+    BlockId, BlockPos, BlockRegistry, CharStage, Charring, Face, PartKind,
+    PitTop, Pot, Smoulder,
 };
 use voxelith_protocol::FirePit;
 
@@ -20,7 +20,7 @@ use super::{ClientFire, effects::ParticleSheet};
 use crate::{
     AppState, ClientAssets, ClientContent, ClientLight, ClientSet, ClientState,
     WorldCamera, chunks::TerrainQuery, render::RenderOrigin,
-    session::SessionResources, sky::Lightmap, view::CameraView,
+    session::SessionResources, shafts::Shafts, sky::Lightmap, view::CameraView,
     wind::LocalWind,
 };
 
@@ -40,7 +40,7 @@ impl Plugin for FlamePlugin {
             .add_systems(OnEnter(ClientState::Playing), Flames::prepare)
             .add_systems(
                 Update,
-                (Flames::sync, Emitter::animate)
+                (Flames::sync, Flames::rub, Emitter::animate)
                     .chain()
                     .after(ClientSet::Present)
                     .run_if(in_state(ClientState::Playing)),
@@ -58,13 +58,18 @@ struct Kind {
 }
 
 /// The particles of all blocks in the order of the server.
-#[derive(Resource)]
+#[derive(Resource, TypedBuilder)]
 struct Flames {
     kinds: HashMap<BlockId, Vec<Kind>>,
     /// The pot of water, whose particles rise while something cooks in it.
+    #[builder(default)]
     pot: Option<BlockId>,
     /// The same with salt water in it.
+    #[builder(default)]
     brine: Option<BlockId>,
+    /// The pulley whose smoke rises from a belt that slips.
+    #[builder(default)]
+    pulley: Option<BlockId>,
 }
 
 impl Flames {
@@ -93,11 +98,18 @@ impl Flames {
         });
         let pot = fire.content.pot;
         let block = |item| content.0.items.def(item)?.block;
-        commands.insert_resource(Self {
-            kinds: kinds.collect(),
-            pot: pot.and_then(|pot| block(pot.filled)),
-            brine: pot.and_then(|pot| block(pot.brine?.pot)),
+        let kinds: HashMap<BlockId, Vec<_>> = kinds.collect();
+        let mut smokes = kinds.keys().copied();
+        let pulley = smokes.find(|&id| {
+            let part = content.0.power.part(id);
+            part.is_some_and(|it| it.kind == PartKind::Pulley)
         });
+        let flames = Self::builder()
+            .kinds(kinds)
+            .pulley(pulley)
+            .pot(pot.and_then(|pot| block(pot.filled)))
+            .brine(pot.and_then(|pot| block(pot.brine?.pot)));
+        commands.insert_resource(flames.build());
     }
 
     /// Find what rises from a pile of firewood, and where.
@@ -216,49 +228,98 @@ impl Flames {
                 commands.entity(fire).remove::<Alight>();
                 continue;
             }
-            commands.entity(fire).insert(next);
-            // All particles of a fire flicker together, but no two fires do.
-            let phase = (
-                ParticleSheet::PHASE.to_owned(),
-                (fastrand::f32() * 100.).into(),
-            );
             // The pot stands on the logs, and its steam rises in front of the flames.
             let steps = [DVec3::ZERO, rules.standing()];
-            let kinds = next.0.into_iter().zip(steps).flat_map(|(it, step)| {
-                let kinds = it.and_then(|plume| {
-                    Some((plume, flames.kinds.get(&plume.block)?))
-                });
-                kinds.into_iter().flat_map(move |(plume, kinds)| {
-                    let at = plume.at.0.as_dvec3() + step;
-                    // Only smoke takes the light around it.
-                    let all = plume.density == Density::Flames;
-                    let kinds = kinds.iter().filter(move |it| all || it.lit);
-                    kinds.map(move |kind| (plume, at, kind))
-                })
-            });
-            for (order, (plume, place, kind)) in kinds.enumerate() {
-                if shown.0.contains(&Some(plume)) {
-                    continue;
-                }
-                commands.spawn((
-                    DespawnOnExit(AppState::Session),
-                    Emitter::builder()
-                        .fire(fire)
-                        .plume(plume)
-                        .pos(plume.at)
-                        .place(place)
-                        .order(order as f32)
-                        .lit(kind.lit)
-                        .life(kind.life)
-                        .build(),
-                    ParticleEffect::new(kind.effect.clone()),
-                    EffectMaterial {
-                        images: vec![assets.particles.image.clone()],
-                    },
-                    EffectProperties::default()
-                        .with_properties([phase.clone()]),
-                ));
+            flames.kindle(&mut commands, &assets, fire, (shown, next), steps);
+        }
+    }
+
+    /// Show the particles of a fire that it has not shown before. They end with it.
+    fn kindle(
+        &self,
+        commands: &mut Commands<'_, '_>,
+        assets: &ClientAssets,
+        fire: Entity,
+        (shown, next): (Alight, Alight),
+        steps: [DVec3; 2],
+    ) {
+        commands.entity(fire).insert(next);
+        // All particles of a fire flicker together, but no two fires do.
+        let phase = (
+            ParticleSheet::PHASE.to_owned(),
+            (fastrand::f32() * 100.).into(),
+        );
+        let kinds = next.0.into_iter().zip(steps).flat_map(|(it, step)| {
+            let kinds = it
+                .and_then(|plume| Some((plume, self.kinds.get(&plume.block)?)));
+            kinds.into_iter().flat_map(move |(plume, kinds)| {
+                let at = plume.at.0.as_dvec3() + step;
+                // Only smoke takes the light around it.
+                let all = plume.density == Density::Flames;
+                let kinds = kinds.iter().filter(move |it| all || it.lit);
+                kinds.map(move |kind| (plume, at, kind))
+            })
+        });
+        for (order, (plume, place, kind)) in kinds.enumerate() {
+            if shown.0.contains(&Some(plume)) {
+                continue;
             }
+            commands.spawn((
+                DespawnOnExit(AppState::Session),
+                Emitter::builder()
+                    .fire(fire)
+                    .plume(plume)
+                    .pos(plume.at)
+                    .place(place)
+                    .order(order as f32)
+                    .lit(kind.lit)
+                    .life(kind.life)
+                    .build(),
+                ParticleEffect::new(kind.effect.clone()),
+                EffectMaterial {
+                    images: vec![assets.particles.image.clone()],
+                },
+                EffectProperties::default().with_properties([phase.clone()]),
+            ));
+        }
+    }
+
+    /// Let smoke rise wherever a belt slips nearby. The pulley that stands upright lends it to
+    /// all of them.
+    fn rub(
+        mut commands: Commands<'_, '_>,
+        (flames, assets): (Res<'_, Self>, Res<'_, ClientAssets>),
+        shafts: Res<'_, Shafts>,
+        camera: Single<'_, '_, &CameraView>,
+        mut rubbing: Local<'_, HashMap<BlockPos, Entity>>,
+        mut slipping: Local<'_, HashSet<BlockPos>>,
+    ) {
+        let Some(block) = flames.pulley else { return };
+        let near = |pos: &BlockPos| {
+            let away = camera.eye().distance(Emitter::middle(*pos));
+            away < f64::from(Self::RANGE)
+        };
+        slipping.clear();
+        slipping.extend(shafts.slipping().filter(near));
+        rubbing.retain(|pos, fire| {
+            let stays = slipping.contains(pos);
+            if !stays {
+                // It is gone already if the session has ended in between.
+                commands.entity(*fire).try_despawn();
+            }
+            stays
+        });
+        for &at in &*slipping {
+            rubbing.entry(at).or_insert_with(|| {
+                let fire = commands.spawn(DespawnOnExit(AppState::Session));
+                let fire = fire.id();
+                let density = Density::Smoke;
+                let plume = Some(Plume { block, at, density });
+                let news = (Alight::default(), Alight([plume, None]));
+                let steps = [DVec3::ZERO; 2];
+                flames.kindle(&mut commands, &assets, fire, news, steps);
+                fire
+            });
         }
     }
 }

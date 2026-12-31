@@ -1382,6 +1382,297 @@ def hide_scrape() -> np.ndarray:
     return one_pole_hp(one_pole_lp(one_pole_lp(y, 2850.0), 3400.0), 115.0)
 
 
+def belt_squeal() -> np.ndarray:
+    """Synthesize a slipping leather belt: dry undulating squeal over friction rustle (loopable)."""
+    rng = np.random.default_rng(730)
+    dur = 1.60
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    u = t / dur
+
+    # Two distinct uneven rising-and-falling squeal arches while keeping loop ends balanced.
+    arch1 = np.exp(-(((u - 0.27) / 0.16) ** 2))
+    arch2 = 0.88 * np.exp(-(((u - 0.74) / 0.15) ** 2))
+    slip_swell = 0.18 + 0.82 * (arch1 + arch2)
+    pitch_wave = (
+        np.sin(2.0 * np.pi * 2.0 * u - 0.4)
+        + 0.42 * np.sin(2.0 * np.pi * 3.0 * u)
+        + 0.25 * np.sin(2.0 * np.pi * 5.0 * u)
+    )
+
+    # Stick-slip squeal modelled after shaft_creak, warmed and capped so it never pierces.
+    jitter = one_pole_lp(rng.standard_normal(n).astype(np.float32), 28.0) * 16.0
+    rate = 112.0 + 42.0 * pitch_wave + jitter
+    ph = np.cumsum(np.maximum(62.0, rate)) / SR
+    frac = ph % 1.0
+    pulses = (np.exp(-frac * 9.5) - 0.16) * (
+        0.84 + 0.16 * np.cos(2.0 * np.pi * 16.0 * u)
+    )
+    pulses_f32 = pulses.astype(np.float32)
+
+    # Expressive dry belt cry sweeping ~720..1460 Hz with soft capped second harmonic.
+    wobble = one_pole_lp(rng.standard_normal(n).astype(np.float32), 18.0) * 65.0
+    cry_f = 1040.0 + 340.0 * np.tanh(pitch_wave * 0.85) + wobble
+    cry_ph = 2.0 * np.pi * np.cumsum(np.maximum(520.0, cry_f)) / SR
+    cry = (
+        np.sin(cry_ph)
+        + 0.34 * np.sin(1.98 * cry_ph + 0.3)
+        + 0.10 * np.sin(3.01 * cry_ph)
+    ) * (0.42 + 0.58 * np.clip(pulses_f32, 0.0, 1.0))
+
+    squeal_core = (
+        biquad_bandpass(pulses_f32, 820.0, q=3.0) * 0.72
+        + biquad_bandpass(pulses_f32, 1260.0, q=3.4) * 0.88
+        + biquad_bandpass(pulses_f32, 1780.0, q=3.2) * 0.36
+        + biquad_bandpass(cry.astype(np.float32), 1120.0, q=2.0) * 0.96
+    ) * slip_swell
+
+    # Dry leather-on-pulley friction rustle running steadily underneath the undulating squeal.
+    noise = rng.standard_normal(n).astype(np.float32)
+    rub_env = 0.84 - 0.16 * np.cos(2.0 * np.pi * 2.0 * u)
+    rub = (
+        biquad_bandpass(noise, 680.0, q=1.3) * 0.42
+        + biquad_bandpass(noise, 1380.0, q=1.3) * 0.48
+        + biquad_bandpass(rng.standard_normal(n).astype(np.float32), 2180.0, q=1.4)
+        * 0.24
+    ) * rub_env
+
+    # Double low-pass roll-off keeps the squeal dry and urgent without harsh whistle spikes.
+    y = one_pole_hp(one_pole_lp(one_pole_lp(squeal_core + rub, 2600.0), 3200.0), 320.0)
+
+    fade_n = int(0.12 * SR)
+    env = np.ones(n, dtype=np.float32)
+    ramp = np.sin(np.linspace(0.0, 0.5 * np.pi, fade_n, dtype=np.float32)) ** 2
+    env[:fade_n] = 0.08 + 0.92 * ramp
+    env[-fade_n:] = 0.08 + 0.92 * ramp[::-1]
+    return y * env
+
+
+def gear_shift() -> np.ndarray:
+    """Synthesize shifting a wooden gearbox lever so gears clack firmly into mesh."""
+    rng = np.random.default_rng(731)
+    dur = 0.62
+    n = int(dur * SR)
+    y = np.zeros(n, dtype=np.float32)
+
+    # Phase 1: wooden lever sliding forward through its notch (0.00..0.28 s).
+    m_slide = int(0.28 * SR)
+    s_slide = np.arange(m_slide, dtype=np.float32) / SR
+    u_slide = s_slide / 0.28
+    slide_env = (np.sin(np.pi * u_slide) ** 1.15) * (
+        0.74 + 0.26 * np.sin(2.0 * np.pi * 20.0 * s_slide)
+    )
+    slide_n = rng.standard_normal(m_slide).astype(np.float32)
+    slide = (
+        biquad_bandpass(slide_n, 380.0, q=1.8) * 0.96
+        + biquad_bandpass(slide_n, 860.0, q=2.1) * 0.76
+        + biquad_bandpass(slide_n, 1520.0, q=2.3) * 0.34
+    ) * slide_env
+    y[:m_slide] += slide * 0.74
+
+    # Phase 2: crisp double mechanical tooth catch and firm lock-in "ka-da" (0.29 s, 0.38 s).
+    clicks = (
+        (0.290, 0.74, 290.0, 1380.0, 2320.0, 50.0),
+        (0.385, 1.00, 198.0, 1020.0, 1980.0, 38.0),
+    )
+    for t0, amp, f_body, f_clack, f_detent, decay in clicks:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.18 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        body = (
+            np.sin(2.0 * np.pi * f_body * s)
+            + 0.45 * np.sin(2.0 * np.pi * (f_body * 1.72) * s)
+        ) * np.exp(-s * decay)
+        noise = rng.standard_normal(m).astype(np.float32)
+        clack = biquad_bandpass(noise, f_clack, q=2.2) * np.exp(-s * 70.0)
+        detent = biquad_bandpass(noise, f_detent, q=2.8) * np.exp(-s * 105.0)
+        y[i0 : i0 + m] += amp * (body * 0.60 + clack * 0.98 + detent * 0.72)
+
+    # Brief muted hollow wooden housing settle at ~0.50 s bringing total length near 0.60 s.
+    i_set = int(0.49 * SR)
+    m_set = min(n - i_set, int(0.13 * SR))
+    s_set = np.arange(m_set, dtype=np.float32) / SR
+    settle = (
+        np.sin(2.0 * np.pi * 158.0 * s_set) * np.exp(-s_set * 22.0) * 0.28
+        + biquad_bandpass(rng.standard_normal(m_set).astype(np.float32), 680.0, q=2.4)
+        * np.exp(-s_set * 48.0)
+        * 0.24
+    )
+    y[i_set : i_set + m_set] += settle
+    return one_pole_hp(one_pole_lp(y, 4000.0), 85.0)
+
+
+def gear_strip() -> np.ndarray:
+    """Synthesize wooden gear teeth stripping: rapid decelerating cracks ending in a dull jam."""
+    rng = np.random.default_rng(732)
+    dur = 0.94
+    n = int(dur * SR)
+    y = np.zeros(n, dtype=np.float32)
+
+    # Eight hardwood tooth shear snaps starting frantic and clearly decelerating.
+    snaps = (
+        (0.010, 0.80, 1780.0, 3250.0),
+        (0.044, 0.90, 1660.0, 3050.0),
+        (0.086, 0.96, 1520.0, 2850.0),
+        (0.138, 0.92, 1380.0, 2650.0),
+        (0.204, 0.88, 1260.0, 2450.0),
+        (0.288, 0.94, 1140.0, 2240.0),
+        (0.396, 0.86, 980.0, 2020.0),
+        (0.532, 0.78, 860.0, 1820.0),
+    )
+    for t0, amp, f_mid, f_hi in snaps:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.085 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        noise = rng.standard_normal(m).astype(np.float32)
+        crack = (
+            biquad_bandpass(noise, f_mid, q=1.5) * 1.05 * np.exp(-s * 68.0)
+            + biquad_bandpass(noise, f_hi, q=1.8) * 0.85 * np.exp(-s * 100.0)
+            + np.sin(2.0 * np.pi * (f_mid * 0.19) * s) * 0.28 * np.exp(-s * 62.0)
+        )
+        y[i0 : i0 + m] += amp * crack
+
+    # Rough grinding scrape linking the sheared teeth as the gear loses purchase.
+    t = np.arange(n, dtype=np.float32) / SR
+    grind_env = np.clip(t / 0.03, 0.0, 1.0) * np.clip((0.69 - t) / 0.14, 0.0, 1.0)
+    grind_n = rng.standard_normal(n).astype(np.float32)
+    y += (
+        biquad_bandpass(grind_n, 480.0, q=1.4) * 0.24
+        + biquad_bandpass(grind_n, 1180.0, q=1.6) * 0.16
+    ) * grind_env
+
+    # Heavy dull final jam thud (clearly distinct from shaft-snap's bouncing wood pieces).
+    i_thud = int(0.69 * SR)
+    m_thud = n - i_thud
+    s_thud = np.arange(m_thud, dtype=np.float32) / SR
+    thud_f = 132.0 * np.exp(-s_thud * 16.0) + 58.0
+    thud_body = np.sin(2.0 * np.pi * np.cumsum(thud_f) / SR) * np.exp(-s_thud * 14.0)
+    thud_wood = biquad_bandpass(
+        rng.standard_normal(m_thud).astype(np.float32), 290.0, q=1.3
+    ) * np.exp(-s_thud * 20.0)
+    y[i_thud:] += 0.94 * thud_body + 0.72 * thud_wood
+    return one_pole_hp(one_pole_lp(y, 4000.0), 65.0)
+
+
+def chain_snap() -> np.ndarray:
+    """Synthesize a taut iron chain snapping and links cascading onto the floor."""
+    rng = np.random.default_rng(733)
+    dur = 1.04
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+
+    # Crisp forged-iron link fracture snap + tense high metallic ping.
+    noise = rng.standard_normal(n).astype(np.float32)
+    y += 0.68 * biquad_bandpass(noise, 1850.0, q=1.3) * np.exp(-t * 68.0)
+    y += 0.78 * biquad_bandpass(noise, 3450.0, q=1.5) * np.exp(-t * 88.0)
+    y += 0.56 * biquad_bandpass(noise, 5600.0, q=1.6) * np.exp(-t * 135.0)
+    # Short dry metallic ring partials characterizing a snapped iron link (fast decay).
+    for freq, amp, decay in (
+        (1460.0, 0.28, 22.0),
+        (2310.0, 0.30, 28.0),
+        (3490.0, 0.24, 38.0),
+        (4820.0, 0.18, 52.0),
+    ):
+        for detune in (0.996, 1.004):
+            y += (
+                0.5 * amp * np.sin(2.0 * np.pi * freq * detune * t) * np.exp(-t * decay)
+            )
+    # Brief whip-down tension release right after the break.
+    whip_f = 620.0 * np.exp(-t * 18.0) + 180.0
+    y += 0.22 * np.sin(2.0 * np.pi * np.cumsum(whip_f) / SR) * np.exp(-t * 28.0)
+
+    # Cascading clatter of iron chain links hitting the floor + trailing settles near 0.96 s.
+    link_times = sorted(
+        list(rng.uniform(0.15, 0.55, 19))
+        + list(rng.uniform(0.55, 0.84, 9))
+        + [0.875, 0.925, 0.965]
+    )
+    for t0 in link_times:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.068 * SR))
+        if m <= 0:
+            continue
+        s = np.arange(m, dtype=np.float32) / SR
+        p1 = float(rng.uniform(1950.0, 4100.0))
+        p2 = p1 * float(rng.uniform(1.37, 1.69))
+        p3 = p1 * float(rng.uniform(2.08, 2.41))
+        ring = (
+            0.52 * np.sin(2.0 * np.pi * p1 * s)
+            + 0.32 * np.sin(2.0 * np.pi * p2 * s)
+            + 0.16 * np.sin(2.0 * np.pi * p3 * s)
+        ) * np.exp(-s * float(rng.uniform(48.0, 88.0)))
+        tick = biquad_bandpass(
+            rng.standard_normal(m).astype(np.float32), p1 * 1.15, q=2.8
+        ) * np.exp(-s * 135.0)
+        falloff = math.exp(-max(0.0, t0 - 0.15) * 1.5)
+        amp = float(rng.uniform(0.32, 0.64)) * falloff
+        if t0 >= 0.86:
+            amp = max(amp, 0.18)
+        y[i0 : i0 + m] += amp * (ring * 0.78 + tick * 0.52)
+
+    return one_pole_hp(y, 160.0)
+
+
+def frame_saw() -> np.ndarray:
+    """Synthesize a slow reciprocating frame saw: two coarse wood strokes over crank creaks."""
+    rng = np.random.default_rng(734)
+    dur = 1.60
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    u = t / dur
+
+    # Two broad push-pull strokes over a soft continuous bed so loop length stays ~1.60 s.
+    push_env = np.exp(-(((u - 0.25) / 0.175) ** 2))
+    pull_env = 0.82 * np.exp(-(((u - 0.75) / 0.165) ** 2))
+    stroke_env = 0.12 + 0.88 * (push_env + pull_env)
+
+    # Coarser, slower saw-tooth bite ripple (~17 Hz vs mill_saw's 38 Hz).
+    bite = 0.74 + 0.26 * np.sin(2.0 * np.pi * 17.0 * t)
+    noise = rng.standard_normal(n).astype(np.float32)
+    noise2 = rng.standard_normal(n).astype(np.float32)
+
+    # Lower, rougher wood-cutting "cha-cha" band than the fast circular mill_saw.
+    wood_low = biquad_bandpass(noise, 320.0, q=1.5) * 0.96
+    wood_mid = biquad_bandpass(noise, 640.0, q=1.3) * 1.04
+    rasp_hi = biquad_bandpass(noise2, 1220.0, q=1.5) * 0.58
+    dust_air = biquad_bandpass(noise2, 1980.0, q=1.6) * 0.20
+    saw = (
+        wood_low * (0.85 + 0.30 * push_env)
+        + wood_mid
+        + rasp_hi * (0.76 + 0.34 * pull_env)
+        + dust_air
+    )
+    saw = one_pole_lp(one_pole_lp(one_pole_hp(saw, 155.0), 2600.0), 3100.0)
+    y = saw * stroke_env * bite
+
+    # Clear subtle wooden crank creaks near the two stroke reversals (0.04 s and 0.82 s).
+    for start_s, c_dur, amp, f_formant in (
+        (0.02, 0.24, 0.86, 380.0),
+        (0.80, 0.26, 0.78, 330.0),
+    ):
+        i0 = int(start_s * SR)
+        m = min(n - i0, int(c_dur * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        uc = s / c_dur
+        rate = 54.0 + 20.0 * np.sin(np.pi * uc)
+        ph = np.cumsum(rate) / SR
+        slip = (np.exp(-((ph % 1.0) * 8.5)) - 0.14).astype(np.float32)
+        creak = (
+            biquad_bandpass(slip, f_formant, q=3.8) * 0.92
+            + biquad_bandpass(slip, f_formant * 1.85, q=4.2) * 0.50
+        )
+        c_env = np.sin(np.pi * uc) ** 1.25
+        y[i0 : i0 + m] += amp * creak * c_env
+
+    fade_n = int(0.10 * SR)
+    env = np.ones(n, dtype=np.float32)
+    ramp = np.sin(np.linspace(0.0, 0.5 * np.pi, fade_n, dtype=np.float32)) ** 2
+    env[:fade_n] = 0.08 + 0.92 * ramp
+    env[-fade_n:] = 0.08 + 0.92 * ramp[::-1]
+    return y * env
+
+
 # Every sound, with the length of its fade-out in milliseconds
 SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "rabbit-alarm": (rabbit_alarm, 40.0),
@@ -1419,6 +1710,11 @@ SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "liquid-draw": (liquid_draw, 75.0),
     "barrel-lid": (barrel_lid, 65.0),
     "hide-scrape": (hide_scrape, 75.0),
+    "belt-squeal": (belt_squeal, 12.0),
+    "gear-shift": (gear_shift, 40.0),
+    "gear-strip": (gear_strip, 45.0),
+    "chain-snap": (chain_snap, 60.0),
+    "frame-saw": (frame_saw, 12.0),
 }
 
 

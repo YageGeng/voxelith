@@ -45,7 +45,12 @@ impl Harness {
     }
 
     /// Make some iron as hot as it should be right now.
-    fn glowing(&self, code: &str, count: u16, degrees: u16) -> ItemStack {
+    pub(crate) fn glowing(
+        &self,
+        code: &str,
+        count: u16,
+        degrees: u16,
+    ) -> ItemStack {
         ItemStack {
             hot: Some(Hot::new(degrees, self.hours())),
             ..self.stack(code, count)
@@ -53,7 +58,7 @@ impl Harness {
     }
 
     /// Look at the metal on an anvil.
-    fn on_anvil(&self, pos: BlockPos) -> Option<ItemStack> {
+    pub(crate) fn on_anvil(&self, pos: BlockPos) -> Option<ItemStack> {
         self.layer(pos).anvil(pos.local()).copied()
     }
 

@@ -1,0 +1,8 @@
+{
+  "blocks": ["storm-brake-set"],
+  "part": "storm-brake-set",
+  "loss": 0.01,
+  "limit": 6000,
+  "model": "power/storm-brake",
+  "next": "storm-brake"
+}

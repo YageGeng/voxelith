@@ -16,35 +16,35 @@ use super::harness::{Harness, NOON, TestWorld};
 
 /// How a mill turns, as a client sees it.
 #[derive(TypedBuilder)]
-struct Seen {
+pub(crate) struct Seen {
     #[builder(default)]
-    rpm: f32,
+    pub(crate) rpm: f32,
     #[builder(default)]
-    trouble: Option<Trouble>,
+    pub(crate) trouble: Option<Trouble>,
     #[builder(default)]
-    mills: Vec<MillView>,
+    pub(crate) mills: Vec<MillView>,
     #[builder(default)]
-    engines: Vec<EngineView>,
+    pub(crate) engines: Vec<EngineView>,
     /// How many parts there are, in how many networks.
     #[builder(default)]
-    parts: usize,
+    pub(crate) parts: usize,
     #[builder(default)]
-    networks: usize,
+    pub(crate) networks: usize,
 }
 
 impl Harness {
     /// Stand in the middle of flat land in creative mode, with nobody else around.
-    fn windy() -> Self {
+    pub(crate) fn windy() -> Self {
         Self::meadow(NOON, 1, &[])
     }
 
     /// Name a cell above the meadow.
-    fn aloft(&self, [x, y, z]: [i32; 3]) -> BlockPos {
+    pub(crate) fn aloft(&self, [x, y, z]: [i32; 3]) -> BlockPos {
         BlockPos(BlockPos::from(self.spawn).0 + IVec3::new(x, y, z))
     }
 
     /// Put several blocks up at once.
-    fn rig(&mut self, parts: &[([i32; 3], &str)]) {
+    pub(crate) fn rig(&mut self, parts: &[([i32; 3], &str)]) {
         for &(at, code) in parts {
             let pos = self.aloft(at);
             self.put_up(pos, &format!("base:{code}"));
@@ -67,7 +67,13 @@ impl Harness {
     }
 
     /// Fill a slot of a machine, or any container.
-    fn charge(&mut self, pos: BlockPos, slot: usize, code: &str, count: u16) {
+    pub(crate) fn charge(
+        &mut self,
+        pos: BlockPos,
+        slot: usize,
+        code: &str,
+        count: u16,
+    ) {
         let stack = self.stack(&format!("base:{code}"), count);
         let chests = &mut self.layer_mut(pos).chests;
         let slots: &mut ChestSlots = chests.entry(pos.local()).or_default();
@@ -75,7 +81,7 @@ impl Harness {
     }
 
     /// Count the items of a kind in a machine.
-    fn holds(&self, pos: BlockPos, code: &str) -> u16 {
+    pub(crate) fn holds(&self, pos: BlockPos, code: &str) -> u16 {
         let item = self.item(&format!("base:{code}"));
         let chest = self.layer(pos).chests.get(&pos.local());
         let stacks = chest.into_iter().flat_map(|it| it.0.iter().flatten());
@@ -83,12 +89,12 @@ impl Harness {
     }
 
     /// Wait for some real seconds.
-    fn wait(&mut self, seconds: f32) {
+    pub(crate) fn wait(&mut self, seconds: f32) {
         self.pump(Self::ticks(Duration::from_secs_f32(seconds)));
     }
 
     /// Look at everything that turns through the eyes of the client.
-    fn turning(&mut self) -> Seen {
+    pub(crate) fn turning(&mut self) -> Seen {
         let world = self.clients.first_mut().expect("a client").world_mut();
         let mut all = world.query::<(&ShaftParts, &ShaftPace)>();
         let mut seen = Seen::builder().build();
@@ -393,10 +399,10 @@ fn clutches_give_no_rest() {
             }
             h.pump(1);
         }
-        let heard = h.heard(Noise::Snap);
+        let heard = h.heard(Noise::Strip);
         let clutch = h.aloft([0, y, -2]);
         let mut ticks = 0_u32;
-        while h.heard(Noise::Snap) == heard && ticks < 600 {
+        while h.heard(Noise::Strip) == heard && ticks < 600 {
             if toggles && ticks % 9 == 0 {
                 let open = h.code(clutch) == "clutch-open";
                 let next = if open { "clutch" } else { "clutch-open" };
@@ -445,13 +451,13 @@ fn a_shaft_breaks_alone_after_a_warning() {
     for _ in 0..40 {
         h.wait(1.);
         let seen = h.turning();
-        if h.heard(Noise::Snap) > 0 {
+        if h.heard(Noise::Strip) > 0 {
             break;
         }
         warned = warned.or(seen.trouble);
     }
     assert!(matches!(warned, Some(Trouble::Strain(_))), "{warned:?}");
-    assert_eq!(h.heard(Noise::Snap), 1);
+    assert_eq!(h.heard(Noise::Strip), 1);
     let gone = |h: &Harness| {
         let cells = parts.iter().map(|&(at, _)| h.aloft(at));
         cells.filter(|&at| h.block(at) == BlockId::AIR).count()

@@ -578,9 +578,10 @@ impl Edits<'_, '_> {
 
     /// Choose how a block faces when a player puts it down here.
     ///
-    /// It looks the way that the player does. A shaft goes on from the side that was clicked,
-    /// if there is a look for that, and a tap belongs to the barrel there. A ladder leans on the wall that was clicked if
-    /// that can hold it, and a rope goes on as it hangs above.
+    /// It looks the way that the player does. A shaft and whatever sits on one go on from the
+    /// side that was clicked, if there is a look for that, and a tap belongs to the barrel
+    /// there. A ladder leans on the wall that was clicked if that can hold it, and a rope goes
+    /// on as it hangs above.
     fn turned(
         &self,
         player: Entity,
@@ -599,7 +600,13 @@ impl Edits<'_, '_> {
         if let Some(upright) = def.upright() {
             return Some(along.unwrap_or(upright));
         }
-        if matches!(def.duct(), Some(Duct::Tap | Duct::OpenTap)) {
+        let tap = matches!(def.duct(), Some(Duct::Tap | Duct::OpenTap));
+        // Machines stand beside their shaft, and everything else lies along it.
+        let part = self.content().power.part(block);
+        let lies = part.is_some_and(|it| {
+            it.through && def.facing().map(Face::from) == Some(it.front)
+        });
+        if tap || lies {
             return Some(along.unwrap_or(ahead));
         }
         if def.back().is_none() {

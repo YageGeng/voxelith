@@ -1,7 +1,11 @@
 //! Player-facing text resolved by key in the language chosen in the settings.
-use std::{borrow::Cow, sync::LazyLock};
+use std::{
+    borrow::Cow,
+    f64::consts::{FRAC_PI_4, TAU},
+    sync::LazyLock,
+};
 
-use bevy::{ecs::system::SystemParam, prelude::*, ui::UiSystems};
+use bevy::{ecs::system::SystemParam, math::DVec2, prelude::*, ui::UiSystems};
 use voxelith_core::{
     Blend, BlockDef, Content, FoodCategory, Garment, GarmentSlot, Gear,
     ItemDef, ItemId, ItemStack, MixError, Nourishment, PlainFood, Translations,
@@ -27,6 +31,28 @@ impl Plugin for I18nPlugin {
 pub(crate) struct Lang(pub Translations);
 
 impl Lang {
+    /// The directions from the north on clockwise, by the keys of their names.
+    const WINDS: [&str; 8] = [
+        "wind.north",
+        "wind.northeast",
+        "wind.east",
+        "wind.southeast",
+        "wind.south",
+        "wind.southwest",
+        "wind.west",
+        "wind.northwest",
+    ];
+
+    /// Find the key for the direction of a way over the land.
+    pub(crate) fn compass(way: DVec2) -> &'static str {
+        // North is at the negative end of the second axis.
+        let turn = way.x.atan2(-way.y).rem_euclid(TAU);
+        #[expect(clippy::cast_sign_loss, reason = "a turn from the north on")]
+        let wind = (turn / FRAC_PI_4).round() as usize;
+        let mut winds = Self::WINDS.iter().cycle();
+        winds.nth(wind).unwrap_or(&"wind.north")
+    }
+
     /// Put the values into a text in the order that its translation has chosen.
     pub(crate) fn fill(mut rest: &str, args: &[(&str, String)]) -> String {
         let mut text = String::with_capacity(rest.len());

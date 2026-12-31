@@ -1,0 +1,5 @@
+{
+  "shape": ["ISI", " B "],
+  "keys": {"I": "iron-bits", "S": "stick", "B": "brake"},
+  "output": {"item": "storm-brake", "count": 1}
+}

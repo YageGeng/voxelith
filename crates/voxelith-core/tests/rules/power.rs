@@ -4,29 +4,58 @@ use std::collections::HashMap;
 use glam::IVec3;
 use voxelith_core::{
     BlockId, BlockPos, ChestSlots, Content, Drive, ItemStack, Machine,
-    PartKind, PowerNetwork, PowerPart, Pull, SEA_LEVEL, SiteFlaw, WindSite,
-    Windmill,
+    PartKind, PowerLand, PowerNetwork, PowerPart, Pull, SEA_LEVEL, SiteFlaw,
+    Strap, WindSite, Windmill,
 };
 
 use crate::Shipped;
 
 /// A few blocks in the air, and the way in which they turn.
-struct Workshop {
-    content: Content,
-    cells: HashMap<IVec3, BlockId>,
+pub(crate) struct Workshop {
+    pub(crate) content: Content,
+    pub(crate) cells: HashMap<IVec3, BlockId>,
+    pub(crate) straps: HashMap<IVec3, Strap>,
+}
+
+impl PowerLand for Workshop {
+    /// Everything else is air.
+    fn block(&self, pos: BlockPos) -> Option<BlockId> {
+        Some(self.cells.get(&pos.0).copied().unwrap_or(BlockId::AIR))
+    }
+
+    /// Look at the strap of a pulley.
+    fn strap(&self, pos: BlockPos) -> Option<Strap> {
+        self.straps.get(&pos.0).copied()
+    }
 }
 
 impl Workshop {
     /// Start in empty land.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             content: Shipped::content(),
             cells: HashMap::new(),
+            straps: HashMap::new(),
         }
     }
 
+    /// Hang a strap around two pulleys.
+    pub(crate) fn tie(
+        &mut self,
+        [a, b]: [[i32; 3]; 2],
+        code: &str,
+    ) -> &mut Self {
+        let item = self.content.items.id(&format!("base:{code}")).expect(code);
+        let [a, b] = [a, b].map(|at| IVec3::from(at) + IVec3::Y * 100);
+        for (at, way) in [(a, b - a), (b, a - b)] {
+            let strap = self.content.straps.strap(item, way).expect(code);
+            self.straps.insert(at, strap);
+        }
+        self
+    }
+
     /// Put a block into a cell, by its code in the shipped pack.
-    fn put(&mut self, at: [i32; 3], code: &str) -> &mut Self {
+    pub(crate) fn put(&mut self, at: [i32; 3], code: &str) -> &mut Self {
         let id = self.content.blocks.id(&format!("base:{code}"));
         let id = id.expect(code);
         self.cells.insert(IVec3::from(at) + IVec3::Y * 100, id);
@@ -34,24 +63,24 @@ impl Workshop {
     }
 
     /// Follow the network from a cell.
-    fn network(&self, at: [i32; 3]) -> PowerNetwork {
+    pub(crate) fn network(&self, at: [i32; 3]) -> PowerNetwork {
         let start = BlockPos(IVec3::from(at) + IVec3::Y * 100);
-        let cell = |pos: BlockPos| {
-            Some(self.cells.get(&pos.0).copied().unwrap_or(BlockId::AIR))
-        };
-        PowerNetwork::explore(start, &self.content.power, cell)
+        PowerNetwork::explore(start, &self.content.power, self)
             .expect("a part at the start")
     }
 
     /// Find a part of a network by its cell.
-    fn place(network: &PowerNetwork, at: [i32; 3]) -> usize {
+    pub(crate) fn place(network: &PowerNetwork, at: [i32; 3]) -> usize {
         let pos = BlockPos(IVec3::from(at) + IVec3::Y * 100);
         let place = network.nodes.iter().position(|node| node.pos == pos);
         place.expect("a part of the network")
     }
 
     /// List what the wind gives and what all machines take.
-    fn forces(network: &PowerNetwork, wind: f32) -> (Vec<Drive>, Vec<Pull>) {
+    pub(crate) fn forces(
+        network: &PowerNetwork,
+        wind: f32,
+    ) -> (Vec<Drive>, Vec<Pull>) {
         let (mut drives, mut pulls) = (Vec::new(), Vec::new());
         for (node, it) in network.nodes.iter().enumerate() {
             match it.part.kind {
@@ -60,26 +89,38 @@ impl Workshop {
                     stall: mill.stall(wind),
                     free: mill.free_rpm(wind),
                 }),
-                PartKind::Machine(it) => pulls.push(Pull {
-                    node,
-                    torque: Machine::torque(it.kw, it.rated_rpm),
-                    least: it.least_rpm,
-                }),
+                PartKind::Machine(it) => pulls.push(it.pull(node)),
                 _ => {},
             }
         }
         (drives, pulls)
     }
 
+    /// Find out how many milliseconds something takes on average, which is never one.
+    pub(crate) fn clock<T>(work: impl Fn() -> T) -> (f64, T) {
+        const RUNS: u32 = 20;
+        let start = std::time::Instant::now();
+        for _ in 0..RUNS {
+            std::hint::black_box(work());
+        }
+        let each = start.elapsed().as_secs_f64() * 1000. / f64::from(RUNS);
+        let most = if cfg!(debug_assertions) { 100. } else { 1. };
+        assert!(each < most, "{each} ms");
+        (each, work())
+    }
+
     /// Let the wind blow and every machine work.
-    fn run(network: &PowerNetwork, wind: f32) -> voxelith_core::Balance {
+    pub(crate) fn run(
+        network: &PowerNetwork,
+        wind: f32,
+    ) -> voxelith_core::Balance {
         let (drives, pulls) = Self::forces(network, wind);
         network.balance(&drives, &pulls)
     }
 
     /// The usual mill: a hub in the north, a shaft down through bevel gears, a large gear
     /// and a millstone below its pinion.
-    fn mill(sails: &str) -> Self {
+    pub(crate) fn mill(sails: &str) -> Self {
         let mut shop = Self::new();
         // North is ahead of whoever puts the hub down, so its shaft goes on there.
         shop.put([0, 8, 1], sails)
@@ -253,7 +294,7 @@ fn sails_depend_on_what_they_sweep() {
             let block = shop.cells.get(&pos.0).copied();
             (pos.0.x < land).then_some(block.unwrap_or(BlockId::AIR))
         };
-        PowerNetwork::explore(hub, &shop.content.power, cell).unwrap()
+        PowerNetwork::explore(hub, &shop.content.power, &cell).unwrap()
     };
     let [whole, cut] = [64, 32].map(find);
     for net in [&whole, &cut] {
@@ -391,8 +432,11 @@ fn slow_shafts_carry_the_most() {
     // The wind decides nothing about it, only what hangs on the shaft.
     assert!((storm.strain[shaft] - calm.strain[shaft]).abs() < 1e-3);
     assert!(storm.speed > calm.speed && storm.shed.is_empty());
+    // The teeth on that shaft are weaker than the shaft itself.
     let most = storm.strain.iter().copied().fold(0., f32::max);
-    assert_eq!(most, storm.strain[shaft]);
+    let gear = Workshop::place(&net, [0, 0, -2]);
+    assert_eq!(most, storm.strain[gear]);
+    assert!(most > storm.strain[shaft]);
 }
 
 /// Every bare shaft beyond the fourth in a row costs more, and a stand ends the row.
@@ -437,11 +481,8 @@ fn mills_share_a_shaft() {
     else {
         panic!("no windmill");
     };
-    let stone = Pull {
-        node: Workshop::place(&net, [0, -1, 0]),
-        torque: Machine::torque(1., 60.),
-        least: 5.,
-    };
+    let stone = Pull::builder().node(Workshop::place(&net, [0, -1, 0]));
+    let stone = stone.torque(Machine::torque(1., 60.)).least(5.).build();
     let speed = |winds: [f32; 2]| {
         let drives = [0, 1].map(|n| Drive {
             node: mills[n],

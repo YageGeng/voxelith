@@ -69,6 +69,9 @@ struct GuideFile {
     goals: Vec<GoalFile>,
     #[serde(default)]
     table: Vec<StoreFile>,
+    /// Whether the page begins with what is wrong with the shafts nearby.
+    #[serde(default)]
+    diagnosis: bool,
 }
 
 /// One line that the handbook ticks off.
@@ -121,6 +124,9 @@ pub struct Guide {
     pub goals: Vec<Goal>,
     /// The guide ends with a table of all food if there is anything to compare.
     pub table: Vec<Larder>,
+    /// The guide begins with what is wrong with the shafts nearby.
+    #[builder(default)]
+    pub diagnosis: bool,
 }
 
 impl Guide {
@@ -212,6 +218,7 @@ impl GuideLoader<'_> {
             .about(about)
             .goals(goals)
             .table(table)
+            .diagnosis(raw.diagnosis)
             .build())
     }
 

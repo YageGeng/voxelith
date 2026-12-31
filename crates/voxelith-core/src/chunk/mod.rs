@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Barrel, Blank, BlockId, BlockPos, CELL_COUNT, Cast, ChestSlots, Farm,
-    FireState, ItemStack, LocalIndex, SignText, WORLD_HEIGHT,
+    FireState, ItemStack, LocalIndex, SignText, Strung, WORLD_HEIGHT,
 };
 use glam::{DVec3, IVec3, Vec3};
 use typed_builder::TypedBuilder;
@@ -409,6 +409,8 @@ pub enum CellNote {
     Sign(SignText),
     /// Whatever is in a barrel.
     Barrel(Barrel),
+    /// The strap on a pulley.
+    Strap(Strung),
 }
 
 /// A chunk tracks player edits separately from its generated cells.
@@ -440,7 +442,8 @@ pub struct Chunk {
     /// last looked, see [`crate::Room::cellar`]. It counts while the walls are not loaded.
     #[builder(default)]
     pub cellars: BTreeMap<LocalIndex, f32>,
-    /// What blanks, anvils, moulds, ropes, signs and barrels hold beyond their cells. A block
+    /// What blanks, anvils, moulds, ropes, signs, barrels and pulleys hold beyond their
+    /// cells. A block
     /// of one of these kinds without an entry is new or empty.
     #[builder(default)]
     pub notes: BTreeMap<LocalIndex, CellNote>,
@@ -514,10 +517,21 @@ impl Chunk {
         }
     }
 
-    /// Copy the notes that clients see. Ropes keep their wear to the server.
+    /// Look at the strap on the pulley at this index.
+    pub fn strap(&self, index: LocalIndex) -> Option<&Strung> {
+        match self.notes.get(&index)? {
+            CellNote::Strap(strap) => Some(strap),
+            _ => None,
+        }
+    }
+
+    /// Copy the notes that clients see. Ropes keep their wear to the server, and straps come
+    /// together with the shafts.
     pub fn client_notes(&self) -> BTreeMap<LocalIndex, CellNote> {
         let notes = self.notes.iter();
-        let seen = notes.filter(|(_, note)| !matches!(note, CellNote::Rope(_)));
+        let seen = notes.filter(|(_, note)| {
+            !matches!(note, CellNote::Rope(_) | CellNote::Strap(_))
+        });
         seen.map(|(&index, note)| (index, note.clone())).collect()
     }
 

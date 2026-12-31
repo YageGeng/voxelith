@@ -97,6 +97,10 @@ pub enum Feat {
     Seal,
     /// Was near when liquid ran into a barrel by itself.
     Flow,
+    /// Hung a belt or a chain around two pulleys.
+    Belt,
+    /// Was near when two kinds of machines worked on one network.
+    Workshop,
 }
 
 /// Everything that a player has done for the first time in survival mode.

@@ -1,0 +1,5 @@
+{
+  "shape": ["PPP", "PAP"],
+  "keys": {"P": {"tag": "planks"}, "A": "axle"},
+  "output": {"item": "wooden-gears", "count": 1}
+}

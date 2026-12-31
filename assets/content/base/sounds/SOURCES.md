@@ -81,3 +81,8 @@ Only **Public Domain**, **CC0**, and **procedurally synthesized** sounds are inc
 | `liquid-draw.ogg` | Procedurally synthesized bucket dunking into a wooden barrel with hollow gulp, lift-off wash and trailing drips | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `barrel-lid.ogg` | Procedurally synthesized wooden barrel lid sliding into the rim followed by two dull tight knocks | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `hide-scrape.ogg` | Procedurally synthesized soft wet knife scrape on damp hide with gentle watery tail (repeat-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `belt-squeal.ogg` | Procedurally synthesized dry undulating leather belt squeal over friction rustle (loop-friendly, non-piercing) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `gear-shift.ogg` | Procedurally synthesized wooden lever slide followed by a firm double gear engagement clack | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `gear-strip.ogg` | Procedurally synthesized decelerating volley of hardwood gear teeth shearing off into a dull jam thud | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `chain-snap.ogg` | Procedurally synthesized crisp forged-iron chain break followed by cascading metallic link clatter | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `frame-saw.ogg` | Procedurally synthesized two slow coarse reciprocating saw strokes over subtle crank creaks (loop-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |

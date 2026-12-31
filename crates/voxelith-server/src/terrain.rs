@@ -270,6 +270,13 @@ impl TerrainWriter<'_, '_> {
         {
             self.detach(above, crop);
         }
+        let strapped = self.chunks.0.get(&pos.chunk()).is_some_and(|it| {
+            it.strap(pos.local()).is_some()
+                && it.cell(pos.local()).occupant() != cell.occupant()
+        });
+        if strapped && let Some(strap) = self.untie(pos) {
+            self.drops.writer.write(DropSpawn::at_block(pos, strap));
+        }
         let chunk = self.chunks.0.get_mut(&pos.chunk()).expect("resident edit");
         let old = chunk.cell(pos.local());
         // Any replacement releases the contents, including creative breaking.

@@ -5,16 +5,17 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockDef, BlockModel, BlockRegistry, Container, ContentError, Metal,
-    Process, ProcessBook, Quotable,
+    BlockDef, BlockModel, BlockRegistry, Container, ContentError, ItemId,
+    Metal, Process, ProcessBook, Quotable,
     card::ModelLimits,
     def::Remap,
     index::{Book, Entry},
     pack::{Known, PackFile, PackLoader},
+    recipes::{OutputFile, RecipeLoader},
 };
 use crate::{
-    BlockId, Face, Labor, Machine, PartKind, PowerPart, Task, WindSite,
-    Windmill,
+    BlockId, Face, Labor, Machine, PartKind, PowerNetwork, PowerPart, Task,
+    WindSite, Windmill,
 };
 
 /// One block of a file, whichever way it lies, with whatever turns inside of it.
@@ -29,6 +30,23 @@ pub struct Powered {
     /// The hammer of a machine, which the shaft lifts and lets go.
     #[builder(default)]
     arm: Option<Arc<BlockModel>>,
+    /// What a crank moves up and down inside.
+    #[builder(default)]
+    slide: Option<Slide>,
+    /// What the block turns into when somebody or something changes it.
+    #[builder(default)]
+    next: Option<BlockId>,
+    /// What is left when it breaks, instead of the block itself.
+    #[builder(default)]
+    scrap: Vec<(ItemId, u16)>,
+}
+
+/// Something that a crank moves up and down, once in every turn of its shaft.
+#[derive(Debug, Clone)]
+pub struct Slide {
+    pub model: Arc<BlockModel>,
+    /// How far it goes from the middle, in blocks.
+    pub reach: f32,
 }
 
 /// Everything that turns, by its block. Packs can do without any.
@@ -48,6 +66,9 @@ impl Entry for Powered {
             part,
             model,
             arm,
+            slide,
+            next,
+            scrap,
         } = self;
         let mut part = *part;
         if let PartKind::Machine(Machine {
@@ -64,6 +85,17 @@ impl Entry for Powered {
                 .part(part)
                 .model(model.clone())
                 .arm(arm.clone())
+                .slide(slide.clone())
+                // Without its other look a part stays as it is.
+                .next(next.and_then(|it| (ids.block)(it)))
+                .scrap(
+                    scrap
+                        .iter()
+                        .filter_map(|&(it, count)| {
+                            Some(((ids.item)(it)?, count))
+                        })
+                        .collect(),
+                )
                 .build(),
         )
     }
@@ -94,6 +126,13 @@ enum PartName {
     ClutchOpen,
     Brake,
     BrakeSet,
+    StormBrake,
+    StormBrakeSet,
+    Gearbox,
+    Freewheel,
+    FreewheelLoose,
+    Flywheel,
+    Pulley,
     Windmill,
     Machine,
 }
@@ -113,8 +152,27 @@ struct PowerFile {
     model: Option<String>,
     /// What goes up and down in front of the block. It shows the block looking north.
     arm: Option<String>,
+    /// What goes up and down inside the block, which looks north.
+    slide: Option<SlideFile>,
+    /// The next gear, the other place of the cams, or what the part turns into by itself.
+    next: Option<String>,
+    /// How many times as fast the front of a gearbox turns.
+    ratio: Option<f32>,
+    /// How many times the weight of everything else a flywheel has.
+    mass: Option<f32>,
+    /// What is left of a gear without its teeth.
+    #[serde(default)]
+    scrap: Vec<OutputFile>,
     windmill: Option<WindmillFile>,
     machine: Option<MachineFile>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct SlideFile {
+    model: String,
+    /// How far it goes from the middle, in pixels.
+    reach: f32,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -139,6 +197,9 @@ struct MachineFile {
     /// What a hammer has instead.
     tier: Option<u8>,
     cams: Option<f32>,
+    /// By which share of a stroke its cams sit ahead.
+    #[serde(default)]
+    phase: f32,
 }
 
 impl WindmillFile {
@@ -206,6 +267,12 @@ impl MachineFile {
                 "machine.cams",
                 "expected 0.1 to 20",
             ),
+            (
+                (0. ..1.).contains(&self.phase)
+                    && (self.phase == 0. || self.cams.is_some()),
+                "machine.phase",
+                "expected a share below one, and only with cams",
+            ),
         ])?;
         let station = self.station.as_ref();
         let station = station
@@ -220,7 +287,8 @@ impl MachineFile {
             (None, None, Some(tier), Some(cams))
                 if self.labor == Labor::Hammer =>
             {
-                Task::Beats { tier, cams }
+                let phase = self.phase;
+                Task::Beats { tier, cams, phase }
             },
             _ => {
                 let reason = "expected a tier and cams for a hammer, and a \
@@ -316,6 +384,18 @@ impl PowerFile {
                 "machine",
                 "expected the numbers of a machine for one, and only there",
             ),
+            (
+                self.ratio.is_some() == (self.part == PartName::Gearbox)
+                    && self.ratio.is_none_or(|it| (0.05..=20.).contains(&it)),
+                "ratio",
+                "expected 0.05 to 20 for a gearbox, and only there",
+            ),
+            (
+                self.mass.is_some() == (self.part == PartName::Flywheel)
+                    && self.mass.is_none_or(|it| (0.1..=10.).contains(&it)),
+                "mass",
+                "expected 0.1 to 10 for a flywheel, and only there",
+            ),
         ])?;
         let mill = self.windmill.map(|it| it.load(file)).transpose()?;
         let machine = self.machine.as_ref().map(|it| it.load(file, blocks));
@@ -330,6 +410,19 @@ impl PowerFile {
             (PartName::ClutchOpen, ..) => PartKind::Clutch { open: true },
             (PartName::Brake, ..) => PartKind::Brake { set: false },
             (PartName::BrakeSet, ..) => PartKind::Brake { set: true },
+            (PartName::StormBrake, ..) => PartKind::Governor { set: false },
+            (PartName::StormBrakeSet, ..) => PartKind::Governor { set: true },
+            (PartName::Freewheel, ..) => PartKind::Freewheel { loose: false },
+            (PartName::FreewheelLoose, ..) => {
+                PartKind::Freewheel { loose: true }
+            },
+            (PartName::Pulley, ..) => PartKind::Pulley,
+            (PartName::Gearbox, ..) => PartKind::Gearbox {
+                ratio: self.ratio.unwrap_or(1.),
+            },
+            (PartName::Flywheel, ..) => PartKind::Flywheel {
+                mass: self.mass.unwrap_or_default(),
+            },
             // The checks above leave only this one.
             (PartName::Axle | PartName::Windmill | PartName::Machine, ..) => {
                 PartKind::Axle
@@ -350,7 +443,9 @@ impl PowerFile {
         };
         let ends = matches!(
             kind,
-            PartKind::Rotor(_) | PartKind::Clutch { open: true }
+            PartKind::Rotor(_)
+                | PartKind::Clutch { open: true }
+                | PartKind::Freewheel { loose: true }
         ) || self.shaft == Shaft::Up;
         PowerPart::builder()
             .kind(kind)
@@ -372,10 +467,55 @@ impl PowerBook {
         processing: &ProcessBook,
     ) -> Result<Self, ContentError> {
         let mut book = Self::default();
-        for file in &PackLoader::files(packs, Self::DIRECTORY)? {
+        let files = PackLoader::files(packs, Self::DIRECTORY)?;
+        let mut firsts = Vec::with_capacity(files.len());
+        for file in &files {
+            firsts.push(book.entries.len());
             book.read(file, known, processing)?;
         }
+        // The other look of a part can be in a later file.
+        for (file, first) in files.iter().zip(firsts) {
+            book.check_next(file, first, known.blocks)?;
+        }
         Ok(book)
+    }
+
+    /// Require that whatever changes stays the same piece with the same drops, and comes back
+    /// to where it began.
+    fn check_next(
+        &self,
+        file: &PackFile<'_>,
+        first: usize,
+        blocks: &BlockRegistry,
+    ) -> Result<(), ContentError> {
+        let drops =
+            |it: &Powered| blocks.def(it.block).map(|it| &it.mining.drops);
+        /// More gears than this are a mistake.
+        const MOST: usize = 8;
+        let Some(entry) = self.entries.get(first) else {
+            return Ok(());
+        };
+        let stuck = entry.next.is_none() && entry.part.kind.is_automatic();
+        let mut at = entry;
+        let mut changes = true;
+        for _ in 0..MOST {
+            let Some(next) = at.next else { break };
+            let Some(other) = self.entry(next) else {
+                changes = false;
+                break;
+            };
+            changes &= at.part.turns_into(&other.part);
+            changes &= drops(at) == drops(other);
+            at = other;
+            if at.block == entry.block {
+                break;
+            }
+        }
+        file.check([(
+            changes && at.block == entry.block && !stuck,
+            "next",
+            "expected other states of the same gearbox, hammer, freewheel or storm brake, one after the other in a circle",
+        )])
     }
 
     /// Add every look of one part.
@@ -405,23 +545,63 @@ impl PowerBook {
                 "expected a torque above zero",
             ),
         ])?;
-        let [model, arm] =
-            [("model", &raw.model), ("arm", &raw.arm)].map(|(key, name)| {
-                let name = name.as_ref();
-                name.map(|name| {
-                    let file = file.model(key, name)?;
-                    BlockModel::load(&file, ModelLimits::MOVING).map(Arc::new)
-                })
-                .transpose()
-            });
+        let slide = raw.slide.as_ref();
+        let [model, arm, slid] = [
+            ("model", raw.model.as_ref()),
+            ("arm", raw.arm.as_ref()),
+            ("slide.model", slide.map(|it| &it.model)),
+        ]
+        .map(|(key, name)| {
+            name.map(|name| {
+                let file = file.model(key, name)?;
+                BlockModel::load(&file, ModelLimits::MOVING).map(Arc::new)
+            })
+            .transpose()
+        });
         let (model, arm) = (model?, arm?);
+        let slide = slid?.zip(slide).map(|(model, it)| Slide {
+            model,
+            reach: it.reach / 16.,
+        });
+        file.check([(
+            raw.slide
+                .as_ref()
+                .is_none_or(|it| (0.1..=16.).contains(&it.reach)),
+            "slide.reach",
+            "expected 0.1 to 16 pixels",
+        )])?;
+        let mut scrap = Vec::with_capacity(raw.scrap.len());
+        for (index, output) in raw.scrap.iter().enumerate() {
+            let key = format!("scrap[{index}]");
+            let recipes = RecipeLoader {
+                file,
+                items: known.items,
+            };
+            scrap.push(recipes.output(output, &key)?);
+        }
         for (index, name) in raw.blocks.iter().enumerate() {
             let key = format!("blocks[{index}]");
             let id = file.block(key.clone(), name, blocks)?;
             let state = blocks.def(id).and_then(|def| def.state.as_ref());
             let looks = state.map(|state| state.looks.to_vec());
             let looks = looks.filter(|looks| !looks.is_empty());
-            for block in looks.unwrap_or_else(|| vec![id]) {
+            let looks = looks.unwrap_or_else(|| vec![id]);
+            let next = raw.next.as_ref();
+            let next = next.map(|it| file.block("next", it, blocks));
+            let next = next.transpose()?.map(|next| {
+                let state = blocks.def(next).and_then(|def| def.state.as_ref());
+                let looks = state.map(|state| state.looks.to_vec());
+                let looks = looks.filter(|looks| !looks.is_empty());
+                looks.unwrap_or_else(|| vec![next])
+            });
+            file.check([(
+                next.as_ref().is_none_or(|it| {
+                    it.len() == looks.len() && raw.blocks.len() == 1
+                }),
+                "next",
+                "expected a single block that faces as many ways as this one",
+            )])?;
+            for (look, block) in looks.into_iter().enumerate() {
                 let Some(def) = blocks.def(block) else {
                     continue;
                 };
@@ -468,6 +648,11 @@ impl PowerBook {
                         .part(raw.part(kind, def))
                         .model(model.clone())
                         .arm(arm.clone())
+                        .slide(slide.clone())
+                        .next(
+                            next.as_ref().and_then(|it| it.get(look)).copied(),
+                        )
+                        .scrap(scrap.clone())
                         .build(),
                 );
             }
@@ -494,14 +679,34 @@ impl PowerBook {
         self.entry(block)?.arm.as_ref()
     }
 
+    /// Lend what a crank moves inside a block.
+    pub fn slide(&self, block: BlockId) -> Option<&Slide> {
+        self.entry(block)?.slide.as_ref()
+    }
+
+    /// Name what a part turns into when it changes, whoever does that.
+    pub fn next(&self, block: BlockId) -> Option<BlockId> {
+        self.entry(block)?.next
+    }
+
+    /// Name what a part turns into when somebody changes its gear or its cams.
+    pub fn shifted(&self, block: BlockId) -> Option<BlockId> {
+        let entry = self.entry(block)?;
+        entry.next.filter(|_| !entry.part.kind.is_automatic())
+    }
+
+    /// List what is left of a part that breaks, or nothing if it stays whole.
+    pub fn scrap(&self, block: BlockId) -> &[(ItemId, u16)] {
+        self.entry(block).map_or(&[], |it| &it.scrap)
+    }
+
     /// List all blocks with something that moves, once for each model.
     pub fn models(&self) -> impl Iterator<Item = (BlockId, &Arc<BlockModel>)> {
         let entries = self.all().iter();
         entries.flat_map(|it| {
-            it.model
-                .iter()
-                .chain(&it.arm)
-                .map(|model| (it.block, model))
+            let slide = it.slide.as_ref().map(|it| &it.model);
+            let models = it.model.iter().chain(&it.arm).chain(slide);
+            models.map(|model| (it.block, model))
         })
     }
 
@@ -553,6 +758,9 @@ impl Quotable for PowerPart {
             "storm" => Windmill::STORM.into(),
             "apart" => Windmill::APART,
             "view" => WindSite::VIEW.into(),
+            "shift" => Self::SHIFT.into(),
+            "calm" => Windmill::CALM.into(),
+            "jerk" => Self::percent(PowerNetwork::JERK),
             _ => return None,
         })
     }
@@ -562,6 +770,12 @@ impl Quotable for PowerPart {
         match (field, self.kind) {
             ("limit", _) => self.limit.map(|it| it.to_string()),
             ("loss", _) => Some(Self::percent(self.loss).to_string()),
+            // Players know a gear by the larger number.
+            ("ratio", PartKind::Gearbox { ratio }) => {
+                let round = (ratio.max(1. / ratio) * 10.).round() / 10.;
+                Some(round.to_string())
+            },
+            ("gear", _) => self.gear(),
             ("sails", PartKind::Rotor(mill)) => Some(mill.sails.to_string()),
             ("power", PartKind::Rotor(mill)) => {
                 Some((mill.sail_kw * f32::from(mill.sails)).to_string())

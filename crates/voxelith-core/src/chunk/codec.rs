@@ -12,7 +12,7 @@ use super::{
 use crate::{
     Barrel, Blank, BlockDef, BlockId, BlockRegistry, Cast, ChestSlots, Content,
     Farm, FireState, Furniture, Hearth, Hot, PitTop, Pot, SavedStack, SignText,
-    VoxelLayer, WORLD_HEIGHT,
+    Strap, Strung, VoxelLayer, WORLD_HEIGHT,
 };
 
 #[derive(Debug, Error)]
@@ -79,6 +79,7 @@ struct SavedChunk<'a> {
     // With the codes of the ingots in place of the metals.
     casts: SavedCells<Cast<String>>,
     barrels: SavedCells<Barrel<SavedStack>>,
+    straps: SavedCells<Strung<SavedStack>>,
     inner: SavedInner<'a>,
     // The finished piece names the pattern of a blank. Layer and voxels tell the progress.
     blanks: SavedCells<(&'a str, u8, VoxelLayer)>,
@@ -253,9 +254,8 @@ impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
     ///
-    /// Version 38 has barrels with liquids, goods and the moment of their lid, and baskets
-    /// with more slots.
-    pub const SAVE_FORMAT: u32 = 38;
+    /// Version 39 has the straps on pulleys.
+    pub const SAVE_FORMAT: u32 = 39;
 
     /// Every hour that a world can reach. Beyond that they get too coarse to count them one
     /// by one, and nobody could replay the time since a much earlier one.
@@ -282,6 +282,7 @@ impl Chunk {
             (Vec::new(), Vec::new(), Vec::new());
         let (mut ropes, mut signs, mut barrels) =
             (Vec::new(), Vec::new(), Vec::new());
+        let mut straps = Vec::new();
         for (&index, note) in &self.notes {
             match note {
                 CellNote::Blank(blank) => {
@@ -301,6 +302,10 @@ impl Chunk {
                 CellNote::Barrel(barrel) => {
                     let saved = barrel.map_stack(|it| Some(stack(it)));
                     barrels.push((index, saved));
+                },
+                &CellNote::Strap(Strung { way, stack: it }) => {
+                    let stack = stack(it);
+                    straps.push((index, Strung { way, stack }));
                 },
             }
         }
@@ -333,6 +338,7 @@ impl Chunk {
             .farms(self.farms.iter().map(|(&i, &farm)| (i, farm)).collect())
             .casts(casts)
             .barrels(barrels)
+            .straps(straps)
             .build();
         Checksummed(saved).to_bytes()
     }
@@ -389,6 +395,7 @@ impl Chunk {
         chunk.restore_casts(saved.casts, content)?;
         chunk.restore_ropes(saved.ropes, content)?;
         chunk.restore_barrels(saved.barrels, content)?;
+        chunk.restore_straps(saved.straps, content)?;
         for (index, text) in SavedChunk::unique("sign", saved.signs)? {
             // The text belongs to the sign itself, also in water that has frozen since.
             let block = chunk.cell(index).occupant();
@@ -559,6 +566,33 @@ impl Chunk {
                 liquid.filter(|it| content.items.is_liquid(it.item));
             if !barrel.is_empty() {
                 self.notes.insert(index, CellNote::Barrel(barrel));
+            }
+        }
+        Ok(())
+    }
+
+    /// Hang the straps up again. One that a changed pack knows nothing about any more is gone.
+    fn restore_straps(
+        &mut self,
+        saved: SavedCells<Strung<SavedStack>>,
+        content: &Content,
+    ) -> Result<(), CodecError> {
+        for (index, strung) in SavedChunk::unique("strap", saved)? {
+            if !strung.stack.is_valid() || !Strap::is_way(strung.way) {
+                return Err(CodecError::Corrupt("invalid strap".into()));
+            }
+            let part = content.power.part(self.cell(index).occupant());
+            let count = strung.stack.count;
+            let sound = part.is_some_and(|it| strung.is_sound(it, count));
+            let Strung { way, stack } = strung;
+            let stack = stack
+                .resolve(content)
+                .filter(|it| content.straps.kind(it.item).is_some());
+            if let Some(stack) = stack.filter(|_| sound) {
+                let note = CellNote::Strap(Strung { way, stack });
+                self.notes.insert(index, note);
+            } else {
+                tracing::warn!("dropped the strap at {index:?}");
             }
         }
         Ok(())

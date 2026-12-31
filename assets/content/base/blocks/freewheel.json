@@ -1,0 +1,23 @@
+{
+  "code": "freewheel",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true},
+  "item_texture": "item/freewheel",
+  "shape": {
+    "boxes": [
+      [1, 0, 2, 5, 2, 14],
+      [11, 0, 2, 15, 2, 14],
+      [5, 0, 2, 11, 2, 4],
+      [5, 0, 12, 11, 2, 14],
+      [1, 2, 4, 3, 14, 12],
+      [13, 2, 4, 15, 14, 12],
+      [3, 14, 5, 13, 15, 11],
+      {"box": [5, 15, 5, 11, 16, 11], "texture": "block/gearing_arrow_plate"},
+      {"box": [6, 6, 0, 10, 10, 16], "texture": "block/clear"}
+    ]
+  },
+  "textures": {"all": "block/power_oak"}
+}

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::IVec3;
 use voxelith_core::{
-    BlockPos, BlockRole, FireContent, ItemStack, StoreKind, UseAction,
+    BlockPos, BlockRole, FireContent, ItemStack, PartKind, StoreKind, UseAction,
 };
 
 use super::Fixtures;
@@ -92,7 +92,7 @@ fn every_block_has_its_role() {
         ),
         (
             "Container",
-            "basket chest granary leather-backpack millstone mineral-bin painted-vessel reed-chest \
+            "basket chest frame-saw granary leather-backpack millstone mineral-bin painted-vessel reed-chest \
              sawmill storage-vessel",
         ),
         ("Pot", "flowerpot"),
@@ -104,6 +104,12 @@ fn every_block_has_its_role() {
         ),
         ("Bellows", "hide-bellows small-bellows"),
         ("Barrel", "barrel"),
+        (
+            "Lever",
+            "gearbox gearbox-high bronze-gearbox bronze-gearbox-high \
+             bronze-gearbox-low helve-hammer helve-hammer-late",
+        ),
+        ("Pulley", "pulley"),
         (
             "Kiln",
             "bowl-raw cooking-pot-raw crock-raw crucible-raw flowerpot-raw clay-pipes-raw \
@@ -157,6 +163,11 @@ fn no_block_has_two_roles() {
                     && content.power.machine(id).is_none()
                 || store.is_some_and(|(kind, _)| kind != StoreKind::Dung),
             def.container.is_some(),
+            content.power.shifted(id).is_some(),
+            content
+                .power
+                .part(id)
+                .is_some_and(|it| it.kind == PartKind::Pulley),
             def.stacks(),
             def.soil().is_some(),
             def.fertility().is_some() || !def.worked().is_empty(),

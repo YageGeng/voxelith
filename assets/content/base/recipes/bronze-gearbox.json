@@ -1,0 +1,4 @@
+{
+  "ingredients": ["gearbox-case", "bronze-gears"],
+  "output": {"item": "bronze-gearbox", "count": 1}
+}

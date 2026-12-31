@@ -1,0 +1,5 @@
+{
+  "shape": ["LPL", "P P", "LPL"],
+  "keys": {"L": {"tag": "logs"}, "P": {"tag": "planks"}},
+  "output": {"item": "gearbox-case", "count": 1}
+}

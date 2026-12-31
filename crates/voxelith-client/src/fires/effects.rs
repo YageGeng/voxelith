@@ -358,6 +358,6 @@ mod tests {
                 kinds += 1;
             }
         }
-        assert_eq!(kinds, 24);
+        assert_eq!(kinds, 25);
     }
 }

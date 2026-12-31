@@ -1,0 +1,15 @@
+{
+  "code": "shaft-trouble",
+  "order": 49,
+  "icon": "large-gear",
+  "diagnosis": true,
+  "about": [
+    "windmill-rotor",
+    "axle",
+    "large-gear",
+    "gearbox",
+    "pulley",
+    "leather-belt",
+    "iron-chain"
+  ]
+}

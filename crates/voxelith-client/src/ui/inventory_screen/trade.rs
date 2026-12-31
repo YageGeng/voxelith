@@ -1,9 +1,5 @@
 //! Show what a trader sells and buys this week, and strike the bargains.
-use std::{
-    borrow::Cow,
-    f64::consts::{FRAC_PI_4, TAU},
-    num::NonZeroU16,
-};
+use std::{borrow::Cow, num::NonZeroU16};
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{
@@ -16,7 +12,7 @@ use super::{InventoryScreen, InventoryView, Slot};
 use crate::{
     ClientClock, ClientContent, ClientInventory, Motion,
     chunks::TerrainQuery,
-    i18n::{ItemNames, Locale, LocalizedText},
+    i18n::{ItemNames, Lang, Locale, LocalizedText},
     interaction::Pointer,
     inventory::Actions,
     ui::{ItemIcons, UiFont, palette},
@@ -146,18 +142,6 @@ pub(super) struct Tag {
 pub(super) struct OnOffer(Option<Visit>);
 
 impl TradePart {
-    /// The directions from the north on clockwise, by the keys of their names.
-    const WINDS: [&str; 8] = [
-        "wind.north",
-        "wind.northeast",
-        "wind.east",
-        "wind.southeast",
-        "wind.south",
-        "wind.southwest",
-        "wind.west",
-        "wind.northwest",
-    ];
-
     /// Open the screen for whoever has clicked on a trader, follow the news, and close it as
     /// soon as the trader is out of reach.
     pub(super) fn track(
@@ -403,12 +387,7 @@ impl TradePart {
             return None;
         }
         let way = way.as_dvec2();
-        // North is at the negative end of the second axis.
-        let turn = way.x.atan2(-way.y).rem_euclid(TAU);
-        #[expect(clippy::cast_sign_loss, reason = "a turn from the north on")]
-        let wind = (turn / FRAC_PI_4).round() as usize;
-        let mut winds = Self::WINDS.iter().cycle();
-        let wind = winds.nth(wind).unwrap_or(&"wind.north");
+        let wind = Lang::compass(way);
         let steps = ((way.length() / 50.).round() * 50.).max(50.);
         let args = [
             ("wind", locale.text(wind).to_owned()),
@@ -502,7 +481,7 @@ mod tests {
         /// Stream a travelling trader within reach of a focused player.
         fn beside_a_trader(mut session: Self) -> Self {
             session.focus();
-            let lang = crate::i18n::Lang::bundled();
+            let lang = Lang::bundled();
             session.0.insert_resource(lang);
             let chunk = Self::FOOT.chunk();
             session.send_layer(chunk, ChunkStorage::Uniform(BlockId::AIR));

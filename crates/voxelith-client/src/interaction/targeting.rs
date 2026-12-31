@@ -5,8 +5,8 @@ use voxelith_core::{
     BloomeryAction, BloomeryStop, BloomeryView, Cast, Casting, CellState,
     Content, Face, ForgeAction, ForgeStop, ForgeView, Hearth, HearthView,
     HeldSlot, Individual, Inventory, ItemId, ItemStack, KilnAction, KilnStep,
-    Lighter, PileAction, PitAction, PourStop, Process, ProcessId, Ray, RayHit,
-    ShapeBox, UseAction, WeaponDef,
+    Lighter, PileAction, PitAction, PourStop, PowerLand, Process, ProcessId,
+    Ray, RayHit, ShapeBox, Strap, StrapAction, StrapStop, UseAction, WeaponDef,
 };
 use voxelith_protocol::{AnimalAct, FirePit, PlayerPose};
 
@@ -20,6 +20,7 @@ use crate::{
     chunks::TerrainQuery,
     fires::{ClientFire, Pits},
     render::RenderOrigin,
+    shafts::Drivetrain,
     smithing::Anvils,
 };
 
@@ -136,6 +137,10 @@ pub(crate) enum Aim {
     Fixture(BlockPos),
     /// A shaft or a gear, which hands do nothing with.
     Shaft(BlockPos),
+    /// A gearbox or some cams, which only change while they stand still.
+    Lever(BlockPos),
+    /// A pulley with or without a strap.
+    Pulley(BlockPos),
     /// A home of bees that has nothing to take yet.
     Hive {
         pos: BlockPos,
@@ -247,6 +252,7 @@ pub(super) struct Targeting<'w, 's> {
     pub(super) clock: Res<'w, ClientClock>,
     casts: Res<'w, Casts>,
     barrels: Res<'w, Barrels>,
+    pub(super) train: Drivetrain<'w, 's>,
     pub(super) quarry: Quarry<'w, 's>,
 }
 
@@ -277,6 +283,24 @@ impl Pointer<'_, '_> {
             }
         });
         hit.map(|hit| hit.pos).filter(|&pos| terrain.fluid(pos))
+    }
+}
+
+/// The land around as shafts see it.
+struct Yard<'a, 'w, 's> {
+    terrain: &'a TerrainQuery<'w>,
+    train: &'a Drivetrain<'w, 's>,
+}
+
+impl PowerLand for Yard<'_, '_, '_> {
+    /// Read a cell.
+    fn block(&self, pos: BlockPos) -> Option<BlockId> {
+        Some(self.terrain.cell(pos)?.block)
+    }
+
+    /// Ask the pulley itself.
+    fn strap(&self, pos: BlockPos) -> Option<Strap> {
+        self.train.strap(pos)
     }
 }
 
@@ -316,6 +340,8 @@ impl Targeting<'_, '_> {
                 BlockRole::Station => Some(Aim::Station { pos, block }),
                 BlockRole::Container => Some(Aim::Container { pos, block }),
                 BlockRole::Door | BlockRole::Bed => Some(Aim::Fixture(pos)),
+                BlockRole::Lever => Some(Aim::Lever(pos)),
+                BlockRole::Pulley => Some(Aim::Pulley(pos)),
                 BlockRole::Trap(_) => Some(Aim::Trap { pos, block }),
                 BlockRole::Sign => Some(Aim::Sign { pos, block }),
                 BlockRole::Trader => Some(Aim::Trader { pos, block }),
@@ -513,6 +539,20 @@ impl Targeting<'_, '_> {
         };
         let action = self.barrels.at(pos).work(holds, click, content)?;
         Some((pos, action))
+    }
+
+    /// Decide what a hand does at a pulley, or why it does nothing, as the server will.
+    pub(super) fn strap_action(
+        &self,
+        held: Option<&ItemStack>,
+        pos: BlockPos,
+        terrain: &TerrainQuery<'_>,
+    ) -> Option<Result<StrapAction, StrapStop>> {
+        let yard = Yard {
+            terrain,
+            train: &self.train,
+        };
+        Strap::click(held, pos, &self.content.0, &yard)
     }
 
     /// Tell whether a finished piece can come out of the aimed mould.

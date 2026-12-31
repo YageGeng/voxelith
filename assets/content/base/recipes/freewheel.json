@@ -1,0 +1,5 @@
+{
+  "shape": ["CAC", "HPH"],
+  "keys": {"C": "copper-bits", "A": "axle", "H": "raw-hide", "P": {"tag": "planks"}},
+  "output": {"item": "freewheel", "count": 1}
+}

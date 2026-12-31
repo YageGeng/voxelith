@@ -1,7 +1,7 @@
 {
   "variants": ["tin", "bismuth", "black", "poor"],
   "code": "{variant}-bronze-ingot",
-  "tags": ["bronze-goods"],
+  "tags": ["bronze-goods", "bronze-ingots"],
   "texture": "item/{variant}_bronze_ingot",
   "display_size": 0.4,
   "model": {"boxes": [

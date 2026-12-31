@@ -7,6 +7,7 @@ use super::{GoalIcons, Link, Skin, book::Book, scribe::Scribe};
 use crate::{
     ClientAssets,
     i18n::LocalizedText,
+    shafts::Diagnosis,
     ui::{ItemIcons, Slot, UiFont, palette},
 };
 
@@ -24,6 +25,8 @@ pub(super) struct Sheet<'a> {
     mapped: bool,
     /// Whether prospecting picks can count the ore nearby.
     nodes: bool,
+    /// What is wrong with the shafts nearby.
+    diagnosis: &'a Diagnosis,
 }
 
 /// The uses of an item, whose list still grows so that no long page stops the game.
@@ -129,6 +132,21 @@ impl Sheet<'_> {
         let body = (Self::BODY, Self::TEXT);
         for paragraph in intro {
             self.line(parent, Text::new(&paragraph.text), body);
+        }
+        if guide.diagnosis {
+            self.heading(parent, LocalizedText::from("diagnosis.title"));
+            let Scribe { content, words, .. } = self.scribe;
+            for (line, text) in
+                self.diagnosis.lines(content, words).into_iter().enumerate()
+            {
+                // The numbers of the network come before what is wrong with it.
+                let color = if line == 0 {
+                    palette::MUTED
+                } else {
+                    Self::LINK
+                };
+                self.line(parent, Text::new(text), (Self::BODY, color));
+            }
         }
         if !guide.goals.is_empty() {
             parent

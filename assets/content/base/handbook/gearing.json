@@ -1,0 +1,39 @@
+{
+  "code": "gearing",
+  "order": 49,
+  "icon": "gearbox",
+  "about": [
+    "gearbox",
+    "bronze-gearbox",
+    "wooden-gears",
+    "bronze-gears",
+    "gearbox-case",
+    "pulley",
+    "leather-belt",
+    "iron-chain",
+    "shaft-hanger",
+    "flywheel",
+    "freewheel",
+    "freewheel-loose",
+    "storm-brake",
+    "storm-brake-set",
+    "frame-saw",
+    "helve-hammer"
+  ],
+  "goals": [
+    {
+      "code": "gearbox",
+      "obtain": [
+        "gearbox"
+      ]
+    },
+    {
+      "code": "belt",
+      "feat": "belt"
+    },
+    {
+      "code": "workshop",
+      "feat": "workshop"
+    }
+  ]
+}

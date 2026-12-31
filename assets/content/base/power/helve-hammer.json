@@ -4,12 +4,6 @@
   "shaft": "side",
   "model": "power/helve-cam",
   "arm": "power/helve-arm",
-  "machine": {
-    "labor": "hammer",
-    "kw": 3,
-    "rated_rpm": 10,
-    "least_rpm": 4,
-    "tier": 3,
-    "cams": 3
-  }
+  "next": "helve-hammer-late",
+  "machine": {"labor": "hammer", "kw": 3, "rated_rpm": 10, "least_rpm": 4, "tier": 3, "cams": 3}
 }

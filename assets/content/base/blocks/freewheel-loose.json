@@ -1,0 +1,29 @@
+{
+  "code": "freewheel-loose",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "no_item": true,
+  "drops": [{"item": "freewheel", "count": [1, 1], "chance": 1.0}],
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      [1, 0, 2, 5, 2, 14],
+      [11, 0, 2, 15, 2, 14],
+      [5, 0, 2, 11, 2, 4],
+      [5, 0, 12, 11, 2, 14],
+      [1, 2, 4, 3, 14, 12],
+      [13, 2, 4, 15, 14, 12],
+      [3, 14, 5, 13, 15, 11],
+      {"box": [5, 15, 5, 11, 16, 11], "texture": "block/gearing_arrow_plate"},
+      {"box": [6, 6, 12, 10, 10, 16], "texture": "block/power_axle"},
+      {"box": [3, 3, 9, 13, 13, 11], "texture": "block/power_bronze"},
+      {"box": [5, 10, 8, 7, 12, 9], "texture": "block/power_cog"},
+      {"box": [9, 4, 8, 11, 6, 9], "texture": "block/power_cog"},
+      {"box": [11, 9, 8, 13, 11, 11], "texture": "block/power_iron"},
+      {"box": [6, 6, 0, 10, 10, 16], "texture": "block/clear"}
+    ]
+  },
+  "textures": {"all": "block/power_oak"}
+}

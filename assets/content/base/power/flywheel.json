@@ -1,0 +1,8 @@
+{
+  "blocks": ["flywheel"],
+  "part": "flywheel",
+  "loss": 0.01,
+  "limit": 6000,
+  "model": "power/flywheel",
+  "mass": 1.2
+}

@@ -1,0 +1,31 @@
+{
+  "code": "bronze-gearbox-low",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "no_item": true,
+  "drops": [{"item": "bronze-gearbox", "count": [1, 1], "chance": 1.0}],
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      {"box": [0, 0, 0, 16, 2, 16], "texture": "block/gearing_bronze_corner"},
+      {"box": [0, 2, 0, 6, 14, 2], "texture": "block/gearing_bronze_corner"},
+      {"box": [10, 2, 0, 16, 14, 2], "texture": "block/gearing_bronze_corner"},
+      {"box": [0, 2, 14, 6, 14, 16], "texture": "block/gearing_bronze_corner"},
+      {"box": [10, 2, 14, 16, 14, 16], "texture": "block/gearing_bronze_corner"},
+      [6, 2, 0, 10, 6, 2],
+      [6, 10, 0, 10, 14, 2],
+      [6, 2, 14, 10, 6, 16],
+      [6, 10, 14, 10, 14, 16],
+      {"box": [0, 13, 2, 2, 14, 14], "texture": "block/gearing_bronze_corner"},
+      {"box": [12, 11, 2, 15, 13, 14], "texture": "block/gearing_bronze_corner"},
+      [2, 13, 2, 12, 14, 7],
+      {"box": [4, 14, 0, 11, 15, 7], "texture": "block/gearing_bronze_arrow_plate"},
+      {"box": [12, 13, 12, 14, 15, 14], "texture": "block/power_oak_dark"},
+      {"box": [11, 15, 11, 15, 16, 15], "texture": "block/power_iron"},
+      {"box": [6, 6, 0, 10, 10, 16], "texture": "block/clear"}
+    ]
+  },
+  "textures": {"all": "block/power_oak_dark"}
+}

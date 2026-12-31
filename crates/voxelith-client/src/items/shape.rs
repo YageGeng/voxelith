@@ -424,6 +424,7 @@ mod tests {
                     | "borax" | "copper-coin" => 0.24,
                     "iron-bloom" => 0.42,
                     "leather-belt" => 0.34,
+                    "iron-chain" => 0.4,
                     pail if pail.starts_with("bucket") => 0.42,
                     "iron-anvil-base" | "iron-anvil-top" => 0.5,
                     metal

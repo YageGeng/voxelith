@@ -1,0 +1,30 @@
+{
+  "code": "frame-saw",
+  "container": {"slots": 8, "sections": ["logs", "planks"]},
+  "hardness": 2.5,
+  "tool": "axe",
+  "support": "below",
+  "solid": true,
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      [0, 0, 0, 2, 16, 2],
+      [14, 0, 0, 16, 16, 2],
+      [0, 0, 14, 2, 16, 16],
+      [14, 0, 14, 16, 16, 16],
+      {"box": [2, 1, 0, 14, 3, 2], "texture": "block/power_oak_dark"},
+      {"box": [2, 1, 14, 14, 3, 16], "texture": "block/power_oak_dark"},
+      {"box": [2, 14, 0, 14, 16, 2], "texture": "block/power_oak_dark"},
+      {"box": [2, 14, 14, 14, 16, 16], "texture": "block/power_oak_dark"},
+      [0, 6, 0, 7, 8, 6],
+      [9, 6, 0, 16, 8, 6],
+      [0, 6, 10, 7, 8, 16],
+      [9, 6, 10, 16, 8, 16],
+      {"box": [0, 4, 5, 3, 6, 11], "texture": "block/power_bearing_face"},
+      {"box": [13, 4, 5, 16, 6, 11], "texture": "block/power_bearing_face"},
+      {"box": [0, 10, 5, 3, 11, 11], "texture": "block/power_bearing_face"},
+      {"box": [13, 10, 5, 16, 11, 11], "texture": "block/power_bearing_face"}
+    ]
+  },
+  "textures": {"all": "block/power_oak"}
+}

@@ -5,6 +5,7 @@
   ],
   "part": "pinion",
   "loss": 0.03,
-  "limit": 6000,
-  "model": "power/pinion"
+  "limit": 5500,
+  "model": "power/pinion",
+  "scrap": [{"item": "planks", "count": 1}]
 }

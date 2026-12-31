@@ -418,6 +418,8 @@ fn only_rooted_blocks_need_support() {
                 "base:cart-wheel",
                 "base:millstone",
                 "base:sawmill",
+                "base:frame-saw",
+                "base:shaft-hanger",
                 "base:old-table",
                 "base:old-chair",
                 "base:painted-vessel",
@@ -434,7 +436,9 @@ fn only_rooted_blocks_need_support() {
         let furnace = furnace.map(|code| blocks.id(code).unwrap());
         // The only thing from the wild that hangs in a tree.
         let support = match block.family() {
-            "base:wild-beehive" | "base:lantern-hanging" => BlockSupport::Above,
+            "base:wild-beehive"
+            | "base:lantern-hanging"
+            | "base:shaft-hanger" => BlockSupport::Above,
             "base:ladder" => BlockSupport::Wall,
             "base:bloomery-chimney" => {
                 BlockSupport::BelowAny(Box::new(furnace))

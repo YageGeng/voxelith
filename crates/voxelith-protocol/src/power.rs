@@ -3,7 +3,9 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, Face, Trouble, WindSite};
+use voxelith_core::{BlockId, BlockPos, Face, Strap, Trouble, WindSite};
+
+use crate::Noise;
 
 /// How the parts of a network in one column hang together. This only changes when somebody
 /// builds something.
@@ -29,6 +31,9 @@ pub struct ShaftPart {
     pub from: Option<Face>,
     /// See [`voxelith_core::PowerNode::sides`].
     pub sides: u8,
+    /// The strap around a pulley. The other one has it as well.
+    #[builder(default)]
+    pub strap: Option<Strap>,
 }
 
 /// What goes on in one column of a network right now, rounded so that it changes seldom.
@@ -43,6 +48,16 @@ pub struct ShaftPace {
     pub strain: Vec<u8>,
     #[builder(default)]
     pub trouble: Option<Trouble>,
+    /// The most that the wind could give to the whole network, and what all of its machines
+    /// with work would take at their rated speed, in kW.
+    pub gives: f32,
+    pub takes: f32,
+    /// The straps that bear anything, at both of their ends.
+    #[builder(default)]
+    pub links: Vec<LinkView>,
+    /// The pulleys here whose strap slips.
+    #[builder(default)]
+    pub slipping: Vec<BlockPos>,
     pub mills: Vec<MillView>,
     pub engines: Vec<EngineView>,
 }
@@ -56,6 +71,40 @@ pub struct MillView {
     /// In meters per second.
     pub wind: f32,
     pub site: WindSite,
+}
+
+/// Something in a network has broken.
+#[derive(
+    Message, Clone, Debug, PartialEq, Serialize, Deserialize, TypedBuilder,
+)]
+pub struct ShaftBreak {
+    pub pos: BlockPos,
+    /// What was there, or the pulley that stood for a chain.
+    pub block: BlockId,
+    /// How it broke.
+    pub noise: Noise,
+    /// The parts that held on to it, or both pulleys of a chain.
+    pub near: Vec<BlockPos>,
+    /// One more part of the same network for each of its columns, because nobody has to see
+    /// more than some of them.
+    #[builder(default)]
+    pub columns: Vec<BlockPos>,
+}
+
+impl ShaftBreak {
+    /// List all parts of the network that this names.
+    pub fn witnesses(&self) -> impl Iterator<Item = &BlockPos> {
+        self.near.iter().chain(&self.columns)
+    }
+}
+
+/// How hard it is on a strap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkView {
+    /// One of its pulleys.
+    pub pos: BlockPos,
+    /// In percent of what the strap stands.
+    pub strain: u8,
 }
 
 /// Whether a machine does anything.
@@ -72,9 +121,13 @@ pub enum EngineState {
     Idle,
     /// The shaft is too slow.
     Slow,
+    /// The shaft still gathers speed, and will soon be fast enough.
+    Starting,
     /// Something holds the whole network.
     Held,
     /// The bloom on the anvil is too cold for the hammer.
     Cold,
+    /// The strap on the way here slips.
+    Slipping,
     Working,
 }

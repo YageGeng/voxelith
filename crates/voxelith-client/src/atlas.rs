@@ -68,7 +68,8 @@ impl From<&Content> for Atlas {
         let mut atlas = Self::from(&content.blocks);
         atlas.terrain.0.insert(Self::WHITE.into(), 0);
         // What turns inside a block shows up beside its own faces.
-        for (_, model) in content.power.models() {
+        let turning = content.power.models().map(|(_, model)| model);
+        for model in turning.chain(content.straps.models()) {
             for card in &model.0 {
                 atlas.terrain.0.entry(card.texture.clone()).or_default();
             }

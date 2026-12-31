@@ -95,11 +95,11 @@ pub use content::{
     Panful, Paragraph, ParticleColor, Particles, Partner, PatternBook,
     PlainFood, PowerBook, Predator, Process, ProcessBook, ProcessId, Prowl,
     Recipe, RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer,
-    SeasonTint, Shield, Shot, Sickness, SmithingBook, StableBook, Steep,
-    SteepBook, Step, StoreKind, SwordDef, TagId, Territory, TextureRef, Thrust,
-    TintSample, ToolDef, ToolKind, Trader, TraderBook, Translations, Trap,
-    TrapBook, Vessel, Ware, Wares, WaterUse, Way, Ways, WeaponDef, WildCrop,
-    WindMode, Wool, Yield,
+    SeasonTint, Shield, Shot, Sickness, Slide, SmithingBook, StableBook, Steep,
+    SteepBook, Step, StoreKind, StrapBook, StrapKind, SwordDef, TagId,
+    Territory, TextureRef, Thrust, TintSample, ToolDef, ToolKind, Trader,
+    TraderBook, Translations, Trap, TrapBook, Vessel, Ware, Wares, WaterUse,
+    Way, Ways, WeaponDef, WildCrop, WindMode, Wool, Yield,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -138,8 +138,9 @@ pub use metal::{Bar, Billet, Blend, Hot, Load, Melt, Quality};
 pub use night::Night;
 pub use pen::{Neighbour, Outcome, Pen, Spell, Store};
 pub use power::{
-    Balance, Drive, Labor, Machine, PartKind, PowerNetwork, PowerNode,
-    PowerPart, Pull, SiteFlaw, Task, Trouble, WindSite, Windmill,
+    Balance, Drive, Labor, Machine, PartKind, PowerLand, PowerNetwork,
+    PowerNode, PowerPart, Pull, SiteFlaw, Strap, StrapAction, StrapStop,
+    Strung, Task, Trouble, WindSite, Windmill,
 };
 // Sample rock by the same rules that the handbook quotes.
 pub use prospect::{Amount, Findings, ProspectMode, SampleFit, Samples};

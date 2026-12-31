@@ -1,0 +1,24 @@
+{
+  "code": "storm-brake",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "state": {"facing": true},
+  "item_texture": "item/storm_brake",
+  "shape": {
+    "boxes": [
+      [1, 0, 3, 5, 2, 13],
+      [11, 0, 3, 15, 2, 13],
+      [5, 0, 3, 11, 2, 5],
+      [5, 0, 11, 11, 2, 13],
+      [1, 2, 5, 3, 12, 11],
+      [13, 2, 5, 15, 12, 11],
+      {"box": [4, 14, 6, 12, 15, 10], "texture": "block/power_iron"},
+      {"box": [7, 15, 7, 9, 16, 13], "texture": "block/power_iron"},
+      {"box": [7, 11, 12, 9, 15, 14], "texture": "block/power_iron"},
+      {"box": [6, 6, 0, 10, 10, 16], "texture": "block/clear"}
+    ]
+  },
+  "textures": {"all": "block/power_oak"}
+}

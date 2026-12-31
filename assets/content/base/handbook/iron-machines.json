@@ -72,6 +72,20 @@
       "obtain": [
         "leather-armor"
       ]
+    },
+    {
+      "code": "gearbox",
+      "obtain": [
+        "gearbox"
+      ]
+    },
+    {
+      "code": "belt",
+      "feat": "belt"
+    },
+    {
+      "code": "workshop",
+      "feat": "workshop"
     }
   ]
 }

@@ -3,7 +3,7 @@ use bevy::math::IVec3;
 use voxelith_core::{
     Angling, BlockDef, BlockId, BlockPos, BlockRegistry, BlockRole, Content,
     Face, HeldSlot, Individual, InventoryAction, KilnAction, Lighter,
-    PileAction, PitTop, Pot, RayHit, UseAction,
+    PileAction, PitTop, Pot, PowerPart, RayHit, UseAction,
 };
 use voxelith_protocol::{FirePit, Interact, LineRequest, Pat, PlayerPose};
 
@@ -135,7 +135,7 @@ impl Interaction<'_, '_> {
         let glance = (!hidden).then_some(glance);
         self.reel()
             .or_else(|| self.tend(plain))
-            .or_else(|| self.use_target(plain))
+            .or_else(|| self.use_target(plain, land.terrain))
             .or_else(|| {
                 Verdict::of_hands(self.player.inventory.hands(), |slot| {
                     self.use_block(slot)
@@ -177,7 +177,7 @@ impl Interaction<'_, '_> {
     }
 
     /// Do what the aimed block is there for, whatever the hands hold.
-    fn use_target(&self, plain: bool) -> Verdict {
+    fn use_target(&self, plain: bool, terrain: &TerrainQuery<'_>) -> Verdict {
         let inventory = &self.player.inventory;
         let main = inventory.main_hand();
         // These need no item, so an empty main hand can do them as well.
@@ -261,7 +261,23 @@ impl Interaction<'_, '_> {
                 None => interact(pos),
                 Some(reason) => Verdict::Stop(Some(reason)),
             },
+            Aim::Lever(pos) if plain => {
+                // A gear only slides into another one while both of them rest.
+                let turns = self.target.train.at(pos);
+                if turns.is_some_and(|it| it.rpm >= PowerPart::SHIFT) {
+                    Verdict::Stop(Some("power.turning"))
+                } else {
+                    interact(pos)
+                }
+            },
+            Aim::Pulley(pos) if plain => {
+                Verdict::of_hands(inventory.hands(), |slot| {
+                    self.use_pulley(pos, slot, terrain)
+                })
+            },
             Aim::Other
+            | Aim::Lever(_)
+            | Aim::Pulley(_)
             | Aim::Anvil { .. }
             | Aim::Bellows { .. }
             | Aim::Wild { .. }
@@ -364,6 +380,24 @@ impl Interaction<'_, '_> {
             None => Verdict::Pass,
             Some((pos, Ok(_))) => Verdict::Act(self.interact(pos, slot)),
             Some((_, Err(stop))) => Verdict::Stop(Some(stop.key())),
+        }
+    }
+
+    /// Hang a strap around the aimed pulley, or take one down.
+    fn use_pulley(
+        &self,
+        pos: BlockPos,
+        slot: HeldSlot,
+        terrain: &TerrainQuery<'_>,
+    ) -> Verdict {
+        let held = self.player.inventory.held(slot);
+        if slot == HeldSlot::Offhand && held.is_none() {
+            return Verdict::Pass;
+        }
+        match self.target.strap_action(held, pos, terrain) {
+            None => Verdict::Pass,
+            Some(Ok(_)) => Verdict::Act(self.interact(pos, slot)),
+            Some(Err(stop)) => Verdict::Stop(Some(stop.key())),
         }
     }
 
@@ -503,6 +537,8 @@ impl Interaction<'_, '_> {
             | Aim::Column(_)
             | Aim::Rope(_)
             | Aim::Shaft(_)
+            | Aim::Lever(_)
+            | Aim::Pulley(_)
             | Aim::Animal { .. } => Verdict::Pass,
         }
     }

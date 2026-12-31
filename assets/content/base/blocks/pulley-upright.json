@@ -1,0 +1,26 @@
+{
+  "code": "pulley-upright",
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "render": "cutout",
+  "no_item": true,
+  "drops": [{"item": "pulley", "count": [1, 1], "chance": 1.0}],
+  "shape": {
+    "boxes": [
+      [1, 0, 1, 15, 16, 15]
+    ]
+  },
+  "textures": {"all": "block/clear"},
+  "particles": [
+    {"rate": 9,
+     "box": [3.0, 8.0, 3.0, 13.0, 14.0, 13.0],
+     "life": [0.9, 1.6],
+     "speed": [[-0.1, 0.35, -0.1], [0.1, 0.75, 0.1]],
+     "size": [0.1, 0.2, 0.3],
+     "colors": ["#8A827800", "#7A726A90", "#6A646000"],
+     "accel": [0, 0.1, 0],
+     "drag": 0.8, "sway": 0.8,
+     "texture": "particle/smoke", "lit": true, "turn": 40}
+  ]
+}
