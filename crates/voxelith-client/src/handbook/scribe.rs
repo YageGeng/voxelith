@@ -200,6 +200,11 @@ impl<'a> Scribe<'a> {
                 let time = ("hours", hours.to_string());
                 self.words.format("handbook.smelt", &[blocks(), time])
             },
+            Step::Bake { hours } => {
+                let time = ("hours", hours.to_string());
+                self.words.format("handbook.cement", &[blocks(), time])
+            },
+            Step::Coat => plain("handbook.coat"),
             Step::Refine => plain("handbook.refine"),
             Step::Beat => self.words.format("handbook.beat", &[blocks()]),
             Step::Fire { hours } => timed("handbook.fire", *hours),
@@ -229,7 +234,9 @@ impl<'a> Scribe<'a> {
                     Hearth::Pit => "handbook.cook",
                     Hearth::Oven => "handbook.bake",
                     // Nothing cooks between the coals.
-                    Hearth::Forge | Hearth::Bloomery => "handbook.useless",
+                    Hearth::Forge | Hearth::Bloomery | Hearth::Retort => {
+                        "handbook.useless"
+                    },
                 };
                 timed(key, *hours)
             },
@@ -364,6 +371,8 @@ impl<'a> Scribe<'a> {
             | Step::Forge
             | Step::Reforge
             | Step::Smelt { .. }
+            | Step::Bake { .. }
+            | Step::Coat
             | Step::Refine
             | Step::Beat
             | Step::Mill { .. }
@@ -755,6 +764,8 @@ impl<'a> Scribe<'a> {
                 }
             } else if self.content.straps.kind(id).is_some() {
                 "handbook.hooks"
+            } else if self.content.metals.all().iter().any(|it| it.bits == id) {
+                "handbook.mends"
             } else if self.is_for_later(def) {
                 "handbook.keeps"
             } else {
@@ -1020,6 +1031,7 @@ mod tests {
             ("base:arrow", "弓射出去的箭，没断的还能捡回来。"),
             ("base:windmill-sail", "对准风车轮毂按住右键装上去。"),
             ("base:iron-chain", "对准带轮按右键挂上去。"),
+            ("base:steel-bits", "在砧上修同一种金属的东西。"),
         ] {
             let id = content.items.id(code).unwrap();
             assert_eq!(scribe.idle(id), use_, "{code}");

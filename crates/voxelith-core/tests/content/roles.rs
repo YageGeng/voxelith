@@ -53,13 +53,15 @@ fn every_block_has_its_role() {
              copper-fence-gate copper-fence-gate-open sluice-gate sluice-gate-open \
              sluice-gate-open-wet clutch clutch-open \
              clutch-upright-open brake brake-set brake-upright-set \
-             barrel-tap barrel-tap-open",
+             barrel-tap barrel-tap-open furnace-door furnace-door-open \
+             furnace-door-upper furnace-door-open-upper",
         ),
         (
             "Hearth",
-            "bloomery bloomery-lit fire-pit fire-pit-lit forge forge-lit oven \
+            "bloomery bloomery-lit fire-grate fire-grate-lit fire-pit fire-pit-lit forge forge-lit oven \
              oven-lit",
         ),
+        ("Casket", "casket"),
         (
             "Pile",
             "firewood-pile-1 firewood-pile-2 firewood-pile-3 firewood-pile-4 \
@@ -92,7 +94,8 @@ fn every_block_has_its_role() {
         ),
         (
             "Container",
-            "basket chest frame-saw granary leather-backpack millstone mineral-bin painted-vessel reed-chest \
+            "tin-bronze-crusher bismuth-bronze-crusher black-bronze-crusher \
+             iron-crusher steel-crusher basket chest frame-saw granary leather-backpack millstone mineral-bin painted-vessel reed-chest \
              sawmill storage-vessel",
         ),
         ("Pot", "flowerpot"),
@@ -100,7 +103,7 @@ fn every_block_has_its_role() {
         (
             "Anvil",
             "copper-anvil tin-bronze-anvil bismuth-bronze-anvil \
-             black-bronze-anvil poor-bronze-anvil iron-anvil",
+             black-bronze-anvil poor-bronze-anvil iron-anvil steel-anvil",
         ),
         ("Bellows", "hide-bellows small-bellows"),
         ("Barrel", "barrel"),
@@ -113,7 +116,7 @@ fn every_block_has_its_role() {
         (
             "Kiln",
             "bowl-raw cooking-pot-raw crock-raw crucible-raw flowerpot-raw clay-pipes-raw \
-             mould-anvil-raw mould-axe-raw mould-bell-raw mould-hammer-raw mould-helve-head-raw fire-bricks-raw mould-hoe-raw mould-ingot-raw mould-knife-raw mould-pickaxe-raw mould-prospecting-pick-raw mould-shovel-raw mould-sword-raw kiln-grass \
+             mould-anvil-raw mould-axe-raw mould-bell-raw mould-hammer-raw mould-helve-head-raw fire-bricks-raw refractory-stack-1-raw refractory-stack-2-raw refractory-stack-3-raw mould-hoe-raw mould-ingot-raw mould-knife-raw mould-pickaxe-raw mould-prospecting-pick-raw mould-shovel-raw mould-sword-raw kiln-grass \
              kiln-lit kiln-logs kiln-sticks storage-vessel-raw",
         ),
         (

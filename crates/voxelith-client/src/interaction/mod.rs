@@ -285,6 +285,7 @@ impl Pointer<'_, '_> {
         if let Some(hit) = hit {
             let reach = stroke.map(|stroke| stroke.bounds);
             interaction.progress.bounds = outline.draw(hit, reach, &terrain);
+            outline.gap(&interaction.target.aim);
         }
         interaction.follow_use(&input, captured, hit, pose, &terrain);
         let down = |key| captured && input.key_down(key);

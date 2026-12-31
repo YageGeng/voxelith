@@ -338,9 +338,11 @@ impl Shafts {
                     show(commands.spawn((look(model, 1), arm)));
                 }
                 if let Some(slide) = power.slide(part.block) {
-                    let slider =
-                        Slider::new(news.network, part, slide, &content.0);
-                    show(commands.spawn((look(&slide.model, 1), slider)));
+                    let sliders =
+                        Slider::all(news.network, part, slide, &content.0);
+                    for slider in sliders {
+                        show(commands.spawn((look(&slide.model, 1), slider)));
+                    }
                 }
                 let known = power.part(part.block);
                 let Some((known, model)) = known.zip(power.model(part.block))
@@ -651,6 +653,7 @@ impl Rumble {
             Labor::Grind => Some("mill-grind"),
             Labor::Saw if cranks => Some("frame-saw"),
             Labor::Saw => Some("mill-saw"),
+            Labor::Crush => Some("crusher"),
             // The server tells about every blow.
             Labor::Hammer => None,
         }
@@ -726,16 +729,26 @@ mod tests {
 
     impl Rumble {
         /// List all recordings, which the pack has to have.
-        pub(crate) fn sounds() -> [&'static str; 7] {
+        pub(crate) fn sounds() -> [&'static str; 8] {
             let work = [
                 (Labor::Grind, false),
                 (Labor::Saw, false),
                 (Labor::Saw, true),
+                (Labor::Crush, true),
             ];
             let work = work.map(|(labor, cranks)| Self::work(labor, cranks));
-            let [grind, saw, frame] = work.map(Option::unwrap);
+            let [grind, saw, frame, crush] = work.map(Option::unwrap);
             let [turn, creak] = [Self::TURN, Self::CREAK];
-            [grind, saw, frame, turn, creak, Self::SQUEAL, Self::ROAR]
+            [
+                grind,
+                saw,
+                frame,
+                crush,
+                turn,
+                creak,
+                Self::SQUEAL,
+                Self::ROAR,
+            ]
         }
     }
 
@@ -842,6 +855,62 @@ mod tests {
             world.insert_resource(aim(pos));
             self.session.0.update();
             SelectionPanel::shown(&mut self.session.0)
+        }
+    }
+
+    /// Each stamp of a crusher rises together with the cam below it, whichever way it looks.
+    #[test]
+    fn crusher_cams_lift_their_stamps() {
+        let mut session = Harness::bundled(None);
+        let pos = BlockPos(Bench::HUB);
+        for code in ["", "-east", "-south", "-west"] {
+            let world = session.0.world_mut();
+            let content = &world.resource::<ClientContent>().0;
+            let block = format!("base:steel-crusher{code}");
+            let block = content.blocks.id(&block).unwrap();
+            let part = ShaftPart::builder().pos(pos).block(block).turn(1.);
+            let parts = vec![part.sides(0).build()];
+            let state = EngineState::Idle;
+            let pace = ShaftPace::builder().rpm(0.).strain(vec![0]);
+            let pace = pace.gives(0.).takes(0.).mills(Vec::new());
+            let pace = pace.engines(vec![EngineView { pos, state }]).build();
+            let parts = ShaftParts { network: 21, parts };
+            let replica = world.spawn((parts, pace)).id();
+            session.0.update();
+            let mut shafts = session.0.world_mut().resource_mut::<Shafts>();
+            let wheel = shafts.wheels.get_mut(&21).unwrap();
+            wheel.angle = std::f64::consts::FRAC_PI_2;
+            session.0.update();
+            let world = session.0.world_mut();
+            let mut cams = world.query_filtered::<&Transform, With<Turning>>();
+            let cam = *cams.single(world).unwrap();
+            let mut all = world.query_filtered::<&Transform, With<Slider>>();
+            let stamps: Vec<_> = all.iter(world).copied().collect();
+            let content = &world.resource::<ClientContent>().0;
+            let power = &content.power;
+            let axis = power.part(block).unwrap().front.normal().as_vec3();
+            let middle = |corners: [Vec3; 4]| {
+                corners.iter().sum::<Vec3>() / 4. - Vec3::splat(0.5)
+            };
+            // The wood of the only stamp in the model is on one side of the shaft.
+            let slide = power.slide(block).unwrap();
+            let wood = middle(slide.model.0[0].corners);
+            let heights = stamps.iter().map(|stamp| {
+                let side = (stamp.rotation * wood).dot(axis);
+                let cards = power.model(block).unwrap().0.iter();
+                let cards = cards.map(|it| cam.rotation * middle(it.corners));
+                let own = cards.filter(|it| it.dot(axis) * side > 0.);
+                let far = |a: &Vec3, b: &Vec3| a.y.abs().total_cmp(&b.y.abs());
+                let lobe = own.max_by(far).unwrap().y;
+                let height = stamp.translation.y - cam.translation.y;
+                assert!(height * lobe > 0.02, "{code}: {height} {lobe}");
+                height
+            });
+            let heights: Vec<_> = heights.collect();
+            assert_eq!(heights.len(), 2);
+            assert!((heights[0] + heights[1]).abs() < 1e-4, "{heights:?}");
+            world.despawn(replica);
+            session.0.update();
         }
     }
 

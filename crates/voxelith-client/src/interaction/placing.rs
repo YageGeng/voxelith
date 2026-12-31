@@ -137,10 +137,14 @@ impl Interaction<'_, '_> {
             && (rope || blocks.def(block).is_some_and(BlockDef::stacks));
         // The shaft of a furnace is open, so a click on its middle meets a wall from inside.
         let furnace = content.fire.and_then(|fire| fire.bloomery);
-        let crowns = furnace.is_some_and(|it| {
-            let below = terrain.target(hit.pos);
-            it.chimney == block && below == Some(it.cold)
-        });
+        let below = terrain.target(hit.pos);
+        let crowns = furnace
+            .is_some_and(|it| it.chimney == block && below == Some(it.cold));
+        // So does the casket on a grate, wherever between the bars the click lands.
+        let retort = content.fire.and_then(|fire| fire.retort);
+        let crowns = crowns
+            || retort
+                .is_some_and(|it| it.casket == block && below == Some(it.cold));
         let face = if crowns { Face::Up } else { hit.face };
         let pos = if extends || terrain.replaceable(hit.pos) {
             Some(hit.pos)

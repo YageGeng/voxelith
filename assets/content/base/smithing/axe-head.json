@@ -27,6 +27,7 @@
     "bismuth-bronze-ingot": "bismuth-bronze-axe-head",
     "black-bronze-ingot": "black-bronze-axe-head",
     "poor-bronze-ingot": "poor-bronze-axe-head",
-    "iron-ingot": "iron-axe-head"
+    "iron-ingot": "iron-axe-head",
+    "steel-ingot": "steel-axe-head"
   }
 }

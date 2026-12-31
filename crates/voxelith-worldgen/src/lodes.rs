@@ -850,17 +850,18 @@ mod tests {
                     continue;
                 };
                 counts[usize::from(id.0)] += 1;
-                let hosts = ore.hosts.iter();
-                let mut hosts = hosts.filter(|host| {
+                let bare = world.bare_line(p.xz()).at(p.y);
+                // Ores without grades look alike in all of their rocks.
+                let hosts = ore.hosts.iter().filter(|host| {
                     host.blocks.iter().flatten().any(|it| *it == block)
                 });
-                let host = hosts.next().unwrap().rock;
-                let bare = world.bare_line(p.xz()).at(p.y);
                 // The rock of an inclusion is itself in a rock.
-                let fits = bare == host
-                    || ores.kinds.iter().any(|vein| {
-                        vein.owns(host) && vein.host(bare).is_some()
-                    });
+                let fits = hosts.map(|host| host.rock).any(|host| {
+                    bare == host
+                        || ores.kinds.iter().any(|vein| {
+                            vein.owns(host) && vein.host(bare).is_some()
+                        })
+                });
                 assert!(fits, "{} in {bare:?} at {p}", ore.code);
             }
         }
@@ -1224,6 +1225,9 @@ mod tests {
             ("coal", [0, 139, 556]),
             ("lignite", [929, 0, 405]),
             ("anthracite", [156, 0, 46]),
+            ("bauxite", [0, 0, 0]),
+            ("olivine", [416, 785, 233]),
+            ("ilmenite", [0, 0, 0]),
         ];
         assert_eq!(readings, expected);
         let lodes = world.lodes_near(IRect::near(IVec2::new(-1500, 2100), 90));

@@ -2,9 +2,11 @@
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{Content, ItemId, ItemStack, VoxelLayer, content::Quotable};
+use crate::{
+    Content, ItemId, ItemStack, Temper, VoxelLayer, content::Quotable,
+};
 
-/// How well somebody has made a tool. Everything that is no tool stays plain.
+/// How well somebody has made something of metal. Only tools and weapons are any better for it.
 #[derive(
     Debug,
     Clone,
@@ -25,6 +27,8 @@ pub enum Quality {
     Plain,
     /// Hammered into shape on an anvil.
     Forged,
+    /// Forged and then hardened in water, or at least ready for that.
+    Fine(Temper),
 }
 
 impl Quotable for Quality {
@@ -45,6 +49,11 @@ impl Quality {
         match self {
             Self::Plain => plain,
             Self::Forged => plain.saturating_add(plain / 2),
+            Self::Fine(temper) => {
+                let forged = u32::from(Self::Forged.uses(plain));
+                let share = 100 + u32::from(temper.endurance());
+                u16::try_from(forged * share / 100).unwrap_or(u16::MAX)
+            },
         }
     }
 
@@ -53,6 +62,7 @@ impl Quality {
         match self {
             Self::Plain => 1.,
             Self::Forged => 1.1,
+            Self::Fine(_) => Self::Forged.speed() * self.force(),
         }
     }
 }
@@ -85,6 +95,11 @@ impl Hot {
     pub fn new(degrees: u16, hours: f64) -> Self {
         let at = (hours * 3600.) as u64;
         Self { degrees, at }
+    }
+
+    /// Tell the world hour of that moment.
+    pub(crate) fn hours(self) -> f64 {
+        self.at as f64 / 3600.
     }
 
     /// Remember a temperature with a fraction at this world hour, which rounds down.
@@ -227,11 +242,6 @@ impl ItemStack {
     /// Tell how hot it is at this world hour.
     pub fn degrees(&self, hours: f64) -> f64 {
         Hot::of(self.hot, hours)
-    }
-
-    /// Forget a heat that is long gone.
-    pub fn cool(&mut self, hours: f64) -> bool {
-        self.hot.take_if(|hot| hot.is_cold(hours)).is_some()
     }
 
     /// Look at the metal in a crucible.
@@ -470,7 +480,8 @@ mod tests {
         assert_eq!(size_of::<Bar>(), 32);
         assert_eq!(size_of::<Option<Hot>>(), 12);
         assert_eq!(size_of::<Load<ItemId>>(), 36);
-        assert_eq!(size_of::<Option<ItemStack>>(), 84);
+        assert_eq!(size_of::<Quality>(), 4);
+        assert_eq!(size_of::<Option<ItemStack>>(), 88);
     }
 
     /// The rows lie in the middle of the cell, and no voxel gets lost or added in a save.

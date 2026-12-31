@@ -1,0 +1,6 @@
+{
+  "variants": ["tin-bronze", "bismuth-bronze", "black-bronze", "iron", "steel"],
+  "ingredients": ["{variant}-crusher", {"tool": "hammer", "tier": 2}],
+  "output": {"item": "{variant}-crusher-caps", "count": 1},
+  "byproduct": {"item": "crusher-frame", "count": 1}
+}

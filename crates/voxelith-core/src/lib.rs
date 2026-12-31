@@ -46,6 +46,8 @@ mod pen;
 mod power;
 mod prospect;
 mod raycast;
+// Bake steel and coke by the same steps, live and after an absence.
+mod retort;
 // Judge the same closed spaces on both ends.
 mod room;
 mod school;
@@ -54,6 +56,8 @@ mod shape;
 mod sign;
 // Strike hot metal by the same rules on both ends.
 mod smithing;
+// Harden steel by the same rules in the hints and on the server.
+mod temper;
 // Trade by the same rule on the screen and on the server.
 mod trade;
 // Keep survival rules independent of the server's simulation clock.
@@ -146,6 +150,10 @@ pub use power::{
 pub use prospect::{Amount, Findings, ProspectMode, SampleFit, Samples};
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};
+pub use retort::{
+    Charge, Retort, RetortAction, RetortDef, RetortFlaw, RetortSpot,
+    RetortStop, RetortView, Wall,
+};
 pub use room::{AirSide, CellarFlaw, Draft, Leak, Room, Rooms, Space, Survey};
 pub use school::{Plenty, School};
 // Share the same cell geometry with physics and rendering.
@@ -155,6 +163,7 @@ pub use smithing::{
     AnvilAction, AnvilStop, AnvilView, Forgework, HammerBlow, HammerMode,
     Smithing, Workpiece,
 };
+pub use temper::{Quench, QuenchStop, Temper};
 // Let both ends work out the same goods and prices.
 pub use trade::{
     Bargain, Dealings, Offer, SavedDealings, Stall, TradeSide, TradeStop, Visit,

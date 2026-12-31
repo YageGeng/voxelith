@@ -1,0 +1,26 @@
+{
+  "code": "steel-scythe",
+  "tags": ["steel-tools"],
+  "texture": "item/steel_scythe",
+  "grip": "handle",
+  "model": {
+    "boxes": [
+      {"box": [7, 0, 12, 8, 15, 14], "texture": "item3d/tool_handle"},
+      {"box": [7, 7, 8, 8, 8, 12], "texture": "item3d/tool_handle"},
+      {"box": [6, 7, 7, 9, 8, 8], "texture": "item3d/tool_handle"},
+      [7, 13, 11, 8, 15, 12],
+      [7, 14, 7, 8, 15, 11],
+      [7, 13, 4, 8, 14, 7],
+      [7, 12, 2, 8, 13, 4],
+      [7, 11, 1, 8, 12, 2],
+      {"box": [7, 13, 7, 8, 14, 11], "texture": "item3d/tool_steel_edge"},
+      {"box": [7, 12, 4, 8, 13, 7], "texture": "item3d/tool_steel_edge"},
+      {"box": [7, 11, 2, 8, 12, 4], "texture": "item3d/tool_steel_edge"},
+      {"box": [7, 9, 0, 8, 11, 2], "texture": "item3d/tool_steel_edge"}
+    ]
+  },
+  "textures": {"all": "item3d/tool_steel"},
+  "max_stack": 1,
+  "tool": {"kind": "sickle", "tier": 5, "speed": 1.0, "durability": 3200, "sweep": 5},
+  "contains": {"item": "steel-bits", "count": 20}
+}

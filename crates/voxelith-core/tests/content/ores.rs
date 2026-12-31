@@ -99,6 +99,19 @@ fn ores_hold_fixed_counts() {
             }
         }
     }
+    // The minerals for bricks have no grades, and break into powder only at a stone.
+    for (ore, tier) in [("bauxite", 2), ("olivine", 3), ("ilmenite", 4)] {
+        let code = format!("base:ore-{ore}");
+        let def = Fixtures::block(&content.blocks, &code);
+        let chunk = content.items.id(&format!("base:chunk-{ore}")).unwrap();
+        let [drop] = &def.mining.drops[..] else {
+            panic!("{code} has one drop");
+        };
+        assert_eq!((drop.item, &drop.count), (chunk, &(2..=2)));
+        assert_eq!((def.mining.tier, drop.chance), (tier, 1.));
+        assert_eq!(content.items.def(chunk).unwrap().crushes, None);
+        seen += 1;
+    }
     let is_ore = |def: &BlockDef| {
         def.code.starts_with("base:ore-")
             && !def.code.starts_with("base:ore-stones-")

@@ -3,7 +3,7 @@ use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, BlockRole, Feat, Hearth, HeldSlot, ItemStack,
-    Trap,
+    RetortSpot, Trap,
 };
 use voxelith_protocol::{Interact, Noise, PlayerPose};
 
@@ -13,6 +13,7 @@ use crate::{
     budget::{Request, Requests},
     deeds::Record,
     luck::Luck,
+    retort::RetortClick,
     sleep::Beds,
     trading::Market,
     wildlife::{Hands, Lifting, Voices},
@@ -133,9 +134,27 @@ impl Interactions<'_, '_> {
             .authorize(id, player, click)
             .map_err(|reason| ("click", reason))?;
         let role = self.edits.content().role(block);
+        // Whatever has gone cold since the last minute counts as cold for this click.
+        if player.inventory.cool(self.edits.clock.time().total_hours) {
+            player.queue_snapshot();
+        }
         // Harvest is always a main-hand action, independent of its contents.
         let main = matches!(slot, HeldSlot::Hotbar(_));
         let ripe = matches!(role, BlockRole::Berries | BlockRole::Harvest);
+        // Whoever holds glowing steel over water means the water.
+        if self.edits.is_water(pos)
+            && let Some(dip) = self.edits.dip(slot, player)
+        {
+            let sight = self.edits.reach().exposed(id, pos);
+            sight.map_err(|reason| ("quench", reason))?;
+            let done = dip.and_then(|dip| {
+                self.edits
+                    .quench((id, pose), slot, player, dip, &mut self.rng)
+            });
+            let noise = done.map_err(|reason| ("quench", reason))?;
+            self.voices.noise(noise, pos.0.as_dvec3() + 0.5);
+            return Ok(());
+        }
         // The main hand harvests what is ripe. Otherwise compost and water come first, also on
         // farmland, which is there for the hammer as well.
         if !(main && ripe)
@@ -182,6 +201,20 @@ impl Interactions<'_, '_> {
                 let done = self.edits.bloomery(id, pos, player, pose, slot);
                 done.map_err(|reason| ("bloomery", reason))?;
             },
+            BlockRole::Hearth(Hearth::Retort, _) | BlockRole::Casket => {
+                let spot = if role == BlockRole::Casket {
+                    RetortSpot::Casket
+                } else {
+                    RetortSpot::Grate
+                };
+                let hand = RetortClick {
+                    spot,
+                    slot,
+                    careful,
+                };
+                let done = self.edits.retort(id, pos, player, pose, hand);
+                done.map_err(|reason| ("retort", reason))?;
+            },
             BlockRole::Bellows => {
                 let blown = self.edits.blow(id, pos);
                 let forge = blown.map_err(|reason| ("blow", reason))?;
@@ -191,10 +224,12 @@ impl Interactions<'_, '_> {
             },
             BlockRole::Barrel => {
                 let hand = (slot, careful);
-                let done = self.edits.barrel(id, pos, player, pose, hand);
+                let luck = &mut self.rng;
+                let done =
+                    self.edits.barrel((id, pose), pos, player, hand, luck);
                 let noise = done.map_err(|reason| ("barrel", reason))?;
-                let at = pos.0.as_dvec3() + DVec3::new(0.5, 1., 0.5);
-                self.voices.noise(noise, at);
+                // Whoever hears of a crack looks for the barrel there.
+                self.voices.noise(noise, pos.0.as_dvec3() + 0.5);
             },
             BlockRole::Lever => {
                 let moved = self.edits.shift(pos);

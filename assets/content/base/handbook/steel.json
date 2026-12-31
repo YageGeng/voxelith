@@ -1,0 +1,41 @@
+{
+  "code": "steel",
+  "order": 51,
+  "icon": "steel-ingot",
+  "about": [
+    "fire-grate",
+    "fire-grate-lit",
+    "casket",
+    "furnace-door",
+    "blister-steel",
+    "coke",
+    "steel-ingot",
+    "steel-bits",
+    "steel-billet",
+    {
+      "tag": "steel-heads"
+    },
+    {
+      "tag": "steel-tools"
+    },
+    "steel-anvil-base",
+    "steel-anvil-top",
+    "steel-anvil"
+  ],
+  "goals": [
+    {
+      "code": "bake",
+      "feat": "bake"
+    },
+    {
+      "code": "ingot",
+      "feat": "steel"
+    },
+    {
+      "code": "pickaxe",
+      "obtain": [
+        "steel-pickaxe"
+      ]
+    }
+  ]
+}

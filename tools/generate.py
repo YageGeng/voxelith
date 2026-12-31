@@ -42,6 +42,7 @@ from blocks import (
     signs,
     smithing,
     soil,
+    steelworks,
     terrain,
     trade,
     traps,
@@ -78,6 +79,7 @@ from items import (
     panning,
     power_items,
     produce,
+    steel,
     textiles,
     tools,
 )
@@ -107,6 +109,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
             gearing,
             ironworks,
             cooperage,
+            steelworks,
         ),
         *(
             produce,
@@ -120,6 +123,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
             metal,
             bronze,
             iron,
+            steel,
             leather,
             coins,
             textiles,

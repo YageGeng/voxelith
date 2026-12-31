@@ -66,7 +66,7 @@ impl Craft {
                 let spent = !matches!((*cost)?.item, Ingredient::Tool(..));
                 Some(cell.filter(|_| spent)?.quality)
             });
-            let best = heads.max().unwrap_or_default();
+            let best = heads.max().unwrap_or_default().handled();
             let made = |item, count| {
                 let made =
                     ItemStack::made_of(item, count, used.clone(), content)?;
@@ -78,6 +78,17 @@ impl Craft {
                 })
             };
             let mut output = made(item, count)?;
+            if recipe.coats.is_some() {
+                let piece = Ingredient::Item(item).into();
+                let at = costs.iter().position(|it| *it == Some(piece))?;
+                let bare = cells.get(at)?.as_ref()?;
+                let quality = bare.quality.coated()?;
+                output = ItemStack {
+                    count,
+                    quality,
+                    ..*bare
+                };
+            }
             let byproduct = match recipe.byproduct {
                 Some((item, count)) => Some(made(item, count)?),
                 None => None,

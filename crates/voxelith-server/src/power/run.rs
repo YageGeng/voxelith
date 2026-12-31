@@ -12,8 +12,8 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::{GameTime, Latitude, Season, WeatherInstant};
 use voxelith_core::{
     AnvilView, Balance, BlockId, BlockPos, ChestSlots, Content, Drive, Feat,
-    ItemStack, Load, Machine, PartKind, PowerLand, PowerNetwork, PowerNode,
-    Task, Trouble, WindSite, Windmill, approach,
+    ItemStack, Load, Machine, Metal, PartKind, PowerLand, PowerNetwork,
+    PowerNode, Task, Trouble, WindSite, Windmill, approach,
 };
 use voxelith_protocol::{EngineState, Noise, PlayerPose, ShaftBreak};
 
@@ -189,7 +189,11 @@ impl Machinery {
                         let at = if free { ahead } else { above };
                         let drop = DropSpawn::at_block(at, made);
                         terrain.drops.writer.write(drop);
-                        around.notice(pos, Feat::Helve);
+                        let metal = terrain.registry.0.metals.get(made.item);
+                        let baked = metal.is_some_and(Metal::is_baked);
+                        let feat =
+                            if baked { Feat::Steel } else { Feat::Helve };
+                        around.notice(pos, feat);
                     }
                 },
             }

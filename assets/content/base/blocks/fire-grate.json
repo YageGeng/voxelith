@@ -1,0 +1,29 @@
+{
+  "code": "fire-grate",
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "tier": 0,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [0, 0, 0, 16, 4, 2],
+      [0, 0, 14, 16, 4, 16],
+      [0, 0, 2, 2, 4, 14],
+      [14, 0, 2, 16, 4, 14],
+      [0, 4, 0, 2, 14, 2],
+      [14, 4, 0, 16, 14, 2],
+      [0, 4, 14, 2, 14, 16],
+      [14, 4, 14, 16, 14, 16],
+      {"box": [2, 4, 3, 14, 5, 5], "texture": "block/iron"},
+      {"box": [2, 4, 7, 14, 5, 9], "texture": "block/iron"},
+      {"box": [2, 4, 11, 14, 5, 13], "texture": "block/iron"},
+      {"box": [2, 5, 2, 14, 9, 14], "texture": "block/forge_coals"},
+      {"box": [4, 9, 4, 12, 10, 12], "texture": "block/forge_coals"},
+      {"box": [0, 14, 0, 16, 16, 3], "texture": "block/iron"},
+      {"box": [0, 14, 13, 16, 16, 16], "texture": "block/iron"},
+      {"box": [0, 14, 6, 16, 16, 10], "texture": "block/iron"}
+    ]
+  },
+  "textures": {"all": "block/refractory_bricks_1"}
+}

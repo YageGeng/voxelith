@@ -35,6 +35,7 @@ impl Edits<'_, '_> {
         let content = &terrain.registry.0;
         let held = player.inventory.held(slot).copied();
         let tongs = player.inventory.has_tongs(&content.items);
+        forge.ease(lit, hours);
         let view = forge.view(lit, hours, content);
         let action = blocks.work_forge(view, held.as_ref(), tongs, content);
         tracing::debug!("{id} at the forge {pos:?} with {view:?}: {action:?}");
@@ -85,8 +86,11 @@ impl Edits<'_, '_> {
                     .then(|| forge.unload(lit, hours, content))
                     .flatten();
                 let taken = metal.unwrap_or_else(|| {
-                    forge.settle(lit, hours);
-                    forge.take().into_iter().collect()
+                    let mut work = forge.take();
+                    if let Some(work) = &mut work {
+                        work.cool(hours);
+                    }
+                    work.into_iter().collect()
                 });
                 let rest = taken.into_iter().filter_map(|stack| {
                     player.inventory.put_back(slot, stack, content)

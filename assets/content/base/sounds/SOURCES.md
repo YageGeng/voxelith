@@ -86,3 +86,6 @@ Only **Public Domain**, **CC0**, and **procedurally synthesized** sounds are inc
 | `gear-strip.ogg` | Procedurally synthesized decelerating volley of hardwood gear teeth shearing off into a dull jam thud | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `chain-snap.ogg` | Procedurally synthesized crisp forged-iron chain break followed by cascading metallic link clatter | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `frame-saw.ogg` | Procedurally synthesized two slow coarse reciprocating saw strokes over subtle crank creaks (loop-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `crusher.ogg` | Procedurally synthesized two alternating pestle drops into a stone mortar with rock-cracking bursts and axle creaks (loop-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `quench.ogg` | Procedurally synthesized red-hot iron plunged into water: fierce steam hiss thinning to trailing bubbles | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `quench-crack.ogg` | Procedurally synthesized thermal quench crack: brief hiss cut by sharp tempered-steel split and sparse shard drops | `tools/soundgen.py` | CC0 / Public Domain (self-made) |

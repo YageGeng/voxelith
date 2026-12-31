@@ -82,6 +82,9 @@ impl Edits<'_, '_> {
         let wears = process.tool.is_some();
         let noise = match process.tool {
             _ if process.crushes => Some(Noise::Crushing),
+            Some(Ingredient::Tool(ToolKind::Hammer, _)) => {
+                Some(Noise::Crushing)
+            },
             Some(Ingredient::Tool(ToolKind::Knife, _)) => Some(Noise::Scrape),
             _ => None,
         };

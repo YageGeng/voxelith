@@ -6,7 +6,7 @@
     "bountiful": {"crushes.count": 5}
   },
   "code": "chunk-cassiterite-{variant}",
-  "tags": ["ore-chunks"],
+  "tags": ["ore-chunks", "crushable"],
   "texture": "item/chunk_cassiterite_{variant}",
   "display_size": 0.32,
   "crushes": {"item": "tin-nugget", "count": 2},

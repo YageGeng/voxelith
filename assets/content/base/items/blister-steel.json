@@ -1,0 +1,21 @@
+{
+  "code": "blister-steel",
+  "texture": "item/blister_steel",
+  "display_size": 0.42,
+  "model": {
+    "boxes": [
+      [2, 0, 5, 14, 2, 11],
+      [3, 2, 5, 13, 3, 11],
+      [4, 3, 6, 6, 4, 8],
+      [8, 3, 8, 10, 4, 10],
+      [11, 3, 6, 12, 4, 7],
+      [6, 3, 5, 8, 4, 6],
+      [12, 1, 11, 13, 2, 12],
+      [3, 1, 4, 5, 2, 5]
+    ]
+  },
+  "textures": {
+    "all": "item3d/blister_steel"
+  },
+  "max_stack": 16
+}

@@ -1,0 +1,20 @@
+{
+  "code": "steel-spear",
+  "tags": ["steel-tools"],
+  "texture": "item/steel_spear",
+  "grip": "handle",
+  "model": {
+    "boxes": [
+      {"box": [7, 0, 7, 8, 10, 8], "texture": "item3d/tool_handle"},
+      [7, 10, 7, 8, 14, 8],
+      {"box": [7, 11, 6, 8, 14, 7], "texture": "item3d/tool_steel_edge"},
+      {"box": [7, 11, 8, 8, 14, 9], "texture": "item3d/tool_steel_edge"},
+      {"box": [7, 14, 7, 8, 16, 8], "texture": "item3d/tool_steel_edge"}
+    ]
+  },
+  "textures": {"all": "item3d/tool_steel"},
+  "max_stack": 1,
+  "tool": {"kind": "spear", "tier": 5, "speed": 1.0, "durability": 2800},
+  "weapon": {"stab": 8.0, "throw": 12.5, "level": 6},
+  "contains": {"item": "steel-bits", "count": 20}
+}

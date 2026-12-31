@@ -27,6 +27,7 @@
     "bismuth-bronze-ingot": "bismuth-bronze-chisel-head",
     "black-bronze-ingot": "black-bronze-chisel-head",
     "poor-bronze-ingot": "poor-bronze-chisel-head",
-    "iron-ingot": "iron-chisel-head"
+    "iron-ingot": "iron-chisel-head",
+    "steel-ingot": "steel-chisel-head"
   }
 }

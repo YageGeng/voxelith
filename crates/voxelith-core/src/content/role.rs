@@ -26,6 +26,8 @@ pub enum BlockRole {
     Door,
     /// A fire pit, an oven, a forge or a furnace, and whether it burns.
     Hearth(Hearth, bool),
+    /// Holds what bakes over the fire below it.
+    Casket,
     /// Something to work at, or that is busy with what is in there.
     Station,
     /// Something with slots.
@@ -81,6 +83,7 @@ impl BlockRole {
             | Self::Trader
             | Self::Door
             | Self::Hearth(..)
+            | Self::Casket
             | Self::Station
             | Self::Container
             | Self::Pot
@@ -110,7 +113,11 @@ impl BlockRole {
     /// of a trader will do, and some work at a station needs a free sight in its own file.
     pub fn needs_sight(self) -> bool {
         match self {
-            Self::Hearth(Hearth::Forge | Hearth::Bloomery, _)
+            Self::Hearth(
+                Hearth::Forge | Hearth::Bloomery | Hearth::Retort,
+                _,
+            )
+            | Self::Casket
             | Self::Pile
             | Self::Mould
             | Self::Anvil
@@ -189,6 +196,10 @@ impl Content {
             self.fire.as_ref().and_then(|fires| fires.hearth(block))
         {
             return BlockRole::Hearth(kind, lit);
+        }
+        let retort = self.fire.as_ref().and_then(|fires| fires.retort);
+        if retort.is_some_and(|it| it.casket == block) {
+            return BlockRole::Casket;
         }
         let charring = self.fire.as_ref().and_then(|fires| fires.charring);
         if charring.is_some_and(|it| it.is_pile(block)) {

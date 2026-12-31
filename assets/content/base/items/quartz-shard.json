@@ -1,6 +1,6 @@
 {
   "code": "quartz-shard",
-  "tags": ["ore-goods"],
+  "tags": ["ore-goods", "crushable"],
   "texture": "item/quartz_shard",
   "display_size": 0.28,
   "model": {"boxes": [

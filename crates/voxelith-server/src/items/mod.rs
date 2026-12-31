@@ -99,7 +99,7 @@ impl ItemBody {
             let def = registry.0.items.def(drop.stack.item);
             let thrown = match def.and_then(ItemDef::gear) {
                 Some(Gear::Spear(weapon)) => Some(Force {
-                    damage: weapon.thrown,
+                    damage: weapon.thrown * drop.stack.quality.force(),
                     level: weapon.level,
                 }),
                 _ => None,

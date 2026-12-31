@@ -274,7 +274,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 76);
+        assert_eq!(texts.len(), 79);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -1042,6 +1042,16 @@ fn sources_keep_their_word() {
                         && coal.embers.burns >= furnace.needs
                         && hours.to_bits() == furnace.hours.to_bits()
                 },
+                Step::Bake { hours } => {
+                    let fire = content.fire.expect(code);
+                    let furnace = fire.retort.expect(code);
+                    let charge = furnace.charge(only(inputs[0])).expect(code);
+                    let carbon = inputs.get(1).map_or(0, |it| it.count);
+                    charge.output == (id, *count.start())
+                        && charge.input.1 == inputs[0].count
+                        && charge.carbon == carbon
+                        && hours.to_bits() == charge.hours.to_bits()
+                },
                 Step::Refine | Step::Beat => {
                     let metal = content.metals.get(id).expect(code);
                     let bloom = only(inputs[0]);
@@ -1061,8 +1071,8 @@ fn sources_keep_their_word() {
                         && anvil.min() >= Some(Some(metal.anvil))
                         && way.also.iter().all(|(it, _)| *it == metal.bits)
                 }),
-                // Nothing comes of it before the last blow.
-                Step::Reforge => false,
+                // Nothing comes of it before the last blow, or before the water.
+                Step::Reforge | Step::Coat => false,
                 Step::Fire { hours } => {
                     let raw = input().block.expect(code);
                     let fired =
@@ -1164,12 +1174,27 @@ fn sources_keep_their_word() {
                     let machine = machine.expect(code);
                     let mut all =
                         content.processing.at(machine.station().expect(code));
-                    let process = all.find(|it| it.input == Some(*inputs[0]));
-                    let process = process.expect(code);
+                    let source = match inputs[0].item {
+                        Ingredient::Item(item) => Some(item),
+                        _ => None,
+                    };
+                    // Each piece of a group that it crushes gives something else.
+                    let fits = |it: &&Process| {
+                        let group = it.input.filter(|_| it.crushes);
+                        machine.does(it)
+                            && (it.input == Some(*inputs[0])
+                                || group.zip(source).is_some_and(
+                                    |(group, item)| {
+                                        group.item.matches(item, input())
+                                    },
+                                ))
+                    };
+                    let process = all.find(fits).expect(code);
+                    let mut made = process.made_of(source, items);
                     let batch = process.duration.as_secs_f32()
                         / machine.speed(machine.rated_rpm);
                     (seconds - batch).abs() < 1e-4
-                        && process.outputs.contains(&(id, *count.start()))
+                        && made.any(|it| it == (id, *count.start()))
                 },
                 Step::Process { seconds, days } => {
                     let wanted = *inputs[0];
@@ -1535,6 +1560,7 @@ fn ore_waits_for_a_better_pickaxe() {
         ("items/bronze-pickaxe", "tool.tier", json!(1)),
         ("items/bronze-pickaxe", "variants.poor", json!({})),
         ("items/iron-pickaxe", "tool.tier", json!(1)),
+        ("items/steel-pickaxe", "tool.tier", json!(1)),
     ];
     let worse = Fixtures::shipped_with(&worse).unwrap();
     assert!(mined(&worse, "chunk-malachite-poor").is_empty());
@@ -1550,6 +1576,7 @@ fn ore_waits_for_a_better_pickaxe() {
     let soft = [
         ("items/bronze-pickaxe", "tool.tier", json!(2)),
         ("items/iron-pickaxe", "tool.tier", json!(2)),
+        ("items/steel-pickaxe", "tool.tier", json!(2)),
     ];
     let soft = Fixtures::shipped_with(&soft).unwrap();
     assert!(mined(&soft, "chunk-hematite-poor").is_empty());

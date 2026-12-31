@@ -51,6 +51,12 @@ pub enum Step {
     Smelt {
         hours: f32,
     },
+    /// Bake it in the closed casket of a furnace of refractory bricks.
+    Bake {
+        hours: f32,
+    },
+    /// Lay a coat of clay on it, for the water.
+    Coat,
     /// Hammer the slag out of a bloom on an anvil.
     Refine,
     /// Let a helve hammer do that, on an anvil in front of it.
@@ -264,6 +270,17 @@ impl Ways {
             if recipe.salvages {
                 continue;
             }
+            // One entry stands for everything that takes the same coat.
+            if let Some(group) = recipe.coats {
+                let inputs = vec![Some(group), recipe.shape.inputs().last()];
+                let same =
+                    |it: &Way| it.step == Step::Coat && it.inputs == inputs;
+                if !self.all.iter().any(same) {
+                    let way = Way::builder().step(Step::Coat).inputs(inputs);
+                    self.all.push(way.build());
+                }
+                continue;
+            }
             let (inputs, width) = match &recipe.shape {
                 RecipeShape::Shaped { cells, width, .. } => {
                     (cells.clone(), usize::from(*width))
@@ -411,13 +428,14 @@ impl Ways {
                     return;
                 };
                 let also: Vec<_> = outputs.collect();
-                let inputs = [Some(input), tool].into_iter().flatten();
-                let inputs: Vec<_> = inputs.map(Some).collect();
                 self.all.extend(places.iter().map(|(step, block)| {
+                    // A machine brings its own tool.
+                    let hands = !matches!(step, Step::Mill { .. });
+                    let tool = tool.filter(|_| hands).map(Some);
                     Way::builder()
                         .step(step.clone())
                         .blocks(vec![*block])
-                        .inputs(inputs.clone())
+                        .inputs([Some(input)].into_iter().chain(tool).collect())
                         .output((item, count..=count))
                         .also(also.clone())
                         .build()
@@ -612,6 +630,7 @@ impl Ways {
             );
         }
         self.smelt(content, fire);
+        self.bake(fire);
         let Some(forge) = fire.forge else {
             return;
         };
@@ -710,6 +729,32 @@ impl Ways {
                     .build()
             }));
         }
+    }
+
+    /// Follow iron and coal into the casket of a furnace.
+    fn bake(&mut self, fire: &FireContent) {
+        let Some(def) = fire.retort else {
+            return;
+        };
+        self.all.extend(def.charges.iter().flatten().map(|charge| {
+            let (item, count) = charge.input;
+            let item = Ingredient::Item(item);
+            let input = RecipeInput { item, count };
+            let carbon = RecipeInput {
+                item: def.carbon,
+                count: charge.carbon,
+            };
+            let carbon = (charge.carbon > 0).then_some(Some(carbon));
+            let (output, made) = charge.output;
+            Way::builder()
+                .step(Step::Bake {
+                    hours: charge.hours,
+                })
+                .blocks(vec![def.casket])
+                .inputs([Some(input)].into_iter().chain(carbon).collect())
+                .output((output, made..=made))
+                .build()
+        }));
     }
 
     /// Follow a pot from the water to the meal, or to what is left when it boils dry.
@@ -1150,6 +1195,7 @@ impl Ways {
                             | Step::Forge
                             | Step::Reforge
                             | Step::Smelt { .. }
+                            | Step::Bake { .. }
                             | Step::Refine
                             | Step::Beat
                             | Step::Ash { .. }
@@ -1177,11 +1223,17 @@ impl Ways {
                 // No furnace burns without its chimney.
                 let chimney = content.fire.and_then(|it| it.bloomery);
                 let chimney = chimney.map(|it| it.chimney);
+                let retort = content.fire.and_then(|it| it.retort);
                 let below = def.block.is_some()
                     && def.block == chimney
                     && matches!(way.step, Step::Smelt { .. });
+                // Nor does the other one without its grate, its door and its walls.
+                let around = def.block.is_some_and(|it| {
+                    matches!(way.step, Step::Bake { .. })
+                        && retort.is_some_and(|retort| retort.is_part(it))
+                });
                 if !outputs.contains(&id)
-                    && (at_block() || taken() || stewed() || below)
+                    && (at_block() || taken() || stewed() || below || around)
                 {
                     self.uses.entry(id).or_default().push(index);
                 }

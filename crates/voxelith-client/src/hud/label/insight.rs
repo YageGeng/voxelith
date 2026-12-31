@@ -4,17 +4,18 @@ use std::time::Duration;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, Charring, Climate, Firmness, Hot, ItemStack, Meadow,
-    Regrowth, Smoulder,
+    Barrel, BlockId, BlockPos, Charring, Climate, Firmness, Hot, ItemId,
+    ItemStack, Meadow, Regrowth, Smoulder,
 };
 use voxelith_protocol::{FarmView, FirePit};
 
 use super::{
     barrel::BarrelNews,
     metal::{KilnNews, MouldNews},
+    retort::Dip,
 };
 use crate::{
-    ClientContent,
+    ClientContent, ClientInventory,
     barrels::Barrels,
     casts::Casts,
     chunks::{Farms, Tended, TerrainQuery},
@@ -46,6 +47,8 @@ pub(in crate::hud) enum Insight {
     Fire(FirePit),
     /// The rounded temperature of the blooms in a furnace.
     Blooms(u16),
+    /// What water does to the steel in the hand.
+    Dip(Dip),
     /// How a pile of firewood gets on, and where its kiln leaks.
     Kiln(KilnNews),
     /// How a barrel gets on.
@@ -87,6 +90,7 @@ pub(in crate::hud) struct Surroundings<'w, 's> {
     pits: Pits<'w, 's>,
     train: Drivetrain<'w, 's>,
     time: Res<'w, Time>,
+    player: Res<'w, ClientInventory>,
     lookout: Local<'s, Option<Lookout>>,
 }
 
@@ -229,11 +233,28 @@ impl Surroundings<'_, '_> {
             let left = barrel.hours_left(hours, &self.content.0);
             (left.unwrap_or_default() * 10.).ceil() as u32
         });
-        Insight::Barrel(BarrelNews {
-            block,
-            barrel,
-            tenths,
-        })
+        let dip = self.glowing().filter(|_| self.has_water(&barrel));
+        let news = BarrelNews::builder().block(block).barrel(barrel);
+        Insight::Barrel(news.tenths(tenths).dip(dip).build())
+    }
+
+    /// Tell whether somebody can dip steel into a barrel.
+    fn has_water(&self, barrel: &Barrel) -> bool {
+        let liquids = &self.content.0.liquids;
+        let water = |it: ItemId| liquids.holding(it).any(|it| it.waters);
+        barrel.sealed.is_none()
+            && barrel.liquid.is_some_and(|it| water(it.item))
+    }
+
+    /// Measure the steel in the main hand, as long as it is hot and water hardens it, and ask
+    /// the rule of the server what water does to it.
+    fn glowing(&self) -> Option<Dip> {
+        let bags = &self.player.inventory;
+        let held = bags.held(bags.main_hand())?;
+        let hours = self.clock.now().total_hours;
+        let water = self.content.0.quench(held, hours)?;
+        let degrees = Hot::shown(held.degrees(hours));
+        Some(Dip { degrees, water })
     }
 
     /// Find whatever there is to know about the target.
@@ -272,6 +293,16 @@ impl Surroundings<'_, '_> {
                 let degrees = inside.degrees(&def, hours);
                 Some(Insight::Blooms(Hot::shown(degrees.into())))
             },
+            Aim::Retort {
+                replica: Some(pit),
+                lit,
+                ..
+            } => {
+                let def = self.content.0.fire.as_ref()?.retort?;
+                let hours = self.clock.now().total_hours;
+                let degrees = pit.retort?.degrees(&def, lit, hours);
+                Some(Insight::Blooms(Hot::shown(degrees.into())))
+            },
             Aim::Barrel { pos, block } => Some(self.barrel(pos, block)),
             Aim::Mould { pos, block } => {
                 self.mould(pos, block).map(Insight::Mould)
@@ -282,7 +313,8 @@ impl Surroundings<'_, '_> {
             Aim::Anvil {
                 stack: Some(stack), ..
             } => self.heat(&stack),
-            _ => None,
+            // The ground below shallow water, for example, tells nothing about itself.
+            _ => self.glowing().map(Insight::Dip),
         }
     }
 

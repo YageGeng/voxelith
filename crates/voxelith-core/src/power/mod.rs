@@ -13,7 +13,7 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     AnvilView, BlockId, BlockPos, ChestSlots, Container, Content, Face, Feat,
-    Forgework, ItemStack, Process, Workpiece, content::Quotable,
+    Forgework, Ingredient, ItemStack, Process, Workpiece, content::Quotable,
 };
 pub use network::{Balance, Drive, PowerNetwork, PowerNode, Pull};
 pub use site::{SiteFlaw, WindSite};
@@ -125,6 +125,8 @@ pub enum Labor {
     Saw,
     /// Beats the slag out of blooms.
     Hammer,
+    /// Breaks stones into powder.
+    Crush,
 }
 
 /// Where a machine finds its work.
@@ -136,6 +138,8 @@ pub enum Task {
         station: BlockId,
         /// How often it does in its rated speed what a hand does once.
         pace: f32,
+        /// What it has in place of the tool in the other hand.
+        tool: Option<Ingredient>,
     },
     /// On the anvil in front of it.
     Beats {
@@ -336,6 +340,15 @@ impl Machine {
         }
     }
 
+    /// Tell whether the machine does what hands do in this way. What takes a harder tool than it
+    /// has stays as it is.
+    pub fn does(&self, process: &Process) -> bool {
+        let Task::Batches { station, tool, .. } = self.task else {
+            return false;
+        };
+        process.is_at(station) && process.is_automatic(tool)
+    }
+
     /// Find the bloom on an anvil that this hammer can work on, whether it is still hot enough
     /// or not.
     pub fn bloom<'a>(&self, anvil: &AnvilView<'a>) -> Option<Forgework<'a>> {
@@ -368,7 +381,7 @@ impl Machine {
                 let process =
                     content.processing.find(station, Some(stack), items)?;
                 let ready =
-                    process.is_automatic() && process.is_fed_by(Some(stack));
+                    self.does(process) && process.is_fed_by(Some(stack));
                 ready.then_some((slot, process))
             })
             .find(|&(slot, process)| {
@@ -416,6 +429,7 @@ impl Labor {
             Self::Grind => Feat::Grind,
             Self::Saw => Feat::Saw,
             Self::Hammer => Feat::Helve,
+            Self::Crush => Feat::Crush,
         }
     }
 }

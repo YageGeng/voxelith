@@ -14,6 +14,7 @@ from blocks.ores import (
     ore_stones_side,
     ore_stones_top,
 )
+from blocks.power import PIVOT
 from canvas import (
     RGB,
     SIZE,
@@ -738,8 +739,8 @@ def forged_iron_block(rng: random.Random) -> Grid:
     return rows
 
 
-class HelveModelBuilder:
-    """Assemble the rotating cam shaft and pivoting hammer arm models for the helve hammer."""
+class CardBuilder:
+    """Assemble moving models of shaded cards, which turn around the middle of the cell."""
 
     @staticmethod
     def _card(
@@ -748,7 +749,7 @@ class HelveModelBuilder:
         high: tuple[float, float, float],
         uv: tuple[int, int, int, int],
         *,
-        pivot: tuple[float, float, float],
+        pivot: tuple[float, float, float] = PIVOT,
         rotate: tuple[float, float, float] = (0.0, 0.0, 0.0),
         shade: tuple[float, float] = (0.93, 0.93),
     ) -> Card:
@@ -773,7 +774,7 @@ class HelveModelBuilder:
         y1: float,
         z1: float,
         *,
-        pivot: tuple[float, float, float],
+        pivot: tuple[float, float, float] = PIVOT,
         uv: tuple[int, int, int, int] = (0, 0, 32, 32),
         faces: str = "nsewud",
         rotate: tuple[float, float, float] = (0.0, 0.0, 0.0),
@@ -856,6 +857,10 @@ class HelveModelBuilder:
                 )
             )
         return out
+
+
+class HelveModelBuilder(CardBuilder):
+    """Assemble the rotating cam shaft and pivoting hammer arm models for the helve hammer."""
 
     def cam(self) -> tuple[dict[str, str], list[Card]]:
         """Build the Z-axis 3-tooth helve cam shaft (4x4 axle z=0..16, lugs z=6..10 reaching R=8)."""
@@ -1111,7 +1116,7 @@ class HelveModelBuilder:
         return textures, cards
 
 
-def _emit_model(
+def emit_model(
     out: Output, name: str, textures: dict[str, str], cards: list[Card]
 ) -> None:
     """Emit a card model, trimming via Output when all sheets are present in this run."""
@@ -1157,4 +1162,4 @@ def build(out: Output) -> None:
         ("power/helve-arm", builder.arm),
     ):
         textures, cards = make()
-        _emit_model(out, name, textures, cards)
+        emit_model(out, name, textures, cards)

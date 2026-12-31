@@ -1,5 +1,5 @@
 //! Move what goes up and down: the arms of helve hammers, and whatever hangs on a crank.
-use std::f64::consts::TAU;
+use std::{f32::consts::PI, f64::consts::TAU};
 
 use bevy::{math::DVec3, mesh::MeshTag, prelude::*};
 use typed_builder::TypedBuilder;
@@ -143,21 +143,45 @@ pub(super) struct Slider {
 }
 
 impl Slider {
-    /// Look at a part with a crank.
-    pub(super) fn new(
+    /// Look at a part with a crank. The second one of a pair stands the other way around, and
+    /// goes up while the first one goes down.
+    pub(super) fn all(
         network: u32,
         part: &ShaftPart,
         slide: &Slide,
         content: &Content,
-    ) -> Self {
+    ) -> impl Iterator<Item = Self> + use<> {
         let ahead = content.blocks.def(part.block).and_then(BlockDef::facing);
-        Self::builder()
-            .network(network)
-            .pos(part.pos)
-            .lay(Turning::lay(ahead.unwrap_or_default().into()))
-            .turn(part.turn)
-            .reach(slide.reach)
-            .build()
+        let lay = Turning::lay(ahead.unwrap_or_default().into());
+        let slider = |lay: Quat, reach: f32| {
+            Self::builder()
+                .network(network)
+                .pos(part.pos)
+                .lay(lay)
+                .turn(part.turn)
+                .reach(reach)
+                .build()
+        };
+        let known = content.power.part(part.block).filter(|_| slide.pair);
+        let first = known.map_or(1., |it| Self::rise(lay, it.front));
+        let other = slide.pair.then(|| {
+            let lay = lay * Quat::from_rotation_y(PI);
+            slider(lay, -first * slide.reach)
+        });
+        std::iter::once(slider(lay, first * slide.reach)).chain(other)
+    }
+
+    /// Tell whether the first one of a pair goes up or down in the first quarter of a turn, so
+    /// that it stays on its cam whichever way the block and its shaft look.
+    ///
+    /// The model of the pair shows the first one in the west. That of the shaft shows its cam
+    /// in the north, where it points to the west, and the other one across from it.
+    fn rise(lay: Quat, shaft: Face) -> f32 {
+        let turned = Turning::lay(shaft);
+        let axis = shaft.normal().as_vec3().abs();
+        let above = (lay * Vec3::NEG_X).dot(turned * Vec3::NEG_Z);
+        let lifts = axis.cross(turned * Vec3::NEG_X).y;
+        (above * lifts).signum()
     }
 
     /// Follow the pin on the crank.

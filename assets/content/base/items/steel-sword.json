@@ -1,0 +1,21 @@
+{
+  "code": "steel-sword",
+  "tags": ["steel-tools"],
+  "texture": "item/steel_sword",
+  "grip": "handle",
+  "model": {
+    "boxes": [
+      {"box": [7, 0, 7, 8, 1, 9], "texture": "item3d/tool_steel"},
+      {"box": [7, 1, 7, 8, 4, 9], "texture": "item3d/tool_handle"},
+      [7, 4, 5, 8, 5, 11],
+      [7, 5, 7, 8, 14, 8],
+      {"box": [7, 5, 8, 8, 15, 9], "texture": "item3d/tool_steel_edge"},
+      {"box": [7, 14, 7, 8, 16, 8], "texture": "item3d/tool_steel_edge"}
+    ]
+  },
+  "textures": {"all": "item3d/tool_steel"},
+  "max_stack": 1,
+  "tool": {"kind": "sword", "tier": 5, "speed": 1.0, "durability": 2800},
+  "sword": {"stab": 7.5, "reach": 3.0, "seconds": 0.5, "level": 6},
+  "contains": {"item": "steel-bits", "count": 20}
+}

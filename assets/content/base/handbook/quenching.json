@@ -1,0 +1,16 @@
+{
+  "code": "quenching",
+  "order": 52,
+  "icon": "steel-sword-blade",
+  "about": [
+    "steel-pickaxe-head",
+    "iron-pickaxe-head",
+    "fire-clay"
+  ],
+  "goals": [
+    {
+      "code": "quench",
+      "feat": "quench"
+    }
+  ]
+}

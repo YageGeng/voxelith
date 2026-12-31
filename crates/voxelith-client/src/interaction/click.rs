@@ -3,7 +3,8 @@ use bevy::math::IVec3;
 use voxelith_core::{
     Angling, BlockDef, BlockId, BlockPos, BlockRegistry, BlockRole, Content,
     Face, HeldSlot, Individual, InventoryAction, KilnAction, Lighter,
-    PileAction, PitTop, Pot, PowerPart, RayHit, UseAction,
+    PileAction, PitTop, Pot, PowerPart, RayHit, RetortFlaw, RetortStop,
+    UseAction,
 };
 use voxelith_protocol::{FirePit, Interact, LineRequest, Pat, PlayerPose};
 
@@ -140,6 +141,7 @@ impl Interaction<'_, '_> {
                 Verdict::of_hands(self.player.inventory.hands(), |slot| {
                     self.use_block(slot)
                         .or_else(|| self.scoop(slot, glance))
+                        .or_else(|| self.quench(slot, glance))
                         .or_else(|| self.put_down(slot, glance))
                         .or_else(|| self.angle(slot, glance))
                         .or_else(|| self.wash(slot, land))
@@ -255,6 +257,12 @@ impl Interaction<'_, '_> {
             Aim::Barrel { .. } => {
                 Verdict::of_hands(inventory.hands(), |slot| {
                     self.use_barrel(slot, !plain)
+                })
+            },
+            // Sneaking opens the casket before its time.
+            Aim::Retort { .. } => {
+                Verdict::of_hands(inventory.hands(), |slot| {
+                    self.use_retort(slot, !plain)
                 })
             },
             Aim::Bellows { pos, flaw, .. } if plain => match flaw {
@@ -380,6 +388,46 @@ impl Interaction<'_, '_> {
             None => Verdict::Pass,
             Some((pos, Ok(_))) => Verdict::Act(self.interact(pos, slot)),
             Some((_, Err(stop))) => Verdict::Stop(Some(stop.key())),
+        }
+    }
+
+    /// Stoke, light, load or empty the aimed furnace for steel, if this hand is good for that.
+    fn use_retort(&self, slot: HeldSlot, careful: bool) -> Verdict {
+        let inventory = &self.player.inventory;
+        let held = inventory.held(slot);
+        if slot == HeldSlot::Offhand && held.is_none() {
+            return Verdict::Pass;
+        }
+        self.drill(slot).or_else(|| {
+            let tongs = inventory.has_tongs(&self.target.content.0.items);
+            match self.target.retort_action(held, (tongs, careful)) {
+                None => Verdict::Pass,
+                Some((pos, Ok(_))) => Verdict::Act(self.interact(pos, slot)),
+                // The label tells which brick is missing and where, as no notice can.
+                Some((_, Err(RetortStop::Flaw(RetortFlaw::Wall(_))))) => {
+                    Verdict::Stop(None)
+                },
+                Some((_, Err(stop))) => Verdict::Stop(Some(stop.key())),
+            }
+        })
+    }
+
+    /// Dip glowing steel into the water under the crosshair, or tell why that does nothing.
+    fn quench(
+        &self,
+        slot: HeldSlot,
+        glance: Option<&Glance<'_, '_>>,
+    ) -> Verdict {
+        let held = self.player.inventory.held(slot);
+        let Some(dip) = held.and_then(|stack| self.target.quench(stack)) else {
+            return Verdict::Pass;
+        };
+        match glance.and_then(Glance::water) {
+            None => Verdict::Pass,
+            Some(pos) => match dip {
+                Ok(_) => Verdict::Act(self.interact(pos, slot)),
+                Err(stop) => Verdict::Stop(Some(stop.key())),
+            },
         }
     }
 
@@ -532,6 +580,7 @@ impl Interaction<'_, '_> {
             | Aim::Anvil { .. }
             | Aim::Bellows { .. }
             | Aim::Barrel { .. }
+            | Aim::Retort { .. }
             | Aim::Cutting { .. }
             | Aim::Hive { .. }
             | Aim::Column(_)
@@ -1310,6 +1359,59 @@ mod tests {
             let case = format!("{hands:?} {action:?} at {x}");
             assert_eq!(effects, Vec::from_iter(expected), "{case}");
         }
+    }
+
+    /// The label tells which brick a furnace lacks, so no notice without the place covers it.
+    #[test]
+    fn a_missing_brick_leaves_its_label() {
+        use voxelith_core::{
+            CellState, ChunkPos, LocalIndex, Retort, RetortFlaw,
+        };
+        use voxelith_protocol::{BlockBatch, TerrainEvent};
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        let content = &world.resource::<ClientContent>().0;
+        let put = |(x, y, z), code: &str| {
+            let id = content.blocks.id(&format!("base:{code}")).unwrap();
+            (LocalIndex::new(x, y, z), CellState::from(id))
+        };
+        let changes = vec![
+            put((1, 4, 5), "fire-grate"),
+            put((1, 5, 5), "casket"),
+            put((1, 4, 4), "furnace-door"),
+            put((1, 5, 4), "furnace-door-upper"),
+        ];
+        let stack = |code: &str| {
+            let item = content.items.id(&format!("base:{code}")).unwrap();
+            ItemStack::fresh(item, 1, content)
+        };
+        let inside = Retort::builder()
+            .goods(stack("iron-ingot"))
+            .carbon(stack("charcoal"))
+            .sealed(true);
+        let pit = FirePit::builder()
+            .pos(BlockPos(IVec3::new(1, 4, 5)))
+            .fuel_minutes(60)
+            .retort(Some(inside.build()))
+            .build();
+        world.spawn(pit);
+        world.write_message(TerrainEvent::Batch(BlockBatch {
+            chunk: ChunkPos(IVec3::ZERO),
+            changes,
+        }));
+        session.0.update();
+        let hands = ["torch", ""];
+        let effects = session.click_effects(1, hands, Action::Use, false);
+        assert_eq!(effects, []);
+        let world = session.0.world();
+        assert!(matches!(
+            *world.resource::<Aim>(),
+            Aim::Retort {
+                flaw: Some(RetortFlaw::Wall(_)),
+                ..
+            }
+        ));
+        assert_eq!(world.resource::<crate::hud::Notice>().key(), None);
     }
 
     /// An animal ahead takes a knife from either hand, and keeps the chest behind it shut. What
@@ -2362,7 +2464,13 @@ mod tests {
             let furnace = [furnace.cold, furnace.lit]
                 .contains(&block)
                 .then_some((IVec3::Y, furnace.chimney.into()));
-            let cells = cells.chain(furnace);
+            // Half of the other furnace is enough to click on.
+            let retort = content.fire.unwrap().retort.unwrap();
+            let grate = [retort.cold, retort.lit].contains(&block);
+            let casket = grate.then_some((IVec3::Y, retort.casket.into()));
+            let below = (block == retort.casket)
+                .then_some((IVec3::NEG_Y, retort.cold.into()));
+            let cells = cells.chain(furnace).chain(casket).chain(below);
             // A roof, because the rain would put the fires out in the middle of a case.
             let roof = (IVec3::Y * 5, id("granite").into());
             for (at, cell) in cells.chain([roof]) {
@@ -2372,7 +2480,22 @@ mod tests {
             // Every fire has fuel, so that a cold one can be lit.
             let mut chunks = world.resource_mut::<ChunkMap>();
             let chunk = chunks.0.get_mut(&pos.chunk()).unwrap();
-            match chunk.fires.get_mut(&pos.local()) {
+            let own = if block == retort.casket {
+                BlockPos(pos.0 + IVec3::NEG_Y)
+            } else {
+                pos
+            };
+            match chunk.fires.get_mut(&own.local()) {
+                Some(FireState::Retort(inside)) => {
+                    let stack = |code: &str, count| {
+                        let item = content.items.id(&format!("base:{code}"));
+                        ItemStack::fresh(item.unwrap(), count, &content)
+                    };
+                    inside.fuel_hours = 3.;
+                    inside.goods = stack("iron-ingot", 5);
+                    inside.carbon = stack("charcoal", 5);
+                    inside.sealed = block == retort.lit;
+                },
                 Some(FireState::Bloomery(inside)) => {
                     let stack = |code: &str, count| {
                         let item = content.items.id(&format!("base:{code}"));

@@ -1,0 +1,5 @@
+{
+  "shape": ["LAL", "P P", "LSL"],
+  "keys": {"L": {"tag": "logs"}, "A": "axle", "P": {"tag": "planks"}, "S": "crushing-stone"},
+  "output": {"item": "crusher-frame", "count": 1}
+}

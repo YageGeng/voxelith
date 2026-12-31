@@ -1,0 +1,63 @@
+{
+  "code": "fire-grate-lit",
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "tier": 0,
+  "support": "below",
+  "solid": true,
+  "no_item": true,
+  "drops": [{"item": "fire-grate", "count": [1, 1], "chance": 1.0}],
+  "light_emission": 13,
+  "shape": {
+    "boxes": [
+      [0, 0, 0, 16, 4, 2],
+      [0, 0, 14, 16, 4, 16],
+      [0, 0, 2, 2, 4, 14],
+      [14, 0, 2, 16, 4, 14],
+      [0, 4, 0, 2, 14, 2],
+      [14, 4, 0, 16, 14, 2],
+      [0, 4, 14, 2, 14, 16],
+      [14, 4, 14, 16, 14, 16],
+      {"box": [2, 4, 3, 14, 5, 5], "texture": "block/iron"},
+      {"box": [2, 4, 7, 14, 5, 9], "texture": "block/iron"},
+      {"box": [2, 4, 11, 14, 5, 13], "texture": "block/iron"},
+      {"box": [2, 5, 2, 14, 9, 14], "texture": {"strip": "block/bloomery_embers"}},
+      {"box": [4, 9, 4, 12, 10, 12], "texture": {"strip": "block/bloomery_embers"}},
+      {"box": [0, 14, 0, 16, 16, 3], "texture": "block/iron"},
+      {"box": [0, 14, 13, 16, 16, 16], "texture": "block/iron"},
+      {"box": [0, 14, 6, 16, 16, 10], "texture": "block/iron"}
+    ]
+  },
+  "textures": {"all": "block/refractory_bricks_1"},
+  "particles": [
+    {
+      "rate": 10.0,
+      "box": [4.0, 32.0, 4.0, 12.0, 32.0, 12.0],
+      "life": [2.8, 4.0],
+      "speed": [[-0.06, 0.75, -0.06], [0.06, 1.15, 0.06]],
+      "size": [0.42, 0.78, 1.12, 1.42],
+      "colors": ["#3A353100", "#4A443F78", "#5E595452", "#74706B00"],
+      "accel": [0, 0.25, 0],
+      "drag": 0.40,
+      "sway": 0.55,
+      "add": 0.0,
+      "lit": true,
+      "texture": "particle/smoke",
+      "turn": 180
+    },
+    {
+      "rate": 6.0,
+      "box": [2.5, 5.5, 2.5, 13.5, 10.5, 13.5],
+      "life": [0.55, 1.05],
+      "speed": [[-0.25, 0.45, -0.25], [0.25, 1.10, 0.25]],
+      "size": [0.062, 0.048, 0.028, 0.010],
+      "colors": ["#FFF6C8FF", "#FFA828F0", "#E03A0CC8", "#80180800"],
+      "accel": [0, 0.35, 0],
+      "drag": 0.65,
+      "sway": 1.30,
+      "add": 0.92,
+      "texture": "particle/spark",
+      "turn": 180
+    }
+  ]
+}

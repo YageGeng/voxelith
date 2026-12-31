@@ -11,7 +11,7 @@ use voxelith_climate::{
 use voxelith_core::{
     Barrel, Blank, BlockId, BlockPos, Bloomery, COLUMN_CELLS, Cast, CellNote,
     CellState, ChunkCells, ChunkPos, ColumnPos, Embers, Farm, FarmStall,
-    ItemId, ItemStack, LocalIndex, PitTop, SignText, Smoulder,
+    ItemId, ItemStack, LocalIndex, PitTop, Retort, SignText, Smoulder,
 };
 
 /// One X-fastest climate grid shared by all vertical layers.
@@ -390,6 +390,9 @@ pub struct FirePit {
     /// Whether that furnace has its chimney.
     #[builder(default)]
     pub chimney: bool,
+    /// What is in a furnace for steel. The minutes above tell how long its fuel lasts.
+    #[builder(default)]
+    pub retort: Option<Retort>,
     /// How far a burning pile of firewood has come, by which clients judge it on their own.
     #[builder(default)]
     pub pile: Option<Smoulder>,
@@ -410,6 +413,13 @@ pub struct ForgeWork {
     /// Whether bellows blow right now.
     #[builder(default)]
     pub blown: bool,
+    /// Whether water would harden the piece if somebody took it out now.
+    #[builder(default)]
+    pub dips: bool,
+    /// Whether a hardened piece loses stress when it cools down from here on, or already does
+    /// so in dead coals.
+    #[builder(default)]
+    pub eases: bool,
 }
 
 /// Only the stack and centre are public; motion and timers stay authoritative.

@@ -1,6 +1,6 @@
 {
   "code": "bismuth-nugget",
-  "tags": ["ore-goods", "later"],
+  "tags": ["ore-goods", "crushed", "later"],
   "texture": "item/bismuth_nugget",
   "display_size": 0.24,
   "model": {"boxes": [

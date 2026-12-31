@@ -64,7 +64,7 @@ impl Plugin for HudPlugin {
             )
             .add_systems(
                 Update,
-                (Notice::fade, Notice::warn)
+                (Notice::fade, Notice::warn, Notice::mourn)
                     .chain()
                     .in_set(ClientSet::Mirror),
             );

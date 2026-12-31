@@ -27,6 +27,7 @@
     "bismuth-bronze-ingot": "bismuth-bronze-sword-blade",
     "black-bronze-ingot": "black-bronze-sword-blade",
     "poor-bronze-ingot": "poor-bronze-sword-blade",
-    "iron-ingot": "iron-sword-blade"
+    "iron-ingot": "iron-sword-blade",
+    "steel-ingot": "steel-sword-blade"
   }
 }

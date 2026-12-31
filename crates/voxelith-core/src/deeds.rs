@@ -101,6 +101,14 @@ pub enum Feat {
     Belt,
     /// Was near when two kinds of machines worked on one network.
     Workshop,
+    /// Was near when a mill crushed something without any hands.
+    Crush,
+    /// Took the first steel or coke out of a furnace of refractory bricks.
+    Bake,
+    /// Hardened something in water that did not crack.
+    Quench,
+    /// Hammered an ingot of steel.
+    Steel,
 }
 
 /// Everything that a player has done for the first time in survival mode.

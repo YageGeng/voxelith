@@ -5,7 +5,9 @@
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{Chunk, Content, ItemId, ItemStack, Steep, Vessel};
+use crate::{
+    Chunk, Content, ItemId, ItemStack, Quench, QuenchStop, Steep, Vessel,
+};
 
 /// Everything in one barrel. One without anything in it is new or empty.
 #[derive(
@@ -48,6 +50,8 @@ pub enum BarrelAction {
     Seal,
     /// Take the lid off, whether or not anything is done.
     Open,
+    /// Dip hot steel into the water, which takes none of it away.
+    Quench(Quench),
 }
 
 /// Why a click that means the barrel does nothing there.
@@ -77,6 +81,8 @@ pub enum BarrelStop {
     Thin(u16),
     /// Only a multiple of so many pieces comes out even.
     Uneven(u16),
+    /// Water does nothing for this piece as it is.
+    Quench(QuenchStop),
 }
 
 impl BarrelStop {
@@ -95,6 +101,7 @@ impl BarrelStop {
             Self::Few(_) => "barrel.few",
             Self::Thin(_) => "barrel.thin",
             Self::Uneven(_) => "barrel.uneven",
+            Self::Quench(stop) => stop.key(),
         }
     }
 }
@@ -356,6 +363,17 @@ impl Barrel {
                     Err(BarrelStop::Shallow)
                 },
                 Some(vessel) => Ok(BarrelAction::Draw(vessel)),
+            });
+        }
+        let water =
+            |it: ItemStack| liquids.holding(it.item).any(|it| it.waters);
+        if self.liquid.is_some_and(water)
+            && let Some(dip) = content.quench(stack, hours)
+        {
+            return Some(if sealed {
+                Err(BarrelStop::Sealed)
+            } else {
+                dip.map(BarrelAction::Quench).map_err(BarrelStop::Quench)
             });
         }
         let wants = self.wants(stack, holds, content)?;

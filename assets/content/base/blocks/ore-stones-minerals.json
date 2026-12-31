@@ -1,0 +1,44 @@
+{
+  "variants": {
+    "bauxite": {
+      "drops[0].item": "chunk-bauxite",
+      "textures.all": "block/ore_stones_bauxite",
+      "textures.up": "block/ore_stones_bauxite_top"
+    },
+    "olivine": {
+      "drops[0].item": "chunk-olivine",
+      "textures.all": "block/ore_stones_olivine",
+      "textures.up": "block/ore_stones_olivine_top"
+    },
+    "ilmenite": {
+      "drops[0].item": "chunk-ilmenite",
+      "textures.all": "block/ore_stones_ilmenite",
+      "textures.up": "block/ore_stones_ilmenite_top"
+    }
+  },
+  "code": "ore-stones-{variant}",
+  "tags": ["ore-stones", "creative"],
+  "support": "below",
+  "ore_trace": true,
+  "hardness": 0.0,
+  "drops": [{"item": "chunk-bauxite", "count": [1, 3], "chance": 1.0}],
+  "solid": false,
+  "water": "holds",
+  "replaceable": true,
+  "shape": {
+    "boxes": [
+      [9, 0, 1, 15, 2, 7],
+      [10, 2, 1, 15, 4, 6],
+      [1, 0, 9, 8, 2, 14],
+      [1, 2, 10, 7, 3, 14],
+      [3, 0, 2, 7, 1, 6],
+      [4, 1, 2, 7, 2, 5],
+      [10, 0, 10, 14, 1, 15],
+      [10, 1, 11, 13, 2, 15]
+    ]
+  },
+  "textures": {
+    "all": "block/ore_stones_bauxite",
+    "up": "block/ore_stones_bauxite_top"
+  }
+}

@@ -112,6 +112,7 @@ impl<'a> ChunkCatchUp<'a> {
         column: ColumnPos,
         layers: &mut [Result<Chunk, E>],
     ) {
+        self.look_at_walls(column, layers);
         let Some(def) = self.blocks.bloomery else {
             return;
         };
@@ -135,6 +136,47 @@ impl<'a> ChunkCatchUp<'a> {
         for (i, index) in open {
             if let Some(Ok(chunk)) = layers.get_mut(i) {
                 self.blocks.replace(chunk, index, def.cold);
+                chunk.dirty = true;
+            }
+        }
+    }
+
+    /// Note which furnaces for steel have a gap, as far as this column tells. Theirs is no heat
+    /// for the time that nobody has seen either.
+    fn look_at_walls<E>(
+        &self,
+        column: ColumnPos,
+        layers: &mut [Result<Chunk, E>],
+    ) {
+        let Some(def) = self.blocks.retort else {
+            return;
+        };
+        let mut found = Vec::new();
+        for (i, pos) in ChunkPos::column_layers(column).enumerate() {
+            let Some(Ok(chunk)) = layers.get(i) else {
+                continue;
+            };
+            for &index in chunk.fires.keys() {
+                if chunk.get(index) != def.lit {
+                    continue;
+                }
+                let block = |at: BlockPos| {
+                    let layer = ChunkPos::column_layers(column)
+                        .position(|it| it == at.chunk())?;
+                    Some(layers.get(layer)?.as_ref().ok()?.get(at.local()))
+                };
+                let blocks = &self.content.blocks;
+                let flaw = def.flaw(pos.block(index), blocks, block);
+                found.extend(flaw.map(|it| (i, index, it.is_ok())));
+            }
+        }
+        for (i, index, whole) in found {
+            if let Some(Ok(chunk)) = layers.get_mut(i)
+                && let Some(FireState::Retort(inside)) =
+                    chunk.fires.get_mut(&index)
+                && inside.whole != whole
+            {
+                inside.whole = whole;
                 chunk.dirty = true;
             }
         }
@@ -519,11 +561,36 @@ impl ChunkMap {
         content: &Content,
         line: &Ray,
     ) -> Option<BlockPos> {
-        let cell = |at| self.cell(at);
+        self.first(line, |pos, out| self.outline(content, pos, out))
+    }
+
+    /// Find the first thing along a line that a player sees who looks for water.
+    pub(crate) fn surface(
+        &self,
+        content: &Content,
+        line: &Ray,
+    ) -> Option<BlockPos> {
         self.first(line, |pos, out| {
-            content.metal_box(pos, self.anvil(pos), cell, out);
-            content.selection_boxes(pos, self.blank(pos), cell, out)
+            let block = self.block(pos);
+            if block.is_some_and(|it| content.blocks.is_fluid(it)) {
+                out.push(ShapeBox::FULL.to_aabb(pos));
+                return pos;
+            }
+            self.outline(content, pos, out)
         })
+    }
+
+    /// List the boxes by which a player aims at a cell, with the metal on an anvil, and tell
+    /// whose they are.
+    fn outline(
+        &self,
+        content: &Content,
+        pos: BlockPos,
+        out: &mut Vec<Aabb>,
+    ) -> BlockPos {
+        let cell = |at| self.cell(at);
+        content.metal_box(pos, self.anvil(pos), cell, out);
+        content.selection_boxes(pos, self.blank(pos), cell, out)
     }
 
     /// Find the first thing along a line that stops a body, by the same rule.

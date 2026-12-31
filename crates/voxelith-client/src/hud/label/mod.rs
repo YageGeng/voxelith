@@ -6,6 +6,7 @@ mod insight;
 mod metal;
 mod place;
 mod power;
+mod retort;
 mod smithing;
 mod work;
 
@@ -50,6 +51,7 @@ impl Label<'_> {
             Aim::Pit {
                 kind, lit, replica, ..
             } => self.hearth(kind, lit, replica),
+            Aim::Retort { .. } => self.retort(aim),
             Aim::Station { block, .. } => self.station(block),
             Aim::Hive { block, .. } => self.hive(block),
             Aim::Kiln { block, step, .. } => self.kiln(block, step),
@@ -72,7 +74,7 @@ impl Label<'_> {
             Aim::Sign { block, .. } => hint(block, "sign.use"),
             Aim::Trader { block, .. } => hint(block, "trade.use"),
             Aim::Trap { block, .. } => hint(block, "trap.use"),
-            _ => None,
+            _ => self.glowing(),
         }
     }
 }

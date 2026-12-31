@@ -1,6 +1,6 @@
 {
   "code": "iron-nugget",
-  "tags": ["ore-goods"],
+  "tags": ["ore-goods", "crushed"],
   "texture": "item/iron_nugget",
   "display_size": 0.24,
   "model": {"boxes": [

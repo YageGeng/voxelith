@@ -48,6 +48,7 @@ impl Label<'_> {
             },
             (PartKind::Machine(machine), Some(EngineState::Idle)) => {
                 let key = match machine.task {
+                    Task::Batches { tool: Some(_), .. } => "power.capped",
                     Task::Batches { .. } => "power.idle",
                     Task::Beats { .. } => "power.anvil",
                 };

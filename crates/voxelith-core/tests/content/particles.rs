@@ -70,7 +70,9 @@ fn fires_give_off_smoke_flames_and_sparks() {
                 ("spark", 0, false),
             ],
             // The bricks hide the flames.
-            "base:bloomery-lit" => &[("smoke", 0, true), ("spark", 0, false)],
+            "base:bloomery-lit" | "base:fire-grate-lit" => {
+                &[("smoke", 0, true), ("spark", 0, false)]
+            },
             // Belts slip on any pulley, but only this one can hold the smoke of that.
             "base:cooking-pot-water"
             | "base:cooking-pot-brine"

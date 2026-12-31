@@ -94,6 +94,7 @@ impl Plugin for StepPlugin {
                 Fires::tick,
                 Fires::rain,
                 Kilns::smoulder,
+                Fires::weather_walls,
                 Machinery::run,
                 Ducts::run,
                 PlayerInventory::cool,

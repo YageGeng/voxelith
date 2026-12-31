@@ -1,0 +1,16 @@
+{
+  "blocks": ["steel-crusher"],
+  "part": "machine",
+  "shaft": "side",
+  "model": "power/crusher-cam",
+  "slide": {"model": "power/stamp-steel", "reach": 3, "pair": true},
+  "machine": {
+    "labor": "crush",
+    "kw": 3,
+    "rated_rpm": 60,
+    "least_rpm": 15,
+    "station": "crushing-stone",
+    "pace": 4,
+    "tool": {"tool": "hammer", "tier": 5}
+  }
+}

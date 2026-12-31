@@ -491,6 +491,8 @@ impl PlayerInventory {
             self.chest = Some(pos);
             return Ok(cooled.then_some(pos));
         }
+        // Whatever has gone cold since the last minute counts as cold for this as well.
+        self.inventory.cool(edits.clock.time().total_hours);
         // Never store into a cell that stopped being a container earlier in this tick. Closing
         // moves nothing into or out of a chest, so it needs none of the slots.
         let container = match self.chest {

@@ -1,6 +1,6 @@
 {
   "code": "zinc-nugget",
-  "tags": ["ore-goods", "later"],
+  "tags": ["ore-goods", "crushed", "later"],
   "texture": "item/zinc_nugget",
   "display_size": 0.24,
   "model": {"boxes": [

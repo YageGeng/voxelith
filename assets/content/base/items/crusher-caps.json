@@ -1,0 +1,45 @@
+{
+  "variants": {
+    "tin-bronze": {
+      "texture": "item/tin_bronze_crusher_caps",
+      "textures.all": "item3d/tool_tin_bronze",
+      "model.boxes[1].texture": "item3d/tool_tin_bronze_edge",
+      "model.boxes[3].texture": "item3d/tool_tin_bronze_edge"
+    },
+    "bismuth-bronze": {
+      "texture": "item/bismuth_bronze_crusher_caps",
+      "textures.all": "item3d/tool_bismuth_bronze",
+      "model.boxes[1].texture": "item3d/tool_bismuth_bronze_edge",
+      "model.boxes[3].texture": "item3d/tool_bismuth_bronze_edge"
+    },
+    "black-bronze": {
+      "texture": "item/black_bronze_crusher_caps",
+      "textures.all": "item3d/tool_black_bronze",
+      "model.boxes[1].texture": "item3d/tool_black_bronze_edge",
+      "model.boxes[3].texture": "item3d/tool_black_bronze_edge"
+    },
+    "iron": {},
+    "steel": {}
+  },
+  "code": "{variant}-crusher-caps",
+  "tags": ["crusher-caps"],
+  "texture": "item/{variant}_crusher_caps",
+  "display_size": 0.38,
+  "model": {
+    "boxes": [
+      [1, 1, 5, 7, 5, 11],
+      {"box": [0, 0, 4, 7, 1, 12], "texture": "item3d/tool_{variant}_edge"},
+      [9, 1, 5, 15, 5, 11],
+      {"box": [9, 0, 4, 16, 1, 12], "texture": "item3d/tool_{variant}_edge"},
+      [2, 5, 6, 6, 6, 10],
+      [10, 5, 6, 14, 6, 10]
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_{variant}"
+  },
+  "contains": {
+    "item": "{variant}-bits",
+    "count": 20
+  }
+}

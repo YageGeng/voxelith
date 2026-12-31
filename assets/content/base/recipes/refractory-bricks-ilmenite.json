@@ -1,0 +1,4 @@
+{
+  "ingredients": [{"item": "fire-clay", "count": 8}, "bauxite-powder", "ilmenite-powder"],
+  "output": {"item": "refractory-stack-3-raw", "count": 1}
+}

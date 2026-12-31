@@ -1,6 +1,9 @@
 //! Say something to the player for a moment, such as why a pot stays empty.
 use bevy::prelude::*;
-use voxelith_protocol::LandTaken;
+use voxelith_core::BlockPos;
+use voxelith_protocol::{LandTaken, Noise, WorldNoise};
+
+use crate::Motion;
 
 /// The last remark, by its text key, and the seconds for which it stays on the screen.
 #[derive(Resource, Default)]
@@ -31,6 +34,21 @@ impl Notice {
     ) {
         if news.read().count() > 0 {
             notice.say("land.taken");
+        }
+    }
+
+    /// Tell whoever stands beside the water that steel has cracked in it.
+    pub(crate) fn mourn(
+        mut notice: ResMut<'_, Self>,
+        mut noises: MessageReader<'_, '_, WorldNoise>,
+        motion: Res<'_, Motion>,
+    ) {
+        let near = |it: &&WorldNoise| {
+            let pos = BlockPos::from(it.position);
+            it.noise == Noise::Crack && motion.pose.can_reach(pos)
+        };
+        if noises.read().filter(near).count() > 0 {
+            notice.say("quench.cracked");
         }
     }
 

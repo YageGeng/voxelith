@@ -1,0 +1,7 @@
+{
+  "station": "crushing-stone",
+  "input": {"item": "quartz-shard", "count": 1},
+  "outputs": [{"item": "quartz-powder", "count": 1}],
+  "tool": {"tool": "hammer", "tier": 3},
+  "seconds": 4
+}

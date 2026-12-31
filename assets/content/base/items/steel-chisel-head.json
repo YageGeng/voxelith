@@ -1,0 +1,14 @@
+{
+  "code": "steel-chisel-head",
+  "tags": ["steel-heads", "hardens"],
+  "texture": "item/steel_chisel_head",
+  "model": {
+    "boxes": [
+      [7, 0, 7, 9, 8, 8],
+      [6, 8, 7, 10, 9, 8],
+      {"box": [6, 9, 7, 10, 10, 8], "texture": "item3d/tool_steel_edge"}
+    ]
+  },
+  "textures": {"all": "item3d/tool_steel"},
+  "contains": {"item": "steel-bits", "count": 20}
+}

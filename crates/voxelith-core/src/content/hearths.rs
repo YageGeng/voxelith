@@ -6,9 +6,11 @@ use super::{
     blocks::Hours,
     def::Remap,
     pack::{Known, PackBook, PackFile},
+    recipes::{OutputFile, RecipeLoader},
 };
 use crate::{
-    BlockDef, BlockId, BloomeryDef, ItemId,
+    BlockDef, BlockId, BloomeryDef, Charge, Ingredient, ItemId, RetortDef,
+    Wall,
     charcoal::Charring,
     fire::{
         Ash, Brine, CookingPot, FireContent, ForgeDef, Hearth, HearthDef, Lamp,
@@ -30,6 +32,7 @@ struct FireFile {
     forge: Option<ForgeFile>,
     charcoal: Option<CharcoalFile>,
     bloomery: Option<BloomeryFile>,
+    retort: Option<RetortFile>,
 }
 
 /// One place for fuel and food, cold and burning.
@@ -67,6 +70,47 @@ struct BloomeryFile {
     hours: Hours,
     needs: u16,
     degrees: u16,
+}
+
+/// A furnace of refractory bricks with a casket in it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetortFile {
+    cold: String,
+    lit: String,
+    casket: String,
+    door: String,
+    walls: Vec<WallFile>,
+    cracked: String,
+    seal: String,
+    /// The tag of everything that turns iron into steel.
+    carbon: String,
+    charges: Vec<ChargeFile>,
+    batch: u16,
+    fuel_hours: Hours,
+    draft: f32,
+    needs: u16,
+    degrees: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WallFile {
+    block: String,
+    breaks: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChargeFile {
+    input: OutputFile,
+    #[serde(default)]
+    carbon: u16,
+    output: OutputFile,
+    hours: Hours,
+    wear: f32,
+    #[serde(default)]
+    glows: bool,
 }
 
 /// The piles of firewood with one bundle up to four, and what they turn into.
@@ -171,6 +215,8 @@ impl FireLoader<'_> {
         let charring = charring.map(|it| self.charring(it)).transpose()?;
         let bloomery = raw.bloomery.as_ref();
         let bloomery = bloomery.map(|it| self.bloomery(it)).transpose()?;
+        let retort = raw.retort.as_ref();
+        let retort = retort.map(|it| self.retort(it)).transpose()?;
         Ok(FireContent::builder()
             .pit(pit)
             .oven(oven)
@@ -186,6 +232,7 @@ impl FireLoader<'_> {
             .forge(forge)
             .charring(charring)
             .bloomery(bloomery)
+            .retort(retort)
             .kiln(None)
             .build())
     }
@@ -341,6 +388,196 @@ impl FireLoader<'_> {
         Ok(id)
     }
 
+    /// Resolve a furnace of refractory bricks. Everything that goes into its casket has to be
+    /// something that a number is enough to remember.
+    fn retort(&mut self, raw: &RetortFile) -> Result<RetortDef, ContentError> {
+        let Known { blocks, items, .. } = self.known;
+        let file = self.file;
+        let positive = |it: f32| it.is_finite() && it > 0.;
+        file.check([
+            (
+                (1..=RetortDef::GRADES).contains(&raw.walls.len()),
+                "retort.walls",
+                "expected 1 to 4 grades of bricks",
+            ),
+            (
+                (1..=RetortDef::CHARGES).contains(&raw.charges.len()),
+                "retort.charges",
+                "expected 1 to 4 things to bake",
+            ),
+            (
+                (1..=1000).contains(&raw.batch),
+                "retort.batch",
+                "expected 1 to 1000 pieces",
+            ),
+            (
+                positive(raw.draft),
+                "retort.draft",
+                "expected a positive finite number",
+            ),
+            (
+                Metal::DEGREES.contains(&raw.needs),
+                "retort.needs",
+                Self::DEGREES,
+            ),
+            (
+                Metal::DEGREES.contains(&raw.degrees),
+                "retort.degrees",
+                Self::DEGREES,
+            ),
+        ])?;
+        let cold = self.block("retort.cold", &raw.cold)?;
+        let lit = self.flame("retort.lit", &raw.lit)?;
+        let casket = self.beside("retort.casket", &raw.casket)?;
+        let stands =
+            |below: BlockId| blocks.is_attached(casket, below.into(), None);
+        file.check([(
+            stands(cold) && stands(lit),
+            "retort.casket",
+            "expected a block that stands on both forms of the grate",
+        )])?;
+        let door = self.block("retort.door", &raw.door)?;
+        let def = blocks.def(door);
+        let ajar = def.and_then(BlockDef::toggles).map(|it| blocks.kind(it));
+        let above = |it: &BlockDef| {
+            it.partner().is_some_and(|it| it.side == crate::Face::Up)
+        };
+        // Only the lower half of a shut door is an item.
+        let paired = def.is_some_and(|it| above(it) && !it.no_item);
+        let ajar = ajar.filter(|_| paired).ok_or_else(|| {
+            let reason = "expected the lower half of a shut door that opens";
+            file.invalid("retort.door", reason)
+        })?;
+        let mut walls = [None; RetortDef::GRADES];
+        for (index, (raw, wall)) in raw.walls.iter().zip(&mut walls).enumerate()
+        {
+            let key = format!("retort.walls[{index}]");
+            let block = self.block(&format!("{key}.block"), &raw.block)?;
+            let known = blocks.def(block);
+            file.check([
+                (
+                    (0. ..=1.).contains(&raw.breaks),
+                    format!("{key}.breaks"),
+                    "expected a chance from 0 to 1",
+                ),
+                (
+                    known.is_some_and(|it| it.solid && it.shape.is_full()),
+                    format!("{key}.block"),
+                    "expected a block that fills its cell",
+                ),
+            ])?;
+            *wall = Some(Wall {
+                block,
+                breaks: raw.breaks,
+            });
+        }
+        let cracked = self.block("retort.cracked", &raw.cracked)?;
+        let seal = self.item("retort.seal", &raw.seal)?;
+        let carbon = file.tag("retort.carbon", &raw.carbon, items)?;
+        let carbon = Ingredient::Tag(carbon);
+        let uniform =
+            |item: ItemId| items.def(item).is_some_and(|it| it.is_uniform());
+        let mut charges: [Option<Charge>; RetortDef::CHARGES] =
+            [None; RetortDef::CHARGES];
+        for (index, raw_charge) in raw.charges.iter().enumerate() {
+            let key = format!("retort.charges[{index}]");
+            let loader = RecipeLoader { file, items };
+            let input =
+                loader.stack(&raw_charge.input, &format!("{key}.input"))?;
+            let output =
+                loader.output(&raw_charge.output, &format!("{key}.output"))?;
+            let known = charges.iter().flatten();
+            let known: Vec<_> = known.copied().collect();
+            let is_carbon = items
+                .def(input.0)
+                .is_some_and(|it| carbon.matches(input.0, it));
+            file.check([
+                (
+                    input.1 <= raw.batch && uniform(input.0),
+                    format!("{key}.input"),
+                    "expected plain pieces of which a batch fits",
+                ),
+                (
+                    input.0 != seal && !is_carbon,
+                    format!("{key}.input"),
+                    "a click would mean something else with it",
+                ),
+                (
+                    uniform(output.0),
+                    format!("{key}.output"),
+                    "expected plain pieces",
+                ),
+                (
+                    positive(raw_charge.wear),
+                    format!("{key}.wear"),
+                    "expected a positive finite number",
+                ),
+                (
+                    raw_charge.carbon <= input.1,
+                    format!("{key}.carbon"),
+                    "expected no more carbon than there are pieces",
+                ),
+            ])?;
+            // The whole batch has to lie in the casket as one stack.
+            let made = u32::from(raw.batch / input.1) * u32::from(output.1);
+            let most = items.def(output.0).map_or(0, |it| it.max_stack);
+            // Only what has come of it is still there to tell whether it glows.
+            let mut same = known.iter().filter(|it| it.output.0 == output.0);
+            file.check([
+                (
+                    made <= u32::from(most),
+                    format!("{key}.output"),
+                    "expected no more than one stack from a full casket",
+                ),
+                (
+                    same.all(|it| it.glows == raw_charge.glows),
+                    format!("{key}.glows"),
+                    "another charge makes the same without this",
+                ),
+            ])?;
+            // Nobody could tell whether the casket holds the beginning or the end.
+            let clear = known.iter().all(|it| {
+                it.input.0 != input.0
+                    && it.output.0 != input.0
+                    && it.input.0 != output.0
+            });
+            file.check([(
+                clear && input.0 != output.0,
+                key,
+                "another charge has this item",
+            )])?;
+            if let Some(place) = charges.get_mut(index) {
+                *place = Some(
+                    Charge::builder()
+                        .input(input)
+                        .carbon(raw_charge.carbon)
+                        .output(output)
+                        .hours(raw_charge.hours.0)
+                        .wear(raw_charge.wear)
+                        .glows(raw_charge.glows)
+                        .build(),
+                );
+            }
+        }
+        Ok(RetortDef::builder()
+            .cold(cold)
+            .lit(lit)
+            .casket(casket)
+            .door(blocks.kind(door))
+            .ajar(ajar)
+            .walls(walls)
+            .cracked(cracked)
+            .seal(seal)
+            .carbon(carbon)
+            .charges(charges)
+            .batch(raw.batch)
+            .fuel_hours(raw.fuel_hours.0)
+            .draft(raw.draft)
+            .needs(raw.needs)
+            .degrees(raw.degrees)
+            .build())
+    }
+
     /// Resolve the piles of firewood and what they turn into.
     fn charring(
         &mut self,
@@ -483,6 +720,7 @@ impl PackBook for Option<FireContent> {
             forge,
             charring,
             bloomery,
+            retort,
             kiln: _,
         } = &mut fires;
         *pit = pit.remapped(ids)?;
@@ -494,6 +732,7 @@ impl PackBook for Option<FireContent> {
         *forge = forge.and_then(|forge| forge.remapped(ids));
         *charring = charring.and_then(|charring| charring.remapped(ids));
         *bloomery = bloomery.and_then(|it| it.remapped(ids));
+        *retort = retort.and_then(|it| it.remapped(ids));
         Some(fires)
     }
 }
@@ -569,6 +808,52 @@ impl BloomeryDef {
         } = &mut self;
         for block in [cold, lit, chimney] {
             *block = (ids.block)(*block)?;
+        }
+        Some(self)
+    }
+}
+
+impl RetortDef {
+    /// Translate everything but the grades of bricks and the charges, which can be missing.
+    fn remapped(mut self, ids: &Remap<'_>) -> Option<Self> {
+        let Self {
+            cold,
+            lit,
+            casket,
+            door,
+            ajar,
+            walls,
+            cracked,
+            seal,
+            // Groups are the same everywhere.
+            carbon: _,
+            charges,
+            batch: _,
+            fuel_hours: _,
+            draft: _,
+            needs: _,
+            degrees: _,
+        } = &mut self;
+        for block in [cold, lit, casket, door, ajar, cracked] {
+            *block = (ids.block)(*block)?;
+        }
+        *seal = (ids.item)(*seal)?;
+        for wall in walls {
+            *wall = wall.and_then(|wall| {
+                let block = (ids.block)(wall.block)?;
+                Some(Wall { block, ..wall })
+            });
+        }
+        for charge in charges {
+            *charge = charge.and_then(|it| {
+                let input = ((ids.item)(it.input.0)?, it.input.1);
+                let output = ((ids.item)(it.output.0)?, it.output.1);
+                Some(Charge {
+                    input,
+                    output,
+                    ..it
+                })
+            });
         }
         Some(self)
     }

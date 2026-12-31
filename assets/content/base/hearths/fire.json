@@ -36,6 +36,47 @@
     "needs": 1200,
     "degrees": 900
   },
+  "retort": {
+    "cold": "fire-grate",
+    "lit": "fire-grate-lit",
+    "casket": "casket",
+    "door": "furnace-door",
+    "walls": [
+      {"block": "refractory-bricks-1", "breaks": 0.1},
+      {"block": "refractory-bricks-2", "breaks": 0.05},
+      {"block": "refractory-bricks-3", "breaks": 0.001}
+    ],
+    "cracked": "refractory-bricks-cracked",
+    "seal": "fire-clay",
+    "carbon": "carbon",
+    "charges": [
+      {
+        "input": {"item": "iron-ingot", "count": 1},
+        "carbon": 1,
+        "output": {"item": "blister-steel", "count": 1},
+        "hours": 120,
+        "wear": 1,
+        "glows": true
+      },
+      {
+        "input": {"item": "lignite", "count": 2},
+        "output": {"item": "coke", "count": 1},
+        "hours": 12,
+        "wear": 0.1
+      },
+      {
+        "input": {"item": "coal", "count": 4},
+        "output": {"item": "coke", "count": 3},
+        "hours": 12,
+        "wear": 0.1
+      }
+    ],
+    "batch": 16,
+    "fuel_hours": 30,
+    "draft": 4,
+    "needs": 1100,
+    "degrees": 950
+  },
   "charcoal": {
     "piles": ["firewood-pile-1", "firewood-pile-2", "firewood-pile-3", "firewood-pile-4"],
     "lit": "firewood-pile-lit",

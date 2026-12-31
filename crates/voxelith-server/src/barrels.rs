@@ -7,7 +7,9 @@ use voxelith_core::{
 use voxelith_protocol::{Noise, PlayerPose};
 
 use crate::reports::Why;
-use crate::{ChunkMap, Edits, PlayerInventory, terrain::TerrainWriter};
+use crate::{
+    ChunkMap, Edits, PlayerInventory, luck::Luck, terrain::TerrainWriter,
+};
 
 impl ChunkMap {
     /// Look into the barrel in a cell. Without an entry it is empty.
@@ -37,11 +39,11 @@ impl Edits<'_, '_> {
     /// Pour, draw, soak, seal or open, and name the sound of it.
     pub(crate) fn barrel(
         &mut self,
-        id: Entity,
+        (id, pose): (Entity, &PlayerPose),
         pos: BlockPos,
         player: &mut PlayerInventory,
-        pose: &PlayerPose,
         (slot, careful): (HeldSlot, bool),
+        luck: &mut Luck,
     ) -> Result<Noise, Why> {
         let block = self.terrain.block(pos).ok_or(Why::NotLoaded)?;
         let holds = self.content().blocks.def(block);
@@ -60,6 +62,10 @@ impl Edits<'_, '_> {
         let action = action.ok_or(Why::Idle)?.map_err(BarrelStop::key)?;
         if held.is_none() && slot == HeldSlot::Offhand {
             return Err(Why::Rule("only the main hand handles a barrel"));
+        }
+        // The water is still there afterwards.
+        if let BarrelAction::Quench(dip) = action {
+            return self.quench((id, pose), slot, player, dip, luck);
         }
         let pays = player.mode == GameMode::Survival;
         let mut rest: Vec<ItemStack> = Vec::new();

@@ -585,10 +585,10 @@ mod tests {
             world.colonies(1500).map(|(_, at)| at).collect()
         };
         // One camp of this world lies beside a cave that not every rule has.
-        let asked = pack.world(24).with_ores(Abundance::Scarce);
+        let asked = pack.world(35).with_ores(Abundance::Scarce);
         let scarce = homes(&asked);
         let old = homes(&asked.with_ores(Abundance::Rich));
-        let new = homes(&pack.world(24).with_ores(Abundance::Rich));
+        let new = homes(&pack.world(35).with_ores(Abundance::Rich));
         assert_eq!(old, new);
         assert_ne!(scarce, new);
     }

@@ -17,6 +17,7 @@
     "bismuth-bronze-ingot": "bismuth-bronze-shears",
     "black-bronze-ingot": "black-bronze-shears",
     "poor-bronze-ingot": "poor-bronze-shears",
-    "iron-ingot": "iron-shears"
+    "iron-ingot": "iron-shears",
+    "steel-ingot": "steel-shears"
   }
 }

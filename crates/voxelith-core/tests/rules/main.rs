@@ -11,6 +11,7 @@ mod pen;
 mod pot;
 mod power;
 mod room;
+mod steelwork;
 mod vitals;
 
 use std::{path::Path, sync::LazyLock};

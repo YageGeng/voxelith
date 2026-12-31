@@ -147,6 +147,39 @@
       "lodes": [
         { "place": { "shallow": [32, 80] }, "shape": { "disc": [4, 7] }, "height": [1, 3], "fill": 0.7, "spacing": 32, "chance": 0.6 }
       ]
+    },
+    {
+      "code": "bauxite",
+      "block": "base:ore-bauxite",
+      "massive": true,
+      "hosts": ["base:limestone", "base:sandstone"],
+      "patch": 900, "cover": 0.4,
+      "stones": "base:ore-stones-bauxite",
+      "lodes": [
+        { "place": { "shallow": [4, 48] }, "shape": { "disc": [4, 6] }, "height": [2, 3], "fill": 0.6, "spacing": 40, "chance": 0.5 }
+      ]
+    },
+    {
+      "code": "olivine",
+      "block": "base:ore-olivine",
+      "massive": true,
+      "hosts": ["base:basalt", "base:andesite"],
+      "patch": 900, "cover": 0.6,
+      "stones": "base:ore-stones-olivine",
+      "lodes": [
+        { "place": { "shallow": [8, 128] }, "shape": { "disc": [4, 6] }, "height": [2, 3], "fill": 0.6, "spacing": 24, "chance": 0.8 }
+      ]
+    },
+    {
+      "code": "ilmenite",
+      "block": "base:ore-ilmenite",
+      "massive": true,
+      "hosts": ["base:basalt", "base:andesite", "base:granite"],
+      "patch": 1000, "cover": 0.35,
+      "stones": "base:ore-stones-ilmenite",
+      "lodes": [
+        { "place": { "shallow": [40, 112] }, "shape": { "disc": [3, 5] }, "height": [2, 3], "fill": 0.5, "spacing": 48, "chance": 0.35 }
+      ]
     }
   ]
 }

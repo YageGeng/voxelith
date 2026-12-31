@@ -1,0 +1,9 @@
+{
+  "ingot": "steel-ingot",
+  "bits": "steel-bits",
+  "billet": "steel-billet",
+  "melts": 1602,
+  "anvil": 4,
+  "bloom": {"item": "blister-steel"},
+  "smelts": {"steel-bits": 5, "steel-ingot": 100}
+}

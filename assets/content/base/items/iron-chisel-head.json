@@ -1,7 +1,8 @@
 {
   "code": "iron-chisel-head",
   "tags": [
-    "iron-heads"
+    "iron-heads",
+    "hardens"
   ],
   "texture": "item/iron_chisel_head",
   "model": {

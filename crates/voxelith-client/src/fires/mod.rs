@@ -259,13 +259,17 @@ impl Pits<'_, '_> {
         motion: Res<'_, Motion>,
         mut rumbles: MessageWriter<'_, Rumble>,
     ) {
-        let Some(def) = fire.content.bloomery else {
-            return;
-        };
+        let lit = [
+            fire.content.bloomery.map(|def| def.lit),
+            fire.content.retort.map(|def| def.lit),
+        ];
         let ear = motion.pose.eye();
         let middle = |pit: &FirePit| pit.pos.0.as_dvec3() + 0.5;
         let burning = pits.pits.iter().filter(|pit| {
-            pit.bloomery.is_some() && terrain.target(pit.pos) == Some(def.lit)
+            let burns = terrain.target(pit.pos);
+            (pit.bloomery.is_some() || pit.retort.is_some())
+                && burns.is_some()
+                && lit.contains(&burns)
         });
         let nearest = burning.map(middle).min_by(|a, b| {
             a.distance_squared(ear).total_cmp(&b.distance_squared(ear))

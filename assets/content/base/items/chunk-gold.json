@@ -6,7 +6,7 @@
     "bountiful": {"crushes.count": 5}
   },
   "code": "chunk-gold-{variant}",
-  "tags": ["ore-chunks"],
+  "tags": ["ore-chunks", "crushable"],
   "texture": "item/chunk_gold_{variant}",
   "display_size": 0.32,
   "crushes": {"item": "gold-nugget", "count": 2},

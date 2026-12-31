@@ -1,0 +1,18 @@
+{
+  "code": "chunk-olivine",
+  "tags": ["ore-goods", "crushable"],
+  "texture": "item/chunk_olivine",
+  "display_size": 0.32,
+  "model": {
+    "boxes": [
+      [4, 0, 4, 12, 3, 12],
+      [3, 0, 6, 4, 3, 10],
+      [12, 1, 5, 13, 4, 11],
+      [5, 3, 5, 11, 6, 11],
+      [6, 6, 6, 9, 8, 9],
+      [10, 6, 7, 11, 7, 9],
+      [5, 2, 3, 10, 5, 4]
+    ]
+  },
+  "textures": {"all": "item3d/chunk_olivine"}
+}

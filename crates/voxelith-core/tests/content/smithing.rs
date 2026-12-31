@@ -299,7 +299,7 @@ fn alloys_and_tools_are_checked() {
         ),
         ("metals/tin", "anvil", json!(2), "an anvil for a billet"),
         // The alloy is fine, but nobody has an anvil for it.
-        (bronze, "anvil", json!(5), "some anvil"),
+        (bronze, "anvil", json!(6), "some anvil"),
         (bronze, "anvil", json!(0), "some anvil"),
         (bronze, "alloy", json!({}), "two to four metals"),
         (
@@ -395,12 +395,20 @@ fn metal_goes_round_without_growing() {
         let kept = all <= 1000 * ingots + u32::from(ingots > 1);
         assert!(of == shape.metal && kept, "{name}: {all}");
     }
-    // An anvil of iron comes of two halves.
-    let [anvil, iron, base, top] =
-        ["anvil", "ingot", "anvil-base", "anvil-top"]
-            .map(|it| items.id(&format!("base:iron-{it}")).unwrap());
-    let halves = [base, top].map(|it| worth[&it].1);
-    worth.insert(anvil, (iron, halves.iter().sum()));
+    // Anvils of iron and steel come of two halves.
+    for metal in ["iron", "steel"] {
+        let [anvil, ingot, base, top] =
+            ["anvil", "ingot", "anvil-base", "anvil-top"]
+                .map(|it| items.id(&format!("base:{metal}-{it}")).unwrap());
+        let halves = [base, top].map(|it| worth[&it].1);
+        worth.insert(anvil, (ingot, halves.iter().sum()));
+    }
+    // A mill is worth the caps that come off again.
+    for (id, def) in items.iter() {
+        if let Some(caps) = items.id(&format!("{}-caps", def.code)) {
+            worth.insert(id, worth[&caps]);
+        }
+    }
     let mut checked = 0;
     for recipe in content.recipes.all() {
         let sum = |parts: &mut dyn Iterator<Item = (ItemId, u16)>| {

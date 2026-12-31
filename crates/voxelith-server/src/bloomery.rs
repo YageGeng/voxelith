@@ -101,7 +101,7 @@ impl Edits<'_, '_> {
     }
 
     /// Add pieces to those of the same kind that are inside already.
-    fn load(inside: &mut Option<ItemStack>, more: ItemStack) {
+    pub(crate) fn load(inside: &mut Option<ItemStack>, more: ItemStack) {
         match inside {
             Some(there) => there.count += more.count,
             None => *inside = Some(more),

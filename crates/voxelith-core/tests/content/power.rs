@@ -17,15 +17,18 @@ fn shipped_parts_are_complete() {
         assert_eq!(lying.kind, upright.kind, "{code}");
         assert_eq!(lying.limit, upright.limit, "{code}");
     }
-    for (code, labor) in [("millstone", Labor::Grind), ("sawmill", Labor::Saw)]
-    {
+    for (code, labor) in [
+        ("millstone", Labor::Grind),
+        ("sawmill", Labor::Saw),
+        ("iron-crusher", Labor::Crush),
+    ] {
         for side in ["", "-east", "-south", "-west"] {
             let block = content.blocks.id(&format!("base:{code}{side}"));
             let machine = content.power.machine(block.unwrap()).unwrap();
             assert_eq!(machine.labor, labor, "{code}{side}");
             let station = machine.station().unwrap();
             let work = content.processing.at(station);
-            assert!(work.filter(|it| it.is_automatic()).count() > 1);
+            assert!(work.filter(|it| machine.does(it)).count() > 1);
         }
     }
     let helve = content.blocks.id("base:helve-hammer-west").unwrap();

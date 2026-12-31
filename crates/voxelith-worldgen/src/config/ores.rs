@@ -246,6 +246,9 @@ struct OreRule {
     // Prospectors overlook this one.
     #[serde(default)]
     silent: bool,
+    // Never grows any crystals, so it has no blocks with them.
+    #[serde(default)]
+    massive: bool,
 }
 
 #[derive(Deserialize)]
@@ -417,7 +420,8 @@ impl ConfigFile<'_> {
             let rock = self.cube(code, &path)?;
             let blocks: Vec<[String; 2]> = match best {
                 None => {
-                    vec![["", "-crystal"].map(|it| rule.block.clone() + it)]
+                    let crystal = if rule.massive { "" } else { "-crystal" };
+                    vec![["", crystal].map(|it| rule.block.clone() + it)]
                 },
                 Some(best) => {
                     let name = code.split_once(':').map_or("", |it| it.1);

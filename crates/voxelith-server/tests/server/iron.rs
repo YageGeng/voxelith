@@ -212,67 +212,89 @@ fn bellows_heat_a_forge() {
 /// A bloom becomes an ingot blow by blow, without any scrap and without a choice.
 #[test]
 fn a_bloom_becomes_an_ingot_by_hand() {
-    let mut h = Harness::yard(1);
-    let pos = h.near(2, 0, 0);
-    h.set(pos, h.id("base:tin-bronze-anvil").into());
-    let tongs = h.stack("base:wooden-tongs", 1);
-    h.player(0).inventory.offhand = Some(tongs);
-    let bloom = h.glowing("base:iron-bloom", 2, 1200);
-    h.player(0).inventory.hotbar[0] = Some(bloom);
-    h.interact(0, pos, HeldSlot::Hotbar(0));
-    h.pump(2);
-    assert_eq!(h.on_anvil(pos), Some(ItemStack { count: 1, ..bloom }));
-    let iron = h.item("base:iron-ingot");
-    // There is nothing to choose, whoever asks for it.
-    h.craft(0, pos, Choose(iron));
-    h.pump(2);
-    assert_eq!(h.on_anvil(pos).unwrap().load, None);
-    h.in_hand(0, "base:tin-bronze-hammer", 1);
-    let shape = h.content.smithing.refining(iron).unwrap().clone();
-    let mut bar = Bar::BLOOM;
-    let mut blows = 0;
-    while bar != shape.goal {
-        let all = HammerMode::ALL.into_iter().rev().flat_map(|mode| {
-            Facing::ALL.into_iter().flat_map(move |way| {
-                Bar::columns().map(move |at| HammerBlow { at, mode, way })
-            })
-        });
-        // Bring all metal nearer to the gaps, once the slag is gone.
-        let away = |bar: &Bar| -> u32 {
-            let gap = |at: &(u8, u8)| bar.height(*at) < shape.goal.height(*at);
-            let gaps: Vec<_> = Bar::columns().filter(gap).collect();
-            let far = |at: (u8, u8)| {
-                let spare =
-                    bar.height(at).saturating_sub(shape.goal.height(at));
-                let ways = gaps.iter().map(|it| {
-                    u32::from(it.0.abs_diff(at.0) + it.1.abs_diff(at.1))
-                });
-                u32::from(spare) * ways.min().unwrap_or_default()
-            };
-            Bar::columns().map(far).sum()
-        };
-        let next =
-            all.filter_map(|blow| Some((blow, shape.strike(bar, blow)?)));
-        let (blow, next) = next
-            .min_by_key(|(_, next)| {
-                let (missing, slag) = shape.left(next);
-                (slag, missing, away(next))
-            })
-            .unwrap();
-        h.craft(0, pos, Strike(blow));
-        h.pump(6);
-        bar = next;
-        blows += 1;
-        assert!(blows < 60, "no end");
+    for (bloom, metal, tools, feat) in [
+        ("base:iron-bloom", "iron", "tin-bronze", Feat::Refine),
+        ("base:blister-steel", "steel", "iron", Feat::Steel),
+    ] {
+        let feats = Harness::hammer_out(bloom, metal, tools).deeds().feats;
+        // Each metal counts only for itself.
+        for other in [Feat::Refine, Feat::Steel, Feat::Forge] {
+            assert_eq!(feats.contains(&other), other == feat, "{metal}");
+        }
     }
-    assert_eq!(h.on_anvil(pos), None);
-    let bags = h.player(0).inventory.clone();
-    let made: Vec<_> = bags.stacks().filter(|it| it.item == iron).collect();
-    // An ingot like any other one, which stacks with them.
-    assert_eq!(made, [&h.stack("base:iron-ingot", 1)]);
-    assert_eq!(h.owned(0, "base:iron-bits"), 0);
-    assert!(h.deeds().feats.contains(&Feat::Refine));
-    assert!(!h.deeds().feats.contains(&Feat::Forge));
+}
+
+impl Harness {
+    /// Knock the slag out of a hot bloom, and bring all of its metal into the shape of an ingot.
+    fn hammer_out(bloom: &str, metal: &str, tools: &str) -> Self {
+        let ingot = format!("base:{metal}-ingot");
+        let mut h = Self::yard(1);
+        let pos = h.near(2, 0, 0);
+        h.set(pos, h.id(&format!("base:{tools}-anvil")).into());
+        let tongs = h.stack("base:wooden-tongs", 1);
+        h.player(0).inventory.offhand = Some(tongs);
+        let bloom = h.glowing(bloom, 2, 950);
+        h.player(0).inventory.hotbar[0] = Some(bloom);
+        h.interact(0, pos, HeldSlot::Hotbar(0));
+        h.pump(2);
+        assert_eq!(h.on_anvil(pos), Some(ItemStack { count: 1, ..bloom }));
+        let iron = h.item(&ingot);
+        // There is nothing to choose, whoever asks for it.
+        h.craft(0, pos, Choose(iron));
+        h.pump(2);
+        assert_eq!(h.on_anvil(pos).expect("a bloom at work").load, None);
+        h.in_hand(0, &format!("base:{tools}-hammer"), 1);
+        let shape = h
+            .content
+            .smithing
+            .refining(iron)
+            .expect("a bloom at work")
+            .clone();
+        let mut bar = Bar::BLOOM;
+        let mut blows = 0;
+        while bar != shape.goal {
+            let all = HammerMode::ALL.into_iter().rev().flat_map(|mode| {
+                Facing::ALL.into_iter().flat_map(move |way| {
+                    Bar::columns().map(move |at| HammerBlow { at, mode, way })
+                })
+            });
+            // Bring all metal nearer to the gaps, once the slag is gone.
+            let away = |bar: &Bar| -> u32 {
+                let gap =
+                    |at: &(u8, u8)| bar.height(*at) < shape.goal.height(*at);
+                let gaps: Vec<_> = Bar::columns().filter(gap).collect();
+                let far = |at: (u8, u8)| {
+                    let spare =
+                        bar.height(at).saturating_sub(shape.goal.height(at));
+                    let ways = gaps.iter().map(|it| {
+                        u32::from(it.0.abs_diff(at.0) + it.1.abs_diff(at.1))
+                    });
+                    u32::from(spare) * ways.min().unwrap_or_default()
+                };
+                Bar::columns().map(far).sum()
+            };
+            let next =
+                all.filter_map(|blow| Some((blow, shape.strike(bar, blow)?)));
+            let (blow, next) = next
+                .min_by_key(|(_, next)| {
+                    let (missing, slag) = shape.left(next);
+                    (slag, missing, away(next))
+                })
+                .expect("a bloom at work");
+            h.craft(0, pos, Strike(blow));
+            h.pump(6);
+            bar = next;
+            blows += 1;
+            assert!(blows < 60, "no end");
+        }
+        assert_eq!(h.on_anvil(pos), None);
+        let bags = h.player(0).inventory.clone();
+        let made: Vec<_> = bags.stacks().filter(|it| it.item == iron).collect();
+        // An ingot like any other one, which stacks with them.
+        assert_eq!(made, [&h.stack(&ingot, 1)]);
+        assert_eq!(h.owned(0, &format!("base:{metal}-bits")), 0);
+        h
+    }
 }
 
 /// Five glowing ingots join on the anvil, one click after the other, and share their heat.
@@ -510,4 +532,6 @@ fn the_wind_beats_the_slag_out() {
     terrain(&mut h, bloom);
     h.linger(40.);
     assert!(h.praise().contains(&Feat::Helve));
+    // Steel, for which the anvil has to be harder, counts for itself.
+    assert!(!h.praise().contains(&Feat::Steel));
 }

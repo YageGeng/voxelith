@@ -8,7 +8,8 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     Blank, BlockDef, BlockId, BlockPos, CellNote, CellState, Chunk, ChunkPos,
-    Content, Face, Facing, Farm, ItemStack, LocalIndex, SignText, ToolKind,
+    Content, Face, Facing, Farm, FireState, ItemStack, LocalIndex, SignText,
+    ToolKind,
 };
 use voxelith_protocol::{
     AnvilChanged, BlankChanged, BlockBatch, BlockChanged, PlantTended,
@@ -317,6 +318,15 @@ impl TerrainWriter<'_, '_> {
                 }
             }
         }
+        // A grate that loses its hold leaves behind what its walls have stood.
+        if let Some(def) = self.fires.blocks.retort
+            && !def.is_grate(cell.block)
+            && let Some(FireState::Retort(inside)) =
+                chunk.fires.get(&pos.local())
+            && inside.worn > 0.
+        {
+            *self.fires.weathered.entry(pos).or_default() += inside.worn;
+        }
         let left = self.fires.blocks.replace(chunk, pos.local(), cell);
         let trap = self.registry.0.traps.of(old.block);
         if old.block != cell.block
@@ -445,6 +455,7 @@ impl TerrainWriter<'_, '_> {
             .index(pos, old.block, cell.block, &mut self.commands);
         if old.block != cell.block {
             self.stifle(pos);
+            self.touch_retorts(pos, [old.block, cell.block]);
         }
         self.channels.note(pos, old.block, cell.block);
         let power = &self.registry.0.power;

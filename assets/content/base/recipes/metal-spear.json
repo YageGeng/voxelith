@@ -1,5 +1,5 @@
 {
-  "variants": ["copper", "tin-bronze", "bismuth-bronze", "black-bronze", "poor-bronze", "iron"],
+  "variants": ["copper", "tin-bronze", "bismuth-bronze", "black-bronze", "poor-bronze", "iron", "steel"],
   "shape": ["H", "S"],
   "keys": {"H": "{variant}-spear-head", "S": "stick"},
   "output": {"item": "{variant}-spear", "count": 1}

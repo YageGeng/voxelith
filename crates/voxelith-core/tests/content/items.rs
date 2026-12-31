@@ -149,15 +149,18 @@ fn copper_breaks_all_ores_but_those_of_iron() {
     }
     let expected = [
         ("anthracite", None),
+        ("bauxite", Some(true)),
         ("bismuthinite", Some(true)),
         ("cassiterite", Some(true)),
         ("coal", None),
         ("gold", Some(true)),
         ("hematite", None),
+        ("ilmenite", None),
         ("lignite", None),
         ("magnetite", None),
         ("malachite", Some(true)),
         ("native-copper", Some(true)),
+        ("olivine", None),
         ("silver", Some(true)),
         ("sphalerite", Some(true)),
     ];
@@ -427,6 +430,7 @@ fn bundled_item_models_and_grips() {
             | "base:wooden-tongs" => ItemGrip::Handle,
             code if (code.starts_with("base:copper-")
                 || code.starts_with("base:iron-")
+                || code.starts_with("base:steel-")
                 || code.contains("-bronze-"))
                 && item.tool.is_some() =>
             {

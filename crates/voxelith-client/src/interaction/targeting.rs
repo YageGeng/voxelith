@@ -6,7 +6,9 @@ use voxelith_core::{
     Content, Face, ForgeAction, ForgeStop, ForgeView, Hearth, HearthView,
     HeldSlot, Individual, Inventory, ItemId, ItemStack, KilnAction, KilnStep,
     Lighter, PileAction, PitAction, PourStop, PowerLand, Process, ProcessId,
-    Ray, RayHit, ShapeBox, Strap, StrapAction, StrapStop, UseAction, WeaponDef,
+    Quench, QuenchStop, Ray, RayHit, Retort, RetortAction, RetortFlaw,
+    RetortSpot, RetortStop, RetortView, ShapeBox, Strap, StrapAction,
+    StrapStop, UseAction, WeaponDef,
 };
 use voxelith_protocol::{AnimalAct, FirePit, PlayerPose};
 
@@ -34,6 +36,9 @@ pub(super) struct Outline<'w, 's> {
 }
 
 impl Outline<'_, '_> {
+    /// Stands out from any rock and any brick.
+    const GAP: Color = Color::srgb(1., 0.45, 0.1);
+
     /// Enclose all parts once so the wireframe and crack share world-space bounds.
     pub(super) fn bounds(boxes: &[Aabb]) -> Option<Aabb> {
         boxes.iter().copied().reduce(|a, b| Aabb {
@@ -70,14 +75,25 @@ impl Outline<'_, '_> {
             .cube(Self::transform(&self.origin, framed, 0.), Color::BLACK);
         Some(bounds)
     }
+
+    /// Mark the cell in which a furnace still lacks a block of its walls.
+    pub(super) fn gap(&mut self, aim: &Aim) {
+        let Aim::Retort {
+            grate,
+            flaw: Some(RetortFlaw::Wall(step)),
+            ..
+        } = *aim
+        else {
+            return;
+        };
+        let cell = ShapeBox::FULL.to_aabb(BlockPos(grate.0 + step));
+        let frame = Self::transform(&self.origin, cell, -0.02);
+        self.gizmos.cube(frame, Self::GAP);
+    }
 }
 
 /// Share the current ray with the HUD even while no button is down.
 #[derive(Resource, Default, Clone, Copy, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "there is one of them at a time, for what the crosshair is on"
-)]
 pub(crate) enum Aim {
     #[default]
     Other,
@@ -93,6 +109,15 @@ pub(crate) enum Aim {
         kind: Hearth,
         lit: bool,
         replica: Option<FirePit>,
+    },
+    /// A furnace for steel, by its grate or by the casket above that.
+    Retort {
+        grate: BlockPos,
+        spot: RetortSpot,
+        lit: bool,
+        replica: Option<FirePit>,
+        /// What is wrong with the walls and the door, as far as the client sees them.
+        flaw: Option<RetortFlaw>,
     },
     /// Something to work at, or that is busy with what is in there.
     Station {
@@ -363,6 +388,13 @@ impl Targeting<'_, '_> {
                     let stack = self.anvils.get(pos).copied();
                     Some(Aim::Anvil { pos, block, stack })
                 },
+                BlockRole::Hearth(Hearth::Retort, _) => {
+                    self.furnace(pos, RetortSpot::Grate, terrain)
+                },
+                BlockRole::Casket => {
+                    let grate = BlockPos(pos.0 - IVec3::Y);
+                    self.furnace(grate, RetortSpot::Casket, terrain)
+                },
                 BlockRole::Hearth(kind, lit) => {
                     let replica = self.pits.at(pos);
                     Some(Aim::Pit {
@@ -422,6 +454,82 @@ impl Targeting<'_, '_> {
             block,
             buried: true,
         })
+    }
+
+    /// Look at the furnace for steel around a grate.
+    fn furnace(
+        &self,
+        grate: BlockPos,
+        spot: RetortSpot,
+        terrain: &TerrainQuery<'_>,
+    ) -> Option<Aim> {
+        let def = self.fire.content.retort?;
+        let block = |at| Some(terrain.cell(at)?.block);
+        let BlockRole::Hearth(Hearth::Retort, lit) = self.role(block(grate)?)
+        else {
+            return None;
+        };
+        let blocks = &self.content.0.blocks;
+        let flaw = def.flaw(grate, blocks, block);
+        Some(Aim::Retort {
+            grate,
+            spot,
+            lit,
+            replica: self.pits.at(grate),
+            flaw: flaw.map_or(Some(RetortFlaw::Unknown), Result::err),
+        })
+    }
+
+    /// Decide what a hand does at the aimed furnace for steel, or why it does nothing, as the
+    /// server will. The place is that of the block under the crosshair.
+    pub(super) fn retort_action(
+        &self,
+        stack: Option<&ItemStack>,
+        (tongs, careful): (bool, bool),
+    ) -> Option<(BlockPos, Result<RetortAction, RetortStop>)> {
+        let Aim::Retort {
+            grate,
+            spot,
+            lit,
+            replica,
+            flaw,
+        } = *self.aim
+        else {
+            return None;
+        };
+        let pit = replica?;
+        let def = self.fire.content.retort?;
+        // The minutes of the fuel travel on their own.
+        let inside = Retort {
+            fuel_hours: f32::from(pit.fuel_minutes) / 60.,
+            ..pit.retort?
+        };
+        let hours = self.clock.now().total_hours;
+        let view = RetortView::builder()
+            .spot(spot)
+            .lit(lit)
+            .inside(&inside)
+            .degrees(inside.degrees(&def, lit, hours))
+            .flaw(flaw)
+            .careful(careful)
+            .build();
+        let content = &self.content.0;
+        let action =
+            self.fire.content.work_retort(view, stack, tongs, content)?;
+        let pos = match spot {
+            RetortSpot::Grate => grate,
+            RetortSpot::Casket => BlockPos(grate.0 + IVec3::Y),
+        };
+        Some((pos, action))
+    }
+
+    /// Decide what water does to a stack, as the server will.
+    pub(super) fn quench(
+        &self,
+        stack: &ItemStack,
+    ) -> Option<Result<Quench, QuenchStop>> {
+        let hours = self.clock.now().total_hours;
+        self.content.0.quench(stack, hours)
     }
 
     /// Decide what a hand does at the aimed forge, or why it does nothing, as the server will.
@@ -661,7 +769,7 @@ impl Targeting<'_, '_> {
             return None;
         };
         // Whatever is there for metal follows rules of its own.
-        if matches!(kind, Hearth::Forge | Hearth::Bloomery) {
+        if matches!(kind, Hearth::Forge | Hearth::Bloomery | Hearth::Retort) {
             return None;
         }
         let pit = replica.as_ref();
@@ -744,6 +852,13 @@ impl Targeting<'_, '_> {
                 _ => None,
             }
         };
+        let retort = || {
+            let (pos, action) = self.retort_action(stack, (false, false))?;
+            match action.ok()? {
+                RetortAction::Light(lighter) => Some((pos, lighter)),
+                _ => None,
+            }
+        };
         let pit = || match self.pit_action(stack)? {
             (pos, PitAction::Light(lighter)) => Some((pos, lighter)),
             _ => None,
@@ -756,7 +871,7 @@ impl Targeting<'_, '_> {
             (pos, KilnAction::Light(lighter)) => Some((pos, lighter)),
             _ => None,
         };
-        let hearth = forge.or_else(furnace).or_else(pit);
+        let hearth = forge.or_else(furnace).or_else(retort).or_else(pit);
         hearth.or_else(pile).or_else(kiln)
     }
 

@@ -1,15 +1,20 @@
 //! Tell what is in a barrel, what comes of it, and what is missing for that.
+use typed_builder::TypedBuilder;
 use voxelith_core::{Barrel, BarrelStop, BlockId, Content, ItemId};
 
-use super::{Insight, Label};
+use super::{Insight, Label, retort::Dip};
 
 /// What there is to know about the barrel under the crosshair.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
 pub(in crate::hud) struct BarrelNews {
     pub(super) block: BlockId,
     pub(super) barrel: Barrel,
     /// The tenths of an hour for which the lid has to stay on.
+    #[builder(default)]
     pub(super) tenths: Option<u32>,
+    /// What the steel in the hand would get out of the water in there.
+    #[builder(default)]
+    pub(super) dip: Option<Dip>,
 }
 
 impl Label<'_> {
@@ -17,7 +22,7 @@ impl Label<'_> {
     const DAYS: f64 = 48.;
 
     /// Write a time in hours or in days.
-    fn span(&self, hours: f64) -> String {
+    pub(super) fn span(&self, hours: f64) -> String {
         let short = |time: f64| {
             let tenths = (time * 10.).ceil() / 10.;
             tenths.to_string()
@@ -71,12 +76,19 @@ impl Label<'_> {
             block,
             barrel,
             tenths,
+            dip,
         }) = self.insight
         else {
             return None;
         };
         let locale = self.locale;
         let mut parts = vec![self.block(block)?];
+        // Whoever comes with glowing steel wants to know nothing else.
+        let bags = &self.player.inventory;
+        if let Some((dip, held)) = dip.zip(bags.held(bags.main_hand())) {
+            parts.extend(self.dip(held, dip));
+            return Some(parts);
+        }
         if barrel.is_empty() {
             parts.push(locale.text("barrel.empty").to_owned());
             return Some(parts);
@@ -242,11 +254,8 @@ mod tests {
                 "Barrel · Fresh Water 50 / 50 liters · Honey ×25 · Closed, Mead 50 liters in 4.2 days · Sneak and right click with an empty hand to open it early and lose the time",
             ),
         ] {
-            let news = BarrelNews {
-                block,
-                barrel,
-                tenths,
-            };
+            let news = BarrelNews::builder().block(block).barrel(barrel);
+            let news = news.tenths(tenths).build();
             app.insert_resource(Insight::Barrel(news));
             for (language, expected) in [("zh_cn", zh), ("en_us", en)] {
                 let world = app.world_mut();

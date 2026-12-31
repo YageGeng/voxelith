@@ -1,6 +1,6 @@
 {
   "code": "copper-nugget",
-  "tags": ["ore-goods"],
+  "tags": ["ore-goods", "crushed"],
   "texture": "item/copper_nugget",
   "display_size": 0.24,
   "model": {"boxes": [

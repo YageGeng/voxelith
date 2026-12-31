@@ -373,6 +373,10 @@ pub enum Noise {
     Lid,
     /// A knife scrapes a wet hide.
     Scrape,
+    /// Glowing steel goes into water.
+    Quench,
+    /// It cracks in there.
+    Crack,
 }
 
 impl Noise {

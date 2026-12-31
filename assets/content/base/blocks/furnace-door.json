@@ -1,0 +1,29 @@
+{
+  "code": "furnace-door",
+  "state": {
+    "facing": true,
+    "partner": {"block": "furnace-door-upper", "at": "up"},
+    "toggles": "furnace-door-open"
+  },
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "support": "below",
+  "item_texture": "item/furnace_door",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [0, 0, 13, 16, 7, 16],
+      [0, 7, 13, 3, 9, 16],
+      [13, 7, 13, 16, 9, 16],
+      [0, 9, 13, 16, 16, 16]
+    ]
+  },
+  "textures": {
+    "south": "block/furnace_door_lower",
+    "north": "block/furnace_door_lower_back",
+    "east": "block/furnace_door_edge",
+    "west": "block/furnace_door_edge",
+    "up": "block/furnace_door_edge",
+    "down": "block/furnace_door_edge"
+  }
+}

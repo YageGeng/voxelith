@@ -4,7 +4,8 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     Bellows, Blend, Content, FireContent, FireEvents, Hot, Inventory, ItemDef,
-    ItemRegistry, ItemStack, Lighter, Load, Melt, Metal, content::Quotable,
+    ItemRegistry, ItemStack, Lighter, Load, Melt, Metal, Temper,
+    content::Quotable,
 };
 
 /// The coals and the one thing that lies in them.
@@ -218,8 +219,47 @@ impl Forge {
         Hot::cooled(self.heat, (hours - self.at) * 60.)
     }
 
+    /// Notice that a piece has gone cold in dead coals, which are as still as the air. As long
+    /// as it has not, they remember how hot it was when it began to cool down.
+    pub fn ease(&mut self, lit: bool, hours: f64) {
+        let cold = self.degrees(lit, hours) <= f64::from(Hot::COLD);
+        if !lit
+            && cold
+            && let Some(work) = &mut self.work
+        {
+            work.hot = Some(Hot::rounded(self.heat, self.at));
+            work.cool(hours);
+            work.hot = None;
+            self.heat = Hot::COLD.into();
+            self.at = hours;
+        }
+    }
+
+    /// Tell whether a piece loses stress if it cools down from here on, right out of a fire,
+    /// or since the coals below it went out.
+    pub fn is_easing(&self) -> bool {
+        let [low, high] = Temper::EASE;
+        (low..=high).contains(&Hot::rounded(self.heat, 0.).degrees)
+    }
+
+    /// Tell whether water would harden the piece if somebody took it out at this hour, by the
+    /// rule of the water itself.
+    pub fn is_ready_to_dip(
+        &self,
+        lit: bool,
+        hours: f64,
+        content: &Content,
+    ) -> bool {
+        // Whatever still burns is as hot as it is, however far its own clock has come.
+        let hours = if lit { self.at } else { hours };
+        let taken = { *self }.take();
+        let water = taken.and_then(|it| content.quench(&it, hours));
+        water.is_some_and(|it| it.is_ok())
+    }
+
     /// Let it cool down up to this hour, before something happens to it.
     pub fn settle(&mut self, lit: bool, hours: f64) {
+        self.ease(lit, hours);
         self.heat = self.degrees(lit, hours);
         self.at = hours;
     }
@@ -240,7 +280,7 @@ impl Forge {
                 let molten = metals.molten(&blend)?;
                 (molten.metal.forges(), molten.melts)
             } else {
-                let metal = metals.of_piece(work.item)?;
+                let metal = content.heats(work.item)?;
                 (metal.forges(), metal.melts)
             };
             Some([forges, melts, melts.saturating_add(Self::TO_POUR)])
@@ -298,8 +338,7 @@ impl Forge {
         let Some(work) = &self.work else {
             return Hot::COLD.into();
         };
-        let metals = &content.metals;
-        let (end, pace) = match metals.of_piece(work.item) {
+        let (end, pace) = match content.heats(work.item) {
             Some(metal) => {
                 let end = self.embers.reach(is_blown);
                 let end = f64::from(end.min(metal.melts - Self::MARGIN));
@@ -341,14 +380,15 @@ impl Forge {
         lit: bool,
         hours: f64,
     ) -> Result<(), ForgeStop> {
-        if self.work.is_some_and(|work| {
-            work.item != stack.item || work.load != stack.load
-        }) {
+        self.ease(lit, hours);
+        stack.cool(hours);
+        // Only now both tell how good they are. Whatever finds no room changes nothing.
+        if self.work.is_some_and(|work| !work.shares_coals(&stack)) {
             return Err(ForgeStop::Taken);
         }
         self.settle(lit, hours);
         let heat = stack.degrees(hours);
-        stack.hot = None;
+        let hot = stack.hot.take();
         self.heat = match &mut self.work {
             Some(work) => {
                 let [old, new] = [work.count, stack.count].map(f64::from);
@@ -357,7 +397,14 @@ impl Forge {
             },
             None => {
                 self.work = Some(stack);
-                heat
+                // Dead coals change nothing about a piece that already cools down.
+                match hot.filter(|_| !lit) {
+                    Some(hot) => {
+                        self.at = hot.hours();
+                        hot.degrees.into()
+                    },
+                    None => heat,
+                }
             },
         };
         Ok(())
@@ -406,7 +453,8 @@ impl Forge {
         Some(metal.crumbs(last.units, content))
     }
 
-    /// Take the piece out with the heat that it has. The fire needs no clock for that.
+    /// Take the piece out with the heat that it has. The fire needs no clock for that, and dead
+    /// coals tell since when it cools down.
     #[expect(
         clippy::cast_sign_loss,
         reason = "temperatures and hours are never negative"
@@ -418,6 +466,18 @@ impl Forge {
         work.hot = (hot.degrees > Hot::COLD).then_some(hot);
         self.heat = Hot::COLD.into();
         Some(work)
+    }
+}
+
+impl ItemStack {
+    /// Tell whether both can lie in the coals as one stack, whatever heat each of them has.
+    fn shares_coals(&self, other: &Self) -> bool {
+        let bare = |it: &Self| Self {
+            hot: None,
+            count: 1,
+            ..*it
+        };
+        bare(self) == bare(other)
     }
 }
 
@@ -530,9 +590,7 @@ impl FireContent {
             return def.fuel_hours.map(|_| Err(ForgeStop::Wood));
         };
         // A piece that somebody has begun with looks like no other one.
-        let known = work.is_none_or(|work| {
-            work.item == stack.item && work.load == stack.load
-        });
+        let known = work.is_none_or(|work| work.shares_coals(stack));
         let there = work.map_or(0, |work| work.count);
         let count = stack.count.min(most.saturating_sub(there));
         Some(if known && count > 0 {
@@ -564,6 +622,10 @@ impl Content {
         batch: u16,
     ) -> Option<u16> {
         let def = self.items.def(stack.item)?;
+        // A few heads lie beside each other like ingots.
+        if self.hardens(def) {
+            return Some(batch);
+        }
         let metal = self.metals.of_piece(stack.item);
         let forged = metal.and_then(|metal| metal.billet);
         let begun = forged == Some(stack.item) || stack.load.is_some();

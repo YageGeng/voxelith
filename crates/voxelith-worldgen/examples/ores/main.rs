@@ -135,7 +135,7 @@ impl Survey {
             } else if let Some((ore, rest)) = ore("ore-") {
                 let grade = Self::GRADES
                     .iter()
-                    .position(|it| rest[1..].starts_with(it))
+                    .position(|it| rest.trim_start_matches('-').starts_with(it))
                     .unwrap_or(0);
                 let crystal = rest.contains("-crystal-");
                 Some(Find::Ore {

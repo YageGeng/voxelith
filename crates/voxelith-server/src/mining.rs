@@ -186,6 +186,10 @@ impl Mining {
             if mining.elapsed.as_secs_f32() < mining.required {
                 continue;
             }
+            // The last blow waits for the rest of a furnace, so nobody has to begin again.
+            if edits.settled(mining.pos, mining.block).is_err() {
+                continue;
+            }
             let trunk = mining
                 .felling
                 .as_ref()

@@ -1,0 +1,20 @@
+{
+  "code": "casket",
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "tier": 0,
+  "support": {"below": ["base:fire-grate", "base:fire-grate-lit"]},
+  "solid": true,
+  "shape": {
+    "boxes": [
+      {"box": [1, 0, 1, 15, 9, 15], "texture": "block/casket_side"},
+      {"box": [1, 9, 1, 15, 10, 15], "texture": "block/casket_seal"},
+      {"box": [0, 10, 0, 16, 13, 16], "texture": "block/casket_lid_side"}
+    ]
+  },
+  "textures": {
+    "all": "block/casket_side",
+    "up": "block/casket_top",
+    "down": "block/casket_top"
+  }
+}

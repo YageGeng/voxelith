@@ -254,8 +254,8 @@ impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
     ///
-    /// Version 39 has the straps on pulleys.
-    pub const SAVE_FORMAT: u32 = 39;
+    /// Version 40 has furnaces for steel and hardened tools.
+    pub const SAVE_FORMAT: u32 = 40;
 
     /// Every hour that a world can reach. Beyond that they get too coarse to count them one
     /// by one, and nobody could replay the time since a much earlier one.
@@ -690,6 +690,9 @@ impl FireState<SavedStack> {
                 bloomery.is_valid()
                     && bloomery.stacks().all(SavedStack::is_valid)
             },
+            Self::Retort(retort) => {
+                retort.is_valid() && retort.stacks().all(SavedStack::is_valid)
+            },
         };
         if !valid {
             return Err(CodecError::Corrupt("invalid fire state".into()));
@@ -734,6 +737,11 @@ impl FireState<SavedStack> {
         {
             tracing::warn!("kept 1 of {work:?} in a forge");
             work.count = 1;
+        }
+        if let FireState::Retort(retort) = &mut fire
+            && let Some(def) = content.fire.and_then(|it| it.retort)
+        {
+            *retort = retort.unsealed_if_strange(&def, content);
         }
         // A changed pack can turn a meal into something else, or cook what it did not. It can
         // also have no use for ash any more.

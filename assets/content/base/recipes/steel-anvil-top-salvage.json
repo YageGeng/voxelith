@@ -1,0 +1,13 @@
+{
+  "ingredients": [
+    "steel-anvil-top",
+    {
+      "tool": "chisel",
+      "tier": 2
+    }
+  ],
+  "output": {
+    "item": "steel-ingot",
+    "count": 3
+  }
+}

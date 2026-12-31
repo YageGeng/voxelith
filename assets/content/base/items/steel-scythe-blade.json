@@ -1,0 +1,22 @@
+{
+  "code": "steel-scythe-blade",
+  "tags": ["steel-heads", "hardens"],
+  "texture": "item/steel_scythe_blade",
+  "model": {
+    "boxes": [
+      [1, 1, 7, 3, 4, 8],
+      [2, 4, 7, 4, 6, 8],
+      [4, 6, 7, 9, 7, 8],
+      [9, 5, 7, 13, 6, 8],
+      [13, 4, 7, 14, 5, 8],
+      {"box": [3, 3, 7, 4, 4, 8], "texture": "item3d/tool_steel_edge"},
+      {"box": [4, 4, 7, 5, 5, 8], "texture": "item3d/tool_steel_edge"},
+      {"box": [4, 5, 7, 9, 6, 8], "texture": "item3d/tool_steel_edge"},
+      {"box": [9, 4, 7, 12, 5, 8], "texture": "item3d/tool_steel_edge"},
+      {"box": [12, 3, 7, 14, 4, 8], "texture": "item3d/tool_steel_edge"},
+      {"box": [14, 1, 7, 15, 4, 8], "texture": "item3d/tool_steel_edge"}
+    ]
+  },
+  "textures": {"all": "item3d/tool_steel"},
+  "contains": {"item": "steel-bits", "count": 20}
+}

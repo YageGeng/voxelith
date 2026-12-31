@@ -1,0 +1,30 @@
+{
+  "code": "furnace-door-upper",
+  "state": {"facing": true},
+  "no_item": true,
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "drops": [],
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [0, 0, 13, 16, 7, 16],
+      [0, 7, 13, 3, 9, 16],
+      [13, 7, 13, 16, 9, 16],
+      [0, 9, 13, 16, 16, 16],
+      {
+        "box": [12, 1, 12, 14, 4, 13],
+        "texture": "block/furnace_door_latch",
+        "no_collision": true
+      }
+    ]
+  },
+  "textures": {
+    "south": "block/furnace_door_upper",
+    "north": "block/furnace_door_upper_back",
+    "east": "block/furnace_door_edge",
+    "west": "block/furnace_door_edge",
+    "up": "block/furnace_door_edge",
+    "down": "block/furnace_door_edge"
+  }
+}

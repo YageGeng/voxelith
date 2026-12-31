@@ -159,12 +159,14 @@ impl Edits<'_, '_> {
             }
         }
         inventory.queue_snapshot();
-        let feat = if shape.refines {
-            Feat::Refine
-        } else {
-            Feat::Forge
-        };
-        self.reports.did(player, feat);
+        self.reports.did(
+            player,
+            match shape.refines {
+                true if metal.is_baked() => Feat::Steel,
+                true => Feat::Refine,
+                false => Feat::Forge,
+            },
+        );
     }
 
     /// Decide whether a player can repair what is in the main hand on this anvil.

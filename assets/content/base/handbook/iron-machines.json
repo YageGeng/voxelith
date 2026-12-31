@@ -86,6 +86,28 @@
     {
       "code": "workshop",
       "feat": "workshop"
+    },
+    {
+      "code": "crush",
+      "feat": "crush"
+    },
+    {
+      "code": "bake",
+      "feat": "bake"
+    },
+    {
+      "code": "steel",
+      "feat": "steel"
+    },
+    {
+      "code": "steel-tool",
+      "obtain": [
+        "steel-pickaxe"
+      ]
+    },
+    {
+      "code": "quench",
+      "feat": "quench"
     }
   ]
 }

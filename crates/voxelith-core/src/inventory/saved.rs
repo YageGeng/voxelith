@@ -1,7 +1,7 @@
 //! Stacks and bags on the disk, where codes stand for all items.
 
 use super::{Inventory, ItemStack, Meal, SavedInventory};
-use crate::{Content, FoodDef, Load, Pot};
+use crate::{Content, FoodDef, Load, Pot, Quality};
 
 /// Save the qualified code because pack edits can reassign every runtime ID.
 pub type SavedStack = ItemStack<String>;
@@ -20,13 +20,18 @@ impl From<(ItemStack, &Content)> for SavedStack {
 }
 
 impl SavedStack {
-    /// Refuse a stack without anything in it, and a meal that no vessel holds. A pack can
-    /// change the size of a stack, so any other count is only too many for one slot.
+    /// Refuse a stack without anything in it, a meal that no vessel holds and steel that no
+    /// water can have made. A pack can change the size of a stack, so any other count is only
+    /// too many for one slot.
     pub(crate) fn is_valid(&self) -> bool {
         let portions = |meal: &Meal<String>| {
             (1..=Pot::PORTIONS).contains(&meal.portions.into())
         };
-        self.count > 0 && self.meal.as_ref().is_none_or(portions)
+        let tempered = match self.quality {
+            Quality::Fine(temper) => temper.is_valid(),
+            Quality::Plain | Quality::Forged => true,
+        };
+        self.count > 0 && tempered && self.meal.as_ref().is_none_or(portions)
     }
 
     /// Discard only the missing item so removed packs cannot invalidate an entire save.
@@ -84,9 +89,10 @@ impl SavedStack {
                     None
                 })
         });
+        let quality = content.bearable(item, self.quality);
         // Only wear and repairs together tell how much is left.
         let mends = def.patch().map_or(0, |_| self.mends);
-        let most = def.lasts(self.quality);
+        let most = def.lasts(quality);
         let most = most.map(|new| ItemStack::worn_down(new, mends));
         if most == Some(0) {
             tracing::warn!(
@@ -105,7 +111,7 @@ impl SavedStack {
                 .mends(mends)
                 .spoil(def.food.map(|_| self.spoil.unwrap_or_default()))
                 .meal(meal)
-                .quality(self.quality)
+                .quality(quality)
                 .hot(self.hot)
                 .load(load)
                 .build(),

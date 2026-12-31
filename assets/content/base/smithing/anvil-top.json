@@ -32,7 +32,8 @@
     ]
   ],
   "outputs": {
-    "iron-ingot": "iron-anvil-top"
+    "iron-ingot": "iron-anvil-top",
+    "steel-ingot": "steel-anvil-top"
   },
   "ingots": 5
 }

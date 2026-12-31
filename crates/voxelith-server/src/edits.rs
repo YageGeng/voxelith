@@ -2,8 +2,8 @@ use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, CellState, ChestSlots, Container, Content,
-    Duct, Face, Facing, Feat, GameMode, HeldSlot, ItemStack, Ray, ToolKind,
-    WorldBorder,
+    Duct, Face, Facing, Feat, FireState, GameMode, HeldSlot, ItemStack, Ray,
+    RetortDef, ToolKind, WorldBorder,
 };
 use voxelith_protocol::{Carrying, PlaceBlock, PlayerPose};
 
@@ -143,11 +143,21 @@ impl Reach<'_> {
         let Self {
             chunks, content, ..
         } = self;
-        if chunks.aim(content, &pose.ray(pose.look())) == Some(pos) {
+        let sight = pose.ray(pose.look());
+        let block = chunks.block(pos);
+        let wet = block.is_some_and(|it| content.blocks.is_fluid(it));
+        let seen = if wet {
+            chunks.surface(content, &sight)
+        } else {
+            chunks.aim(content, &sight)
+        };
+        if seen == Some(pos) {
             return Ok(());
         }
-        // The sight can be a tick behind the click, so a free line to the cell will do.
-        let way = pos.0.as_dvec3() + DVec3::new(0.5, 0.25, 0.5) - pose.eye();
+        // The sight can be a tick behind the click, so a free line to the cell will do. Water
+        // shows its surface, or its own shore would hide it.
+        let height = if wet { 0.95 } else { 0.25 };
+        let way = pos.0.as_dvec3() + DVec3::new(0.5, height, 0.5) - pose.eye();
         let line = Ray {
             max_dist: way.length(),
             ..pose.ray(way)
@@ -404,6 +414,39 @@ impl Edits<'_, '_> {
                 self.terrain.filled.write(CellFilled(pos));
             }
         }
+    }
+
+    /// Require that no furnace around a cell, or on top of it, still waits for a part of itself
+    /// to load. Only then it is known which of its walls the last firing has cracked, and until
+    /// then nobody takes any of them away or puts this block there.
+    pub(crate) fn settled(
+        &self,
+        pos: BlockPos,
+        block: BlockId,
+    ) -> Result<(), Why> {
+        let Some(def) = self.terrain.fires.blocks.retort else {
+            return Ok(());
+        };
+        let part = def.matters(self.content().blocks.kind(block));
+        let above = BlockPos(pos.0 + IVec3::Y);
+        let mut grates = RetortDef::grates_around(pos).chain([above]);
+        let border = WorldBorder(self.rules.border);
+        let chunks = &self.terrain.chunks;
+        let waits = |grate| match chunks.fire(grate) {
+            Some(FireState::Retort(inside)) => inside.worn > 0.,
+            _ => {
+                let lost = self.terrain.fires.weathered.get(&grate);
+                let comes = || {
+                    border.contains_block(grate)
+                        && self.loader.awaits(grate, chunks)
+                };
+                lost.is_some_and(|it| *it > 0.) || part && comes()
+            },
+        };
+        if grates.any(waits) {
+            return Err(Why::Rule("some parts of the furnace are not loaded"));
+        }
+        Ok(())
     }
 
     /// Open or close a block with both of its halves, whoever asks for it.
@@ -673,6 +716,7 @@ impl Edits<'_, '_> {
         // Verify every cell and its required neighbor before charging the slot.
         let mut cells = Vec::with_capacity(parts.len());
         for (at, part) in parts {
+            self.settled(at, part)?;
             cells.push((at, self.reach().fitted(at, part)?));
         }
         // An upper half stands on the lower one, which comes with it.

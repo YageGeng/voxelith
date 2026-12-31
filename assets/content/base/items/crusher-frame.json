@@ -1,0 +1,22 @@
+{
+  "code": "crusher-frame",
+  "texture": "item/crusher_frame",
+  "max_stack": 16,
+  "model": {
+    "boxes": [
+      [1, 0, 4, 4, 2, 12],
+      [12, 0, 4, 15, 2, 12],
+      [1, 2, 6, 3, 12, 10],
+      [13, 2, 6, 15, 12, 10],
+      [1, 12, 6, 15, 14, 10],
+      [3, 11, 7, 4, 12, 9],
+      [12, 11, 7, 13, 12, 9],
+      {"box": [4, 0, 4, 12, 1, 12], "texture": "item3d/crusher_frame_stone"},
+      {"box": [4, 1, 4, 12, 4, 5], "texture": "item3d/crusher_frame_stone"},
+      {"box": [4, 1, 11, 12, 4, 12], "texture": "item3d/crusher_frame_stone"},
+      {"box": [4, 1, 5, 5, 4, 11], "texture": "item3d/crusher_frame_stone"},
+      {"box": [11, 1, 5, 12, 4, 11], "texture": "item3d/crusher_frame_stone"}
+    ]
+  },
+  "textures": {"all": "item3d/crusher_frame_wood"}
+}

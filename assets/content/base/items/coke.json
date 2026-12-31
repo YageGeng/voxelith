@@ -1,0 +1,18 @@
+{
+  "code": "coke",
+  "tags": ["ore-goods", "carbon"],
+  "fuel_hours": 6,
+  "coal": {"hours": 1.25, "burns": 1340, "rests": 800, "blown": 1314},
+  "texture": "item/coke",
+  "display_size": 0.24,
+  "model": {
+    "boxes": [
+      [4, 0, 5, 12, 3, 11],
+      [3, 1, 6, 4, 3, 10],
+      [5, 3, 5, 11, 5, 10],
+      [10, 3, 6, 12, 4, 9],
+      [6, 5, 6, 10, 6, 9]
+    ]
+  },
+  "textures": {"all": "item3d/coke"}
+}

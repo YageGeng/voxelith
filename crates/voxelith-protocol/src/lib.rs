@@ -29,8 +29,8 @@ pub use session::*;
 pub use terrain::*;
 pub use trade::*;
 
-/// Version 45 shows the straps on pulleys and tells when they slip.
-pub const PROTOCOL_VERSION: u32 = 45;
+/// Version 46 shows what bakes in a furnace for steel, and how fine a hardened piece is.
+pub const PROTOCOL_VERSION: u32 = 46;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

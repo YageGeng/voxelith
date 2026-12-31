@@ -187,8 +187,8 @@ mod tests {
                 "crushing-stone",
                 None,
                 None,
-                "砸矿台 · 手拿矿块来用",
-                "Crushing Stone · Use it with Ore chunks",
+                "砸矿台 · 手拿铝土矿块、矿块、钛铁矿块、橄榄石块、石英碎片来用",
+                "Crushing Stone · Use it with Bauxite Chunk, Ore chunks, Ilmenite Chunk, Olivine Chunk, Quartz Shard",
             ),
             (
                 "crushing-stone",

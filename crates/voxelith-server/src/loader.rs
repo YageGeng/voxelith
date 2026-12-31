@@ -18,7 +18,7 @@ use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::{ColumnEnvironment, Estate, Generator, Native};
 
 use crate::{
-    Interest, ItemBody, ServerError, WorldClock, WorldSave,
+    ChunkMap, Interest, ItemBody, ServerError, WorldClock, WorldSave,
     environment::{Environment, Simulation},
     fire::Fires,
     save::SaveQueue,
@@ -278,6 +278,13 @@ impl ColumnLoader {
         // Hardly any world has a gap.
         !self.failed.is_empty()
             && body.enters(|at| self.failed.contains(&at.chunk()))
+    }
+
+    /// Tell whether the terrain of a cell can still come into memory. A damaged layer never
+    /// does.
+    pub(crate) fn awaits(&self, pos: BlockPos, chunks: &ChunkMap) -> bool {
+        let missing = pos.in_world() && chunks.block(pos).is_none();
+        missing && !self.failed.contains(&pos.chunk())
     }
 
     /// Most columns take about a millisecond, and new jobs start only once per tick. Those of a

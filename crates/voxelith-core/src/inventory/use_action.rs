@@ -166,6 +166,7 @@ impl UseAction {
             | BlockRole::Sign
             | BlockRole::Trader
             | BlockRole::Door
+            | BlockRole::Casket
             | BlockRole::Container
             | BlockRole::Pot
             | BlockRole::Blank

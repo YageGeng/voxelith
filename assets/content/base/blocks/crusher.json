@@ -1,0 +1,38 @@
+{
+  "variants": {
+    "tin-bronze": {"shape.boxes[10].texture": "block/crusher_plate_tin_bronze"},
+    "bismuth-bronze": {"shape.boxes[10].texture": "block/crusher_plate_bismuth_bronze"},
+    "black-bronze": {"shape.boxes[10].texture": "block/crusher_plate_black_bronze"},
+    "iron": {"shape.boxes[10].texture": "block/crusher_plate_iron"},
+    "steel": {"shape.boxes[10].texture": "block/crusher_plate_steel"}
+  },
+  "code": "{variant}-crusher",
+  "tags": ["crushers"],
+  "container": {"slots": 8, "sections": ["crushable", "crushed"]},
+  "hardness": 2.5,
+  "tool": "axe",
+  "support": "below",
+  "solid": true,
+  "state": {"facing": true},
+  "shape": {
+    "boxes": [
+      [0, 0, 2, 3, 16, 5],
+      [0, 0, 11, 3, 16, 14],
+      [13, 0, 2, 16, 16, 5],
+      [13, 0, 11, 16, 16, 14],
+      {"box": [0, 4, 5, 3, 6, 11], "texture": "block/power_bearing_face"},
+      {"box": [13, 4, 5, 16, 6, 11], "texture": "block/power_bearing_face"},
+      {"box": [0, 10, 5, 3, 11, 11], "texture": "block/power_bearing_face"},
+      {"box": [13, 10, 5, 16, 11, 11], "texture": "block/power_bearing_face"},
+      [3, 13, 2, 13, 16, 5],
+      [3, 13, 11, 13, 16, 14],
+      {"box": [5, 13, 1, 11, 16, 2], "texture": "block/crusher_plate_tin_bronze"},
+      {"box": [3, 0, 3, 13, 2, 13], "texture": "block/crusher_mortar_top"},
+      {"box": [3, 2, 3, 13, 4, 5], "texture": "block/crusher_mortar_side"},
+      {"box": [3, 2, 11, 13, 4, 13], "texture": "block/crusher_mortar_side"},
+      {"box": [2, 0, 5, 3, 4, 11], "texture": "block/crusher_mortar_side"},
+      {"box": [13, 0, 5, 14, 4, 11], "texture": "block/crusher_mortar_side"}
+    ]
+  },
+  "textures": {"all": "block/power_oak_dark"}
+}

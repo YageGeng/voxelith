@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 use voxelith_core::{
     Ash, BlockPos, BloomeryDef, Brine, Coals, Content, DropEntry, Embers,
     FireContent, FireState, FoodCategory, ForgeDef, Hearth, HearthDef,
-    ItemStack, PitTop, Rack, RenderLayer, TextureRef, ToolKind,
+    Inventory, ItemStack, PitTop, Quality, Rack, RenderLayer, SavedInventory,
+    Step, Temper, TextureRef, ToolKind, Ways,
 };
 
 use super::Fixtures;
@@ -67,6 +68,7 @@ fn fire_content_loads() {
                 "base:fire-pit-lit" | "base:kiln-lit" => 15,
                 "base:forge-lit" => 14,
                 "base:bloomery-lit" => 12,
+                "base:fire-grate-lit" => 13,
                 "base:firewood-pile-lit" => 6,
                 _ => 0,
             }
@@ -534,4 +536,156 @@ fn fires_survive_reordering() {
     let partial = content.reordered(&blocks[..1], &[]).unwrap();
     assert!(partial.fire.is_none());
     FireContent::try_from(&partial).unwrap_err();
+}
+
+/// A furnace for steel refuses doors of the wrong half, more goods than one stack holds, and
+/// goods that keep their heat after one charge but not after another.
+#[test]
+fn retort_rules_fit_together() {
+    let shipped = |changes: &[(&str, &str, Value)]| {
+        Fixtures::shipped_with(changes)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    };
+    shipped(&[]).unwrap();
+    let batch = ("hearths/fire", "retort.batch", json!(1000));
+    for (changes, expected) in [
+        (
+            vec![("hearths/fire", "retort.door", json!("furnace-door-upper"))],
+            "the lower half of a shut door",
+        ),
+        (
+            vec![("hearths/fire", "retort.door", json!("furnace-door-open"))],
+            "the lower half of a shut door",
+        ),
+        (vec![batch], "no more than one stack"),
+        (
+            vec![("hearths/fire", "retort.charges.1.glows", json!(true))],
+            "another charge makes the same",
+        ),
+        (
+            vec![("recipes/clay-coat", "ingredients.0", {
+                json!("copper-pickaxe-head")
+            })],
+            "only pieces of metal that water hardens",
+        ),
+        (
+            vec![("recipes/salvage", "coats", json!(true))],
+            "expected nothing but one tool beside it",
+        ),
+        (
+            vec![("items/steel-pickaxe-head", "contains", Value::Null)],
+            "only pieces of metal that water hardens",
+        ),
+    ] {
+        let error = shipped(&changes).expect_err(expected);
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+/// The handbook lists a coat of clay for just those pieces that its recipe takes.
+#[test]
+fn coats_follow_their_recipe() {
+    let only = (
+        "recipes/clay-coat",
+        "ingredients.0.tag",
+        json!("steel-heads"),
+    );
+    for (changes, iron) in [(vec![], true), (vec![only], false)] {
+        let content = Fixtures::shipped_with(&changes).unwrap();
+        let ways = Ways::from(&content);
+        for (code, expected) in [("iron", iron), ("steel", true)] {
+            let head = format!("base:{code}-pickaxe-head");
+            let head = content.items.id(&head).unwrap();
+            let mut uses = ways.uses(head);
+            assert_eq!(uses.any(|it| it.step == Step::Coat), expected);
+        }
+        let clay = content.items.id("base:fire-clay").unwrap();
+        let coats = ways.uses(clay).filter(|it| it.step == Step::Coat);
+        assert_eq!(coats.count(), 1);
+    }
+}
+
+/// The coat in the handbook stays with its only piece when a server has its own order.
+#[test]
+fn coats_follow_negotiated_ids() {
+    let only = json!("steel-pickaxe-head");
+    let changes = [("recipes/clay-coat", "ingredients.0", only)];
+    let local = Fixtures::shipped_with(&changes).unwrap();
+    let [blocks, items] = Fixtures::turned(&local);
+    let remote = local.reordered(&blocks, &items).unwrap();
+    for content in [&local, &remote] {
+        let ways = Ways::from(content);
+        let coated = content
+            .items
+            .iter()
+            .filter(|(id, _)| ways.uses(*id).any(|it| it.step == Step::Coat));
+        let mut coated: Vec<_> = coated.map(|(_, it)| &*it.code).collect();
+        coated.sort_unstable();
+        assert_eq!(coated, ["base:fire-clay", "base:steel-pickaxe-head"]);
+    }
+}
+
+/// A tool stays as fine as its head after a save, also when the recipe names the head by a tag
+/// or gives the tool back beside something else. What nobody can wield never is.
+#[test]
+fn fine_tools_outlast_a_save() {
+    let edge = json!(["steel-heads", "hardens", "scythe-edge"]);
+    let tagged = [
+        ("items/steel-scythe-blade", "tags", edge),
+        (
+            "recipes/steel-scythe",
+            "keys.H",
+            json!({"tag": "scythe-edge"}),
+        ),
+    ];
+    let scythe = json!({"item": "steel-scythe", "count": 1});
+    let beside = [
+        ("recipes/steel-scythe", "output.item", json!("stick")),
+        ("recipes/steel-scythe", "byproduct", scythe),
+    ];
+    // A finished tool can be a part of the next one.
+    let again = [("recipes/steel-scythe", "keys.H", json!("steel-sickle"))];
+    let twice = Temper::builder().tough(2).stress(2).build();
+    let quality = Quality::Fine(twice);
+    // A head on its way to a handle can live on in something that is no tool.
+    let blade = json!({"code": "bound-blade", "texture": "item/rope"});
+    let binding = json!({
+        "ingredients": ["steel-scythe-blade", "rope"],
+        "output": {"item": "bound-blade", "count": 1},
+        "carries": "steel-scythe-blade",
+    });
+    let bound = [
+        ("items/bound-blade", "", blade),
+        ("recipes/bound-blade", "", binding),
+        ("recipes/steel-scythe", "keys.H", json!("bound-blade")),
+    ];
+    // Even the same tool can come out of a recipe in two ways.
+    let copied = json!({
+        "ingredients": ["steel-scythe-blade", "steel-scythe"],
+        "output": {"item": "steel-scythe", "count": 1},
+        "byproduct": {"item": "steel-scythe", "count": 1},
+        "carries": "steel-scythe",
+    });
+    let copied = [("recipes/steel-scythe", "", copied)];
+    for changes in [&[][..], &tagged, &beside, &again, &bound, &copied] {
+        let content = Fixtures::shipped_with(changes).unwrap();
+        for (code, left) in [
+            ("steel-scythe", quality),
+            ("steel-bits", Quality::Forged),
+            ("steel-shears", Quality::Forged),
+            ("bound-blade", quality),
+        ] {
+            let Some(item) = content.items.id(&format!("base:{code}")) else {
+                assert_eq!(code, "bound-blade");
+                continue;
+            };
+            let fresh = ItemStack::fresh(item, 1, &content).unwrap();
+            let mut bags = Inventory::default();
+            bags.hotbar[0] = Some(fresh.of_quality(quality, &content));
+            let saved = SavedInventory::from((&bags, &content));
+            let back = saved.resolve(&content).hotbar[0].unwrap();
+            assert_eq!(back.quality, left, "{code} of {changes:?}");
+        }
+    }
 }

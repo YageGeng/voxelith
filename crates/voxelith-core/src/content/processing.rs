@@ -97,11 +97,19 @@ impl Process {
         }
     }
 
-    /// Tell whether a machine can do this by itself: it makes something out of what goes in,
-    /// needs no other hand, and leaves its station as it is.
-    pub fn is_automatic(&self) -> bool {
+    /// Tell whether a machine with this tool, if it has any, can do this by itself: it makes
+    /// something out of what goes in, needs no other hand, and leaves its station as it is.
+    pub(crate) fn is_automatic(&self, own: Option<Ingredient>) -> bool {
+        let equipped = match (self.tool, own) {
+            (None, _) => true,
+            (
+                Some(Ingredient::Tool(kind, tier)),
+                Some(Ingredient::Tool(own, reach)),
+            ) => kind == own && tier <= reach,
+            _ => false,
+        };
         self.input.is_some()
-            && self.tool.is_none()
+            && equipped
             && self.becomes.is_none()
             && (self.crushes || !self.outputs.is_empty())
     }

@@ -1,0 +1,10 @@
+{
+  "code": "steel-anvil-base",
+  "texture": "item/steel_anvil_base",
+  "display_size": 0.5,
+  "model": {
+    "boxes": [[2, 0, 4, 14, 2, 12], [3, 2, 4, 13, 4, 12], [5, 4, 5, 11, 8, 11]]
+  },
+  "textures": {"all": "item3d/tool_steel"},
+  "max_stack": 1
+}

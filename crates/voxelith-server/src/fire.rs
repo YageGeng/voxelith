@@ -10,7 +10,7 @@ use voxelith_core::{
     BlockId, BlockPos, Bloomery, BloomeryAction, CellState, Chunk, ChunkPos,
     ColumnPos, Content, ContentError, Feat, FireContent, FireState, Forge,
     ForgeAction, Hearth, ItemStack, KilnAction, Lighter, PileAction, PitAction,
-    Span,
+    Retort, RetortAction, RetortSpot, Span,
 };
 use voxelith_protocol::{FirePit, ForgeWork};
 
@@ -39,6 +39,11 @@ pub(crate) struct Fires {
     /// Where something has changed since the last look, while any pile burns.
     #[builder(default, setter(skip))]
     pub(crate) changed: HashSet<BlockPos>,
+    /// Furnaces for steel that are new, or whose walls have just stood a long fire. Of one that
+    /// has fallen down by now, it also keeps how hard that was on them.
+    // shortcut: a stop of the server right then forgets it, since no chunk saves it any more.
+    #[builder(default, setter(skip))]
+    pub(crate) weathered: HashMap<BlockPos, f32>,
 }
 
 impl TryFrom<&Content> for Fires {
@@ -115,6 +120,9 @@ impl Fires {
         } else if blocks.smoulders(old) {
             self.forget_pile(pos);
         }
+        if blocks.retort.is_some_and(|def| def.is_grate(block)) {
+            self.weathered.entry(pos).or_default();
+        }
         if shown(block) {
             self.pits
                 .entry(pos)
@@ -159,6 +167,7 @@ impl Fires {
         let now = clock.time().total_hours;
         let mut swaps = Vec::new();
         let mut cooked = HashSet::new();
+        let mut weathered = Vec::new();
         let blocks = terrain.fires.blocks;
         let flames = terrain.fires.active.values_mut().flatten();
         for (&pos, error) in flames {
@@ -178,11 +187,15 @@ impl Fires {
                 // The steps can fall short of the clock by their rounding.
                 FireState::Forge(Forge { at, .. })
                 | FireState::Bloomery(Bloomery { at, .. })
+                | FireState::Retort(Retort { at, .. })
                     if !events.went_out =>
                 {
                     *at = now;
                 },
                 _ => {},
+            }
+            if events.cooked && matches!(fire, FireState::Retort(_)) {
+                weathered.push(pos);
             }
             if events.cooked && fire.pot().is_some() {
                 tracing::debug!("the pot at {pos:?} is ready");
@@ -198,6 +211,9 @@ impl Fires {
                 // Only the food changed. Publication sees it without restarting terrain jobs.
                 chunk.dirty = true;
             }
+        }
+        for pos in weathered {
+            terrain.fires.weathered.entry(pos).or_default();
         }
         // The slots of a finished pot are gone from the screens of everybody.
         if !cooked.is_empty() {
@@ -265,7 +281,7 @@ impl Fires {
             let rules = &fires.blocks;
             let hearth = fire.hearth().and_then(|kind| rules.def(kind));
             let top = fire.top().zip(hearth);
-            let pit = FirePit::builder()
+            let mut pit = FirePit::builder()
                 .pos(pos)
                 // Any positive remainder is enough to start a new ignition.
                 .fuel_minutes((fire.hours_left(rules) * 60.).ceil() as u16)
@@ -277,8 +293,12 @@ impl Fires {
                         let block = chunks.block(pos);
                         let lit = block.and_then(|id| rules.is_lit(id));
                         let lit = lit == Some(true);
+                        let mut forge = *forge;
+                        forge.ease(lit, now);
                         let work = ForgeWork::builder()
                             .work(forge.work)
+                            .dips(forge.is_ready_to_dip(lit, now, &registry.0))
+                            .eases(forge.is_easing())
                             .degrees(forge.shown(lit, now, &registry.0))
                             .embers(forge.embers)
                             .blown(lit && forge.is_blown(now));
@@ -294,12 +314,25 @@ impl Fires {
                     matches!(fire, FireState::Bloomery(_))
                         && chunks.block(BlockPos(pos.0 + IVec3::Y)) == chimney,
                 )
+                .retort(match (fire, &rules.retort) {
+                    (FireState::Retort(inside), Some(def)) => {
+                        let lit = chunks.block(pos) == Some(def.lit);
+                        Some(inside.rounded(def, lit))
+                    },
+                    _ => None,
+                })
                 .pile(match fire {
                     FireState::Pile(pile) => Some(pile.rounded()),
                     _ => None,
                 })
                 .build();
             if let Ok(mut replica) = replicas.get_mut(entity) {
+                // One minute of the fire goes over the wire only once.
+                if let (Some(now), Some(old)) = (pit.retort, replica.retort)
+                    && pit.fuel_minutes == replica.fuel_minutes
+                {
+                    pit.retort = Some(now.steadied(&old));
+                }
                 replica.set_if_neq(pit);
             } else {
                 commands.entity(entity).insert((
@@ -342,6 +375,14 @@ impl Edits<'_, '_> {
                 return matches!(
                     action,
                     Some(Ok(BloomeryAction::Light(Lighter::Drill(_))))
+                );
+            }
+            if let Some(FireState::Retort(_)) = fire {
+                let at = (RetortSpot::Grate, false);
+                let action = self.retort_action(pos, at, Some(drill), false);
+                return matches!(
+                    action,
+                    Some(Ok(RetortAction::Light(Lighter::Drill(_))))
                 );
             }
             let Some(view) = fire.and_then(|fire| fire.view(lit, &blocks))
@@ -387,6 +428,7 @@ impl Edits<'_, '_> {
                 }
                 self.reports.did(player, Feat::Smelt);
             },
+            Some((FireState::Retort(retort), _)) => retort.at = hours,
             _ => {},
         }
         let lit = cell.and_then(|cell| blocks.kindled(cell));

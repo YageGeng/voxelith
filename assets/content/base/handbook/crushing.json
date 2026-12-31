@@ -1,0 +1,62 @@
+{
+  "code": "crushing",
+  "order": 50,
+  "icon": "iron-crusher",
+  "about": [
+    "ore-bauxite",
+    "ore-olivine",
+    "ore-ilmenite",
+    "chunk-bauxite",
+    "chunk-olivine",
+    "chunk-ilmenite",
+    "quartz-powder",
+    "bauxite-powder",
+    "olivine-powder",
+    "ilmenite-powder",
+    {
+      "tag": "crusher-caps"
+    },
+    "crusher-frame",
+    "tin-bronze-crusher",
+    "bismuth-bronze-crusher",
+    "black-bronze-crusher",
+    "iron-crusher",
+    "steel-crusher",
+    "refractory-stack-1-raw",
+    "refractory-stack-1",
+    "refractory-bricks-1",
+    "refractory-stack-2-raw",
+    "refractory-stack-2",
+    "refractory-bricks-2",
+    "refractory-stack-3-raw",
+    "refractory-stack-3",
+    "refractory-bricks-3",
+    "refractory-bricks-cracked"
+  ],
+  "goals": [
+    {
+      "code": "powder",
+      "obtain": [
+        {
+          "tag": "stone-powders"
+        }
+      ]
+    },
+    {
+      "code": "crusher",
+      "obtain": [
+        {
+          "tag": "crushers"
+        }
+      ]
+    },
+    {
+      "code": "bricks",
+      "obtain": [
+        {
+          "tag": "refractory-bricks"
+        }
+      ]
+    }
+  ]
+}

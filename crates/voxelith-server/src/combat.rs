@@ -90,9 +90,11 @@ impl Combat {
         let held = inventory.inventory.held(slot);
         let gear =
             held.and_then(|stack| stack.usable_gear(&world.content().items));
-        let Some(thrust) = gear.and_then(Gear::thrust) else {
+        let quality = held.map(|stack| stack.quality).unwrap_or_default();
+        let Some(mut thrust) = gear.and_then(Gear::thrust) else {
             return Err(Why::Rule("no weapon in the main hand"));
         };
+        thrust.force.damage *= quality.force();
         let sight = Ray {
             max_dist: thrust.reach,
             ..pose.ray(pose.look())

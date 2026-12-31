@@ -420,13 +420,15 @@ mod tests {
                     pan if pan.starts_with("wooden-pan") => 0.5,
                     nugget if nugget.ends_with("-nugget") => 0.24,
                     chunk if chunk.starts_with("chunk-") => 0.32,
-                    "coal" | "lignite" | "anthracite" | "charcoal"
+                    "coal" | "coke" | "lignite" | "anthracite" | "charcoal"
                     | "borax" | "copper-coin" => 0.24,
-                    "iron-bloom" => 0.42,
+                    "iron-bloom" | "blister-steel" => 0.42,
+                    caps if caps.ends_with("-crusher-caps") => 0.38,
                     "leather-belt" => 0.34,
                     "iron-chain" => 0.4,
                     pail if pail.starts_with("bucket") => 0.42,
-                    "iron-anvil-base" | "iron-anvil-top" => 0.5,
+                    "iron-anvil-base" | "iron-anvil-top"
+                    | "steel-anvil-base" | "steel-anvil-top" => 0.5,
                     metal
                         if def.block.is_none()
                             && (metal.ends_with("-ingot")

@@ -11,11 +11,11 @@ use super::{
     def::Remap,
     index::{Book, Entry},
     pack::{Known, PackFile, PackLoader},
-    recipes::{OutputFile, RecipeLoader},
+    recipes::{InputFile, OutputFile, RecipeLoader},
 };
 use crate::{
-    BlockId, Face, Labor, Machine, PartKind, PowerNetwork, PowerPart, Task,
-    WindSite, Windmill,
+    BlockId, Face, Ingredient, Labor, Machine, PartKind, PowerNetwork,
+    PowerPart, Task, WindSite, Windmill,
 };
 
 /// One block of a file, whichever way it lies, with whatever turns inside of it.
@@ -47,6 +47,8 @@ pub struct Slide {
     pub model: Arc<BlockModel>,
     /// How far it goes from the middle, in blocks.
     pub reach: f32,
+    /// Whether another one stands across from it, which goes down while this one goes up.
+    pub pair: bool,
 }
 
 /// Everything that turns, by its block. Packs can do without any.
@@ -173,6 +175,8 @@ struct SlideFile {
     model: String,
     /// How far it goes from the middle, in pixels.
     reach: f32,
+    #[serde(default)]
+    pair: bool,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -184,7 +188,7 @@ struct WindmillFile {
     rated_rpm: f32,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MachineFile {
     labor: Labor,
@@ -194,6 +198,8 @@ struct MachineFile {
     /// The block at which hands do the same, or the machine itself.
     station: Option<String>,
     pace: Option<f32>,
+    /// What it has in place of the tool in the other hand of whoever works there.
+    tool: Option<InputFile>,
     /// What a hammer has instead.
     tier: Option<u8>,
     cams: Option<f32>,
@@ -238,7 +244,7 @@ impl MachineFile {
     fn load(
         &self,
         file: &PackFile<'_>,
-        blocks: &BlockRegistry,
+        Known { blocks, items, .. }: Known<'_>,
     ) -> Result<Machine, ContentError> {
         file.check([
             (
@@ -278,11 +284,25 @@ impl MachineFile {
         let station = station
             .map(|it| file.block("machine.station", it, blocks))
             .transpose()?;
+        let loader = RecipeLoader { file, items };
+        let tool = self.tool.as_ref();
+        let tool = tool.map(|it| loader.input(it.clone(), "machine.tool"));
+        let tool = tool.transpose()?.map(|it| it.item);
+        file.check([(
+            tool.is_none_or(|it| matches!(it, Ingredient::Tool(..)))
+                && (tool.is_none() || self.labor != Labor::Hammer),
+            "machine.tool",
+            "expected a kind of tool, and none for a hammer",
+        )])?;
         let task = match (station, self.pace, self.tier, self.cams) {
             (Some(station), Some(pace), None, None)
                 if self.labor != Labor::Hammer =>
             {
-                Task::Batches { station, pace }
+                Task::Batches {
+                    station,
+                    pace,
+                    tool,
+                }
             },
             (None, None, Some(tier), Some(cams))
                 if self.labor == Labor::Hammer =>
@@ -321,7 +341,7 @@ impl Machine {
         let mut idle = true;
         let station = self.station().into_iter();
         let work = station.flat_map(|it| processing.at(it));
-        let work = work.filter(|it| it.is_automatic());
+        let work = work.filter(|it| self.does(it));
         for process in work {
             idle = false;
             let input = process.input.map(|input| input.item);
@@ -371,7 +391,7 @@ impl PowerFile {
     fn kind(
         &self,
         file: &PackFile<'_>,
-        blocks: &BlockRegistry,
+        known: Known<'_>,
     ) -> Result<PartKind, ContentError> {
         file.check([
             (
@@ -398,7 +418,7 @@ impl PowerFile {
             ),
         ])?;
         let mill = self.windmill.map(|it| it.load(file)).transpose()?;
-        let machine = self.machine.as_ref().map(|it| it.load(file, blocks));
+        let machine = self.machine.as_ref().map(|it| it.load(file, known));
         Ok(match (self.part, mill, machine.transpose()?) {
             (_, Some(mill), _) => PartKind::Rotor(mill),
             (_, _, Some(machine)) => PartKind::Machine(machine),
@@ -527,7 +547,7 @@ impl PowerBook {
     ) -> Result<(), ContentError> {
         let raw: PowerFile = file.read()?;
         let blocks = known.blocks;
-        let kind = raw.kind(file, blocks)?;
+        let kind = raw.kind(file, known)?;
         file.check([
             (
                 !raw.blocks.is_empty(),
@@ -562,6 +582,7 @@ impl PowerBook {
         let slide = slid?.zip(slide).map(|(model, it)| Slide {
             model,
             reach: it.reach / 16.,
+            pair: it.pair,
         });
         file.check([(
             raw.slide
@@ -739,11 +760,10 @@ impl PowerBook {
         process: &Process,
     ) -> impl Iterator<Item = (BlockId, &Machine)> {
         let entries = self.all().iter().filter(|it| it.first);
-        let entries = entries.filter(|_| process.is_automatic());
         entries.filter_map(move |it| match &it.part.kind {
-            PartKind::Machine(machine) => process
-                .is_at(machine.station()?)
-                .then_some((it.block, machine)),
+            PartKind::Machine(machine) => {
+                machine.does(process).then_some((it.block, machine))
+            },
             _ => None,
         })
     }

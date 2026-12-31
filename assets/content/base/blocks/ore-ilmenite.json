@@ -1,0 +1,11 @@
+{
+  "code": "ore-ilmenite",
+  "hardness": 6.0,
+  "tool": "pickaxe",
+  "tier": 4,
+  "drops": [{"item": "chunk-ilmenite", "count": [2, 2], "chance": 1.0}],
+  "no_item": true,
+  "solid": true,
+  "cellar_wall": true,
+  "textures": {"all": "block/ore_ilmenite"}
+}

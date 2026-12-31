@@ -12,6 +12,7 @@
     ]
   ],
   "outputs": {
-    "iron-ingot": "iron-scythe-blade"
+    "iron-ingot": "iron-scythe-blade",
+    "steel-ingot": "steel-scythe-blade"
   }
 }

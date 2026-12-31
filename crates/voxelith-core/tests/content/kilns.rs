@@ -478,7 +478,7 @@ fn shipped_kiln_is_complete() {
             Some((raw, blocks.def(raw.craft.as_ref()?.fires_into?)?))
         })
         .collect();
-    assert_eq!(fired.len(), 20);
+    assert_eq!(fired.len(), 23);
     for (raw, fired) in fired {
         // Fire changes the material and leaves the shape alone.
         assert_eq!(raw.shape.faces(), fired.shape.faces());
@@ -495,6 +495,15 @@ fn shipped_kiln_is_complete() {
             DropEntry {
                 count: 4..=4,
                 ..DropEntry::one(items.id("base:clay-pipe").unwrap())
+            }
+        } else if let Some(grade) =
+            fired.code.strip_prefix("base:refractory-stack-")
+        {
+            // The stack comes apart into blocks for a wall.
+            let wall = format!("base:refractory-bricks-{grade}");
+            DropEntry {
+                count: 4..=4,
+                ..DropEntry::one(items.id(&wall).unwrap())
             }
         } else {
             // Somebody carries a crock in the hand, so its item has a shape of its own.

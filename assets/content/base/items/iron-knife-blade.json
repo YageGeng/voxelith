@@ -1,7 +1,8 @@
 {
   "code": "iron-knife-blade",
   "tags": [
-    "iron-heads"
+    "iron-heads",
+    "hardens"
   ],
   "texture": "item/iron_knife_blade",
   "model": {

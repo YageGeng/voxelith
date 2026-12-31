@@ -57,8 +57,10 @@ mod playlog;
 mod power;
 mod processing;
 mod prospecting;
+mod quenching;
 // Whoever acts tells about it in the same way.
 mod reports;
+mod retort;
 mod rooms;
 mod rules;
 // Expose the catalog and save types only through the crate root.

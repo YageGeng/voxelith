@@ -406,6 +406,16 @@ fn only_rooted_blocks_need_support() {
                 "base:fire-bricks",
                 "base:helve-hammer",
                 "base:iron-anvil",
+                "base:steel-anvil",
+                "base:refractory-stack-",
+                "base:furnace-door",
+                "base:fire-grate",
+                "base:casket",
+                "base:tin-bronze-crusher",
+                "base:bismuth-bronze-crusher",
+                "base:black-bronze-crusher",
+                "base:iron-crusher",
+                "base:steel-crusher",
                 "base:crushing-stone",
                 "base:crucible-",
                 "base:mould-",
@@ -434,6 +444,8 @@ fn only_rooted_blocks_need_support() {
             });
         let furnace = ["base:bloomery", "base:bloomery-lit"];
         let furnace = furnace.map(|code| blocks.id(code).unwrap());
+        let grate = ["base:fire-grate", "base:fire-grate-lit"];
+        let grate = grate.map(|code| blocks.id(code).unwrap());
         // The only thing from the wild that hangs in a tree.
         let support = match block.family() {
             "base:wild-beehive"
@@ -443,6 +455,7 @@ fn only_rooted_blocks_need_support() {
             "base:bloomery-chimney" => {
                 BlockSupport::BelowAny(Box::new(furnace))
             },
+            "base:casket" => BlockSupport::BelowAny(Box::new(grate)),
             "base:rope-hanging" => BlockSupport::Hang,
             _ => support,
         };
@@ -724,7 +737,11 @@ fn random_rotation_and_overlay_parse() {
         // Unlike grass fringes, glass frames and ores wrap every face and keep their own
         // colour.
         let ore = def.code.starts_with("base:ore-")
-            && !def.code.starts_with("base:ore-stones-");
+            && !def.code.starts_with("base:ore-stones-")
+            // These fill their blocks, without any other rock around them.
+            && !["bauxite", "olivine", "ilmenite"]
+                .iter()
+                .any(|it| def.code.ends_with(it));
         let wrapped = ore
             || def.code == "base:glass"
             || def.code.starts_with("base:glass-");

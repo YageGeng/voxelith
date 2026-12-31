@@ -1673,6 +1673,255 @@ def frame_saw() -> np.ndarray:
     return y * env
 
 
+def crusher() -> np.ndarray:
+    """Synthesize a two-pestle ore crusher: alternating mortar thuds, stone cracks, and axle creak."""
+    rng = np.random.default_rng(740)
+    dur = 1.60
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+
+    # Steady wood-and-stone mechanical bed keeps the full 1.60 s loop intact without trim gaps.
+    bed_n = rng.standard_normal(n).astype(np.float32)
+    bed = (
+        biquad_bandpass(bed_n, 260.0, q=1.4) * 0.24
+        + biquad_bandpass(bed_n, 740.0, q=1.5) * 0.14
+        + biquad_bandpass(bed_n, 1480.0, q=1.6) * 0.06
+    )
+    bed *= 0.84 - 0.16 * np.cos(2.0 * np.pi * (2.0 / dur) * t)
+    y += bed
+
+    # Two alternating pestle lifts produce distinct wooden axle creaks ahead of each drop.
+    for start_s, c_dur, amp, f_formant in (
+        (0.04, 0.24, 0.82, 390.0),
+        (0.84, 0.24, 0.78, 342.0),
+    ):
+        i0 = int(start_s * SR)
+        m = min(n - i0, int(c_dur * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        uc = s / c_dur
+        rate = 52.0 + 22.0 * np.sin(np.pi * uc)
+        ph = np.cumsum(rate) / SR
+        slip = (np.exp(-((ph % 1.0) * 9.0)) - 0.13).astype(np.float32)
+        creak = (
+            biquad_bandpass(slip, f_formant, q=3.8) * 1.05
+            + biquad_bandpass(slip, f_formant * 1.9, q=4.2) * 0.58
+        )
+        c_env = np.sin(np.pi * uc) ** 1.3
+        y[i0 : i0 + m] += amp * creak * c_env
+
+    # Two heavy pestle drops evenly spaced at 0.30 s and 1.10 s for balanced 0.80 s cadence.
+    for idx, (t0, amp, f_base, f_crack) in enumerate(
+        (
+            (0.30, 1.00, 134.0, 1780.0),
+            (1.10, 0.94, 118.0, 1560.0),
+        )
+    ):
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.46 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+
+        # Tighter stone mortar thud (less sub-boom) paired with damped wooden pestle knock.
+        thud_f = f_base * np.exp(-s * 22.0) + 58.0
+        thud = np.sin(2.0 * np.pi * np.cumsum(thud_f) / SR) * np.exp(-s * 18.0)
+        mortar_ring = (
+            np.sin(2.0 * np.pi * (f_base * 1.95) * s) * np.exp(-s * 26.0) * 0.32
+        )
+        wood_tap = (
+            biquad_bandpass(rng.standard_normal(m).astype(np.float32), 480.0, q=1.5)
+            * np.exp(-s * 44.0)
+            * 0.88
+        )
+
+        # Prominent brittle stone crushing crunch embedded right inside each heavy drop.
+        noise = rng.standard_normal(m).astype(np.float32)
+        crush_low = biquad_bandpass(noise, f_crack * 0.56, q=1.2) * np.exp(-s * 38.0)
+        crush_mid = biquad_bandpass(noise, f_crack, q=1.35) * np.exp(-s * 54.0)
+        crush_hi = biquad_bandpass(noise, f_crack * 1.95, q=1.65) * np.exp(-s * 84.0)
+        y[i0 : i0 + m] += amp * (
+            0.70 * thud
+            + mortar_ring
+            + wood_tap
+            + 0.98 * crush_low
+            + 1.16 * crush_mid
+            + 0.78 * crush_hi
+        )
+
+        # Staggered secondary fracture crunches and stone chips settling in the mortar.
+        for dt, c_amp, c_hz in (
+            (0.036, 0.68, f_crack * 1.28),
+            (0.084, 0.48, f_crack * 1.68),
+            (0.148, 0.32, f_crack * 2.12),
+        ):
+            ic = i0 + int(dt * SR)
+            mc = min(n - ic, int(0.06 * SR))
+            if mc <= 0:
+                continue
+            sc = np.arange(mc, dtype=np.float32) / SR
+            snap = biquad_bandpass(
+                rng.standard_normal(mc).astype(np.float32), c_hz, q=1.8
+            )
+            y[ic : ic + mc] += amp * c_amp * snap * np.exp(-sc * 82.0)
+
+        # Fine crushed gravel ticks drifting off after each blow.
+        chip_rng = np.random.default_rng(741 + idx)
+        for dt in np.sort(chip_rng.uniform(0.11, 0.38, 10)):
+            ic = i0 + int(float(dt) * SR)
+            mc = min(n - ic, int(0.022 * SR))
+            if mc <= 0:
+                continue
+            sc = np.arange(mc, dtype=np.float32) / SR
+            tick = biquad_bandpass(
+                chip_rng.standard_normal(mc).astype(np.float32),
+                float(chip_rng.uniform(1800.0, 4200.0)),
+                q=2.6,
+            )
+            y[ic : ic + mc] += (
+                amp * float(chip_rng.uniform(0.22, 0.44)) * tick * np.exp(-sc * 165.0)
+            )
+
+    y = one_pole_hp(one_pole_lp(y, 4600.0), 72.0)
+    # Symmetric cosine loop taper matches frame_saw so back-to-back playback stays smooth.
+    fade_n = int(0.10 * SR)
+    env = np.ones(n, dtype=np.float32)
+    ramp = np.sin(np.linspace(0.0, 0.5 * np.pi, fade_n, dtype=np.float32)) ** 2
+    env[:fade_n] = 0.14 + 0.86 * ramp
+    env[-fade_n:] = 0.14 + 0.86 * ramp[::-1]
+    return y * env
+
+
+def quench() -> np.ndarray:
+    """Synthesize plunging red-hot iron into water: fierce hiss thinning to final bubbles."""
+    rng = np.random.default_rng(742)
+    dur = 1.40
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+
+    # Brief plunging water displacement thump at contact.
+    plunge_f = 165.0 * np.exp(-t * 20.0) + 68.0
+    plunge = np.sin(2.0 * np.pi * np.cumsum(plunge_f) / SR) * np.exp(-t * 18.0)
+    y += 0.42 * plunge
+
+    # Stage 1: explosive broadband steam burst as red-hot steel hits water.
+    noise_a = rng.standard_normal(n).astype(np.float32)
+    noise_b = rng.standard_normal(n).astype(np.float32)
+    burst_env = np.clip(t / 0.014, 0.0, 1.0) * np.exp(-t * 6.0)
+    roar = (
+        biquad_bandpass(noise_a, 1150.0, q=0.8) * 0.72
+        + biquad_bandpass(noise_a, 2850.0, q=0.9) * 1.12
+        + biquad_bandpass(noise_b, 5600.0, q=0.95) * 0.96
+    )
+    y += roar * burst_env
+
+    # Stage 2: rapidly thinning high sizzle as the vapor jacket collapses.
+    thin_env = np.clip((t - 0.04) / 0.06, 0.0, 1.0) * np.exp(-t * 2.95)
+    flutter = 0.84 + 0.16 * np.sin(2.0 * np.pi * (14.0 + 18.0 * t) * t)
+    sizzle = (
+        biquad_bandpass(noise_b, 4600.0, q=1.8) * 0.64
+        + biquad_bandpass(rng.standard_normal(n).astype(np.float32), 7400.0, q=2.1)
+        * 0.46
+    )
+    y += sizzle * thin_env * flutter
+
+    # Subtle decaying boil rumble underneath the steam hiss.
+    boil_env = np.clip(t / 0.05, 0.0, 1.0) * np.exp(-t * 4.2)
+    boil = biquad_bandpass(noise_a, 320.0, q=1.3) * 0.34
+    y += boil * boil_env
+
+    # Stage 3: four soft, organic, irregularly spaced bubbles emerging as the fierce hiss dies.
+    bubbles = (
+        (0.62, 0.30, 360.0, 0.056, 54.0),
+        (0.79, 0.34, 470.0, 0.054, 56.0),
+        (0.99, 0.34, 415.0, 0.060, 52.0),
+        (1.19, 0.40, 560.0, 0.068, 38.0),
+    )
+    for t0, amp, f0, b_dur, decay in bubbles:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(b_dur * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        # Gentle natural water-bubble rise avoids any synthetic laser-chirp sweep.
+        freq = f0 * (1.0 + 0.85 * (1.0 - np.exp(-s * 42.0)))
+        ph = 2.0 * np.pi * np.cumsum(freq) / SR
+        pop = np.sin(ph) * np.clip(s / 0.004, 0.0, 1.0) * np.exp(-s * decay)
+        splash = biquad_bandpass(
+            rng.standard_normal(m).astype(np.float32), f0 * 2.1, q=2.2
+        ) * np.exp(-s * 130.0)
+        y[i0 : i0 + m] += amp * (pop + 0.36 * splash)
+
+    return one_pole_hp(y, 85.0)
+
+
+def quench_crack() -> np.ndarray:
+    """Synthesize quench cracking: brief starting hiss, sharp steel split, and few shards."""
+    rng = np.random.default_rng(743)
+    dur = 1.02
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    y = np.zeros(n, dtype=np.float32)
+
+    # Brief, restrained steam hiss that starts cleanly and drops right behind the thermal crack.
+    noise_h = rng.standard_normal(n).astype(np.float32)
+    hiss_env = np.clip(t / 0.015, 0.0, 1.0) * np.exp(
+        -(((np.maximum(t - 0.15, 0.0)) / 0.15) ** 1.45)
+    )
+    hiss = (
+        biquad_bandpass(noise_h, 2500.0, q=0.95) * 0.32
+        + biquad_bandpass(noise_h, 5800.0, q=1.05) * 0.28
+    )
+    y += hiss * hiss_env
+
+    # Dominant crisp high-tension steel split ("PING-CRACK!") at t = 0.16 s.
+    i_crack = int(0.16 * SR)
+    mc = n - i_crack
+    sc = np.arange(mc, dtype=np.float32) / SR
+    crack_n = rng.standard_normal(mc).astype(np.float32)
+    crack_burst = (
+        biquad_bandpass(crack_n, 2150.0, q=1.3) * 1.15 * np.exp(-sc * 92.0)
+        + biquad_bandpass(crack_n, 4700.0, q=1.5) * 1.52 * np.exp(-sc * 118.0)
+        + biquad_bandpass(crack_n, 7700.0, q=1.7) * 1.08 * np.exp(-sc * 158.0)
+    )
+    # High, cold, taut tempered-steel fracture ring (higher & cleaner than chain_snap).
+    steel_ring = np.zeros(mc, dtype=np.float32)
+    for freq, amp, decay in (
+        (2680.0, 0.62, 19.0),
+        (4020.0, 0.56, 25.0),
+        (5740.0, 0.40, 35.0),
+        (7480.0, 0.26, 46.0),
+    ):
+        for detune in (0.9975, 1.0025):
+            steel_ring += (
+                0.5
+                * amp
+                * np.sin(2.0 * np.pi * freq * detune * sc)
+                * np.exp(-sc * decay)
+            )
+    y[i_crack:] += crack_burst + steel_ring
+
+    # Sparse steel shards dropping onto wet stone/water (clearly NOT chain_snap's dense cascade).
+    shards = (
+        (0.38, 0.62, 2450.0, 1.48),
+        (0.54, 0.54, 3380.0, 1.62),
+        (0.69, 0.48, 2890.0, 1.41),
+        (0.84, 0.52, 3920.0, 1.54),
+    )
+    for t0, amp, f0, ratio in shards:
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.085 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        ping = (
+            0.55 * np.sin(2.0 * np.pi * f0 * s)
+            + 0.30 * np.sin(2.0 * np.pi * (f0 * ratio) * s)
+            + 0.15 * np.sin(2.0 * np.pi * (f0 * ratio * 1.42) * s)
+        ) * np.exp(-s * 48.0)
+        tick = biquad_bandpass(
+            rng.standard_normal(m).astype(np.float32), f0 * 1.25, q=2.6
+        ) * np.exp(-s * 140.0)
+        y[i0 : i0 + m] += amp * (ping * 0.72 + tick * 0.56)
+
+    return one_pole_hp(y, 180.0)
+
+
 # Every sound, with the length of its fade-out in milliseconds
 SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "rabbit-alarm": (rabbit_alarm, 40.0),
@@ -1715,6 +1964,9 @@ SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "gear-strip": (gear_strip, 45.0),
     "chain-snap": (chain_snap, 60.0),
     "frame-saw": (frame_saw, 12.0),
+    "crusher": (crusher, 12.0),
+    "quench": (quench, 35.0),
+    "quench-crack": (quench_crack, 25.0),
 }
 
 

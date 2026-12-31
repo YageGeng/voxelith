@@ -1,0 +1,14 @@
+{
+  "ingredients": [
+    "steel-anvil-base",
+    "steel-anvil-top",
+    {
+      "tool": "hammer",
+      "tier": 4
+    }
+  ],
+  "output": {
+    "item": "steel-anvil",
+    "count": 1
+  }
+}

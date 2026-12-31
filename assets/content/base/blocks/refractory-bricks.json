@@ -1,0 +1,14 @@
+{
+  "variants": {
+    "1": {},
+    "2": {},
+    "3": {}
+  },
+  "code": "refractory-bricks-{variant}",
+  "tags": ["refractory-bricks"],
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "tier": 0,
+  "solid": true,
+  "textures": {"all": "block/refractory_bricks_{variant}"}
+}

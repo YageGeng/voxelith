@@ -66,7 +66,7 @@ impl Tooltip {
             lines.push(words.garment(garment, Some(left)));
         }
         lines.extend(words.shield(def));
-        if stack.quality == Quality::Forged {
+        if stack.quality != Quality::Plain {
             let key = if def.tool.is_some() {
                 "quality.forged_tool"
             } else {
@@ -74,6 +74,7 @@ impl Tooltip {
             };
             lines.push(locale.text(key).to_owned());
         }
+        lines.extend(locale.temper(stack.quality, def.tool.is_some()));
         if stack.mends > 0
             && let Some(most) = stack.lasts(def)
         {

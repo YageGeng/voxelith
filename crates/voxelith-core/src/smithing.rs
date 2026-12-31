@@ -924,7 +924,7 @@ mod tests {
         let content = Content::shipped();
         let shapes = content.smithing.all();
         // Every metal shares its shapes with the others, apart from a few pieces.
-        assert_eq!(shapes.len(), 91);
+        assert_eq!(shapes.len(), 113);
         let mut goals = Vec::new();
         let mut most = 0;
         for shape in shapes {
@@ -953,7 +953,7 @@ mod tests {
             let share = if shape.ingots > 1 { 2 } else { 1 };
             most = most.max(blows.len() / share);
         }
-        assert_eq!(goals.len(), 21);
+        assert_eq!(goals.len(), 22);
         assert!(most <= 80, "{most} blows for one piece");
     }
 

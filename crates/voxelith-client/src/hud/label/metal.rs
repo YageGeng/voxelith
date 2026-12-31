@@ -175,7 +175,8 @@ impl Label<'_> {
             _ => {
                 let name = locale.item(def);
                 parts.push(format!("{name} ×{}", work.count));
-                (metals.of_piece(work.item)?.forges(), false)
+                parts.extend(self.heated(&work, &forge, lit));
+                (content.heats(work.item)?.forges(), false)
             },
         };
         parts.push(locale.format("forge.degrees", &degrees));
@@ -307,7 +308,7 @@ impl Label<'_> {
     }
 
     /// Warn bare hands of something hot.
-    fn too_hot(&self, degrees: u16) -> Option<String> {
+    pub(super) fn too_hot(&self, degrees: u16) -> Option<String> {
         let tongs = self.player.inventory.has_tongs(&self.content.items);
         let warm = f64::from(degrees) > Hot::TOUCH;
         (warm && !tongs).then(|| self.locale.text("forge.tongs").to_owned())
@@ -645,6 +646,46 @@ mod tests {
         assert!(!kept.contains(rest) && kept.contains("烧红了"), "{kept}");
     }
 
+    /// A forge tells about the heads in it just what the server knows, whatever the rounded
+    /// heat looks like.
+    #[test]
+    fn forges_tell_when_to_take_a_head() {
+        use voxelith_core::{Quality, Temper};
+        let mut shop = Workshop::new();
+        let pos = Workshop::AT;
+        let twice = Temper::builder().hard(2).stress(2).build();
+        let head = ItemStack::builder().item(shop.item("steel-axe-head"));
+        let head = head.count(1).quality(Quality::Fine(twice)).build();
+        let dip = "可以淬火了：对着水或装水的木桶按右键 · 再淬有 15% 会裂";
+        let ease = "现在取出来放凉就是回火";
+        let easing = "正在回火，放着凉透就好";
+        let texts = [dip, ease, easing];
+        for (lit, degrees, dips, eases, expected) in [
+            (true, 900, true, false, Some(dip)),
+            (false, 1050, true, false, Some(dip)),
+            (false, 1050, false, false, None),
+            (false, 815, false, false, None),
+            (true, 700, false, true, Some(ease)),
+            (true, 700, false, false, None),
+            (false, 600, false, false, None),
+            (false, 480, false, true, Some(easing)),
+        ] {
+            let forge = ForgeWork::builder().work(Some(head)).degrees(degrees);
+            let forge = forge.dips(dips).eases(eases).build();
+            let pit = FirePit::builder().pos(pos).fuel_minutes(60);
+            let text = shop.read(Aim::Pit {
+                pos,
+                kind: Hearth::Forge,
+                lit,
+                replica: Some(pit.forge(Some(forge)).build()),
+            });
+            for it in texts {
+                let told = text.contains(it);
+                assert_eq!(told, expected == Some(it), "{degrees}: {text}");
+            }
+        }
+    }
+
     /// A furnace tells what is in there and what it still needs, and in the end that the
     /// blooms are ready.
     #[test]
@@ -746,6 +787,236 @@ mod tests {
                 replica: Some(pit.build()),
             });
             assert_eq!(text, format!("块炼炉 · {expected}"));
+        }
+    }
+
+    /// A furnace for steel names the first thing that it lacks, and later how long it takes. It
+    /// is the same from both of its parts.
+    #[test]
+    fn steel_takes_one_step_after_the_other() {
+        use voxelith_core::{Retort, RetortFlaw, RetortSpot};
+        let mut shop = Workshop::new();
+        let stack = |code: &str, count| {
+            Some(
+                ItemStack::builder()
+                    .item(shop.item(code))
+                    .count(count)
+                    .build(),
+            )
+        };
+        let [iron, few, carbon, coal, steel, coke] = [
+            ("iron-ingot", 16),
+            ("charcoal", 10),
+            ("charcoal", 16),
+            ("coal", 6),
+            ("blister-steel", 16),
+            ("coke", 12),
+        ]
+        .map(|(code, count)| stack(code, count));
+        let world = shop.0.0.world();
+        let now = world.resource::<ClientClock>().now().total_hours;
+        let load = |goods, carbon, sealed, baked| {
+            let load = Retort::builder().goods(goods).carbon(carbon);
+            load.sealed(sealed).baked(baked).at(now).build()
+        };
+        let wall = |x, y, z| Some(RetortFlaw::Wall(IVec3::new(x, y, z)));
+        let ajar = Some(RetortFlaw::Ajar);
+        let empty = load(None, None, false, 0.);
+        let closed = load(iron, carbon, true, 0.);
+        let begun = load(iron, carbon, true, 30.);
+        let done = load(steel, None, true, 0.);
+        for (lit, minutes, flaw, inside, expected) in [
+            // Only the server sees a wall that is too far away.
+            (
+                true,
+                600,
+                Some(RetortFlaw::Unknown),
+                begun,
+                "铁锭 16 / 16 · 木炭 16 / 16 · 还要闷 3.8 天 · \
+                 煤还能烧 10.0 小时 · 热气留不住，时间不算",
+            ),
+            (
+                false,
+                0,
+                Some(RetortFlaw::Casket),
+                empty,
+                "炉排上面还没放石棺",
+            ),
+            (false, 0, Some(RetortFlaw::Door), empty, "正面还没装炉门"),
+            (
+                false,
+                0,
+                wall(1, 2, -1),
+                closed,
+                "这里缺一块耐火砖墙：顶层，东北角",
+            ),
+            (
+                false,
+                0,
+                wall(-1, 0, 0),
+                closed,
+                "这里缺一块耐火砖墙：下层，西边",
+            ),
+            (
+                false,
+                0,
+                wall(0, 2, 0),
+                closed,
+                "这里缺一块耐火砖墙：顶层，正中",
+            ),
+            (
+                false,
+                0,
+                ajar,
+                empty,
+                "石棺是空的，放铁锭，或者放褐煤、黑煤烧焦炭",
+            ),
+            (
+                false,
+                0,
+                ajar,
+                load(iron, few, false, 0.),
+                "铁锭 16 / 16 · 木炭 10 / 16 · 还差 6 份木炭或焦炭",
+            ),
+            (
+                false,
+                0,
+                ajar,
+                load(coal, None, false, 0.),
+                "黑煤 6 / 16 · 要按 4 块一批放",
+            ),
+            (
+                false,
+                0,
+                ajar,
+                load(iron, carbon, false, 0.),
+                "铁锭 16 / 16 · 木炭 16 / 16 · 封口以后闷 5 天，出 泡钢 ×16 · \
+                 石棺还没封口，拿一份耐火黏土对准它按右键",
+            ),
+            (
+                false,
+                0,
+                ajar,
+                closed,
+                "铁锭 16 / 16 · 木炭 16 / 16 · 封口以后闷 5 天，出 泡钢 ×16 · \
+                 打开门，往炉排上放煤",
+            ),
+            (
+                false,
+                600,
+                ajar,
+                closed,
+                "铁锭 16 / 16 · 木炭 16 / 16 · 封口以后闷 5 天，出 泡钢 ×16 · \
+                 煤还能烧 10.0 小时 · 点火，再关上门",
+            ),
+            (
+                true,
+                600,
+                None,
+                begun,
+                "铁锭 16 / 16 · 木炭 16 / 16 · 还要闷 3.8 天 · 煤还能烧 10.0 小时",
+            ),
+            (
+                true,
+                600,
+                ajar,
+                begun,
+                "炉门开着，热气都跑了 · 铁锭 16 / 16 · 木炭 16 / 16 · \
+                 还要闷 3.8 天 · 煤还能烧 10.0 小时 · 热气留不住，时间不算",
+            ),
+            (
+                false,
+                0,
+                None,
+                begun,
+                "铁锭 16 / 16 · 木炭 16 / 16 · 还要闷 3.8 天 · \
+                 火灭了，添煤再点接着闷",
+            ),
+            (
+                false,
+                0,
+                None,
+                done,
+                "炼好了：泡钢 ×16，950°C · 太烫了，副手拿木钳再夹",
+            ),
+            (
+                false,
+                0,
+                None,
+                load(coke, None, true, 0.),
+                "炼好了：焦炭 ×12 · 空手右键取出",
+            ),
+        ] {
+            let inside = Retort {
+                whole: flaw.is_none(),
+                ..inside
+            };
+            for (spot, name) in
+                [(RetortSpot::Grate, "炉排"), (RetortSpot::Casket, "石棺")]
+            {
+                let pit = FirePit::builder()
+                    .pos(Workshop::AT)
+                    .fuel_minutes(minutes)
+                    .retort(Some(inside));
+                let text = shop.read(Aim::Retort {
+                    grate: Workshop::AT,
+                    spot,
+                    lit,
+                    replica: Some(pit.build()),
+                    flaw,
+                });
+                assert_eq!(text, format!("{name} · {expected}"));
+            }
+        }
+    }
+
+    /// Glowing steel in the hand tells whether water is good for it, and how risky that is.
+    #[test]
+    fn glowing_heads_tell_when_to_dip() {
+        use voxelith_core::{Quality, Temper};
+        let mut shop = Workshop::new();
+        let item = shop.item("steel-axe-head");
+        let twice = Temper::builder().hard(2).stress(2).build();
+        let once = Temper::builder().tough(1).stress(1).build();
+        for (quality, degrees, expected) in [
+            (Quality::Forged, 700, "700°C · 不够热，淬不硬，再烧热些"),
+            // The text rounds, but what it says about the water does not.
+            (Quality::Forged, 814, "810°C · 不够热，淬不硬，再烧热些"),
+            (
+                Quality::Forged,
+                816,
+                "810°C · 可以淬火了：对着水或装水的木桶按右键 · 再淬有 5% 会裂",
+            ),
+            (
+                Quality::Forged,
+                900,
+                "900°C · 可以淬火了：对着水或装水的木桶按右键 · 再淬有 5% 会裂",
+            ),
+            (
+                Quality::Fine(twice),
+                900,
+                "900°C · 可以淬火了：对着水或装水的木桶按右键 · 再淬有 15% 会裂",
+            ),
+            (Quality::Forged, 1150, "1150°C · 太热了，等它凉一凉再淬"),
+            (Quality::Fine(once), 650, "650°C · 正在回火，放着凉透就好"),
+        ] {
+            let world = shop.0.0.world_mut();
+            let now = world.resource::<ClientClock>().now().total_hours;
+            let stack = ItemStack::builder().item(item).count(1);
+            let stack = stack.quality(quality);
+            let stack = stack.hot(Some(Hot::new(degrees, now))).build();
+            let mut bags = world.resource_mut::<ClientInventory>();
+            bags.inventory.hotbar[0] = Some(stack);
+            // Below shallow water there is soil, which a hoe would work.
+            let soil = Aim::Workable {
+                pos: Workshop::AT,
+                block: BlockId::AIR,
+                above: BlockId::AIR.into(),
+            };
+            for aim in [Aim::Other, soil] {
+                let text = shop.read(aim);
+                assert_eq!(text, format!("钢斧头 · {expected}"));
+            }
         }
     }
 

@@ -574,8 +574,10 @@ fn every_recipe_finds_its_grid() {
     for content in [&content, &remote, &less] {
         let mut checked = 0;
         for recipe in content.recipes.all() {
-            // Mending needs something worn, which has tests of its own.
-            if recipe.carries == Some(recipe.output.0) {
+            // Mending needs something worn, and clay something forged, which have tests of
+            // their own.
+            if recipe.carries == Some(recipe.output.0) || recipe.coats.is_some()
+            {
                 continue;
             }
             let (cells, width) = match &recipe.shape {

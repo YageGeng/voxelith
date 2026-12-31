@@ -1,0 +1,16 @@
+{
+  "code": "steel-saw-blade",
+  "tags": ["steel-heads", "hardens", "saw-blades"],
+  "texture": "item/steel_saw_blade",
+  "model": {
+    "boxes": [
+      [2, 2, 7, 14, 4, 8],
+      {"box": [2, 1, 7, 4, 2, 8], "texture": "item3d/tool_steel_edge"},
+      {"box": [5, 1, 7, 7, 2, 8], "texture": "item3d/tool_steel_edge"},
+      {"box": [8, 1, 7, 10, 2, 8], "texture": "item3d/tool_steel_edge"},
+      {"box": [11, 1, 7, 13, 2, 8], "texture": "item3d/tool_steel_edge"}
+    ]
+  },
+  "textures": {"all": "item3d/tool_steel"},
+  "contains": {"item": "steel-bits", "count": 20}
+}

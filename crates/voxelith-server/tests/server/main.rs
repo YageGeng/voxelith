@@ -104,6 +104,7 @@ mod smithing;
 mod sleep;
 // Throw spears, stab with them and get them back.
 mod spear;
+mod steel;
 // Throw things onto land that is not in memory, and pull the plug.
 mod strays;
 mod streaming;

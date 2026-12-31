@@ -1,0 +1,10 @@
+{
+  "code": "refractory-bricks-cracked",
+  "no_item": true,
+  "drops": [{"item": "fire-clay", "count": [1, 1], "chance": 1.0}],
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "tier": 0,
+  "solid": true,
+  "textures": {"all": "block/refractory_bricks_cracked"}
+}

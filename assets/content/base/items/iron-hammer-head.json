@@ -1,7 +1,8 @@
 {
   "code": "iron-hammer-head",
   "tags": [
-    "iron-heads"
+    "iron-heads",
+    "hardens"
   ],
   "texture": "item/iron_hammer_head",
   "model": {

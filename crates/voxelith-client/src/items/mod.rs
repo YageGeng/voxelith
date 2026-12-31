@@ -102,7 +102,7 @@ impl ItemLook {
             kind.map(|kind| Self::melted(kind, Glow::stage(degrees)))
         } else {
             let hot = Glow::stage(degrees);
-            (hot > 0 && metals.of_piece(item).is_some())
+            (hot > 0 && content.heats(item).is_some())
                 .then_some(Stage::Hot(hot))
         };
         let stage = stage.unwrap_or_default();
@@ -297,7 +297,7 @@ impl ItemVisuals {
             return Vec::new();
         };
         let metals = &content.metals;
-        if metals.of_piece(item).is_some() {
+        if content.heats(item).is_some() {
             let own = ChunkMeshes::of_item(model, |path| atlas.uv(path));
             let glows = Glow::stages().enumerate();
             let glows = glows.filter_map(|(heat, glow)| {

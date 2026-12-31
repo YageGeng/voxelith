@@ -1,0 +1,17 @@
+{
+  "code": "chunk-ilmenite",
+  "tags": ["ore-goods", "crushable"],
+  "texture": "item/chunk_ilmenite",
+  "display_size": 0.32,
+  "model": {
+    "boxes": [
+      [4, 0, 5, 12, 4, 11],
+      [3, 0, 6, 4, 3, 10],
+      [12, 0, 6, 13, 3, 11],
+      [4, 4, 5, 11, 6, 10],
+      [5, 6, 6, 10, 8, 9],
+      [6, 1, 11, 11, 4, 12]
+    ]
+  },
+  "textures": {"all": "item3d/chunk_ilmenite"}
+}

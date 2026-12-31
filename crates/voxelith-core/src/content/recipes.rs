@@ -66,6 +66,10 @@ pub struct Recipe {
     /// what comes of it.
     #[builder(default)]
     pub salvages: bool,
+    /// Everything that gets the same coat of clay, ready for the water, as the first input
+    /// does here. The output is that input.
+    #[builder(default)]
+    pub coats: Option<RecipeInput>,
     pub temporary: bool,
 }
 
@@ -83,7 +87,7 @@ pub struct RecipeBook {
 
 /// One input: an item code alone, or an object that names an item, a group or a tool.
 // The derived function reads only the object. The trait below accepts the code as well.
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(remote = "Self", default, deny_unknown_fields)]
 pub(super) struct InputFile {
     pub(super) item: Option<String>,
@@ -168,6 +172,9 @@ struct RecipeFile {
     // The tool takes everything apart that says what it contains.
     #[serde(default)]
     salvages: bool,
+    // Each item of the first group gets a coat of the second ingredient.
+    #[serde(default)]
+    coats: bool,
     byproduct: Option<OutputFile>,
     carries: Option<String>,
     #[serde(default)]
@@ -328,6 +335,7 @@ impl Recipe {
             byproduct,
             carries,
             salvages: _,
+            coats,
             temporary: _,
         } = &mut recipe;
         *output = (ids.item)(*output)?;
@@ -339,7 +347,7 @@ impl Recipe {
             RecipeShape::Shaped { cells, .. } => (cells, &mut []),
             RecipeShape::Shapeless(inputs) => (&mut [], inputs),
         };
-        for input in cells.iter_mut().flatten().chain(loose) {
+        for input in cells.iter_mut().flatten().chain(loose).chain(coats) {
             *input = input.remapped(ids)?;
         }
         Some(recipe)
@@ -352,6 +360,9 @@ impl RecipeLoader<'_> {
     fn load(&self, raw: RecipeFile) -> Result<Vec<Recipe>, ContentError> {
         if raw.salvages {
             return self.salvage(raw);
+        }
+        if raw.coats {
+            return self.coat(raw);
         }
         if !raw.crushes {
             return Ok(vec![self.recipe(raw)?]);
@@ -398,7 +409,7 @@ impl RecipeLoader<'_> {
 
     /// List a recipe for everything with metal in it, which joins the tool that takes it apart.
     fn salvage(&self, raw: RecipeFile) -> Result<Vec<Recipe>, ContentError> {
-        let bare = raw.is_bare() && !raw.crushes;
+        let bare = raw.is_bare() && !raw.crushes && !raw.coats;
         let inputs = self.loose(raw.ingredients.unwrap_or_default())?;
         let tool = match inputs.as_slice() {
             [tool] if matches!(tool.item, Ingredient::Tool(..)) => Some(*tool),
@@ -425,6 +436,49 @@ impl RecipeLoader<'_> {
         self.file
             .check([(!pieces.is_empty(), "salvages", reason)])?;
         Ok(pieces)
+    }
+
+    /// List a recipe for everything in the first group, which gets a coat of the other
+    /// ingredient and stays what it is.
+    fn coat(&self, raw: RecipeFile) -> Result<Vec<Recipe>, ContentError> {
+        let bare = raw.is_bare() && !raw.crushes;
+        let inputs = self.loose(raw.ingredients.unwrap_or_default())?;
+        let (Some(group), Some(coat), None, true) =
+            (inputs.first(), inputs.get(1), inputs.get(2), bare)
+        else {
+            let reason = "expected nothing but a group and its coat beside it";
+            return Err(self.file.invalid("coats", reason));
+        };
+        let apart = !group.item.overlaps(coat.item, self.items);
+        let metal = group.item.members(self.items).all(|(_, def)| {
+            self.items.is_tagged(def, crate::Content::HARDENS)
+                && def.contains.is_some()
+                && def.tool.is_none()
+        });
+        self.file.check([
+            (
+                group.count == 1 && apart,
+                "ingredients",
+                "expected one piece and something else to coat it with",
+            ),
+            (
+                metal,
+                "ingredients",
+                "expected only pieces of metal that water hardens and that are no tools yet",
+            ),
+        ])?;
+        let pieces = group.item.members(self.items).map(|(id, _)| {
+            Recipe::builder()
+                .shape(RecipeShape::Shapeless(vec![
+                    Ingredient::Item(id).into(),
+                    *coat,
+                ]))
+                .output((id, 1))
+                .coats(Some(*group))
+                .temporary(raw.temporary)
+                .build()
+        });
+        Ok(pieces.collect())
     }
 
     /// Resolve ingredients that can lie anywhere in the grid.
@@ -692,7 +746,7 @@ impl Ingredient {
     }
 
     /// List everything that it accepts.
-    pub(super) fn members(
+    pub(crate) fn members(
         self,
         items: &ItemRegistry,
     ) -> impl Iterator<Item = (ItemId, &ItemDef)> {

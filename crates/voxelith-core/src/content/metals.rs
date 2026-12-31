@@ -57,7 +57,8 @@ pub struct Metal {
 #[derive(Debug, Clone)]
 pub struct Bloom {
     pub item: ItemId,
-    /// What the furnace takes. Each piece counts like a bit.
+    /// What a bloomery takes. Each piece counts like a bit. Without any, another furnace makes
+    /// it.
     pub ores: Box<[ItemId]>,
 }
 
@@ -91,7 +92,8 @@ struct MetalFile {
 #[serde(deny_unknown_fields)]
 struct BloomFile {
     item: String,
-    ores: Vec<String>,
+    /// Without any, something else than a bloomery has to make it.
+    ores: Option<Vec<String>>,
 }
 
 impl Quotable for Metal {
@@ -118,6 +120,13 @@ impl Metal {
     /// Tell whether this is the metal as it comes out of a furnace.
     pub fn is_bloom(&self, item: ItemId) -> bool {
         self.bloom.as_ref().is_some_and(|bloom| bloom.item == item)
+    }
+
+    /// Tell whether it comes out of a closed casket instead of a furnace full of ore.
+    pub fn is_baked(&self) -> bool {
+        self.bloom
+            .as_ref()
+            .is_some_and(|bloom| bloom.ores.is_empty())
     }
 
     /// Tell from how many degrees on a hammer moves it.
@@ -335,7 +344,9 @@ impl PackBook for MetalBook {
         let billet = billet.map(|name| item("billet", name)).transpose()?;
         let ingot = item("ingot", &raw.ingot)?;
         let bloom = raw.bloom.as_ref().map(|bloom| {
-            let ores = bloom.ores.iter().enumerate().map(|(index, name)| {
+            let smelted = bloom.ores.is_some();
+            let ores = bloom.ores.iter().flatten().enumerate();
+            let ores = ores.map(|(index, name)| {
                 let key = format!("bloom.ores[{index}]");
                 let ore = file.item(key.clone(), name, known.items)?;
                 // Bits can go back into the furnace.
@@ -356,7 +367,11 @@ impl PackBook for MetalBook {
             let item = item("bloom.item", &bloom.item)?;
             file.check_product("bloom.item", item, known.items)?;
             file.check([
-                (!ores.is_empty(), "bloom.ores", "expected some ore"),
+                (
+                    !smelted || !ores.is_empty(),
+                    "bloom.ores",
+                    "expected some ore",
+                ),
                 (
                     !ores.contains(&item)
                         && Some(item) != billet
