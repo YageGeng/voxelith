@@ -384,11 +384,12 @@ impl Label<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::{collections::HashSet, sync::Arc, time::Duration};
 
     use bevy::time::TimeUpdateStrategy;
     use voxelith_core::{
-        Bloomery, Cast, ChunkPos, Embers, HeldSlot, ItemId, ItemStack,
+        Bloomery, Cast, Chamber, ChunkPos, Dome, DomeDef, Embers, HeldSlot,
+        ItemId, ItemStack, MasonryFlaw,
     };
     use voxelith_protocol::{CastChanged, ForgeWork, TerrainEvent};
 
@@ -794,7 +795,7 @@ mod tests {
     /// is the same from both of its parts.
     #[test]
     fn steel_takes_one_step_after_the_other() {
-        use voxelith_core::{Retort, RetortFlaw, RetortSpot};
+        use voxelith_core::{MasonryFlaw, Retort, RetortSpot};
         let mut shop = Workshop::new();
         let stack = |code: &str, count| {
             Some(
@@ -819,8 +820,8 @@ mod tests {
             let load = Retort::builder().goods(goods).carbon(carbon);
             load.sealed(sealed).baked(baked).at(now).build()
         };
-        let wall = |x, y, z| Some(RetortFlaw::Wall(IVec3::new(x, y, z)));
-        let ajar = Some(RetortFlaw::Ajar);
+        let wall = |x, y, z| Some(MasonryFlaw::Wall(IVec3::new(x, y, z)));
+        let ajar = Some(MasonryFlaw::Ajar);
         let empty = load(None, None, false, 0.);
         let closed = load(iron, carbon, true, 0.);
         let begun = load(iron, carbon, true, 30.);
@@ -830,7 +831,7 @@ mod tests {
             (
                 true,
                 600,
-                Some(RetortFlaw::Unknown),
+                Some(MasonryFlaw::Unknown),
                 begun,
                 "铁锭 16 / 16 · 木炭 16 / 16 · 还要闷 3.8 天 · \
                  煤还能烧 10.0 小时 · 热气留不住，时间不算",
@@ -838,11 +839,11 @@ mod tests {
             (
                 false,
                 0,
-                Some(RetortFlaw::Casket),
+                Some(MasonryFlaw::Casket),
                 empty,
                 "炉排上面还没放石棺",
             ),
-            (false, 0, Some(RetortFlaw::Door), empty, "正面还没装炉门"),
+            (false, 0, Some(MasonryFlaw::Door), empty, "正面还没装炉门"),
             (
                 false,
                 0,
@@ -1017,6 +1018,64 @@ mod tests {
                 let text = shop.read(aim);
                 assert_eq!(text, format!("钢斧头 · {expected}"));
             }
+        }
+    }
+
+    /// No two bricks of a walled kiln share a description, a load that is not all hot enough
+    /// tells both numbers, and nobody stokes one that is done.
+    #[test]
+    fn kilns_tell_every_brick_apart() {
+        let mut shop = Workshop::new();
+        let hearth = Workshop::AT;
+        let mut read = |flaw, heat, chamber| {
+            let inside = Dome::builder().heat(heat).build();
+            let pit = FirePit::builder().pos(hearth).dome(Some(inside));
+            let pit = pit.fuel_minutes(if heat > 0 { 1200 } else { 0 });
+            shop.read(Aim::Dome {
+                hearth,
+                lit: false,
+                replica: Some(pit.build()),
+                flaw,
+                chamber,
+            })
+        };
+        let empty = Chamber::builder().build();
+        let mut places = HashSet::new();
+        for wall in DomeDef::walls_around(hearth) {
+            let step = MasonryFlaw::Wall(wall.0 - hearth.0);
+            let text = read(Some(step), 0, empty);
+            assert!(places.insert(text.clone()), "{text}");
+        }
+        for (x, y, z, place) in [
+            (1, 0, -2, "下层，北墙靠东"),
+            (2, 0, -1, "下层，东墙靠北"),
+            (-1, 1, 2, "中层，南墙靠西"),
+            (1, 2, 1, "顶层，东南角"),
+        ] {
+            let wall = MasonryFlaw::Wall(IVec3::new(x, y, z));
+            let text = read(Some(wall), 0, empty);
+            let expected = format!("蜂窝窑窑膛 · 这里缺一块砖：{place}");
+            assert_eq!(text, expected);
+        }
+        let load = Chamber::builder().ready(3).cool(2).needs(Some(1300));
+        assert_eq!(
+            read(None, 1200, load.build()),
+            "蜂窝窑窑膛 · 1200°C，煤还能烧 20.0 小时 · 3 件还要烧 10 小时 · \
+             2 件不够热，至少要 1300°C · 点火，再关上窑门"
+        );
+        let done = Dome::builder().heat(1300).fired(Some(1300)).build();
+        let pit = FirePit::builder().pos(hearth).dome(Some(done));
+        let replica = Some(pit.fuel_minutes(0).build());
+        for flaw in [None, Some(MasonryFlaw::Unknown)] {
+            let text = shop.read(Aim::Dome {
+                hearth,
+                lit: false,
+                replica,
+                flaw,
+                chamber: Chamber::builder().ready(1).build(),
+            });
+            let expected = "烧好了，窑都加载、里面没有人挡着就出窑";
+            assert_eq!(text, format!("蜂窝窑窑膛 · {expected}"));
         }
     }
 

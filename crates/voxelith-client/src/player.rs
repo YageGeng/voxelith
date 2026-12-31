@@ -129,6 +129,9 @@ pub struct Motion {
     /// The part of the usual speed that the cold leaves over.
     #[builder(default = 1.)]
     pace: f64,
+    /// How much faster the ground lets somebody walk. It does nothing for whoever swims or flies.
+    #[builder(default = 1.)]
+    ground: f64,
     /// Whether any part of the body was in water at the last step.
     #[builder(default)]
     wet: bool,
@@ -480,8 +483,10 @@ impl Motion {
         } else {
             Self::WALK
         };
+        let ground = if self.wet { 1. } else { self.ground };
+        let pace = self.pace * ground;
         let mut delta =
-            direction.with_y(0.).normalize_or_zero() * speed * self.pace * dt;
+            direction.with_y(0.).normalize_or_zero() * speed * pace * dt;
         delta.y = if self.climbing {
             self.vertical_speed = 0.;
             input.direction.y * PlayerPose::CLIMB_SPEED * dt
@@ -715,6 +720,7 @@ impl Motion {
         // The server allows a body in the cold or in heavy armor no more than this.
         motion.pace = vitals.meters.as_ref().map_or(1., |vitals| vitals.pace())
             * player.inventory.pace(&content.0);
+        motion.ground = terrain.footing(motion.pose.position);
         // Whoever comes back beside a seam can already reach into a layer that is still on
         // its way, and has to wait for whatever is there to stand on.
         let feet = motion.pose.position;
@@ -1479,27 +1485,33 @@ mod tests {
     /// Metal on the body slows it down as much as the server expects, wood does not.
     #[test]
     fn heavy_armor_slows_every_step() {
-        let distance = |armor: Option<&str>| {
+        let distance = |armor: &[&str]| {
             let mut pool = Pool::new("base:water-fresh", DVec3::NEG_X);
             let world = pool.0.world_mut();
             let content =
                 std::sync::Arc::clone(&world.resource::<ClientContent>().0);
-            let worn = armor.and_then(|code| {
-                let item = content.items.id(code).unwrap();
-                ItemStack::fresh(item, 1, &content)
-            });
             let mut player = world.resource_mut::<ClientInventory>();
-            player.inventory.garments[2] = worn;
+            for code in armor {
+                let item = content.items.id(code).unwrap();
+                let def = content.items.def(item).unwrap();
+                let part = def.garment.as_ref().unwrap().slot.index();
+                player.inventory.garments[part] =
+                    ItemStack::fresh(item, 1, &content);
+            }
             8. - pool.advance(20).x
         };
-        let bare = distance(None);
+        let bare = distance(&[]);
+        let [leather, chains, plates] =
+            ["leather", "tin-bronze-chain", "iron-plate"]
+                .map(|kind| format!("base:{kind}-armor"));
         for (armor, share) in [
-            ("base:wooden-armor", 1.),
-            ("base:copper-scale-armor", 0.9),
-            ("base:tin-bronze-chain-armor", 0.9),
+            (&["base:wooden-armor"][..], 1.),
+            (&["base:copper-scale-armor"], 0.95),
+            (&[&*leather, &*chains], 0.9),
+            (&[&*leather, &*chains, &*plates], 0.85),
         ] {
-            let slow = distance(Some(armor)) / bare;
-            assert!((slow - share).abs() < 1e-6, "{armor}: {slow}");
+            let slow = distance(armor) / bare;
+            assert!((slow - share).abs() < 1e-6, "{armor:?}: {slow}");
         }
     }
 
@@ -1652,7 +1664,8 @@ mod tests {
         }
     }
 
-    /// One second of every way to move covers as much as the player is told.
+    /// One second of every way to move covers as much as the player is told. A road helps only
+    /// on dry land.
     #[test]
     fn every_speed_is_what_it_says() {
         let input = |sprint, down| {
@@ -1671,12 +1684,18 @@ mod tests {
             (3, input(false, 0.), PlayerPose::WADE_SPEED),
             (3, input(true, 0.), PlayerPose::SWIM_SPEED),
         ] {
-            let lake = |pos| Cell::lake(pos, depth);
-            let mut swimmer = Swimmer::new(lake, DVec3::new(0.5, 1., 0.5), 0.);
-            let start = swimmer.hold(input, 5).position;
-            let end = swimmer.hold(input, 60).position;
-            let covered = start.xz().distance(end.xz());
-            assert!((covered / speed - 1.).abs() < 0.01, "{speed}: {covered}");
+            for ground in [1., 1.3] {
+                let lake = |pos| Cell::lake(pos, depth);
+                let feet = DVec3::new(0.5, 1., 0.5);
+                let mut swimmer = Swimmer::new(lake, feet, 0.);
+                swimmer.motion.ground = ground;
+                let start = swimmer.hold(input, 5).position;
+                let end = swimmer.hold(input, 60).position;
+                let covered = start.xz().distance(end.xz());
+                let speed = if depth == 0 { speed * ground } else { speed };
+                let share = covered / speed;
+                assert!((share - 1.).abs() < 0.01, "{speed}: {covered}");
+            }
         }
     }
 

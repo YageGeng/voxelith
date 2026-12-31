@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use glam::IVec3;
+use glam::{DVec3, IVec3};
 use typed_builder::TypedBuilder;
 
 use super::{
@@ -12,8 +12,8 @@ use super::{
     ContentError, ItemId, ToolKind, WaterUse, def::Remap,
 };
 use crate::{
-    Aabb, BlockId, BlockPos, CHUNK_SIZE, CellState, ChunkCells, ChunkPos, Face,
-    Facing, LocalIndex, ShapeBox, Work,
+    Aabb, BlockId, BlockPos, CHUNK_SIZE, CellState, ChunkCells, ChunkPos,
+    Conveyor, Face, Facing, LocalIndex, ShapeBox, Work,
 };
 
 /// Share only ID-based attachment data with generators, independent of textures and drops.
@@ -24,6 +24,9 @@ pub struct BlockAttachments {
     kinds: Box<[BlockId]>,
     floors: Box<[bool]>,
     ceilings: Box<[bool]>,
+    /// What empties the container above it, and has no top that could carry anything else.
+    hoppers: Box<[bool]>,
+    containers: Box<[bool]>,
 }
 
 impl From<&BlockRegistry> for BlockAttachments {
@@ -32,11 +35,14 @@ impl From<&BlockRegistry> for BlockAttachments {
         let defs = &registry.defs;
         let kinds = registry.iter().map(|(id, _)| registry.kind(id));
         let ceilings = defs.iter().map(|def| def.solid_face(Face::Down));
+        let hopper = |def: &BlockDef| def.conveys() == Some(Conveyor::Hopper);
         Self::builder()
             .rules(defs.iter().map(|def| def.support.clone()).collect())
             .kinds(kinds.collect())
             .floors(defs.iter().map(BlockDef::supports).collect())
             .ceilings(ceilings.collect())
+            .hoppers(defs.iter().map(hopper).collect())
+            .containers(defs.iter().map(|it| it.container.is_some()).collect())
             .build()
     }
 }
@@ -54,11 +60,16 @@ impl BlockAttachments {
         let Some(rule) = self.rules.get(usize::from(block.0)) else {
             return false;
         };
+        let is = |table: &[bool], id: BlockId| {
+            table.get(usize::from(id.0)) == Some(&true)
+        };
         match rule {
             None => true,
-            Some(BlockSupport::Below) => below
-                .blocks()
-                .any(|id| self.floors.get(usize::from(id.0)) == Some(&true)),
+            // A hopper has to be right below whatever it empties.
+            Some(BlockSupport::Below) => below.blocks().any(|id| {
+                is(&self.floors, id)
+                    || is(&self.hoppers, id) && is(&self.containers, block)
+            }),
             // A stem in water stands on the stem inside the cell below.
             Some(BlockSupport::BelowAny(ids)) => {
                 below.blocks().any(|id| ids.contains(&id))
@@ -311,6 +322,16 @@ impl BlockRegistry {
         shelter(one) == shelter(other)
     }
 
+    /// Check whether two blocks look alike to the air of a room and to the light that falls into
+    /// it. A crop that grows a little taller changes nothing there.
+    pub fn airs_alike(&self, one: BlockId, other: BlockId) -> bool {
+        one == other
+            || self
+                .shut(one)
+                .zip(self.shut(other))
+                .is_some_and(|(one, other)| one.airs_like(other))
+    }
+
     /// Choose the look of a block that a player puts down while facing this way.
     pub fn faced(&self, block: BlockId, facing: Facing) -> Option<BlockId> {
         let def = self.def(block)?;
@@ -362,6 +383,23 @@ impl BlockRegistry {
         own.looks.get(mask).copied().unwrap_or(block)
     }
 
+    /// Tell how fast the ground lets a player walk whose feet are here, by the same rule on both
+    /// ends. A jump goes on as fast as the ground below it.
+    pub fn footing(
+        &self,
+        feet: DVec3,
+        block: impl Fn(BlockPos) -> Option<BlockId>,
+    ) -> f64 {
+        /// Feet stand just above the ground, and jumps are not higher than the other two.
+        const BELOW: [f64; 3] = [0.1, 1., 2.];
+        let ground = BELOW.into_iter().find_map(|down| {
+            let def =
+                self.def(block(BlockPos::from(feet - DVec3::Y * down))?)?;
+            def.solid.then_some(def.pace)
+        });
+        ground.map_or(1., Into::into)
+    }
+
     /// Check whether anything above a cell keeps the rain off it.
     ///
     /// A layer that is not loaded counts as a roof, so nothing gets wet unseen.
@@ -402,8 +440,7 @@ impl BlockRegistry {
         self.def(cell.block).zip(self.def(inner)).is_some_and(
             |(outer, inner)| {
                 if outer.is_kiln() {
-                    let raw = inner.craft.as_ref();
-                    return raw.is_some_and(|raw| raw.fires_into.is_some());
+                    return inner.fires_in_pit().is_some();
                 }
                 if outer.soil().is_some() {
                     return inner.is_potted();

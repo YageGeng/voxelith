@@ -575,6 +575,10 @@ pub struct BlockCraft {
     /// What a kiln makes of this raw piece.
     #[builder(default)]
     pub fires_into: Option<BlockId>,
+    /// How hot the fire has to be for that, in degrees Celsius. A pit is only hot enough for
+    /// clay, which asks for nothing.
+    #[builder(default)]
+    pub fires_at: u16,
     /// Covers a raw piece, which stays in the same cell until it is fired.
     #[builder(default)]
     pub(crate) kiln: bool,
@@ -639,6 +643,9 @@ pub struct BlockDef {
     /// Whether this lies on the ground above some ore, which is worth a mark on the map.
     #[builder(default)]
     pub ore_trace: bool,
+    /// How fast everybody walks on top of it, next to bare ground.
+    #[builder(default = 1.)]
+    pub pace: f32,
     /// How well the block keeps the warmth in, from zero to one.
     #[builder(default)]
     pub insulation: f32,
@@ -725,6 +732,7 @@ impl BlockDef {
             porous: _,
             climbable: _,
             ore_trace: _,
+            pace: _,
             insulation: _,
             cellar_wall: _,
             ground: _,
@@ -862,6 +870,7 @@ impl BlockCraft {
         let Self {
             fires_into,
             worked,
+            fires_at: _,
             work: _,
             kiln: _,
             soil: _,
@@ -888,6 +897,13 @@ impl Quotable for BlockDef {
         }
         if field == "bedding" && self.bedding() > 0. {
             return Some(self.bedding().to_string());
+        }
+        if field == "degrees" {
+            let needs = self.fires().map(|(_, needs)| needs)?;
+            return (needs > 0).then(|| needs.to_string());
+        }
+        if field == "faster" && self.pace > 1. {
+            return Some(Self::percent(self.pace - 1.).to_string());
         }
         let days = || {
             let [min, max] = self.timed().filter(|_| field == "days")?.days;
@@ -1048,6 +1064,18 @@ impl BlockDef {
         self.craft.as_ref()?.bellows
     }
 
+    /// Name what a kiln makes of this raw piece, and the heat that it takes.
+    pub fn fires(&self) -> Option<(BlockId, u16)> {
+        let craft = self.craft.as_ref()?;
+        Some((craft.fires_into?, craft.fires_at))
+    }
+
+    /// Name what a pit makes of this raw piece. It gets no hotter than any coal does.
+    pub fn fires_in_pit(&self) -> Option<BlockId> {
+        self.fires()
+            .and_then(|(made, needs)| (needs == 0).then_some(made))
+    }
+
     /// Tell how high the working face of an anvil is, in pixels.
     pub fn working_face(&self) -> u8 {
         let tops = self.shape.boxes().iter().map(|part| part.max[1]);
@@ -1090,15 +1118,48 @@ impl BlockDef {
     }
 
     /// Check whether this block keeps the air from passing through one of its sides.
+    ///
+    /// Nobody can shut the groove of a channel or a gate, so it lets no air pass at all. A
+    /// greenhouse stays closed when the water comes in below its wall. Gutters are thinner
+    /// than that and leave a hole.
     pub fn seals(&self, face: Face) -> bool {
-        self.fluid || !self.porous && self.solid_face(face)
+        self.fluid || self.is_ditch() || !self.porous && self.solid_face(face)
+    }
+
+    /// Tell whether this is a channel or a gate for one, whose bottom is as thick as a floor.
+    pub(crate) fn is_ditch(&self) -> bool {
+        self.flow().is_some() && self.solid_face(Face::Down)
+    }
+
+    /// Tell whether this is a cover of snow, which comes and goes with the winter. Ice closes over
+    /// plants as well, but stays where somebody has put it.
+    pub(crate) fn is_snow_cover(&self) -> bool {
+        self.buries && self.replaceable
+    }
+
+    /// Compare everything that a search for the walls of a room reads.
+    pub(super) fn airs_like(&self, other: &Self) -> bool {
+        let sides = |it: &Self| {
+            Face::ALL.map(|face| (it.seals(face), it.passes_light(face)))
+        };
+        let wall = |it: &Self| {
+            let door = (it.toggles().is_some(), it.half(Face::Down).is_some());
+            (it.cellar_wall, it.is_ditch(), it.is_snow_cover(), door)
+        };
+        sides(self) == sides(other)
+            && wall(self) == wall(other)
+            && self.insulation.to_bits() == other.insulation.to_bits()
     }
 
     /// List the sides that let no light through, as a mask in the order of [`Face::ALL`].
     ///
-    /// Transmissive cubes, which include air, only weaken the light.
+    /// Transmissive cubes, which include air, only weaken the light, and thin panes of glass do
+    /// not even that.
     pub fn dark_faces(&self) -> u8 {
-        if self.shape.is_full() && self.light_opacity < Self::OPAQUE {
+        let clear = self.art.render == RenderLayer::Translucent
+            && self.light_opacity == 0;
+        let weak = self.shape.is_full() && self.light_opacity < Self::OPAQUE;
+        if clear || weak {
             0
         } else {
             self.shape.covered_faces()

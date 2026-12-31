@@ -1,0 +1,15 @@
+{
+  "code": "dyes",
+  "order": 56,
+  "icon": "dye-red",
+  "about": [
+    {
+      "tag": "dyes"
+    },
+    "plaster-white",
+    "cloth-white",
+    {
+      "tag": "dyed-blocks"
+    }
+  ]
+}

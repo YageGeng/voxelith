@@ -96,7 +96,10 @@ impl Label<'_> {
         Some(parts)
     }
 
-    /// Name everything that a station takes. Nothing more goes into a full trough.
+    /// So many names fit into one label. The handbook has them all.
+    const WANTED: usize = 7;
+
+    /// Name what a station takes. Nothing more goes into a full trough.
     fn wanted(&self, block: BlockId) -> Option<String> {
         let (content, locale) = (self.content, self.locale);
         let mut wanted: Vec<_> = content
@@ -119,8 +122,15 @@ impl Label<'_> {
         if wanted.is_empty() {
             return None;
         }
+        let more = wanted.len() > Self::WANTED;
+        wanted.truncate(Self::WANTED);
         let wanted = wanted.join(locale.text("handbook.comma"));
-        Some(locale.format("station.wants", &[("items", wanted)]))
+        let key = if more {
+            "station.wants_more"
+        } else {
+            "station.wants"
+        };
+        Some(locale.format(key, &[("items", wanted)]))
     }
 
     /// Count the voxels that are left to do, and ask for what the main hand has to hold.
@@ -178,8 +188,8 @@ mod tests {
                 "quern",
                 None,
                 None,
-                "石磨 · 手拿鹿角、骨头、玉米、谷粒、石灰石块、贝壳来用",
-                "Quern · Use it with Antler, Bone, Corn, Grain, Limestone Chunk, Seashells",
+                "石磨 · 手拿鹿角、骨头、水泥熟料、玉米、谷粒、石灰石块、贝壳等来用",
+                "Quern · Use it with Antler, Bone, Cement Clinker, Corn, Grain, Limestone Chunk, Seashells and more",
             ),
             (
                 "quern",
@@ -283,7 +293,8 @@ mod tests {
         };
         let block = content.blocks.id("base:quern").unwrap();
         let grinds = "石磨 · 按住右键：谷粒 ×2 → 面粉 ×2";
-        let wants = "石磨 · 手拿鹿角、骨头、玉米、谷粒、石灰石块、贝壳来用";
+        let wants =
+            "石磨 · 手拿鹿角、骨头、水泥熟料、玉米、谷粒、石灰石块、贝壳等来用";
         for (main, expected) in [(None, grinds), (stack("planks"), wants)] {
             let world = app.world_mut();
             let mut player = world.resource_mut::<ClientInventory>();

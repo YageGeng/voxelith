@@ -1,9 +1,10 @@
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockDef, BlockId, BlockPos, CellState, ChestSlots, Container, Content,
-    Duct, Face, Facing, Feat, FireState, GameMode, HeldSlot, ItemStack, Ray,
-    RetortDef, ToolKind, WorldBorder,
+    BlockDef, BlockId, BlockPos, BlockRegistry, CellState, ChestSlots,
+    Container, Content, DomeDef, Duct, Face, Facing, Feat, FireContent,
+    FireState, GameMode, HeldSlot, ItemStack, Ray, RetortDef, ToolKind,
+    WorldBorder,
 };
 use voxelith_protocol::{Carrying, PlaceBlock, PlayerPose};
 
@@ -238,17 +239,28 @@ impl Reach<'_> {
         block: BlockId,
         old: BlockId,
     ) -> bool {
-        self.players.iter().any(|(pose, ..)| {
-            let body = pose.bounds();
-            let touches = |block| {
-                body.intersects(|at, out| {
-                    if at == pos {
-                        self.content.blocks.collision_boxes(block, pos, out);
-                    }
-                })
-            };
-            touches(block) && !touches(old)
-        })
+        let blocks = &self.content.blocks;
+        self.players
+            .iter()
+            .any(|(pose, ..)| Self::grows_into(blocks, pose, pos, [old, block]))
+    }
+
+    /// Tell the same for a single body and a cell with these blocks, the old one first.
+    pub(crate) fn grows_into(
+        blocks: &BlockRegistry,
+        pose: &PlayerPose,
+        pos: BlockPos,
+        [old, block]: [BlockId; 2],
+    ) -> bool {
+        let body = pose.bounds();
+        let touches = |block| {
+            body.intersects(|at, out| {
+                if at == pos {
+                    blocks.collision_boxes(block, pos, out);
+                }
+            })
+        };
+        touches(block) && !touches(old)
     }
 
     /// Tell whether a fence beside these new blocks would reach out into a player.
@@ -418,35 +430,70 @@ impl Edits<'_, '_> {
 
     /// Require that no furnace around a cell, or on top of it, still waits for a part of itself
     /// to load. Only then it is known which of its walls the last firing has cracked, and until
-    /// then nobody takes any of them away or puts this block there.
+    /// then nobody takes any of them away or puts this block there. A walled kiln has not turned
+    /// its load into anything before that either, so nobody moves a raw piece in there.
     pub(crate) fn settled(
         &self,
         pos: BlockPos,
         block: BlockId,
     ) -> Result<(), Why> {
-        let Some(def) = self.terrain.fires.blocks.retort else {
-            return Ok(());
+        let FireContent { retort, dome, .. } = self.terrain.fires.blocks;
+        let blocks = &self.content().blocks;
+        // The upper half of a door takes the lower one along.
+        let half = blocks.def(block).and_then(BlockDef::partner);
+        let half = half.map_or(block, |half| half.block);
+        let part = [block, half].into_iter().any(|it| {
+            let kind = blocks.kind(it);
+            retort.is_some_and(|def| def.matters(kind))
+                || dome.is_some_and(|def| def.matters(kind))
+        });
+        let raw = |block: BlockId| {
+            let def = self.content().blocks.def(block);
+            def.is_some_and(|def| def.fires().is_some())
         };
-        let part = def.matters(self.content().blocks.kind(block));
         let above = BlockPos(pos.0 + IVec3::Y);
-        let mut grates = RetortDef::grates_around(pos).chain([above]);
         let border = WorldBorder(self.rules.border);
         let chunks = &self.terrain.chunks;
-        let waits = |grate| match chunks.fire(grate) {
+        // Of a furnace that nobody sees, only the right block can be a part.
+        let comes = |middle| {
+            border.contains_block(middle) && self.loader.awaits(middle, chunks)
+        };
+        let bakes = |grate| match chunks.fire(grate) {
             Some(FireState::Retort(inside)) => inside.worn > 0.,
             _ => {
                 let lost = self.terrain.fires.weathered.get(&grate);
-                let comes = || {
-                    border.contains_block(grate)
-                        && self.loader.awaits(grate, chunks)
-                };
-                lost.is_some_and(|it| *it > 0.) || part && comes()
+                lost.is_some_and(|it| *it > 0.) || part && comes(grate)
             },
         };
-        if grates.any(waits) {
+        // A raw piece belongs to a kiln only if it stands inside, bare or covered like in a pit.
+        let there = self.terrain.cell(pos);
+        let held = raw(block) || there.is_some_and(|it| raw(it.occupant()));
+        let fires = |hearth| {
+            let mut walls = DomeDef::walls_around(hearth);
+            let mut chamber = DomeDef::chamber_around(hearth);
+            let inside = held && chamber.any(|at| at == pos);
+            let built = hearth == pos || walls.any(|at| at == pos);
+            match chunks.fire(hearth) {
+                // Everything else around it may go, or nobody could make room for its load.
+                Some(FireState::Dome(dome)) => {
+                    dome.fired.is_some() && (inside || built)
+                },
+                _ => (inside || built && part) && comes(hearth),
+            }
+        };
+        let grates = retort.map(|_| RetortDef::grates_around(pos));
+        let mut grates = grates.into_iter().flatten().chain([above]);
+        let hearths = dome.map(|_| DomeDef::hearths_around(pos));
+        let mut hearths = hearths.into_iter().flatten();
+        if grates.any(bakes) || hearths.any(fires) {
             return Err(Why::Rule("some parts of the furnace are not loaded"));
         }
-        Ok(())
+        // Whatever stands on this one falls with it, up to a hearth or a piece in a kiln.
+        let falls = self
+            .terrain
+            .block(above)
+            .filter(|&it| blocks.def(it).is_some_and(BlockDef::stands));
+        falls.map_or(Ok(()), |it| self.settled(above, it))
     }
 
     /// Open or close a block with both of its halves, whoever asks for it.

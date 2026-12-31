@@ -8,9 +8,9 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, Bloomery, BloomeryAction, CellState, Chunk, ChunkPos,
-    ColumnPos, Content, ContentError, Feat, FireContent, FireState, Forge,
-    ForgeAction, Hearth, ItemStack, KilnAction, Lighter, PileAction, PitAction,
-    Retort, RetortAction, RetortSpot, Span,
+    ColumnPos, Content, ContentError, DomeAction, Feat, FireContent, FireState,
+    Forge, ForgeAction, Hearth, ItemStack, KilnAction, Lighter, PileAction,
+    PitAction, Retort, RetortAction, RetortSpot, Span,
 };
 use voxelith_protocol::{FirePit, ForgeWork};
 
@@ -44,6 +44,12 @@ pub(crate) struct Fires {
     // shortcut: a stop of the server right then forgets it, since no chunk saves it any more.
     #[builder(default, setter(skip))]
     pub(crate) weathered: HashMap<BlockPos, f32>,
+    /// Hearths of walled kilns that are new, or whose firing has just come to its end.
+    #[builder(default, setter(skip))]
+    pub(crate) domes: HashSet<BlockPos>,
+    /// Those with a changed part, until the whole edit is done.
+    #[builder(default, setter(skip))]
+    pub(crate) touched_domes: HashSet<BlockPos>,
 }
 
 impl TryFrom<&Content> for Fires {
@@ -123,6 +129,9 @@ impl Fires {
         if blocks.retort.is_some_and(|def| def.is_grate(block)) {
             self.weathered.entry(pos).or_default();
         }
+        if blocks.dome.is_some_and(|def| def.is_hearth(block)) {
+            self.domes.insert(pos);
+        }
         if shown(block) {
             self.pits
                 .entry(pos)
@@ -168,6 +177,7 @@ impl Fires {
         let mut swaps = Vec::new();
         let mut cooked = HashSet::new();
         let mut weathered = Vec::new();
+        let mut domes = Vec::new();
         let blocks = terrain.fires.blocks;
         let flames = terrain.fires.active.values_mut().flatten();
         for (&pos, error) in flames {
@@ -197,6 +207,9 @@ impl Fires {
             if events.cooked && matches!(fire, FireState::Retort(_)) {
                 weathered.push(pos);
             }
+            if events.cooked && matches!(fire, FireState::Dome(_)) {
+                domes.push(pos);
+            }
             if events.cooked && fire.pot().is_some() {
                 tracing::debug!("the pot at {pos:?} is ready");
                 cooked.insert(pos);
@@ -215,6 +228,7 @@ impl Fires {
         for pos in weathered {
             terrain.fires.weathered.entry(pos).or_default();
         }
+        terrain.fires.domes.extend(domes);
         // The slots of a finished pot are gone from the screens of everybody.
         if !cooked.is_empty() {
             for mut player in &mut players {
@@ -321,6 +335,10 @@ impl Fires {
                     },
                     _ => None,
                 })
+                .dome(match fire {
+                    FireState::Dome(inside) => Some(inside.rounded()),
+                    _ => None,
+                })
                 .pile(match fire {
                     FireState::Pile(pile) => Some(pile.rounded()),
                     _ => None,
@@ -332,6 +350,11 @@ impl Fires {
                     && pit.fuel_minutes == replica.fuel_minutes
                 {
                     pit.retort = Some(now.steadied(&old));
+                }
+                if let (Some(now), Some(old)) = (pit.dome, replica.dome)
+                    && pit.fuel_minutes == replica.fuel_minutes
+                {
+                    pit.dome = Some(now.steadied(&old));
                 }
                 replica.set_if_neq(pit);
             } else {
@@ -383,6 +406,12 @@ impl Edits<'_, '_> {
                 return matches!(
                     action,
                     Some(Ok(RetortAction::Light(Lighter::Drill(_))))
+                );
+            }
+            if let Some(FireState::Dome(_)) = fire {
+                return matches!(
+                    self.dome_action(pos, Some(drill)),
+                    Some(Ok(DomeAction::Light(Lighter::Drill(_))))
                 );
             }
             let Some(view) = fire.and_then(|fire| fire.view(lit, &blocks))

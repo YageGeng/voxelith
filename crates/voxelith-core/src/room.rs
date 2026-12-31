@@ -39,6 +39,9 @@ pub struct Room {
     pub cells: usize,
     /// Every side where the sky shines in through a window.
     pub sunlit: Box<[AirSide]>,
+    /// The share of the ceiling through which the sky shines, from zero to one.
+    #[builder(default)]
+    pub glazed: f32,
     /// The mean insulation of all sides that hold the air, from zero to one.
     pub insulation: f32,
     /// The first side with a wall that no cellar can have. Doors are no walls.
@@ -54,6 +57,7 @@ impl Quotable for Room {
     fn rule(field: &str) -> Option<f64> {
         Some(match field {
             "limit" => Self::LIMIT.into(),
+            "glass" => Self::GREENHOUSE.into(),
             _ => return None,
         })
     }
@@ -76,6 +80,8 @@ impl Quotable for CellarFlaw {
 impl Room {
     /// The most cells along any axis of a room that holds its warmth.
     pub const LIMIT: i32 = 14;
+    /// How many degrees warmer it gets below a ceiling of nothing but glass.
+    pub const GREENHOUSE: f32 = 10.;
     /// The most cells along any axis of a cellar.
     pub const CELLAR: i32 = 32;
     /// How fast food spoils in a cellar at most, compared with a box at 20 °C.
@@ -87,6 +93,16 @@ impl Room {
     /// Tell a room that people can warm up from a hall, which is only good for a cellar.
     pub fn is_warm(&self) -> bool {
         self.span.size().max_element() <= Self::LIMIT
+    }
+
+    /// Tell how many degrees warmer plants have it in here than outside, which takes a small
+    /// room and glass above it.
+    pub fn greenhouse(&self) -> f32 {
+        if self.is_warm() {
+            Self::GREENHOUSE * self.glazed
+        } else {
+            0.
+        }
     }
 
     /// Name the first thing that keeps this space from being a cellar.
@@ -123,6 +139,15 @@ impl Space {
         match self {
             Self::Closed(room) => room.cellar(),
             _ => None,
+        }
+    }
+
+    /// Tell how many degrees glass adds in here, unless part of the space is not loaded.
+    pub fn greenhouse(&self) -> Option<f32> {
+        match self {
+            Self::Closed(room) => Some(room.greenhouse()),
+            Self::Unknown => None,
+            Self::Filled | Self::Drafty => Some(0.),
         }
     }
 }
@@ -462,6 +487,7 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
         let mut sunlit = Vec::new();
         // Doubles add up these few digits exactly, whatever the order.
         let (mut walls, mut warmth) = (0_u32, 0_f64);
+        let mut ceiling = 0_u32;
         let mut unfit: Option<AirSide> = None;
         let mut doors = Vec::new();
         let order = |&(pos, face): &AirSide| (pos.0.to_array(), face as u8);
@@ -495,17 +521,20 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
                     },
                     Side::Shut(wall) => {
                         walls += 1;
+                        ceiling += u32::from(face == Face::Up);
                         warmth += f64::from(wall.insulation);
-                        // Only a whole transparent block closes a side and passes light,
-                        // so it is always the one next to the cell.
+                        // A pane stands in the cell itself, and a block of glass beside it.
+                        let own = def.seals(face);
+                        let outside =
+                            if own { next } else { next + face.normal() };
                         if wall.passes_light(face.opposite())
                             && wall.passes_light(face)
-                            && self.shines_into(next + face.normal(), face)
+                            && self.shines_into(outside, face)
                         {
                             sunlit.push((BlockPos(cell), face));
                         }
-                        if wall.toggles().is_some() {
-                            let own = def.seals(face);
+                        // Nobody walks through the gate of a channel.
+                        if wall.toggles().is_some() && !wall.is_ditch() {
                             let mut foot = if own { cell } else { next };
                             foot.y -=
                                 i32::from(wall.half(Face::Down).is_some());
@@ -529,8 +558,11 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
         } else {
             // Every start finds the windows in another order.
             sunlit.sort_unstable_by_key(order);
+            let panes = sunlit.iter().filter(|(_, face)| *face == Face::Up);
+            let glazed = panes.count() as f32 / ceiling.max(1) as f32;
             Space::Closed(
                 Room::builder()
+                    .glazed(glazed)
                     .span(span)
                     .cells(trail.len())
                     .sunlit(sunlit.into())
@@ -547,14 +579,17 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
     fn shines_into(&mut self, outside: IVec3, face: Face) -> bool {
         // The search comes first, because it notes all cells that it looks at.
         self.sees_sky(outside)
-            && self
-                .look(outside)
-                .is_some_and(|def| def.passes_light(face.opposite()))
+            && self.look(outside).is_some_and(|def| {
+                def.is_snow_cover() || def.passes_light(face.opposite())
+            })
     }
 
     /// Check for daylight, which comes in from above and only has to get through the blocks.
+    /// Snow comes and goes, and must not decide what a room is.
     fn sees_sky(&mut self, cell: IVec3) -> bool {
-        self.rises(cell, BlockDef::passes_light)
+        self.rises(cell, |def, face| {
+            def.is_snow_cover() || def.passes_light(face)
+        })
     }
 
     /// Search upwards from a cell for the first block with a side that lets nothing pass.
@@ -699,7 +734,8 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
 ///
 /// Nothing happens without a question: a change only drops the answers that it may touch.
 /// The owner reports all changes of the terrain that [`Self::survey`] reads.
-#[derive(Debug, Default)]
+#[derive(Debug, TypedBuilder)]
+#[builder(field_defaults(default))]
 pub struct Rooms {
     /// Each answer is listed under all columns in its reach, which are nine at most.
     /// The oldest comes first. Closed spaces stay until something changes there, because
@@ -710,6 +746,15 @@ pub struct Rooms {
     adrift: Option<Arc<Survey>>,
     /// The ways out from single cells of drafty spaces, the oldest first.
     drafts: Vec<Draft>,
+    /// How many spaces had to be searched so far, for whoever has to share its time.
+    searches: usize,
+}
+
+impl Default for Rooms {
+    /// Start without any answer.
+    fn default() -> Self {
+        Self::builder().build()
+    }
 }
 
 impl Rooms {
@@ -731,6 +776,7 @@ impl Rooms {
         if let Some(survey) = known.find(|survey| survey.contains(pos)) {
             return Arc::clone(survey);
         }
+        self.searches += 1;
         let survey = Arc::new(Survey::new(pos, blocks, &layer));
         if layer(pos.chunk()).is_some() {
             self.remember(&survey);
@@ -738,6 +784,11 @@ impl Rooms {
             self.adrift = Some(Arc::clone(&survey));
         }
         survey
+    }
+
+    /// Tell how many spaces had to be searched so far.
+    pub fn searches(&self) -> usize {
+        self.searches
     }
 
     /// Describe the space around a cell, with the way out of a drafty one from this very cell.

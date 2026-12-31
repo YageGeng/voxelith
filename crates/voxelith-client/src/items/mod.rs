@@ -10,8 +10,8 @@ use crate::session::SessionResources;
 use bevy::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Content, Face, Gear, ItemDef, ItemId, ItemStack, RenderLayer, ShapeBox,
-    VoxelFace,
+    Content, Dye, Face, Gear, ItemDef, ItemId, ItemStack, RenderLayer,
+    ShapeBox, VoxelFace,
 };
 use voxelith_light::PackedLight;
 use voxelith_mesh::{
@@ -58,6 +58,16 @@ pub(crate) struct ItemVisuals {
 pub(crate) struct ItemLook {
     pub(crate) item: ItemId,
     stage: Stage,
+    /// The color of clothes, which all have the shape of the plain ones.
+    tint: Option<Dye>,
+}
+
+impl From<(ItemId, Stage)> for ItemLook {
+    /// Show an item in one of its states and in its own colors.
+    fn from((item, stage): (ItemId, Stage)) -> Self {
+        let tint = None;
+        Self { item, stage, tint }
+    }
 }
 
 /// The states of items that look like something else.
@@ -81,8 +91,7 @@ enum Stage {
 impl From<ItemId> for ItemLook {
     /// Most things look the same all the time.
     fn from(item: ItemId) -> Self {
-        let stage = Stage::Rest;
-        Self { item, stage }
+        (item, Stage::Rest).into()
     }
 }
 
@@ -105,8 +114,16 @@ impl ItemLook {
             (hot > 0 && content.heats(item).is_some())
                 .then_some(Stage::Hot(hot))
         };
-        let stage = stage.unwrap_or_default();
-        Self { item, stage }
+        Self {
+            item,
+            stage: stage.unwrap_or_default(),
+            tint: stack.tint,
+        }
+    }
+
+    /// Forget the color, which no shape depends on.
+    fn plain(self) -> Self {
+        Self { tint: None, ..self }
     }
 
     /// Tell how a crucible with some metal looks. Once it glows, every metal does so alike.
@@ -120,18 +137,12 @@ impl ItemLook {
 
     /// Pick the float of a rod instead of the rod itself.
     pub(crate) fn float(rod: ItemId) -> Self {
-        Self {
-            item: rod,
-            stage: Stage::Float,
-        }
+        (rod, Stage::Float).into()
     }
 
     /// Pick a pan that both hands hold.
     pub(crate) fn panning(pan: ItemId) -> Self {
-        Self {
-            item: pan,
-            stage: Stage::Washed,
-        }
+        (pan, Stage::Washed).into()
     }
 
     /// Pick one of this many models. Only a full draw shows the last one.
@@ -149,7 +160,7 @@ impl ItemLook {
             0 => Stage::Rest,
             _ => Stage::Drawn(stage),
         };
-        Self { item, stage }
+        (item, stage).into()
     }
 }
 
@@ -190,6 +201,11 @@ impl ItemVisuals {
     // Depths in blocks, two texels for a whole picture and one for a single stalk.
     const PICTURE: f32 = 1. / 16.;
     const STALK: f32 = 1. / 32.;
+
+    /// Find the shape of a look, which no color changes.
+    fn shape(&self, look: ItemLook) -> Option<&ItemShape> {
+        self.shapes.get(&look.plain())
+    }
 
     /// Resolve isolated models and thick pictures once per negotiated item table.
     pub(crate) fn new(
@@ -261,13 +277,13 @@ impl ItemVisuals {
                     Stage::Drawn(_) => Grip::Drawn,
                     _ => shape.grip,
                 };
-                shapes.insert(ItemLook { item, stage }, shape);
+                shapes.insert((item, stage).into(), shape);
             }
             for (stage, model) in Self::metal(item, def, content, atlas) {
                 let shape = def.model.as_deref().map(|it| &it.shape);
                 let mut shape = ItemShape::new(def, model, shape, frame);
                 shape.glows = matches!(stage, Stage::Hot(_));
-                shapes.insert(ItemLook { item, stage }, shape);
+                shapes.insert((item, stage).into(), shape);
             }
             // The float is a thing of its own, however long the rod is.
             if let Some(float) = def.gear().and_then(Gear::float) {
@@ -551,7 +567,7 @@ mod tests {
                     _ if float => Stage::Float,
                     _ => Stage::Drawn(index),
                 };
-                ItemLook { item, stage }
+                ItemLook::from((item, stage))
             });
             looks
                 .zip(def.models())
@@ -711,6 +727,45 @@ mod tests {
         }
     }
 
+    /// Dyed clothes on the ground and in the hand have their color, in the same shape as all
+    /// others, which keep their own.
+    #[test]
+    fn dyes_color_what_lies_around() {
+        let mut session = Harness::bundled(None);
+        session.equip("base:gambeson");
+        session.0.insert_resource(Harness::skin()).update();
+        let (drop, [layer]) = session.spawn_drop("base:gambeson");
+        let plain = Terrain::unpack(session.layer_mesh(layer));
+        assert!(plain.colors.iter().all(|it| *it == PackedTint::WHITE));
+        for tint in [Some(Dye::Red), Some(Dye::Sky), None] {
+            let world = session.0.world_mut();
+            world.get_mut::<DroppedItem>(drop).unwrap().stack.tint = tint;
+            let mut player = session.player();
+            player.inventory.hotbar[0].as_mut().unwrap().tint = tint;
+            session.0.update();
+            session.0.update();
+            let world = session.0.world_mut();
+            let mut shown = world.query::<&ItemMesh>();
+            let looks: Vec<_> = shown.iter(world).collect();
+            assert!(looks.len() > 1);
+            assert!(looks.iter().all(|it| it.look.tint == tint), "{tint:?}");
+            let expected = tint.map_or(PackedTint::WHITE, |dye| {
+                let [red, green, blue] = dye.rgb();
+                let color = Color::srgb_u8(red, green, blue).to_linear();
+                color.to_vec3().to_array().into()
+            });
+            let layers: Vec<_> = looks
+                .iter()
+                .flat_map(|it| it.layers.into_iter().flatten())
+                .collect();
+            for layer in layers {
+                let mesh = Terrain::unpack(session.layer_mesh(layer));
+                assert!(mesh.colors.iter().all(|it| *it == expected));
+                assert_eq!(mesh.uvs, plain.uvs);
+            }
+        }
+    }
+
     /// The hand shows the metal as well, before the eye and on the body.
     #[test]
     fn hands_show_hot_metal() {
@@ -765,7 +820,7 @@ mod tests {
                 0 => Stage::Rest,
                 _ => Stage::Drawn(stage),
             };
-            assert_eq!(look, ItemLook { item, stage }, "{models} {power}");
+            assert_eq!(look, (item, stage).into(), "{models} {power}");
         }
         assert_eq!(ItemLook::from(item).stage, Stage::Rest);
     }

@@ -1,0 +1,15 @@
+{
+  "blocks": ["power-loom"],
+  "part": "machine",
+  "shaft": "side",
+  "model": "power/loom-crank",
+  "slide": {"model": "power/loom-batten", "reach": 3},
+  "machine": {
+    "labor": "weave",
+    "kw": 1,
+    "rated_rpm": 60,
+    "least_rpm": 15,
+    "station": "power-loom",
+    "pace": 4
+  }
+}

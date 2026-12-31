@@ -1,5 +1,7 @@
 # 水车与作坊网络（时代 IV 切片 6，M9d）
 
+> 部分现行：版本号以[材料工业与纺织进阶设计](2026-12-31-materials-and-textiles-design.md)第 11 节为准。
+
 2026-12-31 由 Geng 派发。上位设计是 09 号《机械动力系统设计》第 3.2、5、7、12、13 节和 21 号《时代 IV 做扎实计划》（第 2 节切片 6、第 4 节第 10 条，全部按建议执行），都在仓库外。前面是[齿轮传动](2026-12-30-gearing-and-line-shafts-design.md)、[制革和木桶](2026-12-30-tanning-and-barrels-design.md)和[钢与淬火](2026-12-30-steel-and-quenching-design.md)。本文只写这一片怎么落地。
 
 ## 1. 范围和出口

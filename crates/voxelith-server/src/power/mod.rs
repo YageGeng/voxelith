@@ -26,6 +26,7 @@ use voxelith_core::{
 use voxelith_protocol::EngineState;
 
 use crate::ChunkMap;
+pub(crate) use run::Bystanders;
 use upkeep::Chore;
 use water::{Paddle, Pump};
 

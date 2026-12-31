@@ -1,0 +1,10 @@
+{
+  "code": "bricks-cracked",
+  "no_item": true,
+  "drops": [{"item": "clay", "count": [2, 2], "chance": 1.0}],
+  "hardness": 3.0,
+  "tool": "pickaxe",
+  "tier": 0,
+  "solid": true,
+  "textures": {"all": "block/bricks_cracked"}
+}

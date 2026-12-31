@@ -311,7 +311,7 @@ impl Mining {
                 let sown = crop.is_some_and(|crop| crop.is_ripe(block));
                 edits.mine(at, player, tool);
                 if ripe && sown {
-                    edits.reports.did(id, Feat::Harvest);
+                    edits.harvested(id, at);
                 }
             });
             return;
@@ -334,7 +334,7 @@ impl Mining {
         }
         if harvest {
             tracing::debug!("{id} harvested {pos:?}");
-            edits.reports.did(id, Feat::Harvest);
+            edits.harvested(id, pos);
         }
         self.complete(edits.content(), player);
     }

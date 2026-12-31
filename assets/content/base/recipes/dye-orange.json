@@ -1,0 +1,4 @@
+{
+  "ingredients": ["dye-red", "dye-yellow"],
+  "output": {"item": "dye-orange", "count": 2}
+}

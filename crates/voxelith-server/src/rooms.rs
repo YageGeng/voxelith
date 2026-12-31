@@ -1,22 +1,32 @@
 //! The closed spaces around containers and players, as the server knows them.
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockDef, BlockPos, BlockRegistry, ColumnPos, Exposure, Room, Rooms, Space,
-    Span, Survey,
+    BlockDef, BlockPos, BlockRegistry, ChunkPos, ColumnPos, Exposure, Face,
+    LocalIndex, Room, Rooms, Space, Span, Survey,
 };
-use voxelith_protocol::PlayerPose;
+use voxelith_protocol::{FarmView, PlayerPose};
 
 use crate::{
-    ChunkMap, PlayerInventory, fire::Fires, weather::Weather, world::Registry,
+    ChunkMap, PlayerInventory, fields::LayerFarms, fire::Fires,
+    weather::Weather, world::Registry,
 };
 
 /// Answers about spaces, which last until the terrain around them changes.
 ///
 /// Whoever changes resident terrain has to report it here, see [`Rooms::edit`].
 #[derive(Resource, Default, Deref, DerefMut)]
-pub(crate) struct ServerRooms(Rooms);
+pub(crate) struct ServerRooms {
+    #[deref]
+    rooms: Rooms,
+    /// Fields that have other glass above them, which nobody has heard of yet. Whatever else
+    /// happens to them until then goes along.
+    news: HashMap<ChunkPos, HashSet<LocalIndex>>,
+}
 
 impl ServerRooms {
     /// Describe the space around a cell of the resident terrain.
@@ -27,7 +37,7 @@ impl ServerRooms {
         blocks: &BlockRegistry,
     ) -> Arc<Survey> {
         let layer = |at| Some(&chunks.0.get(&at)?.cells);
-        self.0.survey(pos, blocks, layer)
+        self.rooms.survey(pos, blocks, layer)
     }
 
     /// Look for a cellar around a container and note down what it does to the food there.
@@ -57,6 +67,107 @@ impl ServerRooms {
             };
         }
         cellar
+    }
+
+    /// Look again at the glass above the farmland of a column, before an hour passes.
+    ///
+    /// Next to terrain that is not in memory the last answer stays. Whoever can talk to the
+    /// clients tells them later, see [`Self::take_news`].
+    pub(crate) fn glaze(
+        &mut self,
+        column: ColumnPos,
+        chunks: &mut ChunkMap,
+        blocks: &BlockRegistry,
+    ) {
+        for layer in ChunkPos::column_layers(column) {
+            let Some(chunk) = chunks.0.get(&layer) else {
+                continue;
+            };
+            let fields: Vec<_> =
+                chunk.farms.iter().map(|(&at, it)| (at, it.glass)).collect();
+            let news = fields.into_iter().filter_map(|(at, known)| {
+                let crop = BlockPos(layer.block(at).0 + IVec3::Y);
+                let glass = self.glass_above(crop, chunks, blocks)?;
+                #[expect(clippy::float_cmp, reason = "the same room again")]
+                (glass != known).then_some((at, glass))
+            });
+            let news: Vec<_> = news.collect();
+            if news.is_empty() {
+                continue;
+            }
+            tracing::debug!(
+                "{} fields at {layer:?} have other glass",
+                news.len()
+            );
+            let chunk = chunks.0.get_mut(&layer).expect("resident farmland");
+            for (at, glass) in news {
+                let farm = chunk.farms.get_mut(&at);
+                let farm = farm.expect("a record of this moment");
+                let old = FarmView::from(&*farm);
+                farm.glass = glass;
+                if FarmView::from(&*farm) != old {
+                    self.news.entry(layer).or_default().insert(at);
+                }
+            }
+            chunk.dirty = true;
+        }
+    }
+
+    /// Read what the clients have to hear of the fields with other glass above them.
+    pub(crate) fn take_news(&mut self, chunks: &ChunkMap) -> Vec<LayerFarms> {
+        let news = std::mem::take(&mut self.news).into_iter();
+        let views = news.filter_map(|(layer, fields)| {
+            let farms = &chunks.0.get(&layer)?.farms;
+            let views = fields.into_iter();
+            let views =
+                views.filter_map(|at| Some((at, farms.get(&at)?.into())));
+            Some((layer, views.collect()))
+        });
+        views.collect()
+    }
+
+    /// Look at the glass above all fields of these columns.
+    ///
+    /// This has to run before any terrain leaves and before the last save of a session. The next
+    /// hours can pass on the disk, where nobody sees the roof.
+    pub(crate) fn note_glass(
+        &mut self,
+        chunks: &mut ChunkMap,
+        blocks: &BlockRegistry,
+        concerned: impl Fn(ColumnPos) -> bool,
+    ) {
+        let layers = chunks.0.iter();
+        let fields = layers.filter(|(_, chunk)| !chunk.farms.is_empty());
+        let columns: HashSet<_> = fields
+            .map(|(pos, _)| pos.column())
+            .filter(|&column| concerned(column))
+            .collect();
+        for column in columns {
+            self.glaze(column, chunks, blocks);
+        }
+    }
+
+    /// Tell how many degrees warmer it is in this cell because of glass, if that is known.
+    ///
+    /// Fields in the open have nothing close above them, which is far cheaper to see than that
+    /// they are in no room.
+    pub(crate) fn glass_above(
+        &mut self,
+        pos: BlockPos,
+        chunks: &ChunkMap,
+        blocks: &BlockRegistry,
+    ) -> Option<f32> {
+        for up in 1..=Room::LIMIT {
+            let above = BlockPos(pos.0 + IVec3::Y * up);
+            if !above.in_world() {
+                break;
+            }
+            let def = blocks.def(chunks.block(above)?)?;
+            if def.seals(Face::Up) || def.seals(Face::Down) {
+                return self.around(pos, chunks, blocks).space.greenhouse();
+            }
+        }
+        Some(0.)
     }
 
     /// Bring the notes for all containers with food in these columns up to date.
@@ -185,5 +296,32 @@ impl Surroundings<'_> {
                 .soaking(soaking)
                 .build(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use voxelith_core::{BlockId, Chunk, Farm, FarmWater, Fertility};
+
+    use super::*;
+
+    /// Whatever has happened to a field since somebody saw other glass above it is in the news as
+    /// well, and a field that is gone is none.
+    #[test]
+    fn news_of_glass_are_up_to_date() {
+        let layer = ChunkPos(IVec3::new(0, 4, 0));
+        let [kept, gone] = [LocalIndex(7), LocalIndex(8)];
+        let mut chunks = ChunkMap::default();
+        chunks.0.insert(layer, Chunk::uniform(BlockId::AIR));
+        let mut rooms = ServerRooms::default();
+        rooms.news.insert(layer, HashSet::from([kept, gone]));
+        let mut farm = Farm::tilled(Fertility::Medium, FarmWater::Fresh(1), 0);
+        farm.glass = 10.;
+        farm.moisture = 1.;
+        let fields = &mut chunks.0.get_mut(&layer).unwrap().farms;
+        fields.insert(kept, farm);
+        let news = rooms.take_news(&chunks);
+        assert_eq!(news, [(layer, vec![(kept, FarmView::from(&farm))])]);
+        assert!(rooms.take_news(&chunks).is_empty());
     }
 }

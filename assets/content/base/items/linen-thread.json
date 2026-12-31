@@ -1,5 +1,6 @@
 {
   "code": "linen-thread",
+  "tags": ["weavable"],
   "texture": "item/linen_thread",
   "model": {
     "boxes": [

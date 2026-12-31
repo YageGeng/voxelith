@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockDef, BlockId, BlockPos, BlockRegistry, Coal, Content, Facing,
-    FireContent, FireEvents, GuideWriter, Hot, Ingredient, ItemId, ItemStack,
-    Lighter, content::Quotable,
+    BlockId, BlockPos, BlockRegistry, Coal, Content, FireContent, FireEvents,
+    GuideWriter, Hot, Ingredient, ItemId, ItemStack, Lighter, MasonryFlaw,
+    Wall, content::Quotable, masonry::Masonry,
 };
 
 /// Everything that a pack names for such a furnace.
@@ -24,9 +24,7 @@ pub struct RetortDef {
     /// The lower half of the door, shut and open, as it looks to the north.
     pub door: BlockId,
     pub ajar: BlockId,
-    pub walls: [Option<Wall>; RetortDef::GRADES],
-    /// What the heat leaves of a wall that breaks.
-    pub cracked: BlockId,
+    pub walls: [Option<Wall>; Wall::GRADES],
     /// Closes the casket.
     pub seal: ItemId,
     /// What turns iron into steel.
@@ -42,14 +40,6 @@ pub struct RetortDef {
     pub needs: u16,
     /// How hot metal in the casket is.
     pub degrees: u16,
-}
-
-/// One grade of refractory bricks.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Wall {
-    pub block: BlockId,
-    /// How likely each block breaks in one long firing.
-    pub breaks: f32,
 }
 
 /// Something to bake, always in whole batches.
@@ -98,21 +88,6 @@ pub struct Retort<S = ItemStack> {
     pub at: f64,
 }
 
-/// What is wrong with the furnace around a grate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RetortFlaw {
-    /// No casket stands on the grate.
-    Casket,
-    /// No side has a door.
-    Door,
-    /// The door is open.
-    Ajar,
-    /// There are no refractory bricks here, so many cells from the grate.
-    Wall(IVec3),
-    /// A part of it is too far away to tell more than that.
-    Unknown,
-}
-
 /// Which part of the furnace a click is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetortSpot {
@@ -130,7 +105,7 @@ pub struct RetortView<'a> {
     pub degrees: u16,
     /// Only counts for whoever wants to light it.
     #[builder(default)]
-    pub flaw: Option<RetortFlaw>,
+    pub flaw: Option<MasonryFlaw>,
     /// The player crouches, and does not mind to lose the time so far.
     #[builder(default)]
     pub careful: bool,
@@ -155,7 +130,7 @@ pub enum RetortAction {
 /// Why a click that means the furnace does nothing there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetortStop {
-    Flaw(RetortFlaw),
+    Flaw(MasonryFlaw),
     /// There is nothing in the casket.
     Empty,
     /// So many pieces of carbon are missing.
@@ -182,19 +157,6 @@ pub enum RetortStop {
     Cool,
     /// It is too hot to touch without tongs.
     Tongs,
-}
-
-impl RetortFlaw {
-    /// Name the text that explains it.
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Casket => "retort.casket",
-            Self::Door => "retort.door",
-            Self::Ajar => "retort.ajar",
-            Self::Wall(_) => "retort.wall",
-            Self::Unknown => "retort.unknown",
-        }
-    }
 }
 
 impl RetortStop {
@@ -240,17 +202,14 @@ impl Quotable for RetortDef {
 }
 
 impl RetortDef {
-    pub const GRADES: usize = 4;
     pub const CHARGES: usize = 4;
     /// Where the casket stands, seen from the grate.
     const CASKET: IVec3 = IVec3::Y;
-    /// How high the door is, which covers the grate and the casket.
-    const DOOR: i32 = 2;
 
     /// List all cells around the grate and the casket but those of a door to the north, layer
     /// by layer.
     fn shell() -> impl Iterator<Item = IVec3> {
-        Self::around().filter(|&at| !Self::is_door(at, IVec3::NEG_Z))
+        Self::around().filter(|&at| !Masonry::is_door(at, IVec3::NEG_Z))
     }
 
     /// List all cells around the grate and the casket, layer by layer from the ground.
@@ -284,17 +243,6 @@ impl RetortDef {
         Some(GuideWriter::chance(wall.breaks))
     }
 
-    /// Tell whether a door on this side of the grate fills a cell.
-    fn is_door(at: IVec3, side: IVec3) -> bool {
-        at.with_y(0) == side && at.y < Self::DOOR
-    }
-
-    /// Tell how likely a block of the walls breaks in a long firing, if it is one.
-    pub fn wall(&self, block: BlockId) -> Option<f32> {
-        let mut walls = self.walls.iter().flatten();
-        walls.find(|it| it.block == block).map(|it| it.breaks)
-    }
-
     /// Tell whether a block is the grate, with a fire or without.
     pub fn is_grate(&self, block: BlockId) -> bool {
         [self.cold, self.lit].contains(&block)
@@ -302,13 +250,14 @@ impl RetortDef {
 
     /// Tell whether the furnace needs a block somewhere besides the casket.
     pub fn is_part(&self, block: BlockId) -> bool {
-        [self.cold, self.door].contains(&block) || self.wall(block).is_some()
+        [self.cold, self.door].contains(&block)
+            || Wall::of(&self.walls, block).is_some()
     }
 
     /// Tell whether a change from or to this kind of block can make a furnace whole or break it.
     pub fn matters(&self, kind: BlockId) -> bool {
         [self.cold, self.lit, self.casket, self.door, self.ajar].contains(&kind)
-            || self.wall(kind).is_some()
+            || Wall::of(&self.walls, kind).is_some()
     }
 
     /// List every place of a grate whose furnace can have a part in this cell.
@@ -332,83 +281,21 @@ impl RetortDef {
         grate: BlockPos,
         blocks: &BlockRegistry,
         block: impl Fn(BlockPos) -> Option<BlockId>,
-    ) -> Option<Result<(), RetortFlaw>> {
-        let at = |step: IVec3| {
-            let pos = BlockPos(grate.0 + step);
-            // Nothing but air lies above the world.
-            if pos.in_world() {
-                block(pos)
-            } else {
-                Some(BlockId::AIR)
-            }
-        };
+    ) -> Option<Result<(), MasonryFlaw>> {
+        let at = |step| Masonry::cell(grate, step, &block);
         let casket = at(Self::CASKET);
         if casket.is_some_and(|it| it != self.casket) {
-            return Some(Err(RetortFlaw::Casket));
+            return Some(Err(MasonryFlaw::Casket));
         }
-        let mut hidden = casket.is_none();
-        let sides = Facing::ALL.map(|it| crate::Face::from(it).normal());
-        let door = sides.into_iter().find_map(|side| {
-            let door = at(side)?;
-            let kind = blocks.kind(door);
-            let known = [self.door, self.ajar].contains(&kind);
-            known.then_some((side, door, kind == self.ajar))
-        });
-        if let Some((side, door, _)) = door {
-            let above = blocks.def(door).and_then(BlockDef::partner);
-            match at(side + IVec3::Y) {
-                Some(upper) if above.is_none_or(|it| it.block != upper) => {
-                    return Some(Err(RetortFlaw::Door));
-                },
-                Some(_) => {},
-                None => hidden = true,
-            }
-        }
-        let uppers = [self.door, self.ajar].map(|it| {
-            let half = blocks.def(it).and_then(BlockDef::partner);
-            half.map(|it| blocks.kind(it.block))
-        });
-        // As long as nobody sees one, it can be on any side that shows nothing else.
-        let is_hidden_door = |side: IVec3| {
-            let above = at(side + IVec3::Y).map(|it| blocks.kind(it));
-            at(side).is_none()
-                && above.is_none_or(|it| uppers.contains(&Some(it)))
-        };
-        let mut open = door.is_some_and(|(.., ajar)| ajar);
-        if door.is_none() {
-            let doors = sides.into_iter().filter(|&it| is_hidden_door(it));
-            let doors: Vec<_> = doors.map(|it| at(it + IVec3::Y)).collect();
-            // Two upper halves are one too many.
-            let mut halves = doors.iter().flatten();
-            let half = halves.next().map(|&it| Some(blocks.kind(it)));
-            if doors.is_empty() || halves.next().is_some() {
-                return Some(Err(RetortFlaw::Door));
-            }
-            open = half.is_some_and(|it| it == uppers[1]);
-            hidden = true;
-        }
-        let is_wall = |step: IVec3| match door {
-            Some((side, ..)) => !Self::is_door(step, side),
-            None => !sides
-                .into_iter()
-                .any(|side| Self::is_door(step, side) && is_hidden_door(side)),
-        };
-        for step in Self::around().filter(|&it| is_wall(it)) {
-            match at(step) {
-                Some(block) if self.wall(block).is_none() => {
-                    return Some(Err(RetortFlaw::Wall(step)));
-                },
-                Some(_) => {},
-                None => hidden = true,
-            }
-        }
-        match (open, hidden) {
-            // It lets the heat out, but nobody can tell whether that is all.
-            (true, true) => Some(Err(RetortFlaw::Unknown)),
-            (true, false) => Some(Err(RetortFlaw::Ajar)),
-            (false, true) => None,
-            (false, false) => Some(Ok(())),
-        }
+        let cells: Vec<_> = Self::around().collect();
+        let masonry = Masonry::builder()
+            .cells(&cells)
+            .reach(1)
+            .doors([self.door, self.ajar])
+            .blocks(blocks)
+            .build();
+        let stands = |block| Wall::of(&self.walls, block).is_some();
+        masonry.flaw(casket.is_none(), at, stands)
     }
 
     /// Find out what comes of these goods.
@@ -676,7 +563,7 @@ impl FireContent {
         } = view;
         let item = content.items.def(held.item).filter(|_| held.count > 0)?;
         if !lit && let Some(lighter) = self.lighter(held, &content.items) {
-            let flaw = flaw.filter(|&it| it != RetortFlaw::Ajar);
+            let flaw = flaw.filter(|&it| it != MasonryFlaw::Ajar);
             return Some(match (inside.ready(def, content), flaw) {
                 _ if inside.done(def).is_some() => Err(RetortStop::Waiting),
                 (_, Some(flaw)) => Err(RetortStop::Flaw(flaw)),

@@ -114,6 +114,7 @@ impl SavedStack {
                 .quality(quality)
                 .hot(self.hot)
                 .load(load)
+                .tint(self.tint.filter(|_| def.dyeable))
                 .build(),
         )
     }

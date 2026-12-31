@@ -66,7 +66,7 @@ impl Base {
 
     /// What a text may say in numbers of its own: where nothing starts or ends, how a time
     /// or a date is written, how cells of the crafting grid lie, and loose advice.
-    const PLAIN: [&str; 20] = [
+    const PLAIN: [&str; 22] = [
         "At 0 ",
         "降到 0",
         "0 °C",
@@ -74,6 +74,8 @@ impl Base {
         "{} 1. ",
         "{} 1 日",
         "2×2",
+        "3×3",
+        "5×5",
         "Generation 1:",
         "第 1 代",
         "a dozen seeds",
@@ -274,7 +276,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 85);
+        assert_eq!(texts.len(), 90);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -395,7 +397,7 @@ fn shipped_guides_are_filled_in() {
     assert!(find(&en, "Armor and Shields").contains("20% of the rest"));
     let armor = find(&zh, "护甲和盾");
     assert!(armor.contains("先减 1 点，再少 30%，能挨 160 下"));
-    assert!(armor.contains("走路慢 10%，也饿得快 10%"));
+    assert!(armor.contains("走路慢 5%，也饿得快 5%"));
     let bronze = find(&zh, "青铜");
     for fact in [
         "铜 88–92%，锡 8–12%",
@@ -514,6 +516,7 @@ fn shipped_guides_type_no_numbers() {
     }
     let Base { content, lang } = Base::load();
     let mut plain = Vec::from(Base::PLAIN);
+    let mut typed = Vec::new();
     for locale in ["en_us", "zh_cn"] {
         for guide in &content.handbook.guides {
             let goals =
@@ -525,7 +528,9 @@ fn shipped_guides_type_no_numbers() {
             for key in names.map(|name| guide.key(&name)) {
                 let text = lang.get(locale, &key).expect(&key);
                 for line in text.lines() {
-                    assert!(!Base::has_number(line), "{locale} {key}: {line}");
+                    if Base::has_number(line) {
+                        typed.push(format!("{locale} {key}: {line}"));
+                    }
                 }
                 // Only what the texts still need may stay on the list.
                 let text = text.split('{').fold(String::new(), |all, part| {
@@ -537,6 +542,7 @@ fn shipped_guides_type_no_numbers() {
         }
     }
     assert!(plain.is_empty(), "no longer in any text: {plain:?}");
+    assert!(typed.is_empty(), "{}", typed.join("\n"));
 }
 
 /// The feed for a winter follows the length of the months in this world.
@@ -821,9 +827,14 @@ fn ways_follow_the_rules() {
             .any(|way| matches!(way.step, Step::Mine { .. }));
         assert!(!mined, "{code}");
     }
-    let [fired] = sources("storage-vessel")[..] else {
-        panic!("expected only the kiln");
+    let [dome, fired] = sources("storage-vessel")[..] else {
+        panic!("expected only the two kilns");
     };
+    let any = Step::Kiln {
+        hours: 10.,
+        degrees: 0,
+    };
+    assert_eq!((&dome.step, dome.inputs.len()), (&any, 1));
     assert_eq!(fired.step, Step::Fire { hours: 8. });
     let counts = fired.inputs.iter().flatten().map(|input| input.count);
     assert_eq!(counts.collect::<Vec<_>>(), [1, 8, 8, 4]);
@@ -1097,9 +1108,26 @@ fn sources_keep_their_word() {
                         && hours.to_bits() == charge.hours.to_bits()
                 },
                 Step::Refine | Step::Beat => {
-                    let metal = content.metals.get(id).expect(code);
-                    let bloom = only(inputs[0]);
-                    metal.is_bloom(bloom) && !way.blocks.is_empty()
+                    let source = only(inputs[0]);
+                    let shape = content.smithing.get(source, id);
+                    let metal = content.metals.get(id);
+                    // Nobody has to choose a plate for a helve hammer.
+                    let flat = shape.is_some_and(|it| it.helve)
+                        && way.step == Step::Beat;
+                    (flat || metal.is_some_and(|it| it.is_bloom(source)))
+                        && !way.blocks.is_empty()
+                },
+                Step::Kiln { hours, degrees } => {
+                    let dome = content.fire.unwrap().dome.expect(code);
+                    let raw = input().block.expect(code);
+                    let (fired, needs) = block(&raw).fires().expect(code);
+                    let drops = &block(&fired).mining.drops;
+                    let apart = drops
+                        .iter()
+                        .any(|it| it.item == id && it.count == *count);
+                    (item.block == Some(fired) || apart)
+                        && *degrees == needs
+                        && dome.hours.to_bits() == hours.to_bits()
                 },
                 Step::Forge => content.metals.all().iter().any(|metal| {
                     let shapes = content.smithing.of(metal.ingot);

@@ -1,0 +1,24 @@
+{
+  "code": "glass",
+  "order": 54,
+  "icon": "glass-pane",
+  "about": [
+    "glass-batch",
+    "glass-cake",
+    "glass",
+    "glass-pane",
+    "glass-jar"
+  ],
+  "goals": [
+    {
+      "code": "glass",
+      "obtain": [
+        "glass"
+      ]
+    },
+    {
+      "code": "greenhouse",
+      "feat": "glass"
+    }
+  ]
+}

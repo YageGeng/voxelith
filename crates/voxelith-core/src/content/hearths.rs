@@ -1,5 +1,6 @@
 //! Read what burns, what cooks over it and how long all of that takes.
 use serde::Deserialize;
+use typed_builder::TypedBuilder;
 
 use super::{
     ContentError, Metal,
@@ -9,8 +10,8 @@ use super::{
     recipes::{OutputFile, RecipeLoader},
 };
 use crate::{
-    BlockDef, BlockId, BloomeryDef, Charge, Ingredient, ItemId, RetortDef,
-    Wall,
+    BlockDef, BlockId, BloomeryDef, Charge, DomeDef, Ingredient, ItemId,
+    RetortDef, Wall,
     charcoal::Charring,
     fire::{
         Ash, Brine, CookingPot, FireContent, ForgeDef, Hearth, HearthDef, Lamp,
@@ -33,6 +34,7 @@ struct FireFile {
     charcoal: Option<CharcoalFile>,
     bloomery: Option<BloomeryFile>,
     retort: Option<RetortFile>,
+    dome: Option<DomeFile>,
 }
 
 /// One place for fuel and food, cold and burning.
@@ -81,7 +83,6 @@ struct RetortFile {
     casket: String,
     door: String,
     walls: Vec<WallFile>,
-    cracked: String,
     seal: String,
     /// The tag of everything that turns iron into steel.
     carbon: String,
@@ -98,6 +99,20 @@ struct RetortFile {
 struct WallFile {
     block: String,
     breaks: f32,
+    cracked: String,
+}
+
+/// A kiln of bricks that players walk into.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DomeFile {
+    cold: String,
+    lit: String,
+    door: String,
+    walls: Vec<WallFile>,
+    hours: Hours,
+    fuel_hours: Hours,
+    draft: f32,
 }
 
 #[derive(Deserialize)]
@@ -164,10 +179,18 @@ struct BrineFile {
 }
 
 /// Resolve one file, and remember which blocks already stand for something.
+#[derive(TypedBuilder)]
 struct FireLoader<'a> {
     file: &'a PackFile<'a>,
     known: Known<'a>,
+    #[builder(default)]
     taken: Vec<BlockId>,
+    /// Doors and bricks, which all furnaces share.
+    #[builder(default)]
+    masonry: Vec<BlockId>,
+    /// All bricks so far. The same ones are as good in every furnace.
+    #[builder(default)]
+    bricks: Vec<Wall>,
 }
 
 impl FireLoader<'_> {
@@ -217,6 +240,8 @@ impl FireLoader<'_> {
         let bloomery = bloomery.map(|it| self.bloomery(it)).transpose()?;
         let retort = raw.retort.as_ref();
         let retort = retort.map(|it| self.retort(it)).transpose()?;
+        let dome = raw.dome.as_ref();
+        let dome = dome.map(|it| self.dome(it)).transpose()?;
         Ok(FireContent::builder()
             .pit(pit)
             .oven(oven)
@@ -233,6 +258,7 @@ impl FireLoader<'_> {
             .charring(charring)
             .bloomery(bloomery)
             .retort(retort)
+            .dome(dome)
             .kiln(None)
             .build())
     }
@@ -396,11 +422,6 @@ impl FireLoader<'_> {
         let positive = |it: f32| it.is_finite() && it > 0.;
         file.check([
             (
-                (1..=RetortDef::GRADES).contains(&raw.walls.len()),
-                "retort.walls",
-                "expected 1 to 4 grades of bricks",
-            ),
-            (
                 (1..=RetortDef::CHARGES).contains(&raw.charges.len()),
                 "retort.charges",
                 "expected 1 to 4 things to bake",
@@ -436,42 +457,8 @@ impl FireLoader<'_> {
             "retort.casket",
             "expected a block that stands on both forms of the grate",
         )])?;
-        let door = self.block("retort.door", &raw.door)?;
-        let def = blocks.def(door);
-        let ajar = def.and_then(BlockDef::toggles).map(|it| blocks.kind(it));
-        let above = |it: &BlockDef| {
-            it.partner().is_some_and(|it| it.side == crate::Face::Up)
-        };
-        // Only the lower half of a shut door is an item.
-        let paired = def.is_some_and(|it| above(it) && !it.no_item);
-        let ajar = ajar.filter(|_| paired).ok_or_else(|| {
-            let reason = "expected the lower half of a shut door that opens";
-            file.invalid("retort.door", reason)
-        })?;
-        let mut walls = [None; RetortDef::GRADES];
-        for (index, (raw, wall)) in raw.walls.iter().zip(&mut walls).enumerate()
-        {
-            let key = format!("retort.walls[{index}]");
-            let block = self.block(&format!("{key}.block"), &raw.block)?;
-            let known = blocks.def(block);
-            file.check([
-                (
-                    (0. ..=1.).contains(&raw.breaks),
-                    format!("{key}.breaks"),
-                    "expected a chance from 0 to 1",
-                ),
-                (
-                    known.is_some_and(|it| it.solid && it.shape.is_full()),
-                    format!("{key}.block"),
-                    "expected a block that fills its cell",
-                ),
-            ])?;
-            *wall = Some(Wall {
-                block,
-                breaks: raw.breaks,
-            });
-        }
-        let cracked = self.block("retort.cracked", &raw.cracked)?;
+        let [door, ajar] = self.door("retort.door", &raw.door)?;
+        let walls = self.walls("retort.walls", &raw.walls)?;
         let seal = self.item("retort.seal", &raw.seal)?;
         let carbon = file.tag("retort.carbon", &raw.carbon, items)?;
         let carbon = Ingredient::Tag(carbon);
@@ -563,10 +550,9 @@ impl FireLoader<'_> {
             .cold(cold)
             .lit(lit)
             .casket(casket)
-            .door(blocks.kind(door))
+            .door(door)
             .ajar(ajar)
             .walls(walls)
-            .cracked(cracked)
             .seal(seal)
             .carbon(carbon)
             .charges(charges)
@@ -576,6 +562,124 @@ impl FireLoader<'_> {
             .needs(raw.needs)
             .degrees(raw.degrees)
             .build())
+    }
+
+    /// Resolve a kiln of bricks. What it fires is up to the blocks that stand in there.
+    fn dome(&mut self, raw: &DomeFile) -> Result<DomeDef, ContentError> {
+        self.file.check([(
+            raw.draft.is_finite() && raw.draft > 0.,
+            "dome.draft",
+            "expected a positive finite number",
+        )])?;
+        let cold = self.block("dome.cold", &raw.cold)?;
+        let lit = self.flame("dome.lit", &raw.lit)?;
+        let [door, ajar] = self.door("dome.door", &raw.door)?;
+        Ok(DomeDef::builder()
+            .cold(cold)
+            .lit(lit)
+            .door(door)
+            .ajar(ajar)
+            .walls(self.walls("dome.walls", &raw.walls)?)
+            .hours(raw.hours.0)
+            .fuel_hours(raw.fuel_hours.0)
+            .draft(raw.draft)
+            .build())
+    }
+
+    /// Resolve the door of a furnace, shut and open.
+    fn door(
+        &mut self,
+        key: &str,
+        name: &str,
+    ) -> Result<[BlockId; 2], ContentError> {
+        let blocks = self.known.blocks;
+        let door = self.brick(key, name)?;
+        let def = blocks.def(door);
+        let ajar = def.and_then(BlockDef::toggles).map(|it| blocks.kind(it));
+        let above = |it: &BlockDef| {
+            it.partner().is_some_and(|it| it.side == crate::Face::Up)
+        };
+        // Only the lower half of a shut door is an item.
+        let paired = def.is_some_and(|it| above(it) && !it.no_item);
+        let ajar = ajar.filter(|_| paired).ok_or_else(|| {
+            let reason = "expected the lower half of a shut door that opens";
+            self.file.invalid(key, reason)
+        })?;
+        Ok([blocks.kind(door), ajar])
+    }
+
+    /// Resolve every kind of bricks that the walls of a furnace can have.
+    fn walls(
+        &mut self,
+        key: &str,
+        raw: &[WallFile],
+    ) -> Result<[Option<Wall>; Wall::GRADES], ContentError> {
+        let reason = "expected 1 to 4 grades of bricks";
+        let few = (1..=Wall::GRADES).contains(&raw.len());
+        self.file.check([(few, key, reason)])?;
+        let mut walls = [None; Wall::GRADES];
+        for (index, raw) in raw.iter().enumerate() {
+            let key = format!("{key}[{index}]");
+            let block = self.brick(&format!("{key}.block"), &raw.block)?;
+            let known = self.known.blocks.def(block);
+            self.file.check([
+                (
+                    (0. ..=1.).contains(&raw.breaks),
+                    format!("{key}.breaks"),
+                    "expected a chance from 0 to 1",
+                ),
+                (
+                    known.is_some_and(|it| it.solid && it.shape.is_full())
+                        && Wall::of(&walls, block).is_none(),
+                    format!("{key}.block"),
+                    "expected another block that fills its cell",
+                ),
+            ])?;
+            let cracked =
+                self.brick(&format!("{key}.cracked"), &raw.cracked)?;
+            let wall = Wall {
+                block,
+                breaks: raw.breaks,
+                cracked,
+            };
+            let known = self.bricks.iter();
+            let differs =
+                known.clone().any(|it| it.block == block && *it != wall);
+            let whole = known
+                .chain([&wall])
+                .any(|it| it.block == cracked || it.cracked == block);
+            self.file.check([
+                (
+                    !differs,
+                    key.clone(),
+                    "another furnace says something else about these bricks",
+                ),
+                (
+                    !whole,
+                    format!("{key}.cracked"),
+                    "cracked bricks cannot stand in a wall as whole ones",
+                ),
+            ])?;
+            self.bricks.push(wall);
+            if let Some(slot) = walls.get_mut(index) {
+                *slot = Some(wall);
+            }
+        }
+        Ok(walls)
+    }
+
+    /// Reserve a part of the walls, which other furnaces may have in theirs.
+    fn brick(
+        &mut self,
+        key: &str,
+        name: &str,
+    ) -> Result<BlockId, ContentError> {
+        let id = self.file.block(key, name, self.known.blocks)?;
+        if !self.masonry.contains(&id) {
+            self.block(key, name)?;
+            self.masonry.push(id);
+        }
+        Ok(id)
     }
 
     /// Resolve the piles of firewood and what they turn into.
@@ -691,11 +795,7 @@ impl PackBook for Option<FireContent> {
             let reason = "there can be only one file about fires";
             return Err(file.invalid(".", reason));
         }
-        let loader = FireLoader {
-            file,
-            known,
-            taken: Vec::new(),
-        };
+        let loader = FireLoader::builder().file(file).known(known).build();
         *self = Some(loader.load()?);
         Ok(())
     }
@@ -721,6 +821,7 @@ impl PackBook for Option<FireContent> {
             charring,
             bloomery,
             retort,
+            dome,
             kiln: _,
         } = &mut fires;
         *pit = pit.remapped(ids)?;
@@ -733,6 +834,7 @@ impl PackBook for Option<FireContent> {
         *charring = charring.and_then(|charring| charring.remapped(ids));
         *bloomery = bloomery.and_then(|it| it.remapped(ids));
         *retort = retort.and_then(|it| it.remapped(ids));
+        *dome = dome.and_then(|it| it.remapped(ids));
         Some(fires)
     }
 }
@@ -823,7 +925,6 @@ impl RetortDef {
             door,
             ajar,
             walls,
-            cracked,
             seal,
             // Groups are the same everywhere.
             carbon: _,
@@ -834,15 +935,12 @@ impl RetortDef {
             needs: _,
             degrees: _,
         } = &mut self;
-        for block in [cold, lit, casket, door, ajar, cracked] {
+        for block in [cold, lit, casket, door, ajar] {
             *block = (ids.block)(*block)?;
         }
         *seal = (ids.item)(*seal)?;
         for wall in walls {
-            *wall = wall.and_then(|wall| {
-                let block = (ids.block)(wall.block)?;
-                Some(Wall { block, ..wall })
-            });
+            *wall = wall.and_then(|wall| wall.remapped(ids));
         }
         for charge in charges {
             *charge = charge.and_then(|it| {
@@ -854,6 +952,45 @@ impl RetortDef {
                     ..it
                 })
             });
+        }
+        Some(self)
+    }
+}
+
+impl Wall {
+    /// Translate the bricks and what is left of them.
+    fn remapped(self, ids: &Remap<'_>) -> Option<Self> {
+        let Self {
+            block,
+            breaks,
+            cracked,
+        } = self;
+        Some(Self {
+            block: (ids.block)(block)?,
+            breaks,
+            cracked: (ids.block)(cracked)?,
+        })
+    }
+}
+
+impl DomeDef {
+    /// Translate everything but the kinds of bricks, which can be missing.
+    fn remapped(mut self, ids: &Remap<'_>) -> Option<Self> {
+        let Self {
+            cold,
+            lit,
+            door,
+            ajar,
+            walls,
+            hours: _,
+            fuel_hours: _,
+            draft: _,
+        } = &mut self;
+        for block in [cold, lit, door, ajar] {
+            *block = (ids.block)(*block)?;
+        }
+        for wall in walls {
+            *wall = wall.and_then(|wall| wall.remapped(ids));
         }
         Some(self)
     }

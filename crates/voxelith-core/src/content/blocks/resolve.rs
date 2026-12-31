@@ -89,6 +89,7 @@ impl<'a> BlockFile<'a, '_> {
             .climbable(block.climbable)
             .ore_trace(block.ore_trace)
             .insulation(block.insulation)
+            .pace(block.pace.unwrap_or(1.))
             .cellar_wall(block.cellar_wall)
             .ground(block.ground)
             .no_item(block.no_item)

@@ -6,7 +6,9 @@ use voxelith_core::{
 };
 use voxelith_protocol::PlayerPose;
 
-use crate::{ChunkMap, Edits, PlayerInventory, world::Half};
+use crate::{
+    ChunkMap, Edits, PlayerInventory, terrain::TerrainWriter, world::Half,
+};
 
 /// What a sickle cuts with one stroke. It never touches a crop that still grows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +113,25 @@ impl Edits<'_, '_> {
         true
     }
 
+    /// Tick off a ripe crop that somebody has taken off the farmland below this cell.
+    pub(crate) fn harvested(&mut self, player: Entity, crop: BlockPos) {
+        self.reports.did(player, Feat::Harvest);
+        let soil = BlockPos(crop.0 - IVec3::Y);
+        // The roof of this moment counts, and the last one that was seen only if part of the room
+        // is not there.
+        let TerrainWriter {
+            rooms,
+            chunks,
+            registry,
+            ..
+        } = &mut self.terrain;
+        let known = chunks.farm(soil).map_or(0., |farm| farm.glass);
+        let glass = rooms.glass_above(crop, chunks, &registry.0.blocks);
+        if glass.unwrap_or(known) > 0. {
+            self.reports.did(player, Feat::Glass);
+        }
+    }
+
     /// Read the weather that a crop feels at this moment.
     fn temperature(&self, pos: BlockPos) -> f32 {
         let model = &self.environment.simulation.model;
@@ -139,7 +160,7 @@ impl Edits<'_, '_> {
         if wild.is_some() {
             self.tend(pos);
         } else {
-            self.reports.did(player, Feat::Harvest);
+            self.harvested(player, pos);
         }
     }
 

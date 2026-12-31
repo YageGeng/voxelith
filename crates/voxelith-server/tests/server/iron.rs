@@ -409,6 +409,18 @@ fn hammers_share_an_anvil() {
     // No blow is for nothing.
     let blows = h.heard(Noise::Helve);
     assert!((10..=12).contains(&blows), "{blows} blows for one");
+    // Several ingots whose shape is lost do not become a single plate.
+    let bar = Bar::stacked([[u16::MAX; 8], [u16::MAX; 8], [0; 8]]).unwrap();
+    let top = h.item("base:iron-anvil-top");
+    let billet = Billet::builder().output(top).bar(bar).split(10);
+    let work = ItemStack {
+        load: Some(Load::Billet(billet.struck(true).build())),
+        ..h.glowing("base:iron-billet", 1, 1200)
+    };
+    let note = Some(voxelith_core::CellNote::Anvil(work));
+    h.layer_mut(anvil).set_note(anvil.local(), note);
+    h.linger(5.);
+    assert_eq!(h.on_anvil(anvil).unwrap().load, work.load);
 }
 
 /// Behind a gear the hammer is too heavy for the slow shaft. The short rest between two blooms
@@ -484,8 +496,8 @@ fn the_wind_beats_the_slag_out() {
             Some(voxelith_core::CellNote::Anvil(stack)),
         );
     };
-    // A tool takes hands, and so does an ingot.
-    let ingot = h.glowing("base:iron-ingot", 1, 1200);
+    // A tool takes hands, and copper makes no plates.
+    let ingot = h.glowing("base:copper-ingot", 1, 700);
     terrain(&mut h, ingot);
     h.linger(3.);
     assert_eq!((state(&mut h).0, h.on_anvil(anvil)), {
@@ -534,4 +546,18 @@ fn the_wind_beats_the_slag_out() {
     assert!(h.praise().contains(&Feat::Helve));
     // Steel, for which the anvil has to be harder, counts for itself.
     assert!(!h.praise().contains(&Feat::Steel));
+    // Nobody has to choose what becomes of a bare ingot, and a plate is no smelting.
+    let feats = h.praise().iter().filter(|it| **it == Feat::Helve).count();
+    let ingot = h.glowing("base:iron-ingot", 1, 1200);
+    terrain(&mut h, ingot);
+    h.linger(40.);
+    assert_eq!(h.on_anvil(anvil), None);
+    let plate = h.item("base:iron-plate");
+    let lies = h.drops().iter().any(|it| it.stack.item == plate);
+    assert!(lies || h.owned(0, "base:iron-plate") == 1);
+    let praise = h.praise();
+    assert_eq!(
+        praise.iter().filter(|it| **it == Feat::Helve).count(),
+        feats
+    );
 }

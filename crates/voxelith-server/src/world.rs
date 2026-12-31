@@ -14,9 +14,10 @@ use voxelith_climate::GameTime;
 use voxelith_core::{
     Aabb, Blank, BlockDef, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS,
     CellState, ChestSlots, Chunk, ChunkPos, ChunkStorage, Climb, ColumnPos,
-    Content, Face, FireContent, FireState, ItemStack, LocalIndex, Pot, Ray,
-    ShapeBox, SignText, Span, WORLD_HEIGHT, WorldBorder,
+    Content, DomeDef, Face, FireContent, FireState, ItemStack, LocalIndex, Pot,
+    Ray, ShapeBox, SignText, Span, WORLD_HEIGHT, WorldBorder,
 };
+use voxelith_protocol::PlayerPose;
 use voxelith_worldgen::PastWeather;
 
 use crate::{
@@ -142,42 +143,54 @@ impl<'a> ChunkCatchUp<'a> {
         }
     }
 
-    /// Note which furnaces for steel have a gap, as far as this column tells. Theirs is no heat
-    /// for the time that nobody has seen either.
+    /// Note which furnaces have a gap, and which kilns are empty, as far as this column tells.
+    /// Theirs is no heat for the time that nobody has seen either.
     fn look_at_walls<E>(
         &self,
         column: ColumnPos,
         layers: &mut [Result<Chunk, E>],
     ) {
-        let Some(def) = self.blocks.retort else {
-            return;
-        };
+        let blocks = &self.content.blocks;
         let mut found = Vec::new();
         for (i, pos) in ChunkPos::column_layers(column).enumerate() {
             let Some(Ok(chunk)) = layers.get(i) else {
                 continue;
             };
-            for &index in chunk.fires.keys() {
-                if chunk.get(index) != def.lit {
-                    continue;
-                }
-                let block = |at: BlockPos| {
-                    let layer = ChunkPos::column_layers(column)
-                        .position(|it| it == at.chunk())?;
-                    Some(layers.get(layer)?.as_ref().ok()?.get(at.local()))
+            let block = |at: BlockPos| {
+                let layer = ChunkPos::column_layers(column)
+                    .position(|it| it == at.chunk())?;
+                Some(layers.get(layer)?.as_ref().ok()?.get(at.local()))
+            };
+            for (&index, fire) in &chunk.fires {
+                let (at, own) = (pos.block(index), chunk.get(index));
+                let mut fire = *fire;
+                let news = match &mut fire {
+                    FireState::Retort(inside) => {
+                        let def = self.blocks.retort;
+                        let def = def.filter(|def| def.lit == own);
+                        let flaw =
+                            def.and_then(|it| it.flaw(at, blocks, block));
+                        let whole = flaw.map_or(inside.whole, |it| it.is_ok());
+                        std::mem::replace(&mut inside.whole, whole) != whole
+                    },
+                    FireState::Dome(inside) => {
+                        let def = self.blocks.dome;
+                        def.filter(|def| def.lit == own).is_some_and(|def| {
+                            let flaw = def.flaw(at, blocks, block);
+                            let heat = inside.heat;
+                            let load =
+                                DomeDef::chamber(at, heat, blocks, block);
+                            inside.look(flaw, load)
+                        })
+                    },
+                    _ => false,
                 };
-                let blocks = &self.content.blocks;
-                let flaw = def.flaw(pos.block(index), blocks, block);
-                found.extend(flaw.map(|it| (i, index, it.is_ok())));
+                found.extend(news.then_some((i, index, fire)));
             }
         }
-        for (i, index, whole) in found {
-            if let Some(Ok(chunk)) = layers.get_mut(i)
-                && let Some(FireState::Retort(inside)) =
-                    chunk.fires.get_mut(&index)
-                && inside.whole != whole
-            {
-                inside.whole = whole;
+        for (i, index, fire) in found {
+            if let Some(Ok(chunk)) = layers.get_mut(i) {
+                chunk.fires.insert(index, fire);
                 chunk.dirty = true;
             }
         }
@@ -527,6 +540,10 @@ impl ChunkMap {
                     .flat_map(|x| (-2..=2).map(move |z| IVec2::new(x, z)))
                     .any(|step| leaving.contains(&(column + step)))
             });
+            // No greenhouse is longer than one column, and light falls straight down into it.
+            rooms.note_glass(&mut chunks, &registry.0.blocks, |column| {
+                column.neighborhood().any(|it| leaving.contains(&it))
+            });
         }
         machinery.unload(&leaving);
         for &column in &leaving {
@@ -647,6 +664,17 @@ impl Terrain<'_> {
     /// Share immutable definitions without exposing the resource behind them.
     pub(crate) fn content(&self) -> &Content {
         &self.registry.0
+    }
+
+    /// Tell how fast the ground lets a player walk. On the edge of a road it depends on the last
+    /// step whether the client counts it, so the better end of a move does.
+    pub(crate) fn footing(&self, ends: [&PlayerPose; 2]) -> f64 {
+        let blocks = &self.registry.0.blocks;
+        let at = |pose: &PlayerPose| {
+            blocks.footing(pose.position, |pos| self.chunks.block(pos))
+        };
+        let [from, to] = ends.map(at);
+        from.max(to)
     }
 
     /// Tell how many times as much as usual a pan brings up in this world.

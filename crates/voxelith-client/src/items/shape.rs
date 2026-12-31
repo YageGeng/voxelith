@@ -2,10 +2,11 @@
 use bevy::{mesh::MeshTag, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockShape, DisplayScale, Gear, ItemDef, ItemGrip, RenderLayer, ShapeBox,
+    BlockShape, DisplayScale, Dye, Gear, ItemDef, ItemGrip, RenderLayer,
+    ShapeBox,
 };
 use voxelith_light::PackedLight;
-use voxelith_mesh::{ChunkMeshData, ChunkMeshes};
+use voxelith_mesh::{ChunkMeshData, ChunkMeshes, PackedTint};
 use voxelith_protocol::ItemPosition;
 
 use super::{Glow, ItemLayers};
@@ -230,12 +231,18 @@ impl ItemShape {
         Vec3::new(x, f32::from(height), z) / 16.
     }
 
-    /// Upload one mesh per occupied layer of this shared item, which a tag lights later.
+    /// Upload one mesh per occupied layer of this shared item, which a tag lights later. A dye
+    /// covers the whole item.
     pub(super) fn meshes(
         &self,
         side: Side,
+        dye: Option<Dye>,
         meshes: &mut Assets<Mesh>,
     ) -> ItemLayers<Handle<Mesh>> {
+        let dye = dye.map(|dye| {
+            let [red, green, blue] = dye.rgb();
+            Color::srgb_u8(red, green, blue).to_linear().to_vec3()
+        });
         RenderLayer::ALL.map(|layer| {
             let source = &self.model[layer];
             if source.indices.is_empty() {
@@ -252,10 +259,17 @@ impl ItemShape {
                 .iter()
                 .map(|&[_, _, shade, motion]| [0, 0, shade, motion])
                 .collect();
+            let mut colors = source.colors.clone();
+            if let Some(dye) = dye {
+                for color in &mut colors {
+                    let own = Vec3::from(<[f32; 3]>::from(*color));
+                    *color = PackedTint::from((own * dye).to_array());
+                }
+            }
             let mut data = ChunkMeshData::builder()
                 .positions(positions)
                 .uvs(source.uvs.clone())
-                .colors(source.colors.clone())
+                .colors(colors)
                 .light(light)
                 .indices(source.indices.clone())
                 .build();
@@ -436,6 +450,7 @@ mod tests {
                     {
                         0.4
                     },
+                    "iron-plate" | "steel-plate" => 0.4,
                     bits if bits.ends_with("-bits") => 0.24,
                     "quartz-shard" | "flint" | "saltpeter" => 0.28,
                     _ if def.block.is_some() => 0.3,
@@ -472,7 +487,7 @@ mod tests {
         for layer in [RenderLayer::Opaque, RenderLayer::Foliage] {
             // Collect the triangles of both hands with their facing directions.
             let [right, left] = [Side::Right, Side::Left].map(|side| {
-                let layers = shape.meshes(side, &mut meshes);
+                let layers = shape.meshes(side, None, &mut meshes);
                 let handle = layers[layer as usize].as_ref().unwrap();
                 let mesh = Terrain::unpack(meshes.get(handle).unwrap());
                 let triangles = mesh.indices.as_chunks::<3>().0.iter();

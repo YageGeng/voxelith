@@ -215,6 +215,10 @@ impl Interactions<'_, '_> {
                 let done = self.edits.retort(id, pos, player, pose, hand);
                 done.map_err(|reason| ("retort", reason))?;
             },
+            BlockRole::Hearth(Hearth::Dome, _) => {
+                let done = self.edits.dome(id, pos, player, slot);
+                done.map_err(|reason| ("dome", reason))?;
+            },
             BlockRole::Bellows => {
                 let blown = self.edits.blow(id, pos);
                 let forge = blown.map_err(|reason| ("blow", reason))?;

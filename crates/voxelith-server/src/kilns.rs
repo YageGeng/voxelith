@@ -29,6 +29,12 @@ impl Edits<'_, '_> {
         slot: HeldSlot,
         inventory: &mut PlayerInventory,
     ) {
+        // The next look at a walled kiln turns this piece into what has become of it.
+        let raw = self.terrain.block(pos).unwrap_or(BlockId::AIR);
+        if self.settled(pos, raw).is_err() {
+            tracing::debug!("{player} waits for the kiln around {pos:?}");
+            return;
+        }
         match self.kiln_action(pos, inventory.inventory.held(slot)) {
             // Every cover is higher than the last one and would hold the feet of a player.
             Some(KilnAction::Cover(stage))

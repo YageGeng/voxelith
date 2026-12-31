@@ -437,6 +437,22 @@ fn only_rooted_blocks_need_support() {
             ]
             .iter()
             .any(|prefix| code.starts_with(prefix))
+            || [
+                "base:carpet-",
+                "base:brick-stack",
+                "base:tile-stack",
+                "base:limestone-heap",
+                "base:quicklime-heap",
+                "base:glass-batch",
+                "base:glass-cake",
+                "base:glass-jar",
+                "base:cement-meal",
+                "base:clinker-heap",
+                "base:kiln-hearth",
+                "base:power-loom",
+            ]
+            .iter()
+            .any(|prefix| code.starts_with(prefix))
             // Its tap hangs on the side.
             || code == "base:barrel";
         let support = Fixtures::below(block)
@@ -461,6 +477,12 @@ fn only_rooted_blocks_need_support() {
             },
             "base:casket" => BlockSupport::BelowAny(Box::new(grate)),
             "base:rope-hanging" => BlockSupport::Hang,
+            _ if ["refractory-stack-", "brick-stack", "tile-stack"]
+                .iter()
+                .any(|it| code.trim_start_matches("base:").starts_with(it)) =>
+            {
+                BlockSupport::Stack
+            },
             _ => support,
         };
         assert_eq!(block.support, rooted.then_some(support), "{code}");
@@ -576,7 +598,7 @@ fn base_pack_biome_blocks() {
     }
 }
 
-/// Verify the creative building palette through the shipped block and item registries.
+/// Verify the palette of all building materials through the shipped block and item registries.
 #[test]
 fn coloured_blocks_are_complete() {
     let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
@@ -623,10 +645,10 @@ fn coloured_blocks_are_complete() {
                 "{code}"
             );
             assert_eq!(item.fuel_hours, None, "{code}");
-            assert!(
-                !content.recipes.all().iter().any(|r| r.output.0 == item_id),
-                "{code}"
-            );
+            // The plain ones come out of a kiln, and dye does the rest.
+            let made =
+                content.recipes.all().iter().any(|r| r.output.0 == item_id);
+            assert_eq!(made, !colour.is_empty(), "{code}");
 
             let path = block.art.textures[0].path();
             assert!(
@@ -748,7 +770,9 @@ fn random_rotation_and_overlay_parse() {
                 .any(|it| def.code.ends_with(it));
         let wrapped = ore
             || def.code == "base:glass"
-            || def.code.starts_with("base:glass-");
+            || def.code.starts_with("base:glass-")
+                && def.solid
+                && def.shape.is_full();
         assert_eq!(
             def.art.overlay.is_some(),
             grass || turf || wrapped,

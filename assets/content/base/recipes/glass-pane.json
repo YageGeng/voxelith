@@ -1,0 +1,5 @@
+{
+  "shape": ["GGG"],
+  "keys": {"G": "glass"},
+  "output": {"item": "glass-pane", "count": 8}
+}

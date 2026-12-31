@@ -121,6 +121,14 @@ pub enum Feat {
     Tend,
     /// Was near when a hopper passed something on.
     Haul,
+    /// Was near when a mill wove something.
+    Weave,
+    /// Was near when a walled kiln had fired its load.
+    Kiln,
+    /// Took a ripe crop off a field below glass.
+    Glass,
+    /// Wore armor in all three layers, with plates of metal on top.
+    Plate,
 }
 
 /// Everything that a player has done for the first time in survival mode.

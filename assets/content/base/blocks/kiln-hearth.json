@@ -1,0 +1,28 @@
+{
+  "code": "kiln-hearth",
+  "hardness": 2.5,
+  "tool": "pickaxe",
+  "tier": 0,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [0, 0, 0, 16, 4, 2],
+      [0, 0, 14, 16, 4, 16],
+      [0, 0, 2, 2, 4, 14],
+      [14, 0, 2, 16, 4, 14],
+      [0, 4, 0, 3, 14, 3],
+      [13, 4, 0, 16, 14, 3],
+      [0, 4, 13, 3, 14, 16],
+      [13, 4, 13, 16, 14, 16],
+      {"box": [2, 4, 2, 14, 9, 14], "texture": "block/forge_coals"},
+      {"box": [4, 9, 4, 12, 11, 12], "texture": "block/forge_coals"},
+      {"box": [0, 14, 0, 16, 16, 4], "texture": "block/iron"},
+      {"box": [0, 14, 4, 16, 16, 6], "texture": "block/forge_coals"},
+      {"box": [0, 14, 6, 16, 16, 10], "texture": "block/iron"},
+      {"box": [0, 14, 10, 16, 16, 12], "texture": "block/forge_coals"},
+      {"box": [0, 14, 12, 16, 16, 16], "texture": "block/iron"}
+    ]
+  },
+  "textures": {"all": "block/bricks"}
+}

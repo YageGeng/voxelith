@@ -4,6 +4,7 @@
   "hardness": 1.5,
   "tool": "pickaxe",
   "solid": true,
+  "cellar_wall": true,
   "shape": {
     "boxes": [
       [0, 0, 0, 16, 11, 16],

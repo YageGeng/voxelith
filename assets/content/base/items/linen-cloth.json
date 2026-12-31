@@ -1,5 +1,6 @@
 {
   "code": "linen-cloth",
+  "tags": ["woven"],
   "texture": "item/linen_cloth",
   "model": {
     "boxes": [

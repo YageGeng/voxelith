@@ -119,12 +119,12 @@ impl Particles {
                 "expected 0.01 to 1000 per second",
             ),
             (
-                within(-16.0..=32., &self.space)
+                within(-16.0..=48., &self.space)
                     && x0 <= x1
                     && y0 <= y1
                     && z0 <= z1,
                 "box",
-                "expected the lower and the upper corner between -16 and 32",
+                "expected the lower and the upper corner between -16 and 48",
             ),
             (
                 within(0.05..=10., &self.life) && shortest <= longest,

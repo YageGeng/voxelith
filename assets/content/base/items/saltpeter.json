@@ -1,6 +1,6 @@
 {
   "code": "saltpeter",
-  "tags": ["ore-goods", "later"],
+  "tags": ["ore-goods"],
   "texture": "item/saltpeter",
   "display_size": 0.28,
   "model": {"boxes": [
@@ -10,5 +10,6 @@
     [9, 1, 7, 11, 5, 8],
     [7, 2, 5, 9, 5, 7]
   ]},
-  "textures": {"all": "item3d/saltpeter"}
+  "textures": {"all": "item3d/saltpeter"},
+  "fertilizer": {"feed": [20, 0, 20]}
 }

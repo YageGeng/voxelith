@@ -5,7 +5,8 @@ use super::{
 };
 use crate::{
     Bar, Barrel, BlockShape, Container, ContentError, Conveyor, Duct, Facing,
-    Furniture, RenderLayer, ShapeBox, ToolKind, VoxelLayer, WaterUse, Work,
+    Furniture, Metal, RenderLayer, ShapeBox, ToolKind, VoxelLayer, WaterUse,
+    Work,
     content::{pack::PackFile, variants::Template},
     shape::ShapeFile,
 };
@@ -74,6 +75,13 @@ impl Block {
                 (0.0..=1.0).contains(&self.insulation),
                 "insulation",
                 "expected 0 to 1",
+            ),
+            (
+                self.pace.is_none_or(|it| {
+                    self.solid && (0.5..=2.).contains(&it)
+                }),
+                "pace",
+                "expected 0.5 to 2 for solid ground",
             ),
             // Ignition tools and weapons must never become valid mining tools.
             (
@@ -475,14 +483,23 @@ impl CraftFile {
 
     /// Reject the first field that contradicts another one.
     fn check(&self, file: &PackFile<'_>) -> Result<(), ContentError> {
-        file.check([(
-            self.soil.is_none_or(|height| {
-                (1..16).contains(&height)
-                    && self.work.is_none()
-                    && self.fires_into.is_none()
-            }),
-            "craft.soil",
-            Self::SOIL,
-        )])
+        file.check([
+            (
+                self.soil.is_none_or(|height| {
+                    (1..16).contains(&height)
+                        && self.work.is_none()
+                        && self.fires_into.is_none()
+                }),
+                "craft.soil",
+                Self::SOIL,
+            ),
+            (
+                self.fires_at == 0
+                    || self.fires_into.is_some()
+                        && Metal::DEGREES.contains(&self.fires_at),
+                "craft.fires_at",
+                "expected 100 to 3000 degrees for something that fires",
+            ),
+        ])
     }
 }

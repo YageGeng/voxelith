@@ -1,0 +1,14 @@
+{
+  "code": "pavement",
+  "hardness": 5.0,
+  "tool": "pickaxe",
+  "tier": 1,
+  "solid": true,
+  "cellar_wall": true,
+  "textures": {
+    "up": "block/pavement_top",
+    "down": "block/concrete",
+    "sides": "block/pavement_side"
+  },
+  "pace": 1.3
+}

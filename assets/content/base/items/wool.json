@@ -1,5 +1,6 @@
 {
   "code": "wool",
+  "tags": ["weavable"],
   "texture": "item/wool",
   "model": {
     "boxes": [

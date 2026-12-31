@@ -1,7 +1,10 @@
 //! Read one item file, whose references may name any other item.
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{
+    Deserialize,
+    de::{IntoDeserializer, value},
+};
 
 use super::{
     Angling, Bait, BowDef, Crucible, FoodDef, FoodKind, Garment, Gear, Heat,
@@ -14,7 +17,7 @@ use super::{
     panning::{PanFile, PanfulFile},
 };
 use crate::{
-    BlockRegistry, Coal, Embers, Fertilizer, Pot, ShapeBox,
+    BlockRegistry, Coal, Dye, Embers, Fertilizer, Pot, ShapeBox,
     content::{
         BlockModel, ContentError, DisplayScale, DisplaySize, ItemDisplay,
         ItemModel, Metal,
@@ -125,6 +128,10 @@ pub(super) struct ItemFile {
     places: Option<String>,
     crushes: Option<OutputFile>,
     contains: Option<OutputFile>,
+    // The color that this gives, and whether anything gives its color to this.
+    dye: Option<String>,
+    #[serde(default)]
+    dyeable: bool,
 }
 
 impl Template for ItemFile {
@@ -161,6 +168,16 @@ impl ItemFile {
                 garment.is_none() || max_stack == 1 && tool.is_none(),
                 "garment",
                 "clothes are no tools and do not stack",
+            ),
+            (
+                garment.is_some() || !self.dyeable,
+                "dyeable",
+                "only clothes and armor take a color",
+            ),
+            (
+                self.dye.is_none() || !self.dyeable,
+                "dye",
+                "nothing gives a color and takes one",
             ),
             (max_stack > 0, "max_stack", "expected positive stack limit"),
             // The drawing hand reaches for the string of a bow in its usual size.
@@ -337,6 +354,11 @@ impl ItemLoader<'_> {
         let crushes = crushes.map(|it| it.resolve("crushes", file, items));
         let contains = raw.contains.as_ref();
         let contains = contains.map(|it| it.resolve("contains", file, items));
+        // The variants of a file fill in their colors, so only now it has to be one.
+        let dye = raw.dye.as_deref().map(|name| {
+            Dye::deserialize(name.into_deserializer())
+                .map_err(|e: value::Error| file.invalid("dye", e.to_string()))
+        });
         let places = raw.places.as_ref();
         let places = places.map(|it| file.block("places", it, self.blocks));
         Ok(ItemDef::builder()
@@ -373,6 +395,8 @@ impl ItemLoader<'_> {
             .places(places.transpose()?)
             .crushes(crushes.transpose()?)
             .contains(contains.transpose()?)
+            .dye(dye.transpose()?)
+            .dyeable(raw.dyeable)
             .build())
     }
 
@@ -625,7 +649,7 @@ impl GarmentFile {
     fn resolve(self, file: &PackFile<'_>) -> Result<Garment, ContentError> {
         let life = self.life().ok_or_else(|| {
             let reason =
-                "expected warm clothes with hours, or armor with blows";
+                "expected warm clothes with hours, or armor with blows that needs no more layers than fit beneath it";
             file.invalid("garment", reason)
         })?;
         Ok(Garment::builder()

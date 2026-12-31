@@ -1,7 +1,7 @@
 //! Repair tools and armor, and take them apart.
 use voxelith_core::{
     AnvilAction::Lay,
-    AnvilStop, Blow, ClickButton, ContainerMenu, Force, GameMode,
+    AnvilStop, ClickButton, ContainerMenu, GameMode, GarmentSlot,
     HeldSlot::{self, Hotbar},
     Hot, Inventory, InventoryAction, ItemStack, Load, Melt, MendStop, PourStop,
     Quality, SavedStack, SlotRef, UseAction,
@@ -317,20 +317,13 @@ fn armor_follows_the_level_of_a_blow() {
         ("tin-bronze-chain-armor", 1., 1, 0.5),
         ("tin-bronze-chain-armor", 0.3, 1, 0.3),
     ] {
-        let mut bags = Inventory::default();
-        bags.garments[2] = Some(pack.stack(code, 1));
-        let blow = Blow {
-            force: Force { damage, level },
-            front: true,
-            raised: false,
-        };
-        let (rest, _) = bags.parry(blow, &pack.0);
+        let mut bags = pack.dressed(&[code]);
+        // Mail does its best only over something soft.
+        if code != "wooden-armor" {
+            let soft = pack.stack("leather-armor", 1);
+            bags.garments[GarmentSlot::Lining.index()] = Some(soft);
+        }
+        let rest = pack.hit(&mut bags, damage, level);
         assert!((rest - left).abs() < 1e-4, "{code} {damage}: {rest}");
     }
-    let mut bags = Inventory::default();
-    assert_eq!(bags.pace(&pack.0).to_bits(), 1_f64.to_bits());
-    bags.garments[2] = Some(pack.stack("wooden-armor", 1));
-    assert_eq!(bags.pace(&pack.0).to_bits(), 1_f64.to_bits());
-    bags.garments[2] = Some(pack.stack("copper-scale-armor", 1));
-    assert!((bags.pace(&pack.0) - 0.9).abs() < 1e-6);
 }

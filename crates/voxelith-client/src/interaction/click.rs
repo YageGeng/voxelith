@@ -2,8 +2,8 @@
 use bevy::math::IVec3;
 use voxelith_core::{
     Angling, BlockDef, BlockId, BlockPos, BlockRegistry, BlockRole, Content,
-    Face, HeldSlot, Individual, InventoryAction, KilnAction, Lighter,
-    PileAction, PitTop, Pot, PowerPart, RayHit, RetortFlaw, RetortStop,
+    DomeStop, Face, HeldSlot, Individual, InventoryAction, KilnAction, Lighter,
+    MasonryFlaw, PileAction, PitTop, Pot, PowerPart, RayHit, RetortStop,
     UseAction,
 };
 use voxelith_protocol::{FirePit, Interact, LineRequest, Pat, PlayerPose};
@@ -265,6 +265,9 @@ impl Interaction<'_, '_> {
                     self.use_retort(slot, !plain)
                 })
             },
+            Aim::Dome { .. } => {
+                Verdict::of_hands(inventory.hands(), |slot| self.use_dome(slot))
+            },
             Aim::Bellows { pos, flaw, .. } if plain => match flaw {
                 None => interact(pos),
                 Some(reason) => Verdict::Stop(Some(reason)),
@@ -404,7 +407,23 @@ impl Interaction<'_, '_> {
                 None => Verdict::Pass,
                 Some((pos, Ok(_))) => Verdict::Act(self.interact(pos, slot)),
                 // The label tells which brick is missing and where, as no notice can.
-                Some((_, Err(RetortStop::Flaw(RetortFlaw::Wall(_))))) => {
+                Some((_, Err(RetortStop::Flaw(MasonryFlaw::Wall(_))))) => {
+                    Verdict::Stop(None)
+                },
+                Some((_, Err(stop))) => Verdict::Stop(Some(stop.key())),
+            }
+        })
+    }
+
+    /// Stoke or light the hearth of the aimed kiln, if this hand is good for that.
+    fn use_dome(&self, slot: HeldSlot) -> Verdict {
+        self.drill(slot).or_else(|| {
+            let held = self.player.inventory.held(slot);
+            match self.target.dome_action(held) {
+                None => Verdict::Pass,
+                Some((pos, Ok(_))) => Verdict::Act(self.interact(pos, slot)),
+                // The label tells which brick is missing and where, as no notice can.
+                Some((_, Err(DomeStop::Flaw(MasonryFlaw::Wall(_))))) => {
                     Verdict::Stop(None)
                 },
                 Some((_, Err(stop))) => Verdict::Stop(Some(stop.key())),
@@ -587,6 +606,7 @@ impl Interaction<'_, '_> {
             | Aim::Bellows { .. }
             | Aim::Barrel { .. }
             | Aim::Retort { .. }
+            | Aim::Dome { .. }
             | Aim::Cutting { .. }
             | Aim::Hive { .. }
             | Aim::Column(_)
@@ -1371,7 +1391,7 @@ mod tests {
     #[test]
     fn a_missing_brick_leaves_its_label() {
         use voxelith_core::{
-            CellState, ChunkPos, LocalIndex, Retort, RetortFlaw,
+            CellState, ChunkPos, LocalIndex, MasonryFlaw, Retort,
         };
         use voxelith_protocol::{BlockBatch, TerrainEvent};
         let mut session = Harness::click_scene();
@@ -1413,7 +1433,7 @@ mod tests {
         assert!(matches!(
             *world.resource::<Aim>(),
             Aim::Retort {
-                flaw: Some(RetortFlaw::Wall(_)),
+                flaw: Some(MasonryFlaw::Wall(_)),
                 ..
             }
         ));

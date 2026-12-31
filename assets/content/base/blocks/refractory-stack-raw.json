@@ -1,13 +1,9 @@
 {
-  "variants": {
-    "1": {},
-    "2": {},
-    "3": {}
-  },
+  "variants": {"1": {}, "2": {}, "3": {}},
   "code": "refractory-stack-{variant}-raw",
   "craft": {"fires_into": "refractory-stack-{variant}"},
   "hardness": 0.5,
-  "support": "below",
+  "support": "stack",
   "solid": true,
   "shape": {
     "boxes": [

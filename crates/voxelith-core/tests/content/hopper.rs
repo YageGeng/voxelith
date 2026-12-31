@@ -190,3 +190,26 @@ fn conveyor_files_are_checked() {
     let error = Fixtures::shipped_with(&change).expect_err("a machine");
     assert!(error.to_string().contains("craft.conveys"), "{error}");
 }
+
+/// Every machine stands on the hopper that empties it, and nothing without a container does.
+#[test]
+fn hoppers_carry_what_they_empty() {
+    let content = Fixtures::shared();
+    let id = |code: &str| content.blocks.id(&format!("base:{code}")).unwrap();
+    let hopper = id("hopper").into();
+    let attachments = content.blocks.attachments();
+    let mut machines = 0;
+    for (block, def) in content.blocks.iter() {
+        if content.stash(block).is_some_and(|it| it.works) {
+            let stands = attachments.is_attached(block, hopper, None);
+            assert!(stands, "{}", def.code);
+            machines += 1;
+        }
+    }
+    assert!(machines > 4, "{machines}");
+    for code in ["torch", "crop-flax-2", "door-south", "chute-south"] {
+        let def = content.blocks.def(id(code)).unwrap();
+        let stands = attachments.is_attached(id(code), hopper, None);
+        assert_eq!(stands, def.support.is_none(), "{code}");
+    }
+}

@@ -1,0 +1,14 @@
+{
+  "code": "power-loom",
+  "order": 57,
+  "icon": "power-loom",
+  "about": [
+    "power-loom"
+  ],
+  "goals": [
+    {
+      "code": "weave",
+      "feat": "weave"
+    }
+  ]
+}

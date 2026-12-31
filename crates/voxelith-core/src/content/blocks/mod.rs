@@ -76,6 +76,8 @@ pub(super) struct Block {
     // Stones with ore in them say so themselves, for the hint about the map.
     #[serde(default)]
     ore_trace: bool,
+    // How fast everybody walks on it, next to bare ground.
+    pace: Option<f32>,
     // Rooms report the mean over their walls.
     #[serde(default)]
     insulation: f32,
@@ -177,6 +179,9 @@ struct CraftFile {
     work: Option<Work>,
     // The block that comes out of the kiln.
     fires_into: Option<String>,
+    // The degrees that this takes, if a pit is not hot enough.
+    #[serde(default)]
+    fires_at: u16,
     // What a click with each kind of tool makes of the block.
     #[serde(default)]
     worked: BTreeMap<ToolKind, String>,
@@ -499,11 +504,14 @@ impl BlockRegistry {
             links.link_partner(id, &mut registry)?;
             links.link_stub(id, &mut registry)?;
             let craft = links.block.craft.as_ref();
-            if let Some(name) = craft.and_then(|it| it.fires_into.as_ref()) {
+            if let Some(raw) = craft
+                && let Some(name) = &raw.fires_into
+            {
                 let file = &links.file;
                 let fired = file.block("craft.fires_into", name, &registry)?;
                 let craft = registry.def_mut(id).craft_mut();
                 craft.fires_into = Some(fired);
+                craft.fires_at = raw.fires_at;
             }
         }
         // Both halves of a block toggle together, so all pairs come first.

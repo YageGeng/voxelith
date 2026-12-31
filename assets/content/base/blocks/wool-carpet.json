@@ -1,5 +1,6 @@
 {
   "code": "wool-carpet",
+  "tags": ["woven"],
   "hardness": 0.3,
   "support": "below",
   "solid": true,

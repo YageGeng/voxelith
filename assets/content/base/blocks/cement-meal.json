@@ -1,0 +1,21 @@
+{
+  "code": "cement-meal",
+  "craft": {"fires_into": "clinker-heap", "fires_at": 1300},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [1, 0, 1, 15, 2, 15],
+      [1, 2, 1, 15, 5, 2],
+      [1, 2, 14, 15, 5, 15],
+      [1, 2, 2, 2, 5, 14],
+      [14, 2, 2, 15, 5, 14],
+      {"box": [2, 2, 2, 14, 5, 14], "texture": "block/cement_meal"},
+      {"box": [3, 5, 3, 13, 6, 13], "texture": "block/cement_meal"},
+      {"box": [4, 6, 4, 9, 8, 9], "texture": "block/cement_meal"},
+      {"box": [8, 6, 7, 12, 8, 12], "texture": "block/cement_meal"}
+    ]
+  },
+  "textures": {"all": "block/glass_pan"}
+}

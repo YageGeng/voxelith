@@ -1002,27 +1002,26 @@ mod tests {
         let lake = plane.id("water-fresh");
         let field = BlockPos(IVec3::new(5, 3, 5));
         plane.farm(field);
-        let dirty = |plane: &mut Plane| {
+        // Whether the field has news, and whether the kilns do.
+        let news = |plane: &mut Plane| {
             let world = plane.0.app.world_mut();
             let mut chunks = world.resource_mut::<ChunkMap>();
             let chunk = chunks.0.get_mut(&field.chunk()).unwrap();
             let dirty = std::mem::take(&mut chunk.dirty);
             let mut fires = world.resource_mut::<Fires>();
-            let kilns = fires.take_disturbed();
-            assert_eq!(kilns.is_empty(), !dirty);
-            dirty
+            [dirty, !fires.take_disturbed().is_empty()]
         };
         let mut fires = plane.0.app.world_mut().resource_mut::<Fires>();
-        let pile = BlockPos(field.0 + IVec3::X);
+        let pile = BlockPos(field.0 - IVec3::Y);
         fires.piles.entry(pile.column()).or_default().insert(pile);
         plane.set(Plane::at(4, 4), lake);
-        dirty(&mut plane);
+        news(&mut plane);
         assert_eq!(plane.settle(), 0);
         assert!(plane.is_full(Plane::at(5, 5)));
-        assert!(!dirty(&mut plane));
+        assert_eq!(news(&mut plane), [false; 2]);
         // Another block over it is a new roof, or an old one that is gone.
         plane.set(Plane::at(5, 5), BlockId::AIR);
-        assert!(dirty(&mut plane));
+        assert_eq!(news(&mut plane), [true; 2]);
     }
 
     /// Print how long the worst cases take: a visit to a land full of channels, one full of

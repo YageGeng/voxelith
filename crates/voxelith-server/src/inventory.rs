@@ -1,5 +1,5 @@
 //! Authoritative inventory actions and private reconciliation.
-use std::{mem, time::Duration};
+use std::{iter, mem, time::Duration};
 
 use bevy::{math::DVec3, platform::collections::HashSet, prelude::*};
 use bevy_replicon::prelude::*;
@@ -224,9 +224,11 @@ impl PlayerInventory {
         blow: Blow,
         content: &Content,
     ) -> (f32, bool) {
+        // The clothes only wear down by the hour, so any other change is one of the armor.
         let worn = |it: &Inventory| {
-            let armor = it.garments.get(GarmentSlot::Armor.index());
-            [it.offhand, armor.copied().flatten()]
+            iter::once(it.offhand)
+                .chain(it.garments)
+                .collect::<Vec<_>>()
         };
         let before = worn(&self.inventory);
         let result = self.inventory.parry(blow, content);
@@ -315,7 +317,8 @@ impl PlayerInventory {
         self.queue_snapshot();
     }
 
-    /// Keep the latest news about a tool for the next reply.
+    /// Keep the latest news about a tool for the next reply. One blow can wear several layers of
+    /// armor down, and then a broken one matters more than a worn one.
     fn note_wear(
         &mut self,
         before: Option<ItemStack>,
@@ -324,7 +327,10 @@ impl PlayerInventory {
     ) {
         if let Some(wear) = Wear::between(before, after, &content.items) {
             tracing::debug!("a tool wore down: {wear:?}");
-            self.worn = Some(wear);
+            let broken = matches!(self.worn, Some(Wear::Broken(_)));
+            if !broken || matches!(wear, Wear::Broken(_)) {
+                self.worn = Some(wear);
+            }
         }
     }
 
@@ -533,12 +539,21 @@ impl PlayerInventory {
             if GarmentSlot::CLOTHES.into_iter().all(worn) {
                 edits.reports.did(id, Feat::Dress);
             }
-            let armor = self.inventory.garments.get(GarmentSlot::Armor.index());
             let items = &edits.content().items;
-            let armor = armor.copied().flatten();
-            let armor = armor.and_then(|stack| items.def(stack.item));
-            if armor.is_some_and(|def| items.is_metal_armor(def)) {
+            let metal = |part: GarmentSlot| {
+                let slot = self.inventory.garments.get(part.index());
+                let stack = slot.copied().flatten();
+                let def = stack.and_then(|stack| items.def(stack.item));
+                def.is_some_and(|def| items.is_metal_armor(def))
+            };
+            let shines = GarmentSlot::ARMOR.into_iter().any(metal);
+            let plated = GarmentSlot::ARMOR.into_iter().all(worn)
+                && metal(GarmentSlot::Plate);
+            if shines {
                 edits.reports.did(id, Feat::Armor);
+            }
+            if plated {
+                edits.reports.did(id, Feat::Plate);
             }
         }
         let edited = self.chest.filter(|_| slots != before);

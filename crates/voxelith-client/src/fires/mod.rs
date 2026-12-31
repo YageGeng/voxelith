@@ -10,6 +10,7 @@ use bevy::{
     time::common_conditions::on_timer,
 };
 use typed_builder::TypedBuilder;
+use voxelith_core::BlockId;
 use voxelith_core::{
     BlockPos, BlockShape, Content, ContentError, FireContent, ItemId, PitTop,
     Pot, ShapeBox,
@@ -53,6 +54,9 @@ impl Plugin for FirePlugin {
                     Pits::roar
                         .run_if(not(Paused::is_paused))
                         .run_if(on_timer(Self::ROAR)),
+                    Pits::hum
+                        .run_if(not(Paused::is_paused))
+                        .run_if(on_timer(Rumble::PAUSE)),
                 )
                     .run_if(in_state(ClientState::Playing)),
             );
@@ -252,6 +256,24 @@ impl Pits<'_, '_> {
         self.pits.get(*self.index.0.get(&pos)?).ok().copied()
     }
 
+    /// Find the nearest of these burning blocks that an ear can hear.
+    fn nearest(
+        &self,
+        lit: &[Option<BlockId>],
+        (terrain, motion): (&TerrainQuery<'_>, &Motion),
+    ) -> Option<DVec3> {
+        let ear = motion.pose.eye();
+        let burning = self.pits.iter().filter(|pit| {
+            let burns = terrain.target(pit.pos);
+            burns.is_some() && lit.contains(&burns)
+        });
+        let middles = burning.map(|pit| pit.pos.0.as_dvec3() + 0.5);
+        let nearest = middles.min_by(|a, b| {
+            a.distance_squared(ear).total_cmp(&b.distance_squared(ear))
+        });
+        nearest.filter(|at| at.distance(ear) < Noise::REACH)
+    }
+
     /// Let the nearest burning furnace be heard.
     fn roar(
         pits: Pits<'_, '_>,
@@ -263,19 +285,21 @@ impl Pits<'_, '_> {
             fire.content.bloomery.map(|def| def.lit),
             fire.content.retort.map(|def| def.lit),
         ];
-        let ear = motion.pose.eye();
-        let middle = |pit: &FirePit| pit.pos.0.as_dvec3() + 0.5;
-        let burning = pits.pits.iter().filter(|pit| {
-            let burns = terrain.target(pit.pos);
-            (pit.bloomery.is_some() || pit.retort.is_some())
-                && burns.is_some()
-                && lit.contains(&burns)
-        });
-        let nearest = burning.map(middle).min_by(|a, b| {
-            a.distance_squared(ear).total_cmp(&b.distance_squared(ear))
-        });
-        let at = nearest.filter(|at| at.distance(ear) < Noise::REACH);
+        let at = pits.nearest(&lit, (&terrain, &motion));
         let sound = Rumble::ROAR;
+        rumbles.write_batch(at.map(|at| Rumble { sound, at }));
+    }
+
+    /// Let the nearest burning kiln be heard, whose recording has another length.
+    fn hum(
+        pits: Pits<'_, '_>,
+        (fire, terrain): (Res<'_, ClientFire>, TerrainQuery<'_>),
+        motion: Res<'_, Motion>,
+        mut rumbles: MessageWriter<'_, Rumble>,
+    ) {
+        let lit = [fire.content.dome.map(|def| def.lit)];
+        let at = pits.nearest(&lit, (&terrain, &motion));
+        let sound = Rumble::KILN;
         rumbles.write_batch(at.map(|at| Rumble { sound, at }));
     }
 }

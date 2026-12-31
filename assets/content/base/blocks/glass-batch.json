@@ -1,0 +1,20 @@
+{
+  "code": "glass-batch",
+  "craft": {"fires_into": "glass-cake", "fires_at": 1200},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [1, 0, 1, 15, 2, 15],
+      [1, 2, 1, 15, 5, 2],
+      [1, 2, 14, 15, 5, 15],
+      [1, 2, 2, 2, 5, 14],
+      [14, 2, 2, 15, 5, 14],
+      {"box": [2, 2, 2, 14, 5, 14], "texture": "block/glass_batch_mix"},
+      {"box": [3, 5, 3, 13, 7, 13], "texture": "block/glass_batch_mix"},
+      {"box": [5, 7, 5, 11, 8, 11], "texture": "block/glass_batch_mix"}
+    ]
+  },
+  "textures": {"all": "block/glass_pan"}
+}

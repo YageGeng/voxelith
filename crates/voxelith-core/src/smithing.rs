@@ -6,8 +6,8 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     Bar, Billet, BlockId, BlockPos, BlockRole, Content, Face, Facing, HeldSlot,
-    Inventory, ItemId, ItemStack, Load, Metal, Ray, ShapeBox, ToolKind,
-    VoxelLayer,
+    Inventory, ItemId, ItemStack, Load, Metal, Quality, Ray, ShapeBox,
+    ToolKind, VoxelLayer,
 };
 
 /// What a hammer does to the metal under it.
@@ -67,6 +67,9 @@ pub struct Smithing {
     /// Whether it begins with a bloom, whose slag is no metal.
     #[builder(default)]
     pub refines: bool,
+    /// Whether a helve hammer can make it out of an ingot on its own.
+    #[builder(default)]
+    pub helve: bool,
     /// Every voxel of the finished piece.
     pub goal: Bar,
 }
@@ -334,6 +337,18 @@ impl Forging<'_> {
 }
 
 impl Smithing {
+    /// Make what the last blow finishes, whoever has struck it. An ingot is only the beginning of
+    /// something and nobody's work.
+    pub fn made(&self, content: &Content) -> Option<ItemStack> {
+        let quality = if self.refines {
+            Quality::Plain
+        } else {
+            Quality::Forged
+        };
+        let made = ItemStack::fresh(self.output, self.count, content)?;
+        Some(made.of_quality(quality, content))
+    }
+
     /// How many voxels a helve hammer cuts off or moves at once.
     const WEIGHT: usize = 3;
 
@@ -380,8 +395,13 @@ impl Smithing {
         Reverse(Forging::distance(at, (8, 4)))
     }
 
-    /// Let a helve hammer come down once on a bloom, which cuts off slag for as long as there
-    /// is any, and then drives the metal into place. Without an answer there is nothing to do.
+    /// Tell whether a helve hammer finishes this shape.
+    pub fn is_beaten(&self) -> bool {
+        self.refines || self.helve
+    }
+
+    /// Let a helve hammer come down once, which cuts off slag for as long as there is any, and
+    /// then drives the metal into place. Without an answer there is nothing to do.
     pub fn beat(&self, billet: &Billet<ItemId>) -> Option<Billet<ItemId>> {
         let mut work = *billet;
         for _ in 0..Self::WEIGHT {
@@ -683,6 +703,24 @@ impl<'a> AnvilView<'a> {
         Ok(piece)
     }
 
+    /// Find what a helve hammer makes of the metal. An ingot for which nobody has chosen any
+    /// shape becomes the first one that such a hammer can make, which is a plate. Several ingots
+    /// that have lost their shape wait for somebody to choose another one.
+    pub(crate) fn beaten(&self) -> Option<Workpiece<'a>> {
+        let piece = self.piece().ok()?;
+        let bare = self.metal.is_some_and(|it| it.load.is_none());
+        let shape = piece.shape.or_else(|| {
+            if !bare {
+                return None;
+            }
+            let mut shapes = self.content.smithing.of(piece.metal.ingot);
+            let shape = shapes.find(|it| it.is_beaten())?;
+            Some((shape, shape.start()))
+        });
+        let shape = shape.filter(|(shape, _)| shape.is_beaten());
+        shape.is_some().then_some(Workpiece { shape, ..piece })
+    }
+
     /// Find what the hammer in the main hand is there for, however cold the metal is.
     pub fn in_work(
         &self,
@@ -924,7 +962,7 @@ mod tests {
         let content = Content::shipped();
         let shapes = content.smithing.all();
         // Every metal shares its shapes with the others, apart from a few pieces.
-        assert_eq!(shapes.len(), 113);
+        assert_eq!(shapes.len(), 115);
         let mut goals = Vec::new();
         let mut most = 0;
         for shape in shapes {
@@ -953,7 +991,7 @@ mod tests {
             let share = if shape.ingots > 1 { 2 } else { 1 };
             most = most.max(blows.len() / share);
         }
-        assert_eq!(goals.len(), 22);
+        assert_eq!(goals.len(), 23);
         assert!(most <= 80, "{most} blows for one piece");
     }
 

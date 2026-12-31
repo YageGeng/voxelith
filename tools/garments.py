@@ -96,8 +96,8 @@ class Coat:
     # The caps of the parts, which only show in the gaps of a bent arm
     lining: Material
     hem: Mapping[str, Sequence[int]] = LONG_HEM
-    # The last row of the sleeves
-    wrist: int = WRIST
+    # The last row of the sleeves, if there are any
+    wrist: int | None = WRIST
 
     def beside_neckline(self, spot: Spot) -> bool:
         """Tell the border around the neckline."""
@@ -142,7 +142,7 @@ class Coat:
 
         def sleeve(spot: Spot) -> RGB | None:
             """Paint down to the wrist."""
-            if spot.y > self.wrist:
+            if self.wrist is None or spot.y > self.wrist:
                 return None
             return self.sleeve(spot, limb_light(spot) + 0.7 - 0.04 * spot.y)
 
@@ -156,7 +156,7 @@ class Coat:
         )
         sheet.cap("chest", "up", self.lining, 0.6, outer=True)
         # The sleeves also dye the layer below, which shows in the bend of the elbow.
-        for outer in (False, True):
+        for outer in (False, True) if self.wrist is not None else ():
             sheet.wrap(ARM, sleeve, outer)
             sheet.cap("upper_arm_r", "up", self.lining, 0.6, outer)
             sheet.cap("upper_arm_r", "down", self.lining, -1.0, outer)
@@ -330,6 +330,12 @@ class HideCoat(Coat):
     def edge(self, spot: Spot, light: float) -> RGB:
         """Let the fur go all around the skirt."""
         return FUR.at(spot, light)
+
+
+class HideVest(HideCoat):
+    """The same without sleeves, to wear below mail."""
+
+    wrist = None
 
 
 class FlaxTrousers(Trousers):
@@ -813,6 +819,7 @@ def build(out: Output) -> None:
         "reed_coat": ReedCoat().sew(),
         "reed_leggings": ReedLeggings().sew(),
         "hide_coat": HideCoat().sew(),
+        "hide_vest": HideVest().sew(),
         "wool_coat": WoolCoat().sew(),
         "wool_trousers": WoolTrousers().sew(),
         "wooden_armor": WoodenArmor().carve(),

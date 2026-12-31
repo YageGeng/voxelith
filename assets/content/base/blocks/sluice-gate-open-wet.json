@@ -6,6 +6,7 @@
   "no_item": true,
   "drops": [{"item": "sluice-gate", "count": [1, 1], "chance": 1.0}],
   "solid": true,
+  "cellar_wall": true,
   "shape": {
     "boxes": [
       [0, 0, 0, 16, 11, 16],

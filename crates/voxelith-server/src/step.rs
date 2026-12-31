@@ -96,6 +96,7 @@ impl Plugin for StepPlugin {
                 Fires::rain,
                 Kilns::smoulder,
                 Fires::weather_walls,
+                Fires::settle_domes,
                 Machinery::run,
                 // Pumps come and go, and none of the next steps may pile up their channels.
                 Channels::rush,

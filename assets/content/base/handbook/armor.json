@@ -14,12 +14,18 @@
     },
     {
       "tag": "metal-armor"
-    }
+    },
+    "iron-plate",
+    "steel-plate"
   ],
   "goals": [
     {
       "code": "metal",
       "feat": "armor"
+    },
+    {
+      "code": "plate",
+      "feat": "plate"
     }
   ]
 }

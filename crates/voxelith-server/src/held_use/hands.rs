@@ -243,8 +243,11 @@ impl HeldUse {
             } else {
                 1.
             };
+            let armor = player.inventory.armor(content);
+            let sways = armor.map_or(0., |it| it.sways);
             // Tilt the arrow by any angle up to the spread, in any direction.
-            let off = (shot.spread * moving).to_radians() * rng.f32();
+            let spread = shot.spread * moving + sways;
+            let off = spread.to_radians() * rng.f32();
             let look = pose.look().as_vec3();
             let tilt = look.any_orthonormal_vector();
             let roll = rng.f32() * std::f32::consts::TAU;

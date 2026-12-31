@@ -290,6 +290,7 @@ impl GuideWriter<'_> {
             "forge" => fire.forge.quote(field),
             "bloomery" => fire.bloomery.quote(field),
             "retort" => fire.retort.quote(field),
+            "dome" => fire.dome.quote(field),
             "pot" => fire.pot.quote(field),
             "brine" => fire.pot?.brine.quote(field),
             _ => None,

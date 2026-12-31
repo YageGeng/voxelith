@@ -1,6 +1,6 @@
 {
   "code": "charcoal",
-  "tags": ["carbon"],
+  "tags": ["carbon", "millable"],
   "texture": "item/charcoal",
   "fuel_hours": 3,
   "coal": {"hours": 0.5, "burns": 1300, "rests": 750, "blown": 1232},

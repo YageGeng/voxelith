@@ -23,6 +23,9 @@ struct SmithingFile {
     /// How many ingots go into one shape.
     #[serde(default = "SmithingFile::single")]
     ingots: u8,
+    /// Whether a helve hammer makes it as well.
+    #[serde(default)]
+    helve: bool,
 }
 
 impl SmithingFile {
@@ -55,6 +58,7 @@ impl Entry for Smithing {
             count: _,
             ingots: _,
             refines: _,
+            helve: _,
             goal: _,
         } = &mut shape;
         for item in [metal, output] {
@@ -168,6 +172,10 @@ impl SmithingBook {
                 "expected 1 to 6 ingots",
             )])?;
             let goal = file.bar(&raw.layers, raw.ingots)?;
+            // It drives all of the metal into place, and has nowhere to put any that is left.
+            let whole = goal.count() == Bar::INGOT && raw.ingots == 1;
+            let reason = "a helve hammer needs exactly the metal of one ingot";
+            file.check([(!raw.helve || whole, "helve", reason)])?;
             for (metal, output) in &raw.outputs {
                 let key = format!("outputs.{metal}");
                 let metal = file.item(key.clone(), metal, items)?;
@@ -205,6 +213,7 @@ impl SmithingBook {
                         .output(output)
                         .count(raw.count)
                         .ingots(raw.ingots)
+                        .helve(raw.helve)
                         .goal(goal)
                         .build(),
                 );

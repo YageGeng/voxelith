@@ -1,0 +1,20 @@
+{
+  "code": "steel-plate-armor",
+  "tags": ["metal-armor"],
+  "texture": "item/steel_plate_armor",
+  "garment": {
+    "slot": "plate",
+    "blows": 640,
+    "armor": {
+      "flat": 2.5,
+      "share": 0.5,
+      "level": 6,
+      "slows": 0.04,
+      "hunger": 0.13,
+      "needs": 2,
+      "sways": 2
+    },
+    "texture": "entity/steel_plate_armor"
+  },
+  "contains": {"item": "steel-bits", "count": 80}
+}

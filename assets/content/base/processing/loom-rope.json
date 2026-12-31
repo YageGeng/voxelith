@@ -1,0 +1,6 @@
+{
+  "station": "power-loom",
+  "input": {"item": "reed", "count": 4},
+  "outputs": [{"item": "rope", "count": 1}],
+  "seconds": 4
+}

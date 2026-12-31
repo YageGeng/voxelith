@@ -1,0 +1,19 @@
+{
+  "variants": [
+    "white", "silver", "gray", "black", "brown", "red", "orange", "yellow",
+    "lime", "green", "cyan", "sky", "blue", "purple", "magenta", "pink"
+  ],
+  "code": "carpet-{variant}",
+  "tags": ["dyed-blocks"],
+  "hardness": 0.3,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [0, 0, 0, 16, 1, 16]
+    ]
+  },
+  "textures": {
+    "all": "block/carpet_{variant}"
+  }
+}

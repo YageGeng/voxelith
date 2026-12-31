@@ -1,5 +1,6 @@
 {
   "code": "wool-trousers",
+  "dyeable": true,
   "garment": {
     "slot": "lower",
     "warmth": 4,

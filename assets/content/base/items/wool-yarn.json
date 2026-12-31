@@ -1,5 +1,6 @@
 {
   "code": "wool-yarn",
+  "tags": ["weavable"],
   "texture": "item/wool_yarn",
   "model": {
     "boxes": [

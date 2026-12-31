@@ -1,6 +1,6 @@
 {
   "variants": ["tin", "bismuth", "black", "poor"],
-  "shape": ["RRR", "RVR", "RRR"],
-  "keys": {"R": {"item": "{variant}-bronze-rings", "count": 2}, "V": "hide-vest"},
+  "shape": ["RRR", "R R", "RRR"],
+  "keys": {"R": {"item": "{variant}-bronze-rings", "count": 2}},
   "output": {"item": "{variant}-bronze-chain-armor", "count": 1}
 }

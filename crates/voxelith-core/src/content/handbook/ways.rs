@@ -55,6 +55,11 @@ pub enum Step {
     Bake {
         hours: f32,
     },
+    /// Fire it in a walled kiln that gets at least so hot, if a pit does not.
+    Kiln {
+        hours: f32,
+        degrees: u16,
+    },
     /// Lay a coat of clay on it, for the water.
     Coat,
     /// Hammer the slag out of a bloom on an anvil.
@@ -343,10 +348,22 @@ impl Ways {
             let shapes = content.smithing.of(metal.ingot).map(|shape| {
                 let whole = u32::from(shape.ingots) * Bar::INGOT;
                 let scrap = metal.scrap((whole - shape.goal.count()) as u8);
-                ((shape.output, shape.count), scrap, shape.ingots)
+                let helves = shape.helve.then(|| {
+                    let hammers = content.power.hammers_for(metal).collect();
+                    Way::builder()
+                        .step(Step::Beat)
+                        .blocks(hammers)
+                        .inputs(vec![Some(
+                            Ingredient::Item(metal.ingot).into(),
+                        )])
+                        .output((shape.output, shape.count..=shape.count))
+                        .build()
+                });
+                let helves = helves.filter(|way| !way.blocks.is_empty());
+                ((shape.output, shape.count), scrap, shape.ingots, helves)
             });
-            for ((item, count), scrap, ingots) in
-                shapes.chain([((billet, 1), 0, 1)])
+            for ((item, count), scrap, ingots, helves) in
+                shapes.chain([((billet, 1), 0, 1, None)])
             {
                 let ingot = RecipeInput {
                     item: Ingredient::Item(metal.ingot),
@@ -363,6 +380,7 @@ impl Ways {
                         .also(scrap.into_iter().collect())
                         .build(),
                 );
+                self.all.extend(helves);
             }
             if let Some(bloom) = &metal.bloom {
                 let bloom = Ingredient::Item(bloom.item).into();
@@ -544,20 +562,35 @@ impl Ways {
                         .build(),
                 );
             }
-            let fired = def
-                .block
-                .and_then(|block| {
-                    content.blocks.def(block)?.craft.as_ref()?.fires_into
+            let raw_block = def.block.and_then(|it| content.blocks.def(it));
+            let heat = raw_block.and_then(|it| it.fires());
+            let fired = heat.and_then(|(block, _)| {
+                let whole = content.item_of(block).map(|it| (it, 1..=1));
+                // Several small pieces lie in one block, which has no item.
+                let drops = &content.blocks.def(block)?.mining.drops;
+                whole.or_else(|| {
+                    drops.first().map(|it| (it.item, it.count.clone()))
                 })
-                .and_then(|block| {
-                    let whole = content.item_of(block).map(|it| (it, 1..=1));
-                    // Several small pieces lie in one block, which has no item.
-                    let drops = &content.blocks.def(block)?.mining.drops;
-                    whole.or_else(|| {
-                        drops.first().map(|it| (it.item, it.count.clone()))
-                    })
-                });
-            if let (Some(kiln), Some(fired)) = (&content.kiln, fired) {
+            });
+            let degrees = heat.map_or(0, |(_, needs)| needs);
+            if let Some(dome) = content.fire.and_then(|it| it.dome)
+                && let Some(output) = fired.clone()
+            {
+                self.all.push(
+                    Way::builder()
+                        .step(Step::Kiln {
+                            hours: dome.hours,
+                            degrees,
+                        })
+                        .blocks(vec![dome.cold])
+                        .inputs(vec![one(raw)])
+                        .output(output)
+                        .build(),
+                );
+            }
+            let clay = raw_block.is_some_and(|it| it.fires_in_pit().is_some());
+            let pit = content.kiln.as_ref().filter(|_| clay);
+            if let (Some(kiln), Some(fired)) = (pit, fired) {
                 let covers = kiln.stages.iter().map(|stage| {
                     Some(RecipeInput {
                         item: stage.item,
@@ -1209,6 +1242,7 @@ impl Ways {
                             | Step::Reforge
                             | Step::Smelt { .. }
                             | Step::Bake { .. }
+                            | Step::Kiln { .. }
                             | Step::Refine
                             | Step::Beat
                             | Step::Ash { .. }
@@ -1241,9 +1275,15 @@ impl Ways {
                     && def.block == chimney
                     && matches!(way.step, Step::Smelt { .. });
                 // Nor does the other one without its grate, its door and its walls.
-                let around = def.block.is_some_and(|it| {
-                    matches!(way.step, Step::Bake { .. })
-                        && retort.is_some_and(|retort| retort.is_part(it))
+                let dome = content.fire.and_then(|it| it.dome);
+                let around = def.block.is_some_and(|it| match way.step {
+                    Step::Bake { .. } => {
+                        retort.is_some_and(|retort| retort.is_part(it))
+                    },
+                    Step::Kiln { .. } => {
+                        dome.is_some_and(|dome| dome.is_part(it))
+                    },
+                    _ => false,
                 });
                 if !outputs.contains(&id)
                     && (at_block() || taken() || stewed() || below || around)

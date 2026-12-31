@@ -2,8 +2,8 @@
 use bevy::prelude::*;
 use voxelith_core::{
     BlockId, BlockPos, CellState, Feat, FireState, HeldSlot, ItemStack,
-    Lighter, RetortAction, RetortDef, RetortFlaw, RetortSpot, RetortStop,
-    RetortView,
+    Lighter, MasonryFlaw, RetortAction, RetortDef, RetortSpot, RetortStop,
+    RetortView, Wall,
 };
 use voxelith_protocol::PlayerPose;
 
@@ -43,7 +43,7 @@ impl Edits<'_, '_> {
         let flaw = self
             .terrain
             .retort_flaw(grate)
-            .map_or(Some(RetortFlaw::Unknown), Result::err);
+            .map_or(Some(MasonryFlaw::Unknown), Result::err);
         let view = RetortView::builder()
             .spot(spot)
             .lit(lit)
@@ -154,7 +154,7 @@ impl Edits<'_, '_> {
 
 impl TerrainWriter<'_, '_> {
     /// Look at the furnace around a grate. Without an answer a part of it is not loaded.
-    fn retort_flaw(&self, grate: BlockPos) -> Option<Result<(), RetortFlaw>> {
+    fn retort_flaw(&self, grate: BlockPos) -> Option<Result<(), MasonryFlaw>> {
         let blocks = &self.registry.0.blocks;
         let def = self.fires.blocks.retort?;
         def.flaw(grate, blocks, |at| self.block(at))
@@ -271,10 +271,13 @@ impl Fires {
                 *dirty = true;
             }
             for (at, block) in walls {
-                let breaks = def.wall(block).unwrap_or_default();
-                if luck.f32() < breaks * (worn + lost) {
+                let wall = Wall::of(&def.walls, block);
+                let broken = luck.f32();
+                if let Some(wall) = wall
+                    && broken < wall.breaks * (worn + lost)
+                {
                     tracing::debug!("the heat has cracked the wall at {at:?}");
-                    terrain.write(at, CellState::from(def.cracked));
+                    terrain.write(at, CellState::from(wall.cracked));
                     environment.edited(at.column());
                 }
             }

@@ -1,0 +1,9 @@
+{
+  "code": "concrete",
+  "hardness": 8.0,
+  "tool": "pickaxe",
+  "tier": 1,
+  "solid": true,
+  "cellar_wall": true,
+  "textures": {"all": "block/concrete"}
+}

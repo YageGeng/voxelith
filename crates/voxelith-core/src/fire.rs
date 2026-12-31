@@ -6,8 +6,9 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     BlockId, BlockRegistry, Bloomery, BloomeryDef, CellState, Charring, Chunk,
-    Content, ContentError, Forge, ItemDef, ItemId, ItemRegistry, ItemStack,
-    Kiln, LocalIndex, Retort, RetortDef, Smoulder, ToolKind, content::Quotable,
+    Content, ContentError, Dome, DomeDef, Forge, ItemDef, ItemId, ItemRegistry,
+    ItemStack, Kiln, LocalIndex, Retort, RetortDef, Smoulder, ToolKind,
+    content::Quotable,
 };
 
 /// Everything that burns and cooks, as the packs describe it. The IDs are valid only for the
@@ -30,6 +31,9 @@ pub struct FireContent {
     /// Packs can do without one, and then nobody makes steel.
     #[builder(default)]
     pub retort: Option<RetortDef>,
+    /// Packs can do without one, and then nobody fires more than a pit holds.
+    #[builder(default)]
+    pub dome: Option<DomeDef>,
     /// The most fuel that a pit or an oven takes, in hours of a fire pit.
     pub fuel_hours: f32,
     pub ash: Ash,
@@ -112,6 +116,8 @@ pub enum Hearth {
     Bloomery,
     /// Bakes what lies in the closed casket above it for days.
     Retort,
+    /// Fires everything that stands in the chamber of bricks around it.
+    Dome,
 }
 
 impl Quotable for HearthDef {
@@ -140,12 +146,13 @@ impl Quotable for ForgeDef {
 }
 
 impl Hearth {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Pit,
         Self::Oven,
         Self::Forge,
         Self::Bloomery,
         Self::Retort,
+        Self::Dome,
     ];
 
     /// Tell what this fire makes of a piece of food.
@@ -153,7 +160,7 @@ impl Hearth {
         match self {
             Self::Pit => item.heat.cooks_into,
             Self::Oven => item.heat.bakes_into.or(item.heat.cooks_into),
-            Self::Forge | Self::Bloomery | Self::Retort => None,
+            Self::Forge | Self::Bloomery | Self::Retort | Self::Dome => None,
         }
     }
 }
@@ -344,7 +351,10 @@ impl FireContent {
         match kind {
             Hearth::Pit => Some(&self.pit),
             Hearth::Oven => self.oven.as_ref(),
-            Hearth::Forge | Hearth::Bloomery | Hearth::Retort => None,
+            Hearth::Forge
+            | Hearth::Bloomery
+            | Hearth::Retort
+            | Hearth::Dome => None,
         }
     }
 
@@ -357,6 +367,7 @@ impl FireContent {
             Hearth::Forge => self.forge.map(|def| [def.cold, def.lit]),
             Hearth::Bloomery => self.bloomery.map(|def| [def.cold, def.lit]),
             Hearth::Retort => self.retort.map(|def| [def.cold, def.lit]),
+            Hearth::Dome => self.dome.map(|def| [def.cold, def.lit]),
         }
     }
 
@@ -450,12 +461,13 @@ impl FireContent {
     }
 
     /// Return what rain leaves of a burning cell. The dome of an oven, the chimney of a
-    /// furnace and the walls of another one keep it off, and some lights do not mind.
+    /// furnace and the walls of the others keep it off, and some lights do not mind.
     pub fn doused(&self, cell: CellState) -> Option<CellState> {
         let roofs = [
             self.oven.map(|oven| oven.lit),
             self.bloomery.map(|bloomery| bloomery.lit),
             self.retort.map(|retort| retort.lit),
+            self.dome.map(|dome| dome.lit),
         ];
         let covered = roofs.contains(&Some(cell.block));
         let lamp = self.burning(cell.block).is_some_and(|it| it.rainproof);
@@ -474,9 +486,7 @@ impl FireContent {
         if self.kiln_lit(cell.block).is_none() {
             return Some(out);
         }
-        let fired = cell
-            .inner
-            .and_then(|raw| blocks.def(raw)?.craft.as_ref()?.fires_into);
+        let fired = cell.inner.and_then(|raw| blocks.def(raw)?.fires_in_pit());
         Some(fired.unwrap_or(BlockId::AIR).into())
     }
 
@@ -707,6 +717,7 @@ pub enum FireState<S = ItemStack> {
     Forge(Forge<S>),
     Bloomery(Bloomery<S>),
     Retort(Retort<S>),
+    Dome(Dome),
 }
 
 /// The fuel, the food and the ash of a pit or an oven.
@@ -1061,6 +1072,7 @@ impl<S> FireState<S> {
             Self::Forge(forge) => forge.fuel_hours,
             Self::Bloomery(bloomery) => bloomery.hours_left,
             Self::Retort(retort) => retort.fuel_hours,
+            Self::Dome(dome) => dome.fuel_hours,
             // It goes on until somebody opens it.
             Self::Pile(_) => 0.,
         }
@@ -1074,6 +1086,7 @@ impl<S> FireState<S> {
             Self::Forge(_) => Some(Hearth::Forge),
             Self::Bloomery(_) => Some(Hearth::Bloomery),
             Self::Retort(_) => Some(Hearth::Retort),
+            Self::Dome(_) => Some(Hearth::Dome),
             Self::Torch { .. } | Self::Kiln { .. } | Self::Pile(_) => None,
         }
     }
@@ -1087,7 +1100,8 @@ impl<S> FireState<S> {
             | Self::Pile(_)
             | Self::Forge(_)
             | Self::Bloomery(_)
-            | Self::Retort(_) => None,
+            | Self::Retort(_)
+            | Self::Dome(_) => None,
         }
     }
 
@@ -1100,7 +1114,8 @@ impl<S> FireState<S> {
             | Self::Pile(_)
             | Self::Forge(_)
             | Self::Bloomery(_)
-            | Self::Retort(_) => None,
+            | Self::Retort(_)
+            | Self::Dome(_) => None,
         }
     }
 
@@ -1128,6 +1143,7 @@ impl<S> FireState<S> {
             Self::Retort(retort) => {
                 FireState::Retort(retort.map_stack(convert))
             },
+            Self::Dome(dome) => FireState::Dome(dome),
         }
     }
 }
@@ -1149,6 +1165,7 @@ impl FireState {
             Hearth::Forge => Self::Forge(Forge::builder().build()),
             Hearth::Bloomery => Self::Bloomery(Bloomery::builder().build()),
             Hearth::Retort => Self::Retort(Retort::builder().build()),
+            Hearth::Dome => Self::Dome(Dome::builder().build()),
         }
     }
 
@@ -1306,6 +1323,7 @@ impl FireState {
             Self::Forge(forge) => return forge.burn(hours, content),
             Self::Bloomery(bloomery) => return bloomery.burn(hours, content),
             Self::Retort(retort) => return retort.burn(hours, content),
+            Self::Dome(dome) => return dome.burn(hours, content),
             Self::Pile(_) => return FireEvents::default(),
         };
         let spent = FireEvents::spend(remaining, hours.max(0.) * rate);

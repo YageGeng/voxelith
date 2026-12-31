@@ -43,6 +43,8 @@ pub enum KilnStep {
     Fire,
     /// Nothing but time, because it burns.
     Wait,
+    /// A walled kiln that gets at least so hot, in degrees Celsius. No pit does.
+    Dome(u16),
 }
 
 /// What a right click does to a raw piece or a kiln.
@@ -77,7 +79,11 @@ impl Kiln {
             let next = self.stages.get(index + 1);
             return Some(next.map_or(KilnStep::Fire, |&s| KilnStep::Cover(s)));
         }
-        blocks.def(block)?.craft.as_ref()?.fires_into?;
+        let raw = blocks.def(block)?;
+        let (_, needs) = raw.fires()?;
+        if raw.fires_in_pit().is_none() {
+            return Some(KilnStep::Dome(needs));
+        }
         let firm = |side| {
             cell(BlockPos(pos.0 + side))
                 .and_then(|cell| blocks.def(cell.block))

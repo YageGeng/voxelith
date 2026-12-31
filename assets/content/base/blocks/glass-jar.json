@@ -1,0 +1,22 @@
+{
+  "code": "glass-jar",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "render": "cutout",
+  "item_texture": "item/glass_jar",
+  "shape": {
+    "boxes": [
+      {"box": [4, 0, 4, 12, 1, 12], "texture": "block/glass_jar_rim"},
+      {"box": [3, 1, 3, 13, 2, 13], "texture": "block/glass_jar_rim"},
+      {"box": [2, 2, 2, 14, 9, 14], "texture": "block/glass_jar_wall"},
+      {"box": [3, 2, 3, 13, 7, 13], "texture": "block/glass_jar_contents"},
+      {"box": [3, 9, 3, 13, 10, 13], "texture": "block/glass_jar_rim"},
+      {"box": [4, 10, 4, 12, 11, 12], "texture": "block/glass_jar_rim"},
+      {"box": [5, 11, 5, 11, 12, 11], "texture": "block/glass_jar_lid"},
+      {"box": [5, 12, 5, 11, 14, 11], "texture": "block/glass_jar_lid"}
+    ]
+  },
+  "textures": {"all": "block/glass_jar_wall"},
+  "container": {"slots": 6, "spoilage": 0.25}
+}

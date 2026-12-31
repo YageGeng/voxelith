@@ -1,0 +1,4 @@
+{
+  "ingredients": [{"item": "wool-cloth", "count": 2}],
+  "output": {"item": "cloth-white", "count": 1}
+}

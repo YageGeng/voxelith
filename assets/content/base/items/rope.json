@@ -1,5 +1,6 @@
 {
   "code": "rope",
+  "tags": ["woven"],
   "texture": "item/rope",
   "model": {
     "boxes": [

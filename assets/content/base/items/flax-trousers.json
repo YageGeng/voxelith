@@ -1,5 +1,6 @@
 {
   "code": "flax-trousers",
+  "dyeable": true,
   "texture": "item/flax_trousers",
   "garment": {"slot": "lower", "warmth": 1, "hours": 480, "texture": "entity/flax_trousers"}
 }

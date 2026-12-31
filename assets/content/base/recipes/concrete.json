@@ -1,0 +1,10 @@
+{
+  "byproduct": {"item": "bucket", "count": 1},
+  "ingredients": [
+    "cement",
+    {"item": "sand", "count": 2},
+    {"item": "gravel", "count": 2},
+    "bucket-water"
+  ],
+  "output": {"item": "concrete", "count": 8}
+}

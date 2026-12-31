@@ -204,6 +204,16 @@ impl<'a> Scribe<'a> {
                 let time = ("hours", hours.to_string());
                 self.words.format("handbook.cement", &[blocks(), time])
             },
+            Step::Kiln { hours, degrees } => {
+                let mut args = vec![blocks(), ("hours", hours.to_string())];
+                args.push(("degrees", degrees.to_string()));
+                let key = if *degrees > 0 {
+                    "handbook.dome_hot"
+                } else {
+                    "handbook.dome"
+                };
+                self.words.format(key, &args)
+            },
             Step::Coat => plain("handbook.coat"),
             Step::Refine => plain("handbook.refine"),
             Step::Beat => self.words.format("handbook.beat", &[blocks()]),
@@ -234,9 +244,10 @@ impl<'a> Scribe<'a> {
                     Hearth::Pit => "handbook.cook",
                     Hearth::Oven => "handbook.bake",
                     // Nothing cooks between the coals.
-                    Hearth::Forge | Hearth::Bloomery | Hearth::Retort => {
-                        "handbook.useless"
-                    },
+                    Hearth::Forge
+                    | Hearth::Bloomery
+                    | Hearth::Retort
+                    | Hearth::Dome => "handbook.useless",
                 };
                 timed(key, *hours)
             },
@@ -376,6 +387,7 @@ impl<'a> Scribe<'a> {
             | Step::Reforge
             | Step::Smelt { .. }
             | Step::Bake { .. }
+            | Step::Kiln { .. }
             | Step::Coat
             | Step::Refine
             | Step::Beat

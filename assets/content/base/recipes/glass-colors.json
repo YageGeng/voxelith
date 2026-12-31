@@ -1,0 +1,22 @@
+{
+  "variants": [
+    "white",
+    "silver",
+    "gray",
+    "black",
+    "brown",
+    "red",
+    "orange",
+    "yellow",
+    "lime",
+    "green",
+    "cyan",
+    "sky",
+    "blue",
+    "purple",
+    "magenta",
+    "pink"
+  ],
+  "ingredients": [{"item": "glass", "count": 8}, "dye-{variant}"],
+  "output": {"item": "glass-{variant}", "count": 8}
+}

@@ -1,6 +1,7 @@
 //! Tell what the thing under the crosshair needs next.
 mod animal;
 mod barrel;
+mod dome;
 mod fire;
 mod insight;
 mod metal;
@@ -52,6 +53,7 @@ impl Label<'_> {
                 kind, lit, replica, ..
             } => self.hearth(kind, lit, replica),
             Aim::Retort { .. } => self.retort(aim),
+            Aim::Dome { .. } => self.dome(aim),
             Aim::Station { block, .. } => self.station(block),
             Aim::Hive { block, .. } => self.hive(block),
             Aim::Kiln { block, step, .. } => self.kiln(block, step),

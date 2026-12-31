@@ -58,7 +58,7 @@ fn every_block_has_its_role() {
         ),
         (
             "Hearth",
-            "bloomery bloomery-lit fire-grate fire-grate-lit fire-pit fire-pit-lit forge forge-lit oven \
+            "bloomery bloomery-lit fire-grate fire-grate-lit fire-pit fire-pit-lit forge forge-lit kiln-hearth kiln-hearth-lit oven \
              oven-lit",
         ),
         ("Casket", "casket"),
@@ -99,7 +99,7 @@ fn every_block_has_its_role() {
         (
             "Container",
             "tin-bronze-crusher bismuth-bronze-crusher black-bronze-crusher \
-             iron-crusher steel-crusher basket chest frame-saw granary hopper leather-backpack millstone mineral-bin painted-vessel reed-chest \
+             iron-crusher steel-crusher basket chest frame-saw granary glass-jar hopper leather-backpack millstone mineral-bin painted-vessel power-loom reed-chest \
              sawmill screw-press storage-vessel",
         ),
         ("Pot", "flowerpot"),
@@ -120,7 +120,8 @@ fn every_block_has_its_role() {
         ("Pulley", "pulley"),
         (
             "Kiln",
-            "bowl-raw cooking-pot-raw crock-raw crucible-raw flowerpot-raw clay-pipes-raw \
+            "brick-stack-raw tile-stack-raw limestone-heap glass-batch cement-meal \
+             bowl-raw cooking-pot-raw crock-raw crucible-raw flowerpot-raw clay-pipes-raw \
              mould-anvil-raw mould-axe-raw mould-bell-raw mould-hammer-raw mould-helve-head-raw fire-bricks-raw refractory-stack-1-raw refractory-stack-2-raw refractory-stack-3-raw mould-hoe-raw mould-ingot-raw mould-knife-raw mould-pickaxe-raw mould-prospecting-pick-raw mould-shovel-raw mould-sword-raw kiln-grass \
              kiln-lit kiln-logs kiln-sticks storage-vessel-raw",
         ),
@@ -176,7 +177,7 @@ fn no_block_has_two_roles() {
                 .power
                 .part(id)
                 .is_some_and(|it| it.kind == PartKind::Pulley),
-            def.stacks(),
+            def.stacks() && def.fires().is_none() && !def.no_item,
             def.soil().is_some(),
             def.fertility().is_some() || !def.worked().is_empty(),
             def.work().is_some(),

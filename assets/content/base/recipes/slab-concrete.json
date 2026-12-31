@@ -1,0 +1,5 @@
+{
+  "shape": ["CCC"],
+  "keys": {"C": "concrete"},
+  "output": {"item": "slab-concrete", "count": 6}
+}

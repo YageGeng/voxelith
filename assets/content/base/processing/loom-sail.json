@@ -1,0 +1,6 @@
+{
+  "station": "power-loom",
+  "input": {"item": "linen-thread", "count": 20},
+  "outputs": [{"item": "windmill-sail", "count": 1}],
+  "seconds": 30
+}

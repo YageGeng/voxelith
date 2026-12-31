@@ -42,11 +42,10 @@
     "casket": "casket",
     "door": "furnace-door",
     "walls": [
-      {"block": "refractory-bricks-1", "breaks": 0.1},
-      {"block": "refractory-bricks-2", "breaks": 0.05},
-      {"block": "refractory-bricks-3", "breaks": 0.001}
+      {"block": "refractory-bricks-1", "breaks": 0.1, "cracked": "refractory-bricks-cracked"},
+      {"block": "refractory-bricks-2", "breaks": 0.05, "cracked": "refractory-bricks-cracked"},
+      {"block": "refractory-bricks-3", "breaks": 0.001, "cracked": "refractory-bricks-cracked"}
     ],
-    "cracked": "refractory-bricks-cracked",
     "seal": "fire-clay",
     "carbon": "carbon",
     "charges": [
@@ -76,6 +75,20 @@
     "draft": 4,
     "needs": 1100,
     "degrees": 950
+  },
+  "dome": {
+    "cold": "kiln-hearth",
+    "lit": "kiln-hearth-lit",
+    "door": "furnace-door",
+    "walls": [
+      {"block": "bricks", "breaks": 0.2, "cracked": "bricks-cracked"},
+      {"block": "refractory-bricks-1", "breaks": 0.1, "cracked": "refractory-bricks-cracked"},
+      {"block": "refractory-bricks-2", "breaks": 0.05, "cracked": "refractory-bricks-cracked"},
+      {"block": "refractory-bricks-3", "breaks": 0.001, "cracked": "refractory-bricks-cracked"}
+    ],
+    "hours": 10,
+    "fuel_hours": 30,
+    "draft": 2
   },
   "charcoal": {
     "piles": ["firewood-pile-1", "firewood-pile-2", "firewood-pile-3", "firewood-pile-4"],

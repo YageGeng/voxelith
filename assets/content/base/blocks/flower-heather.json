@@ -1,7 +1,7 @@
 {
   "code": "flower-heather",
   "hardness": 0.0,
-  "tags": ["flower", "potted"],
+  "tags": ["flower", "potted", "millable"],
   "solid": false,
   "replaceable": true,
   "support": "below",

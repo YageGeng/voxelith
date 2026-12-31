@@ -1,0 +1,21 @@
+{
+  "variants": [
+    "silver",
+    "gray",
+    "black",
+    "brown",
+    "red",
+    "orange",
+    "yellow",
+    "lime",
+    "green",
+    "cyan",
+    "sky",
+    "blue",
+    "purple",
+    "magenta",
+    "pink"
+  ],
+  "ingredients": [{"item": "cloth-white", "count": 8}, "dye-{variant}"],
+  "output": {"item": "cloth-{variant}", "count": 8}
+}

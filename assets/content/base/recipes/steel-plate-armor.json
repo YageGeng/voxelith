@@ -1,0 +1,5 @@
+{
+  "shape": ["PBP", "PPP", " P "],
+  "keys": {"P": "steel-plate", "B": "leather-belt"},
+  "output": {"item": "steel-plate-armor", "count": 1}
+}

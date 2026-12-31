@@ -10,7 +10,7 @@ use voxelith_climate::{
 };
 use voxelith_core::{
     Barrel, Blank, BlockId, BlockPos, Bloomery, COLUMN_CELLS, Cast, CellNote,
-    CellState, ChunkCells, ChunkPos, ColumnPos, Embers, Farm, FarmStall,
+    CellState, ChunkCells, ChunkPos, ColumnPos, Dome, Embers, Farm, FarmStall,
     ItemId, ItemStack, LocalIndex, PitTop, Retort, SignText, Smoulder,
 };
 
@@ -242,6 +242,9 @@ pub struct FarmView {
     /// expect the server to take more.
     #[builder(default)]
     pub feed: [u8; 3],
+    /// How many degrees glass adds here.
+    #[builder(default)]
+    pub glass: u8,
 }
 
 impl From<&Farm> for FarmView {
@@ -254,6 +257,7 @@ impl From<&Farm> for FarmView {
             .nutrients(farm.nutrients.map(|level| Farm::points(level) as u8))
             .ash(farm.ash.round() as u8)
             .feed(farm.feed.map(|left| left.ceil() as u8))
+            .glass(farm.glass.round() as u8)
             .build()
     }
 }
@@ -393,6 +397,9 @@ pub struct FirePit {
     /// What is in a furnace for steel. The minutes above tell how long its fuel lasts.
     #[builder(default)]
     pub retort: Option<Retort>,
+    /// The fire of a walled kiln, whose load stands around it. The minutes above are the fuel.
+    #[builder(default)]
+    pub dome: Option<Dome>,
     /// How far a burning pile of firewood has come, by which clients judge it on their own.
     #[builder(default)]
     pub pile: Option<Smoulder>,

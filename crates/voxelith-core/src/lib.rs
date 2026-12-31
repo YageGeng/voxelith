@@ -20,6 +20,10 @@ mod content;
 mod coords;
 // Tick off the goals of the handbook by the same record on both ends.
 mod deeds;
+// Fire a whole chamber by the same steps, live and after an absence.
+mod dome;
+// Dye clothes in the same colors in saves, in recipes and on the screen.
+mod dye;
 // Let a field dry and grow by the same step, whether or not anybody is there.
 mod farm;
 mod fauna;
@@ -37,6 +41,8 @@ mod inventory;
 mod kiln;
 // Draw, send and save the same picture of the land.
 mod map;
+// Judge the walls of every furnace by the same plan.
+mod masonry;
 // Repair metal by the same rule in the hints and on the server.
 mod mend;
 // Let metal cool, flow and take shape by the same rules everywhere.
@@ -113,6 +119,8 @@ pub use coords::{
     WorldBorder,
 };
 pub use deeds::{Deeds, Feat};
+pub use dome::{Chamber, Dome, DomeAction, DomeDef, DomeStop, DomeView};
+pub use dye::Dye;
 pub use farm::{
     Farm, FarmStall, FarmWater, FarmWeather, Fertility, Fertilizer, Glut,
     Nutrient,
@@ -140,6 +148,7 @@ pub use map::{
     MapRule, MapSheet, MapTile, OreSign, Reading, Readings, SheetPos, Waypoint,
     WaypointError, WaypointIcon, WaypointName, Waypoints,
 };
+pub use masonry::{MasonryFlaw, Wall};
 pub use mend::{MendStop, Mending};
 pub use metal::{Bar, Billet, Blend, Hot, Load, Melt, Quality};
 pub use night::Night;
@@ -155,8 +164,7 @@ pub use prospect::{Amount, Findings, ProspectMode, SampleFit, Samples};
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};
 pub use retort::{
-    Charge, Retort, RetortAction, RetortDef, RetortFlaw, RetortSpot,
-    RetortStop, RetortView, Wall,
+    Charge, Retort, RetortAction, RetortDef, RetortSpot, RetortStop, RetortView,
 };
 pub use room::{AirSide, CellarFlaw, Draft, Leak, Room, Rooms, Space, Survey};
 pub use school::{Plenty, School};

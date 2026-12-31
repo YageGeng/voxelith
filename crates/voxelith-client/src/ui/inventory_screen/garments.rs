@@ -22,10 +22,18 @@ pub(super) enum GarmentPart {
     Felt,
     /// What the clothes add to that.
     Warmth,
+    /// What all layers of armor together take off a blow.
+    Guard,
+    /// And what their weight costs.
+    Slows,
+    Hunger,
 }
 
 impl GarmentPanel {
-    /// Build the panel with one slot for each part of the body, side by side.
+    /// The clothes stand above the armor, which has one more part.
+    const COLUMNS: u16 = GarmentSlot::ARMOR.len() as u16;
+
+    /// Build the panel with one slot for each part of the body, and the numbers below them.
     pub(super) fn spawn(
         parent: &mut ChildSpawnerCommands<'_>,
         font: &UiFont,
@@ -39,8 +47,9 @@ impl GarmentPanel {
                 Frame::side(Node {
                     width: px(172),
                     margin: UiRect::right(px(12)),
-                    padding: UiRect::all(px(14)),
-                    row_gap: px(8),
+                    // It has to fit above a basket beside the main panel.
+                    padding: UiRect::axes(px(14), px(10)),
+                    row_gap: px(4),
                     ..default()
                 }),
             ))
@@ -49,78 +58,105 @@ impl GarmentPanel {
                     LocalizedText::from("garment.title"),
                     InventoryScreen::heading_style(font),
                 ));
-                let small = |text: &'static str| {
-                    (
-                        LocalizedText::from(text),
-                        TextLayout::no_wrap(),
-                        font.at(12.),
-                        TextColor(palette::MUTED),
-                    )
+                Self::slots(panel, font, images);
+                panel.spawn(Frame::rule());
+                Self::numbers(panel, font);
+            });
+    }
+
+    /// Write a small label.
+    fn label(font: &UiFont, key: &'static str) -> impl Bundle {
+        (
+            LocalizedText::from(key),
+            TextLayout::no_wrap(),
+            font.at(12.),
+            TextColor(palette::MUTED),
+        )
+    }
+
+    /// Lay out the slots with their names, the clothes in the first row and the layers of armor
+    /// from the inside outwards in the second one.
+    fn slots(
+        panel: &mut ChildSpawnerCommands<'_>,
+        font: &UiFont,
+        images: &mut Assets<Image>,
+    ) {
+        let grid = Node {
+            display: Display::Grid,
+            grid_template_columns: RepeatedGridTrack::flex(Self::COLUMNS, 1.),
+            row_gap: px(3),
+            ..default()
+        };
+        panel.spawn(grid).with_children(|grid| {
+            for (index, part) in (0..).zip(GarmentSlot::ALL) {
+                let outline = match part {
+                    GarmentSlot::Upper => &include_bytes!(
+                        "../../../../../assets/ui/garment_upper.png"
+                    )[..],
+                    GarmentSlot::Lower => &include_bytes!(
+                        "../../../../../assets/ui/garment_lower.png"
+                    )[..],
+                    // Their names tell the layers apart.
+                    GarmentSlot::Lining
+                    | GarmentSlot::Mail
+                    | GarmentSlot::Plate => &include_bytes!(
+                        "../../../../../assets/ui/garment_armor.png"
+                    )[..],
                 };
-                panel
+                let outline = Embedded(outline).load(images);
+                let grid_column = if part == GarmentSlot::Lining {
+                    GridPlacement::start(1)
+                } else {
+                    GridPlacement::auto()
+                };
+                grid.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: px(1),
+                    grid_column,
+                    ..default()
+                })
+                .with_children(|cell| {
+                    let slot = SlotRef::Garment(index);
+                    InventoryScreen::outlined_slot(cell, slot, outline);
+                    cell.spawn(Self::label(font, part.key()));
+                });
+            }
+        });
+    }
+
+    /// List what everything on the body does together, one number to a line.
+    fn numbers(panel: &mut ChildSpawnerCommands<'_>, font: &UiFont) {
+        let lines = Node {
+            flex_direction: FlexDirection::Column,
+            ..default()
+        };
+        panel.spawn(lines).with_children(|lines| {
+            for (label, part) in [
+                ("garment.felt", GarmentPart::Felt),
+                ("garment.warmth", GarmentPart::Warmth),
+                ("garment.guard", GarmentPart::Guard),
+                ("garment.slows", GarmentPart::Slows),
+                ("garment.hunger", GarmentPart::Hunger),
+            ] {
+                lines
                     .spawn(Node {
                         justify_content: JustifyContent::SpaceBetween,
-                        ..default()
-                    })
-                    .with_children(|row| {
-                for (index, part) in (0..).zip(GarmentSlot::ALL) {
-                    let (label, outline) = match part {
-                        GarmentSlot::Upper => (
-                            "garment.upper",
-                            &include_bytes!(
-                                "../../../../../assets/ui/garment_upper.png"
-                            )[..],
-                        ),
-                        GarmentSlot::Lower => (
-                            "garment.lower",
-                            &include_bytes!(
-                                "../../../../../assets/ui/garment_lower.png"
-                            )[..],
-                        ),
-                        GarmentSlot::Armor => (
-                            "garment.armor",
-                            &include_bytes!(
-                                "../../../../../assets/ui/garment_armor.png"
-                            )[..],
-                        ),
-                    };
-                    let outline = Embedded(outline).load(images);
-                    row.spawn(Node {
-                        flex_direction: FlexDirection::Column,
                         align_items: AlignItems::Center,
-                        row_gap: px(4),
                         ..default()
                     })
-                    .with_children(|part| {
-                        let slot = SlotRef::Garment(index);
-                        InventoryScreen::outlined_slot(part, slot, outline);
-                        part.spawn(small(label));
+                    .with_children(|line| {
+                        line.spawn(Self::label(font, label));
+                        line.spawn((
+                            part,
+                            Text::default(),
+                            TextLayout::no_wrap(),
+                            font.at(12.),
+                            TextColor(palette::MUTED),
+                        ));
                     });
-                }
-                    });
-                panel.spawn(Frame::rule());
-                for (label, part) in [
-                    ("garment.felt", GarmentPart::Felt),
-                    ("garment.warmth", GarmentPart::Warmth),
-                ] {
-                    panel
-                        .spawn(Node {
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
-                            ..default()
-                        })
-                        .with_children(|line| {
-                            line.spawn(small(label));
-                            line.spawn((
-                                part,
-                                Text::default(),
-                                TextLayout::no_wrap(),
-                                font.at(13.),
-                                TextColor(palette::MUTED),
-                            ));
-                        });
-                }
-            });
+            }
+        });
     }
 
     /// Keep the numbers of the panel up to date, even while it is closed.
@@ -135,6 +171,16 @@ impl GarmentPanel {
         if !player.is_changed() && !local.is_changed() && fresh.is_empty() {
             return;
         }
+        let armor = player.inventory.armor(&content.0);
+        // Nobody has to look at a cost that there is not.
+        let cost = |share: f32| {
+            let tone = if share > 0. {
+                WarmthPanel::CHILL
+            } else {
+                palette::MUTED
+            };
+            (format!("{}%", (share * 100.).round()), tone)
+        };
         for (part, mut text, mut color) in &mut parts {
             let (words, tone) = match part {
                 GarmentPart::Felt => {
@@ -165,6 +211,16 @@ impl GarmentPanel {
                     // Worn clothes lose their warmth bit by bit.
                     (format!("+{}", (warmth * 10.).round() / 10.), tone)
                 },
+                GarmentPart::Guard => match armor {
+                    None => ("—".to_owned(), palette::MUTED),
+                    Some(armor) => {
+                        let share = (armor.share * 100.).round();
+                        let words = format!("{} + {share}%", armor.flat);
+                        (words, palette::GOLD)
+                    },
+                },
+                GarmentPart::Slows => cost(armor.map_or(0., |it| it.slows)),
+                GarmentPart::Hunger => cost(armor.map_or(0., |it| it.hunger)),
             };
             text.set_if_neq(Text(words));
             color.set_if_neq(TextColor(tone));
@@ -181,7 +237,8 @@ mod tests {
     use super::*;
     use crate::tests::Harness;
 
-    /// The panel adds up what the player wears, and thin clothes count for less.
+    /// The panel adds up what the player wears. Thin clothes count for less, and so does armor
+    /// without enough beneath it.
     #[test]
     fn clothes_add_up() {
         let mut session = Harness::with_inventory();
@@ -193,21 +250,45 @@ mod tests {
             Some(stack.durability(Some(hours)).build())
         };
         for (garments, felt, expected) in [
-            ([None; 3], None, ["—", "+0"]),
+            ([None; 5], None, ["—", "+0", "—", "0%", "0%"]),
             (
-                [garment("base:reed-coat", 240), None, None],
+                [garment("base:reed-coat", 240), None, None, None, None],
                 Some(-4.),
-                ["-4 °C", "+3"],
+                ["-4 °C", "+3", "—", "0%", "0%"],
             ),
             (
                 [
                     garment("base:flax-shirt", 480),
                     garment("base:reed-leggings", 90),
-                    // Armour warms nobody.
+                    None,
+                    None,
+                    // Wood warms nobody, and weighs nothing.
                     garment("base:wooden-armor", 80),
                 ],
                 Some(6.),
-                ["6 °C", "+3.5"],
+                ["6 °C", "+3.5", "0.5 + 20%", "0%", "0%"],
+            ),
+            (
+                [
+                    None,
+                    None,
+                    None,
+                    garment("base:tin-bronze-chain-armor", 9),
+                    garment("base:iron-plate-armor", 9),
+                ],
+                Some(6.),
+                ["6 °C", "+0", "2 + 34%", "10%", "15%"],
+            ),
+            (
+                [
+                    None,
+                    None,
+                    garment("base:leather-armor", 9),
+                    garment("base:tin-bronze-chain-armor", 9),
+                    garment("base:iron-plate-armor", 9),
+                ],
+                Some(6.),
+                ["6 °C", "+0", "2 + 45%", "15%", "20%"],
             ),
         ] {
             session.player().inventory.garments = garments;
@@ -221,6 +302,54 @@ mod tests {
             let texts: Vec<_> =
                 parts.iter(world).map(|(_, text)| text.0.clone()).collect();
             assert_eq!(texts, expected);
+        }
+    }
+
+    /// Every name and every number stays in the panel, in both languages and next to each other.
+    #[test]
+    fn labels_stay_in_their_panel() {
+        let (mut session, _, _) = Harness::with_catalog();
+        let suit = [
+            "base:wool-coat",
+            "base:wool-trousers",
+            "base:leather-armor",
+            "base:tin-bronze-chain-armor",
+            "base:iron-plate-armor",
+        ]
+        .map(|code| session.stack(code, 1));
+        session.player().inventory.garments = suit;
+        for language in ["zh_cn", "en_us"] {
+            let mut settings =
+                session.0.world_mut().resource_mut::<crate::Settings>();
+            settings.language = language.into();
+            session.0.update();
+            session.0.update();
+            let panel = session.area::<GarmentPanel>();
+            let world = session.0.world_mut();
+            let root = world.query_filtered::<Entity, With<GarmentPanel>>();
+            let root = { root }.single(world).unwrap();
+            let mut below = world.query::<&Children>();
+            let below = below.query(world);
+            let nodes: Vec<_> = below.iter_descendants(root).collect();
+            let texts = nodes.into_iter().filter_map(|node| {
+                let text = world.get::<Text>(node)?;
+                let area = Harness::rect(
+                    world.get::<ComputedNode>(node)?,
+                    world.get::<bevy::ui::UiGlobalTransform>(node)?,
+                );
+                Some((text.0.clone(), area))
+            });
+            let texts: Vec<_> = texts.collect();
+            // The title, five slots, and a name with a number in each of five lines.
+            assert_eq!(texts.len(), 1 + 5 + 10, "{texts:?}");
+            for (index, (text, area)) in texts.iter().enumerate() {
+                let shown = panel.intersect(*area).size();
+                assert!(shown.abs_diff_eq(area.size(), 0.1), "{text}");
+                for (other, rect) in &texts[..index] {
+                    let common = area.intersect(*rect).inflate(-0.02);
+                    assert!(common.is_empty(), "{text} {other}");
+                }
+            }
         }
     }
 }

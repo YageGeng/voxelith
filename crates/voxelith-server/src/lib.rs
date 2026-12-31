@@ -18,6 +18,7 @@ mod config;
 // First times count for the goals of a player and for the playlog.
 mod deeds;
 // Liquid finds its own way down.
+mod dome;
 mod ducts;
 mod edits;
 // Seasonal simulation shares the authoritative fixed tick.

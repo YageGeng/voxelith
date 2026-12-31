@@ -7,9 +7,9 @@ use voxelith_core::{
     AnvilStop, BlockId, BlockPos, ChestSlots, Chunk, ClickButton,
     ContainerMenu, Content, Deeds, FireContent, FireState, Forge, ForgeStop,
     GameMode, Hot, Inventory, InventoryAction, ItemStack, Lighter, LocalIndex,
-    Quality, QuenchStop, Retort, RetortAction, RetortDef, RetortFlaw,
+    MasonryFlaw, Quality, QuenchStop, Retort, RetortAction, RetortDef,
     RetortSpot, RetortStop, RetortView, SavedInventory, SavedStack, SlotRef,
-    Temper,
+    Temper, Wall,
 };
 
 use super::Shipped;
@@ -68,7 +68,7 @@ impl Mill {
     fn click(
         &self,
         inside: &Retort,
-        (spot, flaw, careful): (RetortSpot, Option<RetortFlaw>, bool),
+        (spot, flaw, careful): (RetortSpot, Option<MasonryFlaw>, bool),
         held: Option<&ItemStack>,
         tongs: bool,
     ) -> Option<Result<RetortAction, RetortStop>> {
@@ -204,7 +204,7 @@ fn hands_follow_one_rule_at_the_furnace() {
     };
     let hand = |code: &str, count| Some(mill.stack(code, count));
     let (grate, casket) = (RetortSpot::Grate, RetortSpot::Casket);
-    let wall = RetortFlaw::Wall(IVec3::X);
+    let wall = MasonryFlaw::Wall(IVec3::X);
     let coal_of = |code: &str| {
         let item = mill.stack(code, 1).item;
         mill.0.items.def(item).unwrap().coal.unwrap()
@@ -290,7 +290,7 @@ fn hands_follow_one_rule_at_the_furnace() {
         // Somebody has to reach in with the torch.
         (
             closed,
-            Some(RetortFlaw::Ajar),
+            Some(MasonryFlaw::Ajar),
             hand("torch", 1),
             Some(Ok(light)),
         ),
@@ -346,7 +346,9 @@ fn a_furnace_is_a_whole_cube() {
             def.flaw(grate, blocks, |at| land.get(&at).copied())
         };
         assert_eq!(look(&land), Some(Ok(())), "{facing}");
-        let bricks = land.iter().filter(|it| def.wall(*it.1).is_some());
+        let bricks = land
+            .iter()
+            .filter(|it| Wall::of(&def.walls, *it.1).is_some());
         let bricks: Vec<_> = bricks.map(|(at, _)| *at).collect();
         assert_eq!(bricks.len(), 23);
         for at in bricks {
@@ -354,7 +356,7 @@ fn a_furnace_is_a_whole_cube() {
             let mut broken = land.clone();
             // A plain brick will not do, and nobody knows what is out of sight.
             broken.insert(at, mill.block("bricks"));
-            let flaw = RetortFlaw::Wall(at.0 - grate.0);
+            let flaw = MasonryFlaw::Wall(at.0 - grate.0);
             assert_eq!(look(&broken), Some(Err(flaw)), "{at:?}");
             broken.remove(&at);
             assert_eq!(look(&broken), None, "{at:?}");
@@ -362,11 +364,11 @@ fn a_furnace_is_a_whole_cube() {
         for (y, half) in [(0, "-open"), (1, "-open-upper")] {
             land.insert(BlockPos(grate.0 + side + IVec3::Y * y), door(half));
         }
-        assert_eq!(look(&land), Some(Err(RetortFlaw::Ajar)));
+        assert_eq!(look(&land), Some(Err(MasonryFlaw::Ajar)));
         land.insert(BlockPos(grate.0 + side), BlockId::AIR);
-        assert_eq!(look(&land), Some(Err(RetortFlaw::Door)));
+        assert_eq!(look(&land), Some(Err(MasonryFlaw::Door)));
         land.insert(BlockPos(grate.0 + IVec3::Y), BlockId::AIR);
-        assert_eq!(look(&land), Some(Err(RetortFlaw::Casket)));
+        assert_eq!(look(&land), Some(Err(MasonryFlaw::Casket)));
     }
 }
 
@@ -436,7 +438,7 @@ fn steel_takes_iron_tools() {
     assert_eq!(shape.output, mill.stack("steel-ingot", 1).item);
     // The helve hammer works on it as well, and loses nothing but slag.
     let helve = content.power.machine(mill.block("helve-hammer")).unwrap();
-    assert!(helve.bloom(&anvil(1000)).is_some());
+    assert!(helve.beats(&anvil(1000)).is_some());
     let mut billet = billet;
     while let Some(next) = shape.beat(&billet) {
         billet = next;
@@ -874,10 +876,10 @@ fn a_known_gap_needs_no_whole_view() {
     assert_eq!(look(def.door, None, &[]), Some(Ok(())));
     assert_eq!(look(def.door, None, &far), None);
     // It lets the heat out, whatever is wrong behind it.
-    assert_eq!(look(def.ajar, None, &[]), Some(Err(RetortFlaw::Ajar)));
+    assert_eq!(look(def.ajar, None, &[]), Some(Err(MasonryFlaw::Ajar)));
     let open = look(def.ajar, None, &far);
-    assert_eq!(open, Some(Err(RetortFlaw::Unknown)));
-    let wall = |gap| Some(Err(RetortFlaw::Wall(gap)));
+    assert_eq!(open, Some(Err(MasonryFlaw::Unknown)));
+    let wall = |gap| Some(Err(MasonryFlaw::Wall(gap)));
     assert_eq!(look(def.door, Some(gap), &far), wall(gap));
     // Nobody misses a door on a side that is out of sight, but the others have to be walls.
     let door = [IVec3::NEG_Z, IVec3::new(0, 1, -1)];
@@ -888,14 +890,14 @@ fn a_known_gap_needs_no_whole_view() {
     // Half a door is none.
     let above = IVec3::new(0, 1, -1);
     let half = look(def.door, Some(above), &[]);
-    assert_eq!(half, Some(Err(RetortFlaw::Door)));
+    assert_eq!(half, Some(Err(MasonryFlaw::Door)));
     // Neither is air above a cell that nobody sees, but the upper half could stand on one.
     let half = look(def.door, Some(above), &[IVec3::NEG_Z]);
-    assert_eq!(half, Some(Err(RetortFlaw::Door)));
+    assert_eq!(half, Some(Err(MasonryFlaw::Door)));
     assert_eq!(look(def.door, None, &[IVec3::NEG_Z]), None);
     // An open upper half tells about the lower one as well, and nobody has two doors.
     let open = look(def.ajar, None, &[IVec3::NEG_Z]);
-    assert_eq!(open, Some(Err(RetortFlaw::Unknown)));
+    assert_eq!(open, Some(Err(MasonryFlaw::Unknown)));
     let two = def.flaw(grate, &mill.0.blocks, |at| match at.0 - grate.0 {
         IVec3::NEG_Z | IVec3::X => None,
         IVec3::Y => Some(def.casket),
@@ -906,9 +908,9 @@ fn a_known_gap_needs_no_whole_view() {
         },
         _ => Some(mill.block("refractory-bricks-1")),
     });
-    assert_eq!(two, Some(Err(RetortFlaw::Door)));
+    assert_eq!(two, Some(Err(MasonryFlaw::Door)));
     let casket = look(def.door, Some(IVec3::Y), &far);
-    assert_eq!(casket, Some(Err(RetortFlaw::Casket)));
+    assert_eq!(casket, Some(Err(MasonryFlaw::Casket)));
 }
 
 /// Whoever has crushed any one stone has reached the goal.

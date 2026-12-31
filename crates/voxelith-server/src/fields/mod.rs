@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 
 use bevy::math::IVec3;
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, ChunkPos, Crop, Farm, LocalIndex,
+    BlockId, BlockPos, BlockRegistry, ChunkPos, ColumnPos, Crop, Farm,
+    LocalIndex,
 };
 use voxelith_protocol::{FarmBatch, FarmView, TerrainEvent};
 
@@ -63,6 +64,9 @@ impl ChunkMap {
     }
 }
 
+/// What people see now of some farmland in one layer.
+pub(crate) type LayerFarms = (ChunkPos, Vec<(LocalIndex, FarmView)>);
+
 impl TerrainWriter<'_, '_> {
     /// Tell everybody who can see them how some farmland of one layer looks now.
     pub(crate) fn show_farms(
@@ -80,6 +84,19 @@ impl TerrainWriter<'_, '_> {
         }
     }
 
+    /// Look again at the glass above the farmland of a column.
+    pub(crate) fn glaze(&mut self, column: ColumnPos) {
+        let blocks = &self.registry.0.blocks;
+        self.rooms.glaze(column, &mut self.chunks, blocks);
+    }
+
+    /// Tell everybody who can see them which fields have other glass above them now.
+    pub(crate) fn show_glass(&mut self) {
+        for (chunk, farms) in self.rooms.take_news(&self.chunks) {
+            self.show_farms(chunk, farms);
+        }
+    }
+
     /// Start the record of new farmland, as wet as its surroundings make it.
     pub(crate) fn till(&mut self, environment: &Environment, pos: BlockPos) {
         let blocks = &self.registry.0.blocks;
@@ -93,7 +110,10 @@ impl TerrainWriter<'_, '_> {
         let banks = Banks::new(&self.chunks, pos.chunk(), y, simulation);
         // The next hour looks again if a neighbor is still on its way.
         let water = banks.water(index).unwrap_or_default();
-        let farm = Farm::tilled(fertility, water, environment.hour());
+        let mut farm = Farm::tilled(fertility, water, environment.hour());
+        let crop = BlockPos(pos.0 + IVec3::Y);
+        let glass = self.rooms.glass_above(crop, &self.chunks, blocks);
+        farm.glass = glass.unwrap_or_default();
         tracing::debug!("new farmland at {pos:?}: {fertility:?}, {water:?}");
         if let Some(chunk) = self.chunks.0.get_mut(&pos.chunk()) {
             chunk.farms.insert(index, farm);
@@ -160,6 +180,7 @@ mod tests {
         DropSpawn,
         environment::{LayerChanges, Simulation},
     };
+    use voxelith_protocol::ColumnClimate;
 
     /// A column with farmland, without a server around it.
     struct Country {
@@ -604,6 +625,95 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Below a roof of glass the season of flax begins earlier and ends later, and one more
+    /// harvest gets ripe in a year. No summer is too hot in there.
+    #[test]
+    fn glass_makes_the_season_longer() {
+        let country = Country::new(ColumnPos::new(3, -40), 0);
+        let year = country.simulation.calendar.days_per_year() * 24;
+        let seed = country.id("crop-flax-1");
+        let column = country.column;
+        let climate = ColumnClimate::from((
+            column,
+            &country.simulation.model.climate(column),
+        ));
+        let blocks = Arc::clone(&country.simulation.content);
+        let crop = blocks.blocks.crop(seed).unwrap();
+        let ripe = *crop.stages.last().unwrap();
+        let mut results = Vec::new();
+        for glass in [0., 5., 10.] {
+            let water = FarmWater::Fresh(1);
+            let mut farm = Farm::tilled(Fertility::Medium, water, 0);
+            farm.glass = glass;
+            let mut plant = seed;
+            let (mut warm, mut harvests) = (0_u32, 0);
+            for hour in 1..=year {
+                // Nobody but the weather holds it back.
+                farm.nutrients = [60.; 3];
+                let time = GameTime::from(hour);
+                let sky = climate.weather_at(
+                    BlockPos(IVec3::new(
+                        column.origin().x,
+                        voxelith_core::SEA_LEVEL,
+                        column.origin().y,
+                    )),
+                    &country.simulation.model.weather(&time),
+                );
+                let weather = voxelith_core::FarmWeather {
+                    temperature: sky.temperature,
+                    rain: false,
+                    buried: false,
+                };
+                let next = farm.advance(
+                    Fertility::Medium,
+                    Some((crop, plant)),
+                    weather,
+                );
+                warm += u32::from(farm.stall.is_none());
+                plant = next.unwrap_or(plant);
+                if plant == ripe || plant == crop.dead {
+                    harvests += u32::from(plant == ripe);
+                    farm.sow(crop, sky.temperature);
+                    plant = seed;
+                }
+            }
+            results.push((warm / 24, harvests));
+        }
+        println!("takes a year of {} days: {results:?}", year / 24);
+        let [bare, half, full] = results[..] else {
+            panic!("three fields");
+        };
+        assert!(bare.0 < half.0 && half.0 < full.0, "{results:?}");
+        assert!(full.0 >= bare.0 + 10 && full.1 > bare.1, "{results:?}");
+    }
+
+    /// A roof can change in another column while a job runs. The crop of that hour and its record
+    /// still come together, with the glass of now.
+    #[test]
+    fn new_glass_does_not_split_an_hour() {
+        let column = ColumnPos::new(3, -40);
+        let mut country = Country::new(column, 1300);
+        for farm in country.layers[Country::GROUND].farms.values_mut() {
+            farm.glass = 10.;
+        }
+        let time = GameTime::from(1301);
+        let layers = country.layers.each_ref();
+        let update = country.simulation.compute(column, layers, time);
+        let ground = &mut country.layers[Country::GROUND];
+        for farm in ground.farms.values_mut() {
+            farm.glass = 5.;
+        }
+        update.apply(Country::GROUND, ground);
+        update.settle(Country::GROUND, ground);
+        assert!(!ground.farms.is_empty());
+        let farms = ground.farms.values();
+        assert!(
+            farms
+                .map(|it| (it.settled, it.glass))
+                .all(|it| it == (1301, 5.))
+        );
     }
 
     /// Salt water kills within the hour, and shows as the reason even on fallow land.

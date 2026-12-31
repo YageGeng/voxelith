@@ -5,7 +5,7 @@ use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
     AnvilAction, AnvilStop, AnvilView, Bar, BlockPos, Content, Feat, GameMode,
     HammerBlow, HammerMode, HeldSlot, Hot, ItemId, ItemStack, Load, Mending,
-    Metal, Quality, Smithing, Workpiece,
+    Metal, Smithing, Workpiece,
 };
 
 use voxelith_protocol::Noise;
@@ -137,16 +137,7 @@ impl Edits<'_, '_> {
         let scrap = (scrap > 0)
             .then(|| ItemStack::fresh(metal.bits, scrap, &content))
             .flatten();
-        let made =
-            ItemStack::fresh(shape.output, shape.count, &content).map(|made| {
-                // An ingot is only the beginning of something.
-                let quality = if shape.refines {
-                    Quality::Plain
-                } else {
-                    Quality::Forged
-                };
-                made.of_quality(quality, &content)
-            });
+        let made = shape.made(&content);
         let code = content.items.def(shape.output).map(|def| &*def.code);
         tracing::debug!(
             "{player} forged {} at {pos:?}",

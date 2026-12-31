@@ -29,6 +29,7 @@ impl ItemStack {
         self.quality = source.quality;
         // No other way to mend something gives back what repairs on an anvil have cost it.
         self.mends = source.mends;
+        self.tint = source.tint.filter(|_| def.dyeable);
         let most = self.lasts(def);
         self.durability =
             self.durability.zip(most).map(|(it, most)| it.min(most));
@@ -78,16 +79,21 @@ impl Craft {
                 })
             };
             let mut output = made(item, count)?;
-            if recipe.coats.is_some() {
+            if recipe.coats.is_some() || recipe.dyes {
                 let piece = Ingredient::Item(item).into();
                 let at = costs.iter().position(|it| *it == Some(piece))?;
                 let bare = cells.get(at)?.as_ref()?;
-                let quality = bare.quality.coated()?;
-                output = ItemStack {
-                    count,
-                    quality,
-                    ..*bare
-                };
+                output = ItemStack { count, ..*bare };
+                if recipe.dyes {
+                    let mut dyes = used
+                        .clone()
+                        .filter_map(|it| content.items.def(it.item)?.dye);
+                    // The same color again would only waste the dye.
+                    let dye = dyes.next().filter(|it| bare.tint != Some(*it));
+                    output.tint = Some(dye?);
+                } else {
+                    output.quality = bare.quality.coated()?;
+                }
             }
             let byproduct = match recipe.byproduct {
                 Some((item, count)) => Some(made(item, count)?),

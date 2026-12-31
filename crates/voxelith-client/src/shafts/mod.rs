@@ -694,8 +694,10 @@ impl Rumble {
     const SQUEAL: &str = "belt-squeal";
     /// A furnace that burns, which turns nothing at all.
     pub(crate) const ROAR: &str = "bloomery-roar";
+    /// The same behind thick walls of bricks.
+    pub(crate) const KILN: &str = "kiln-roar";
     /// A little shorter than a recording, so that they run into each other.
-    const PAUSE: Duration = Duration::from_millis(1500);
+    pub(crate) const PAUSE: Duration = Duration::from_millis(1500);
     /// How far the ear looks for machines.
     const REACH: f64 = 24.;
     /// Slower mills turn without a sound.
@@ -711,6 +713,7 @@ impl Rumble {
             Labor::Press => Some("screw-press"),
             Labor::Blow => Some("mill-bellows"),
             Labor::Lift => Some("screw-pump"),
+            Labor::Weave => Some("power-loom"),
             // The server tells about every blow.
             Labor::Hammer => None,
         }
@@ -801,7 +804,7 @@ mod tests {
 
     impl Rumble {
         /// List all recordings, which the pack has to have.
-        pub(crate) fn sounds() -> [&'static str; 12] {
+        pub(crate) fn sounds() -> [&'static str; 14] {
             let work = [
                 (Labor::Grind, false),
                 (Labor::Saw, false),
@@ -810,9 +813,10 @@ mod tests {
                 (Labor::Press, false),
                 (Labor::Blow, true),
                 (Labor::Lift, false),
+                (Labor::Weave, true),
             ];
             let work = work.map(|(labor, cranks)| Self::work(labor, cranks));
-            let [grind, saw, frame, crush, press, blow, lift] =
+            let [grind, saw, frame, crush, press, blow, lift, weave] =
                 work.map(Option::unwrap);
             let [turn, creak] = [Self::TURN, Self::CREAK];
             [
@@ -823,11 +827,13 @@ mod tests {
                 press,
                 blow,
                 lift,
+                weave,
                 Self::SPLASH,
                 turn,
                 creak,
                 Self::SQUEAL,
                 Self::ROAR,
+                Self::KILN,
             ]
         }
     }

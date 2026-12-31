@@ -163,11 +163,13 @@ impl<'a> Words<'a> {
             ("level", armor.map_or(0, |it| it.level).to_string()),
         ];
         let key = match (left, garment.slot) {
-            (Some(_), GarmentSlot::Armor) => "armor.tip",
-            (Some(_), _) => "garment.tip",
             (None, GarmentSlot::Upper) => "handbook.upper",
             (None, GarmentSlot::Lower) => "handbook.lower",
-            (None, GarmentSlot::Armor) => "handbook.armor",
+            (Some(_), GarmentSlot::Upper | GarmentSlot::Lower) => "garment.tip",
+            (
+                left,
+                GarmentSlot::Lining | GarmentSlot::Mail | GarmentSlot::Plate,
+            ) => left.map_or("handbook.armor", |_| "armor.tip"),
         };
         let mut line = self.format(key, &args);
         let costs = [
@@ -179,7 +181,12 @@ impl<'a> Words<'a> {
             line += self.text("handbook.comma");
             line += &self.format(key, &[("percent", percent)]);
         }
-        if garment.slot == GarmentSlot::Armor && garment.warmth > 0. {
+        if let Some(armor) = armor.filter(|it| it.sways > 0.) {
+            line += self.text("handbook.comma");
+            let args = [("degrees", armor.sways.to_string())];
+            line += &self.format("armor.sways", &args);
+        }
+        if armor.is_some() && garment.warmth > 0. {
             line += self.text("handbook.comma");
             let key = if garment.soaks {
                 "armor.warms_dry"
@@ -188,7 +195,35 @@ impl<'a> Words<'a> {
             };
             line += &self.format(key, &args);
         }
+        // Whoever owns one gets to know about its place in a line of its own.
+        if let (None, Some(layer)) = (left, self.layer(garment, None)) {
+            line += self.text("handbook.comma");
+            line += &layer;
+        }
         line
+    }
+
+    /// Tell which layer a piece of armor is, how many it needs beneath it, and what it still
+    /// stops over the ones that are there, if any of them is missing.
+    pub(crate) fn layer(
+        self,
+        garment: &Garment,
+        beneath: Option<u8>,
+    ) -> Option<String> {
+        let armor = garment.armor?;
+        let mut parts = vec![self.text(garment.slot.key()).to_owned()];
+        if armor.needs > 0 {
+            let args = [("count", armor.needs.to_string())];
+            parts.push(self.format("armor.needs", &args));
+        }
+        let missing = beneath.map(|it| armor.needs.saturating_sub(it));
+        if let (Some(beneath), Some(missing @ 1..)) = (beneath, missing) {
+            let share = (armor.over(beneath).share * 100.).round();
+            let args =
+                [("count", missing.to_string()), ("share", share.to_string())];
+            parts.push(self.format("armor.gap", &args));
+        }
+        Some(parts.join(self.text("handbook.comma")))
     }
 }
 
@@ -315,7 +350,11 @@ impl Locale<'_> {
         let Some((meal, kind)) = stack.meal.and_then(|meal| {
             Some((meal, content.meals.kind(&meal, &content.items)?))
         }) else {
-            return Some(self.item(def).to_owned());
+            let name = self.item(def).to_owned();
+            return Some(match stack.tint {
+                Some(dye) => self.format(dye.key(), &[("item", name)]),
+                None => name,
+            });
         };
         // The base already gives the meal its name, so whatever was added comes first. What
         // no such meal goes without needs no word.

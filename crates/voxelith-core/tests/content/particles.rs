@@ -70,7 +70,9 @@ fn fires_give_off_smoke_flames_and_sparks() {
                 ("spark", 0, false),
             ],
             // The bricks hide the flames.
-            "base:bloomery-lit" | "base:fire-grate-lit" => {
+            "base:bloomery-lit"
+            | "base:fire-grate-lit"
+            | "base:kiln-hearth-lit" => {
                 &[("smoke", 0, true), ("spark", 0, false)]
             },
             // Belts slip on any pulley, but only this one can hold the smoke of that.
@@ -117,7 +119,7 @@ fn particles_are_checked() {
         ("rate", json!(1e100), "rate"),
         ("box", json!([4, 0, 4, 12, 8]), "box"),
         ("box", json!([4, 9, 4, 12, 8, 12]), "box"),
-        ("box", json!([4, 0, 4, 12, 33, 12]), "box"),
+        ("box", json!([4, 0, 4, 12, 49, 12]), "box"),
         ("life", json!([2, 1]), "life"),
         ("life", json!([0, 1]), "life"),
         ("life", json!([1, 11]), "life"),

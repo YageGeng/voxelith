@@ -12,7 +12,7 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::{GameTime, Latitude, Season, WeatherInstant};
 use voxelith_core::{
     AnvilView, Balance, Barrel, BlockId, BlockPos, ChestSlots, Content, Drive,
-    Feat, FireState, ItemStack, Load, Machine, Metal, PartKind, PowerLand,
+    Feat, FireState, ItemStack, Load, Machine, PartKind, PowerLand,
     PowerNetwork, PowerNode, Task, Trouble, WindSite, Windmill, approach,
 };
 use voxelith_protocol::{EngineState, Noise, PlayerPose, ShaftBreak};
@@ -213,11 +213,14 @@ impl Machinery {
                         let at = if free { ahead } else { above };
                         let drop = DropSpawn::at_block(at, made);
                         terrain.drops.writer.write(drop);
+                        // A plate is no ingot, and no reason to praise the smelter.
                         let metal = terrain.registry.0.metals.get(made.item);
-                        let baked = metal.is_some_and(Metal::is_baked);
-                        let feat =
-                            if baked { Feat::Steel } else { Feat::Helve };
-                        around.notice(pos, feat);
+                        if let Some(metal) = metal {
+                            let baked = metal.is_baked();
+                            let feat =
+                                if baked { Feat::Steel } else { Feat::Helve };
+                            around.notice(pos, feat);
+                        }
                     }
                 },
                 Done::Draft { from, forge } => {
@@ -317,8 +320,8 @@ impl Machinery {
 
 impl TerrainWriter<'_, '_> {
     /// Let a helve hammer come down so often on whatever lies on an anvil now, because another
-    /// one can have been faster. Return the ingot that this has finished, or nothing if no blow
-    /// has met a bloom.
+    /// one can have been faster. Return the ingot or the plate that this has finished, or nothing
+    /// if no blow has met any work.
     fn beat(
         &mut self,
         pos: BlockPos,
@@ -328,7 +331,8 @@ impl TerrainWriter<'_, '_> {
         let content = Arc::clone(&self.registry.0);
         let metal = self.chunks.anvil(pos).copied();
         let anvil = content.anvil(self.block(pos)?, metal)?;
-        let (_, shape, begun) = hammer.bloom(&anvil)?;
+        let piece = hammer.beats(&anvil)?;
+        let (shape, begun) = piece.shape?;
         let blows = (0..count).try_fold(begun, |billet, _| {
             let next = shape.beat(&billet);
             next.filter(|it| it.bar != shape.goal).ok_or(next)
@@ -339,11 +343,12 @@ impl TerrainWriter<'_, '_> {
         };
         let is_done = billet.bar == shape.goal;
         let rest = metal.filter(|_| !is_done).map(|metal| ItemStack {
+            item: piece.billet,
             load: Some(Load::Billet(billet)),
             ..metal
         });
         self.set_anvil(pos, rest);
-        let made = || ItemStack::fresh(shape.output, shape.count, &content);
+        let made = || shape.made(&content);
         Some(is_done.then(made).flatten())
     }
 }
@@ -358,7 +363,7 @@ impl Bystanders<'_, '_> {
 
     /// Refresh the screens of those who look into a machine, and tell its work to everybody
     /// around. Only the first time counts for each of them.
-    fn notice(&mut self, pos: BlockPos, feat: Feat) {
+    pub(crate) fn notice(&mut self, pos: BlockPos, feat: Feat) {
         let at = pos.0.as_dvec3() + 0.5;
         for (player, pose, mut inventory) in &mut self.players {
             if inventory.chest == Some(pos) {
@@ -452,12 +457,12 @@ impl Land<'_> {
         self.content.anvil(self.chunks.block(at)?, metal)
     }
 
-    /// Tell whether a hammer finds a bloom that it can work on.
+    /// Tell whether a hammer finds metal that it can work on.
     fn hammered(&self, engine: &Engine) -> EngineState {
         let anvil = self.anvil(engine);
         let bloom = anvil.and_then(|it| {
-            let (metal, ..) = engine.kind.bloom(&it)?;
-            Some(metal.is_soft(&it.metal?, self.time.total_hours))
+            let piece = engine.kind.beats(&it)?;
+            Some(piece.metal.is_soft(&it.metal?, self.time.total_hours))
         });
         match bloom {
             Some(true) => EngineState::Working,

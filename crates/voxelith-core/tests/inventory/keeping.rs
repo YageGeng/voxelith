@@ -23,7 +23,7 @@ impl Pack {
     }
 
     /// Lay these stacks into the grid and look at what comes out.
-    fn craft(&self, cells: &[ItemStack]) -> Option<ItemStack> {
+    pub(super) fn craft(&self, cells: &[ItemStack]) -> Option<ItemStack> {
         let mut inv = Inventory::default();
         for (cell, stack) in inv.craft.iter_mut().zip(cells) {
             *cell = Some(*stack);
@@ -41,7 +41,7 @@ impl Pack {
     }
 
     /// Read the clothes of an item.
-    fn garment(&self, code: &str) -> &Garment {
+    pub(super) fn garment(&self, code: &str) -> &Garment {
         let def = self.0.items.def(self.stack(code, 1).item);
         def.and_then(|def| def.garment.as_ref()).expect(code)
     }
@@ -254,15 +254,16 @@ fn clothes_have_slots_of_their_own() {
         inv.backpack[9] = Some(lower);
         inv.apply(&Pack::send(Hotbar(3)), &pack.0).unwrap();
         inv.apply(&Pack::send(Backpack(9)), &pack.0).unwrap();
-        assert_eq!(inv.garments, [Some(upper), Some(lower), None]);
+        assert_eq!(inv.garments[..2], [Some(upper), Some(lower)]);
+        assert_eq!(inv.garments[2..], [None; 3]);
         assert!((inv.warmth(0., &pack.0) - warmth).abs() < 1e-6);
         // They come off again the same way.
         inv.apply(&Pack::send(SlotRef::Garment(0)), &pack.0)
             .unwrap();
-        assert_eq!(inv.garments, [None, Some(lower), None]);
+        assert_eq!(inv.garments, [None, Some(lower), None, None, None]);
         assert_eq!(inv.backpack[0], Some(upper));
         // Neither the wrong part nor anything else gets in.
-        inv.garments = [None; 3];
+        inv.garments = [None; 5];
         for (stack, index) in [
             (upper, 1),
             (lower, 0),
@@ -277,13 +278,13 @@ fn clothes_have_slots_of_their_own() {
             };
             inv.idle(&place, &pack.0);
         }
-        inv.apply(&Pack::send(SlotRef::Garment(3)), &pack.0)
-            .expect_err("three parts only");
+        inv.apply(&Pack::send(SlotRef::Garment(5)), &pack.0)
+            .expect_err("five parts only");
     }
     // Picking clothes up never puts them on.
     let mut inv = Inventory::default();
     inv.insert(pack.stack("flax-shirt", 1), &pack.0);
-    assert_eq!(inv.garments, [None; 3]);
+    assert_eq!(inv.garments, [None; 5]);
 }
 
 /// Armour and shields weaken a blow in this order and wear down by it, one use for each.
@@ -315,7 +316,7 @@ fn armor_and_shields_weaken_blows() {
         (true, true, blow(0.4, false, false), 0.4, false),
     ] {
         let mut inv = Inventory::default();
-        inv.garments[2] = wears.then_some(armor);
+        inv.garments[4] = wears.then_some(armor);
         inv.offhand = holds.then_some(shield);
         let (rest, met) = inv.parry(blow, &pack.0);
         assert!((rest - left).abs() < 1e-6, "{blow:?}: {rest}");
@@ -328,7 +329,7 @@ fn armor_and_shields_weaken_blows() {
         assert_eq!(used(inv.offhand, shield), u16::from(blocked));
         // What the shield stops altogether never reaches the armour.
         let reaches = wears && !(blocked && blow.force.damage <= 3.);
-        assert_eq!(used(inv.garments[2], armor), u16::from(reaches));
+        assert_eq!(used(inv.garments[4], armor), u16::from(reaches));
     }
     // A shield in the main hand is only a piece of wood, and the last blow breaks it.
     let mut inv = Inventory::default();
@@ -336,7 +337,7 @@ fn armor_and_shields_weaken_blows() {
     let full = blow(2., true, true);
     assert_eq!(inv.parry(full, &pack.0), (2., false));
     inv.offhand = Some(shield);
-    inv.garments[2] = Some(armor);
+    inv.garments[4] = Some(armor);
     for _ in 0..60 {
         assert_eq!(inv.parry(full, &pack.0), (0., true));
     }
@@ -344,11 +345,11 @@ fn armor_and_shields_weaken_blows() {
     for _ in 0..80 {
         inv.parry(full, &pack.0);
     }
-    assert_eq!(inv.garments, [None; 3]);
+    assert_eq!(inv.garments, [None; 5]);
     // It goes over the clothes and warms nobody.
     inv.hotbar[3] = Some(armor);
     inv.apply(&Pack::send(Hotbar(3)), &pack.0).unwrap();
-    assert_eq!(inv.garments, [None, None, Some(armor)]);
+    assert_eq!(inv.garments, [None, None, None, None, Some(armor)]);
     assert_eq!(inv.warmth(0., &pack.0), 0.);
 }
 

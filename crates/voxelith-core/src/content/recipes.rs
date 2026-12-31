@@ -70,6 +70,10 @@ pub struct Recipe {
     /// does here. The output is that input.
     #[builder(default)]
     pub coats: Option<RecipeInput>,
+    /// The first input takes the color of the second one, and stays what it is otherwise. The
+    /// output is that input.
+    #[builder(default)]
+    pub dyes: bool,
     pub temporary: bool,
 }
 
@@ -175,6 +179,9 @@ struct RecipeFile {
     // Each item of the first group gets a coat of the second ingredient.
     #[serde(default)]
     coats: bool,
+    // The only ingredient gives its color to everything that takes one.
+    #[serde(default)]
+    dyes: bool,
     byproduct: Option<OutputFile>,
     carries: Option<String>,
     #[serde(default)]
@@ -336,6 +343,7 @@ impl Recipe {
             carries,
             salvages: _,
             coats,
+            dyes: _,
             temporary: _,
         } = &mut recipe;
         *output = (ids.item)(*output)?;
@@ -355,9 +363,12 @@ impl Recipe {
 }
 
 impl RecipeLoader<'_> {
-    /// Resolve the recipe, or one for each thing that a hammer crushes or a chisel takes
-    /// apart.
+    /// Resolve the recipe, or one for each thing that a hammer crushes, a chisel takes apart or
+    /// a dye colors.
     fn load(&self, raw: RecipeFile) -> Result<Vec<Recipe>, ContentError> {
+        if raw.dyes {
+            return self.dye(raw);
+        }
         if raw.salvages {
             return self.salvage(raw);
         }
@@ -479,6 +490,38 @@ impl RecipeLoader<'_> {
                 .build()
         });
         Ok(pieces.collect())
+    }
+
+    /// List a recipe for everything that takes a color, which joins the dye.
+    fn dye(&self, raw: RecipeFile) -> Result<Vec<Recipe>, ContentError> {
+        let bare = raw.is_bare() && !raw.crushes && !raw.salvages && !raw.coats;
+        let inputs = self.loose(raw.ingredients.unwrap_or_default())?;
+        let colors = |it: &RecipeInput| {
+            it.item
+                .members(self.items)
+                .all(|(_, def)| def.dye.is_some())
+        };
+        let dye = match inputs.as_slice() {
+            [dye] if bare && colors(dye) => *dye,
+            _ => {
+                let reason = "expected nothing but one dye beside it";
+                return Err(self.file.invalid("dyes", reason));
+            },
+        };
+        let pieces = self.items.iter().filter(|(_, def)| def.dyeable);
+        let pieces = pieces.map(|(id, _)| {
+            let piece = Ingredient::Item(id).into();
+            Recipe::builder()
+                .shape(RecipeShape::Shapeless(vec![piece, dye]))
+                .output((id, 1))
+                .dyes(true)
+                .temporary(raw.temporary)
+                .build()
+        });
+        let pieces: Vec<_> = pieces.collect();
+        let reason = "nothing takes a color";
+        self.file.check([(!pieces.is_empty(), "dyes", reason)])?;
+        Ok(pieces)
     }
 
     /// Resolve ingredients that can lie anywhere in the grid.

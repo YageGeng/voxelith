@@ -1,8 +1,9 @@
 {
   "code": "gambeson",
+  "dyeable": true,
   "texture": "item/gambeson",
   "garment": {
-    "slot": "armor",
+    "slot": "lining",
     "blows": 100,
     "warmth": 3,
     "soaks": true,

@@ -344,6 +344,10 @@ fn windows_leak_sunlight_below_the_sky() {
             (outside.with_y(300), "rammed-earth", true),
             (outside.with_y(300), "slab-planks", true),
             (outside.with_y(300), "glass", false),
+            // Snow comes and goes, but ice stays where somebody has put it.
+            (outside, "snow-layer-3", false),
+            (outside, "ice", true),
+            (outside, "lake-ice", true),
             // Leaves give shade, if only a little.
             (outside.with_y(300), "leaves-oak", true),
         ] {
@@ -353,6 +357,23 @@ fn windows_leak_sunlight_below_the_sky() {
             site.put(cover, "air");
         }
     }
+    // A pane within the room shows whatever is right behind it.
+    let mut site = Site::house(at, ivec3(5, 3, 5));
+    let pane = at + ivec3(2, 1, 4);
+    let panes = ["", "-east", "-south", "-west"];
+    let panes = panes.map(|side| format!("glass-pane{side}"));
+    let code = panes.iter().find(|code| {
+        let def = site.blocks.def(site.id(code));
+        def.unwrap().seals(Face::South)
+    });
+    let code = code.expect("a pane on the south side");
+    site.put(pane, code);
+    assert!(site.room(at).sunlit.is_empty());
+    for y in 0..=2 {
+        site.put(pane + ivec3(0, y, 1), "air");
+    }
+    site.put(pane + ivec3(0, 1, 0), code);
+    assert_eq!(site.room(at).sunlit.len(), 2);
     // A slab closes its lower side. On a skylight that is the side of the window.
     let mut site = Site::house(at, ivec3(5, 3, 5));
     site.put(at + ivec3(2, 3, 2), "glass");
@@ -633,6 +654,54 @@ fn edits_out_of_the_air_change_nothing() {
     rooms.edit(core.chunk(), [core.local()]);
     assert_eq!(layer(&site, &mut rooms), leak);
     assert_eq!(reads.take(), 0);
+}
+
+/// A crop that grows and a door that swings are nothing new to the air of a room.
+#[test]
+fn some_changes_mean_nothing_to_a_room() {
+    let site = Site::new();
+    for (one, other, alike) in [
+        ("crop-flax-2", "crop-flax-3", true),
+        ("crop-flax-2", "air", true),
+        ("door-south", "door-open-south", true),
+        ("door-south", "door-upper-south", false),
+        ("glass", "granite", false),
+        ("glass", "ice", false),
+        ("snow-layer-3", "air", false),
+        ("granite", "planks", false),
+    ] {
+        let [one, other] = [one, other].map(|it| site.id(it));
+        assert_eq!(site.blocks.airs_alike(one, other), alike, "{one:?}");
+        assert_eq!(site.blocks.airs_alike(other, one), alike, "{one:?}");
+    }
+}
+
+/// Water comes in below a wall without letting the warmth out, dry or wet, and a cellar may have
+/// a channel as well. A gutter is too thin to fill a hole.
+#[test]
+fn channels_let_no_air_out() {
+    for (code, closed) in [
+        ("water-channel", true),
+        ("water-channel-wet", true),
+        ("sluice-gate-open", true),
+        ("gutter", false),
+    ] {
+        let mut site = Site::house(Site::AT, IVec3::splat(3));
+        // From below the open sky through the floor of the room.
+        for x in -3..=1 {
+            site.put(Site::AT + ivec3(x, -1, 0), code);
+            if x < -1 {
+                site.put(Site::AT + ivec3(x, 0, 0), "air");
+            }
+        }
+        match site.space(Site::AT) {
+            Space::Closed(room) => {
+                assert!(closed, "{code}");
+                assert_eq!((room.unfit, room.doors), (None, 0), "{code}");
+            },
+            other => assert!(!closed, "{code}: {other:?}"),
+        }
+    }
 }
 
 /// People hear of a hole only where there is one. A closed hall is just too large.

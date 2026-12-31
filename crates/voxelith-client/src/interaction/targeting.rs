@@ -3,10 +3,11 @@ use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
     Aabb, BarrelAction, BarrelClick, BarrelStop, BlockId, BlockPos, BlockRole,
     BloomeryAction, BloomeryStop, BloomeryView, Cast, Casting, CellState,
-    Content, Face, ForgeAction, ForgeStop, ForgeView, Hearth, HearthView,
-    HeldSlot, Individual, Inventory, ItemId, ItemStack, KilnAction, KilnStep,
-    Lighter, PileAction, PitAction, PourStop, PowerLand, Process, ProcessId,
-    Quench, QuenchStop, Ray, RayHit, Retort, RetortAction, RetortFlaw,
+    Chamber, Content, DomeAction, DomeDef, DomeStop, DomeView, Face,
+    ForgeAction, ForgeStop, ForgeView, Hearth, HearthView, HeldSlot,
+    Individual, Inventory, ItemId, ItemStack, KilnAction, KilnStep, Lighter,
+    MasonryFlaw, PileAction, PitAction, PourStop, PowerLand, Process,
+    ProcessId, Quench, QuenchStop, Ray, RayHit, Retort, RetortAction,
     RetortSpot, RetortStop, RetortView, ShapeBox, Strap, StrapAction,
     StrapStop, UseAction, WeaponDef,
 };
@@ -78,11 +79,16 @@ impl Outline<'_, '_> {
 
     /// Mark the cell in which a furnace still lacks a block of its walls.
     pub(super) fn gap(&mut self, aim: &Aim) {
-        let Aim::Retort {
+        let (Aim::Retort {
             grate,
-            flaw: Some(RetortFlaw::Wall(step)),
+            flaw: Some(MasonryFlaw::Wall(step)),
             ..
-        } = *aim
+        }
+        | Aim::Dome {
+            hearth: grate,
+            flaw: Some(MasonryFlaw::Wall(step)),
+            ..
+        }) = *aim
         else {
             return;
         };
@@ -117,7 +123,16 @@ pub(crate) enum Aim {
         lit: bool,
         replica: Option<FirePit>,
         /// What is wrong with the walls and the door, as far as the client sees them.
-        flaw: Option<RetortFlaw>,
+        flaw: Option<MasonryFlaw>,
+    },
+    /// The hearth of a walled kiln.
+    Dome {
+        hearth: BlockPos,
+        lit: bool,
+        replica: Option<FirePit>,
+        /// What is wrong with the walls and the door, as far as the client sees them.
+        flaw: Option<MasonryFlaw>,
+        chamber: Chamber,
     },
     /// Something to work at, or that is busy with what is in there.
     Station {
@@ -393,6 +408,23 @@ impl Targeting<'_, '_> {
                 BlockRole::Hearth(Hearth::Retort, _) => {
                     self.furnace(pos, RetortSpot::Grate, terrain)
                 },
+                BlockRole::Hearth(Hearth::Dome, lit) => {
+                    let def = self.fire.content.dome?;
+                    let blocks = &self.content.0.blocks;
+                    let block = |at| Some(terrain.cell(at)?.block);
+                    let replica = self.pits.at(pos);
+                    let inside = replica.and_then(|it| it.dome);
+                    let heat = inside.map_or(0, |it| it.heat);
+                    let flaw = def.flaw(pos, blocks, block);
+                    Some(Aim::Dome {
+                        hearth: pos,
+                        lit,
+                        replica,
+                        flaw: flaw
+                            .map_or(Some(MasonryFlaw::Unknown), Result::err),
+                        chamber: DomeDef::chamber(pos, heat, blocks, block),
+                    })
+                },
                 BlockRole::Casket => {
                     let grate = BlockPos(pos.0 - IVec3::Y);
                     self.furnace(grate, RetortSpot::Casket, terrain)
@@ -429,6 +461,18 @@ impl Targeting<'_, '_> {
                     let Content { kiln, blocks, .. } = &*self.content.0;
                     let kiln = kiln.as_ref()?;
                     let step = kiln.step(pos, blocks, |at| terrain.cell(at))?;
+                    // Nobody digs a pit for what stands in a walled kiln. Only the label
+                    // changes with that, because nothing can be done to it without a pit.
+                    let raw = blocks.def(block).and_then(|def| def.fires());
+                    let step = match raw {
+                        Some((_, needs))
+                            if matches!(step, KilnStep::Pit)
+                                && self.is_housed(pos, terrain) =>
+                        {
+                            KilnStep::Dome(needs)
+                        },
+                        _ => step,
+                    };
                     Some(Aim::Kiln { pos, block, step })
                 },
             }
@@ -458,6 +502,48 @@ impl Targeting<'_, '_> {
         })
     }
 
+    /// Tell whether a cell is in the chamber around the hearth of a walled kiln.
+    fn is_housed(&self, pos: BlockPos, terrain: &TerrainQuery<'_>) -> bool {
+        self.fire.content.dome.is_some_and(|def| {
+            DomeDef::hearths_around(pos).any(|hearth| {
+                let there = terrain.cell(hearth).map(|it| it.block);
+                there.is_some_and(|it| def.is_hearth(it))
+                    && DomeDef::chamber_around(hearth).any(|at| at == pos)
+            })
+        })
+    }
+
+    /// Decide what a hand does at the hearth of the aimed kiln, or why it does nothing, as the
+    /// server will.
+    pub(super) fn dome_action(
+        &self,
+        stack: Option<&ItemStack>,
+    ) -> Option<(BlockPos, Result<DomeAction, DomeStop>)> {
+        let Aim::Dome {
+            hearth,
+            lit,
+            replica,
+            flaw,
+            chamber,
+        } = *self.aim
+        else {
+            return None;
+        };
+        let pit = replica?;
+        // The minutes of the fuel travel on their own.
+        let mut inside = pit.dome?;
+        inside.fuel_hours = f32::from(pit.fuel_minutes) / 60.;
+        let view = DomeView::builder()
+            .lit(lit)
+            .inside(&inside)
+            .chamber(chamber)
+            .flaw(flaw)
+            .build();
+        let fire = &self.fire.content;
+        let action = fire.work_dome(view, stack, &self.content.0)?;
+        Some((hearth, action))
+    }
+
     /// Look at the furnace for steel around a grate.
     fn furnace(
         &self,
@@ -478,7 +564,7 @@ impl Targeting<'_, '_> {
             spot,
             lit,
             replica: self.pits.at(grate),
-            flaw: flaw.map_or(Some(RetortFlaw::Unknown), Result::err),
+            flaw: flaw.map_or(Some(MasonryFlaw::Unknown), Result::err),
         })
     }
 
@@ -771,7 +857,10 @@ impl Targeting<'_, '_> {
             return None;
         };
         // Whatever is there for metal follows rules of its own.
-        if matches!(kind, Hearth::Forge | Hearth::Bloomery | Hearth::Retort) {
+        if matches!(
+            kind,
+            Hearth::Forge | Hearth::Bloomery | Hearth::Retort | Hearth::Dome
+        ) {
             return None;
         }
         let pit = replica.as_ref();
@@ -873,6 +962,10 @@ impl Targeting<'_, '_> {
                 _ => None,
             }
         };
+        let dome = || match self.dome_action(stack)? {
+            (pos, Ok(DomeAction::Light(lighter))) => Some((pos, lighter)),
+            _ => None,
+        };
         let pit = || match self.pit_action(stack)? {
             (pos, PitAction::Light(lighter)) => Some((pos, lighter)),
             _ => None,
@@ -885,8 +978,8 @@ impl Targeting<'_, '_> {
             (pos, KilnAction::Light(lighter)) => Some((pos, lighter)),
             _ => None,
         };
-        let hearth = forge.or_else(furnace).or_else(retort).or_else(pit);
-        hearth.or_else(pile).or_else(kiln)
+        let hearth = forge.or_else(furnace).or_else(retort).or_else(dome);
+        hearth.or_else(pit).or_else(pile).or_else(kiln)
     }
 
     /// Tell whether a drill can still light the pit or the kiln it was put to.
@@ -985,6 +1078,26 @@ mod tests {
             let stone = BlockPos(IVec3::new(16, 4, 5));
             target.update(Some(RayHit { pos: stone, face }), &terrain);
             assert!(*target.aim == Aim::Other);
+        }
+        // Beside the hearth of a walled kiln nobody needs a pit, but whoever has one can use it.
+        let hearth = BlockPos(IVec3::new(16, 3, 4));
+        let there = content.fire.as_ref().unwrap().dome.unwrap().cold;
+        world.write_message(crate::tests::Harness::edit(
+            hearth,
+            voxelith_core::CellState::from(there),
+        ));
+        session.0.update();
+        let world = session.0.world_mut();
+        let mut state =
+            SystemState::<(Targeting<'_, '_>, TerrainQuery<'_>)>::new(world);
+        for (x, step) in [(15, KilnStep::Dome(0)), (17, KilnStep::Cover(grass))]
+        {
+            let pos = BlockPos(IVec3::new(x, 4, 5));
+            let face = Face::Up;
+            let (mut target, terrain) = state.get_mut(world).unwrap();
+            target.update(Some(RayHit { pos, face }), &terrain);
+            let block = raw;
+            assert!(*target.aim == Aim::Kiln { pos, block, step }, "x={x}");
         }
     }
 

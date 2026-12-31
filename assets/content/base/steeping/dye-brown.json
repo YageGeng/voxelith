@@ -1,0 +1,5 @@
+{
+  "liquid": {"item": "liquid-weak-tannin", "count": 5},
+  "goods": {"item": "lime", "count": 1},
+  "output": {"item": "dye-brown", "count": 4}
+}

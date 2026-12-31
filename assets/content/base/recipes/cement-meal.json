@@ -1,0 +1,4 @@
+{
+  "ingredients": [{"item": "lime", "count": 4}, {"item": "clay", "count": 4}],
+  "output": {"item": "cement-meal", "count": 1}
+}

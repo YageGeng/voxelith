@@ -130,6 +130,34 @@
     {
       "code": "tend",
       "feat": "tend"
+    },
+    {
+      "code": "kiln",
+      "feat": "kiln"
+    },
+    {
+      "code": "glass",
+      "obtain": [
+        "glass"
+      ]
+    },
+    {
+      "code": "greenhouse",
+      "feat": "glass"
+    },
+    {
+      "code": "cement",
+      "obtain": [
+        "cement"
+      ]
+    },
+    {
+      "code": "weave",
+      "feat": "weave"
+    },
+    {
+      "code": "plate",
+      "feat": "plate"
     }
   ]
 }

@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    Armor, BlockPos, BowDef, Container, Content, Force, GarmentSlot, Gear, Hot,
-    ItemId, ItemRegistry, Load, Pot, Quality, ToolKind,
+    Armor, BlockPos, BowDef, Container, Content, Dye, Force, GarmentSlot, Gear,
+    Hot, ItemId, ItemRegistry, Load, Pot, Quality, ToolKind,
 };
 
 use area::Area;
@@ -49,6 +49,9 @@ pub struct ItemStack<I = ItemId> {
     /// How often somebody has repaired it, which leaves a little less each time.
     #[builder(default)]
     pub mends: u8,
+    /// The color of clothes, unless they still have their own.
+    #[builder(default)]
+    pub tint: Option<Dye>,
 }
 
 impl<I> ItemStack<I> {
@@ -66,6 +69,7 @@ impl<I> ItemStack<I> {
             hot: self.hot,
             load: self.load.and_then(|load| load.map(&convert)),
             mends: self.mends,
+            tint: self.tint,
         })
     }
 }
@@ -470,6 +474,7 @@ impl ItemStack {
             && self.hot == other.hot
             && self.load == other.load
             && self.mends == other.mends
+            && self.tint == other.tint
             && (self.meal.is_none() || self.spoil == other.spoil)
     }
 
@@ -606,10 +611,39 @@ impl Inventory {
         worn.fold(0., |sum, warmth| sum + warmth)
     }
 
-    /// Find out what the armor on the body does.
+    /// List the layers of armor on the body, from the inside outwards.
+    fn layers(
+        &self,
+        content: &Content,
+    ) -> impl Iterator<Item = (GarmentSlot, Armor)> + Clone {
+        GarmentSlot::ARMOR.into_iter().filter_map(|part| {
+            let worn = self.garments.get(part.index())?.as_ref()?;
+            Some((part, worn.armor(content)?))
+        })
+    }
+
+    /// Count the layers of armor on the body beneath this part of it.
+    pub fn padding(&self, part: GarmentSlot, content: &Content) -> u8 {
+        let layers = self.layers(content);
+        layers.fold(0, |count, (layer, _)| {
+            count + u8::from(layer.index() < part.index())
+        })
+    }
+
+    /// Find out what all layers of armor on the body do together, as if they were one piece.
+    /// Only the best of them stops blows, but all of them weigh something.
     pub fn armor(&self, content: &Content) -> Option<Armor> {
-        let worn = self.garments.get(GarmentSlot::Armor.index())?;
-        worn.as_ref()?.armor(content)
+        let layers = self.layers(content);
+        // The last one of the same level is the outermost.
+        let (part, best) = layers.clone().max_by_key(|(_, it)| it.level)?;
+        let sum = |cost: fn(Armor) -> f32| {
+            layers.clone().fold(0., |sum, (_, it)| sum + cost(it))
+        };
+        let mut armor = best.over(self.padding(part, content));
+        armor.slows = sum(|it| it.slows).min(Armor::HEAVIEST);
+        armor.hunger = sum(|it| it.hunger).min(Armor::HEAVIEST);
+        armor.sways = sum(|it| it.sways);
+        Some(armor)
     }
 
     /// Tell which part of the usual speed is left under the weight of the armor.
@@ -618,7 +652,8 @@ impl Inventory {
     }
 
     /// Weaken a blow first by the shield in the off-hand and then by the armour, which both
-    /// wear down. Returns the rest, and whether the shield has met it.
+    /// wear down. A blow of a higher level than a layer also wears down the one beneath it.
+    /// Returns the rest, and whether the shield has met it.
     pub fn parry(&mut self, blow: Blow, content: &Content) -> (f32, bool) {
         let Blow {
             force: Force { mut damage, level },
@@ -642,12 +677,21 @@ impl Inventory {
             self.damage_held(HeldSlot::Offhand);
         }
         if damage > 0.
-            && let Some(cell) =
-                self.garments.get_mut(GarmentSlot::Armor.index())
-            && let Some(armor) = cell.and_then(|it| it.armor(content))
+            && let Some(armor) = self.armor(content)
         {
             damage = armor.soften(Force { damage, level });
-            cell.take_if(ItemStack::damage);
+            for part in GarmentSlot::ARMOR.into_iter().rev() {
+                let Some(cell) = self.garments.get_mut(part.index()) else {
+                    continue;
+                };
+                let Some(armor) = cell.and_then(|it| it.armor(content)) else {
+                    continue;
+                };
+                cell.take_if(ItemStack::damage);
+                if level <= armor.level {
+                    break;
+                }
+            }
         }
         (damage, shield.is_some())
     }

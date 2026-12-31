@@ -67,7 +67,7 @@ impl ItemRenderer<'_, '_> {
             return;
         };
         if let Some(old) = previous.filter(|old| old.look == look) {
-            let shape = self.visuals.shapes.get(&look);
+            let shape = self.visuals.shape(look);
             if old.level != level
                 && let Some(shape) = shape
             {
@@ -91,9 +91,8 @@ impl ItemRenderer<'_, '_> {
         let ItemVisuals {
             shapes,
             meshes: cache,
-            ..
         } = &mut *self.visuals;
-        let Some(shape) = shapes.get(&look) else {
+        let Some(shape) = shapes.get(&look.plain()) else {
             return;
         };
         // A joint's side and projection stay fixed for the life of its entity.
@@ -102,7 +101,7 @@ impl ItemRenderer<'_, '_> {
         let first_person = hand.is_some_and(|hand| hand.first_person);
         let handles = cache
             .entry((look, side))
-            .or_insert_with(|| shape.meshes(side, &mut self.meshes));
+            .or_insert_with(|| shape.meshes(side, look.tint, &mut self.meshes));
         let transform = hand.map_or(Transform::IDENTITY, |hand| {
             let size = shape.size * shape.scale.held;
             let height = shape.edges(size).y;
@@ -145,7 +144,7 @@ impl ItemRenderer<'_, '_> {
         middle: Vec3,
         turn: Quat,
     ) -> Option<Transform> {
-        let shape = self.visuals.shapes.get(&look)?;
+        let shape = self.visuals.shape(look)?;
         let down = turn * Vec3::Y * shape.frame.edges.y * 0.5;
         Some(
             Transform::from_translation(middle - down)
@@ -170,7 +169,7 @@ impl HeldItems<'_, '_> {
             .joints
             .iter()
             .find(|mesh| mesh.hand == Some(hand) && mesh.look.item == item)?;
-        let shape = self.visuals.as_ref()?.shapes.get(&held.look)?;
+        let shape = self.visuals.as_ref()?.shape(held.look)?;
         let layer = held.layers.into_iter().flatten().next()?;
         // Follow the real joints, so that no motion of an arm can leave the cord behind.
         let place = self.place(layer)?;

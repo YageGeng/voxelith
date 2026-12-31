@@ -3,9 +3,9 @@
   "tags": ["metal-armor"],
   "texture": "item/copper_scale_armor",
   "garment": {
-    "slot": "armor",
+    "slot": "mail",
     "blows": 160,
-    "armor": {"flat": 1.0, "share": 0.3, "level": 3, "slows": 0.1, "hunger": 0.1},
+    "armor": {"flat": 1.0, "share": 0.3, "level": 3, "slows": 0.05, "hunger": 0.05, "needs": 1},
     "texture": "entity/copper_scale_armor"
   },
   "contains": {"item": "copper-bits", "count": 80}

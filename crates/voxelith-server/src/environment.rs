@@ -19,7 +19,7 @@ use voxelith_worldgen::{
 };
 
 use crate::{
-    ChunkMap, Interest, WorldClock, loader::LoadedLayers,
+    ChunkMap, Interest, WorldClock, loader::LoadedLayers, rooms::ServerRooms,
     terrain::TerrainWriter,
 };
 
@@ -108,18 +108,25 @@ pub(crate) struct FarmChange {
 
 impl FarmChange {
     /// Write the record, unless somebody was faster, and tell what players see of it now.
+    ///
+    /// The glass is nobody's work and can change with a roof in another column. Its last value
+    /// stays, or the crop of this hour would come without the record that goes with it.
     pub(crate) fn apply(
         &self,
         chunk: &mut Chunk,
     ) -> Option<(LocalIndex, FarmView)> {
         let farm = chunk.farms.get_mut(&self.index)?;
-        if *farm != self.expected {
+        let old = *farm;
+        let mut expected = self.expected;
+        expected.glass = old.glass;
+        if old != expected {
             return None;
         }
         *farm = self.new;
+        farm.glass = old.glass;
         chunk.dirty |= self.durable;
-        let view = FarmView::from(&self.new);
-        (view != FarmView::from(&self.expected)).then_some((self.index, view))
+        let view = FarmView::from(&*farm);
+        (view != FarmView::from(&old)).then_some((self.index, view))
     }
 }
 
@@ -174,7 +181,7 @@ impl Simulation {
                 update
                     .apply(i, chunk)
                     .into_iter()
-                    .map(|(index, _)| pos.block(index)),
+                    .map(|it| pos.block(it.index)),
             );
             // Nobody has seen this farmland yet.
             update.settle(i, chunk);
@@ -267,11 +274,7 @@ impl ColumnUpdate {
         clippy::indexing_slicing,
         reason = "horizontal indices are reduced modulo the grid size"
     )]
-    pub fn apply(
-        &self,
-        layer: usize,
-        chunk: &mut Chunk,
-    ) -> Vec<(LocalIndex, CellState)> {
+    pub fn apply(&self, layer: usize, chunk: &mut Chunk) -> Vec<&CellChange> {
         if !chunk.env_offsets.is_empty() {
             let offsets = Arc::make_mut(&mut chunk.env_offsets);
             for (index, expected, new) in &self.changes[layer].thaws {
@@ -309,7 +312,7 @@ impl ColumnUpdate {
                 } else {
                     chunk.set_environment(change.index, change.new);
                 }
-                applied.push((change.index, change.new));
+                applied.push(change);
             }
         }
         applied
@@ -347,9 +350,15 @@ impl ColumnUpdate {
             }
             // Publish first, because settling can edit the same cells again.
             // Move the full batch to the event and retain only its indices.
-            let settle: Vec<_> =
-                changes.iter().map(|&(index, _)| index).collect();
-            terrain.rooms.edit(pos, settle.iter().copied());
+            let settle: Vec<_> = changes.iter().map(|it| it.index).collect();
+            let blocks = &terrain.registry.0.blocks;
+            let stirs = |it: &&&CellChange| {
+                !blocks.airs_alike(it.expected.block, it.new.block)
+            };
+            let stirred = changes.iter().filter(stirs).map(|it| it.index);
+            terrain.rooms.edit(pos, stirred);
+            let changes = changes.iter().map(|it| (it.index, it.new));
+            let changes = changes.collect();
             Interest::broadcast(
                 &terrain.clients,
                 &mut terrain.events,
@@ -402,6 +411,10 @@ impl Environment {
     /// The cells of farmland in all running jobs together. The main thread looks at the
     /// water of each one, copies it, and writes it back. A single column may have more.
     const FARM_BUDGET: usize = 1024;
+    /// How many rooms around farmland one tick searches before the next column has to wait. A
+    /// column always gets all of its own. A house of glass as large as they get takes a third of a
+    /// millisecond.
+    const ROOM_BUDGET: usize = 8;
 
     /// Validate overlay definitions before any worker can use the world.
     pub fn new(
@@ -525,7 +538,12 @@ impl Environment {
     /// Bound both the number of snapshots copied and the completions per tick.
     ///
     /// Only a column with farmland touches the map, so any other tick leaves it unchanged.
-    fn schedule(&mut self, time: GameTime, chunks: &mut ResMut<'_, ChunkMap>) {
+    fn schedule(
+        &mut self,
+        time: GameTime,
+        chunks: &mut ResMut<'_, ChunkMap>,
+        rooms: &mut ServerRooms,
+    ) {
         let hour = time.whole_hours();
         let Self {
             simulation,
@@ -544,6 +562,7 @@ impl Environment {
             let rest = cache.keys().filter(|&it| !waiting.contains(it));
             pending.extend(rest.copied());
         }
+        let searched = rooms.searches();
         let mut load: usize = running.values().map(|job| job.farms).sum();
         // Keep the queue lightweight: copy at most one budget of columns at once.
         while running.len() < Self::BUDGET {
@@ -562,6 +581,7 @@ impl Environment {
                 }
                 load += farms;
                 chunks.irrigate(column, simulation);
+                rooms.glaze(column, chunks, &simulation.content.blocks);
                 layers = chunks.column(column).expect("complete column");
             }
             // Leave out drops, fires and chests, which the scan never reads.
@@ -578,6 +598,10 @@ impl Environment {
                 worker.compute(column, snapshot.each_ref(), time)
             });
             running.insert(column, Job { task, farms });
+            // A large greenhouse takes longer to search than all of its fields to count.
+            if rooms.searches() - searched >= Self::ROOM_BUDGET {
+                break;
+            }
         }
     }
 
@@ -607,6 +631,7 @@ impl Environment {
         tracing::debug!("settled {column} up to hour {hour} before an edit");
         let simulation = Arc::clone(&self.simulation);
         terrain.chunks.irrigate(column, &simulation);
+        terrain.glaze(column);
         let layers = terrain.chunks.column(column).expect("complete column");
         let time = GameTime::from(hour);
         let update = simulation.compute(column, layers, time);
@@ -630,7 +655,8 @@ impl Environment {
             false
         });
         // A new hour cancels only what has not been ready by now.
-        env.schedule(clock.time(), &mut terrain.chunks);
+        env.schedule(clock.time(), &mut terrain.chunks, &mut terrain.rooms);
+        terrain.show_glass();
     }
 }
 
@@ -1181,8 +1207,9 @@ mod tests {
         }
         let time = GameTime::from(h.env.hour());
         let mut rounds = Vec::new();
+        let mut rooms = ServerRooms::default();
         while !h.env.pending.is_empty() {
-            h.env.schedule(time, &mut chunks);
+            h.env.schedule(time, &mut chunks, &mut rooms);
             let mut jobs: Vec<_> =
                 h.env.running.drain().map(|(at, _)| at.x / 3).collect();
             jobs.sort_unstable();
@@ -1219,8 +1246,10 @@ mod tests {
             h.env.publish(column, Arc::clone(&update.potentials));
         }
         let mut seen = HashSet::new();
+        let mut rooms = ServerRooms::default();
         for round in 1..=3 {
-            h.env.schedule(GameTime::from(hour + round), &mut chunks);
+            let time = GameTime::from(hour + round);
+            h.env.schedule(time, &mut chunks, &mut rooms);
             seen.extend(h.env.running.keys().copied());
             assert_eq!(seen.len(), Environment::BUDGET * round as usize);
         }
@@ -1274,7 +1303,7 @@ mod tests {
         assert!(
             applied
                 .iter()
-                .all(|&(i, _)| ![a, b, d, buried].contains(&i))
+                .all(|it| ![a, b, d, buried].contains(&it.index))
         );
         assert!(chunk.dirty);
     }

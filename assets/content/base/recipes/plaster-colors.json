@@ -1,0 +1,21 @@
+{
+  "variants": [
+    "silver",
+    "gray",
+    "black",
+    "brown",
+    "red",
+    "orange",
+    "yellow",
+    "lime",
+    "green",
+    "cyan",
+    "sky",
+    "blue",
+    "purple",
+    "magenta",
+    "pink"
+  ],
+  "ingredients": [{"item": "plaster-white", "count": 8}, "dye-{variant}"],
+  "output": {"item": "plaster-{variant}", "count": 8}
+}

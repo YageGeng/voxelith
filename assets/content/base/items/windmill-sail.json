@@ -1,5 +1,6 @@
 {
   "code": "windmill-sail",
+  "tags": ["woven"],
   "texture": "item/windmill_sail",
   "max_stack": 16,
   "model": {

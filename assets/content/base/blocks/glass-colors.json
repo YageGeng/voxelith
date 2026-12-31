@@ -4,7 +4,7 @@
     "lime", "green", "cyan", "sky", "blue", "purple", "magenta", "pink"
   ],
   "code": "glass-{variant}",
-  "tags": ["creative"],
+  "tags": ["dyed-blocks"],
   "hardness": 0.3,
   "tier": 0,
   "drops": [],

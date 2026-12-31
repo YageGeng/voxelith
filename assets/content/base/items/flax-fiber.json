@@ -1,4 +1,5 @@
 {
   "code": "flax-fiber",
+  "tags": ["weavable"],
   "texture": "item/flax_fiber"
 }

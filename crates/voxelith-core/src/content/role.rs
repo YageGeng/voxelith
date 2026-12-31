@@ -114,7 +114,10 @@ impl BlockRole {
     pub fn needs_sight(self) -> bool {
         match self {
             Self::Hearth(
-                Hearth::Forge | Hearth::Bloomery | Hearth::Retort,
+                Hearth::Forge
+                | Hearth::Bloomery
+                | Hearth::Retort
+                | Hearth::Dome,
                 _,
             )
             | Self::Casket
@@ -240,7 +243,11 @@ impl Content {
         if def.container.is_some() {
             return BlockRole::Container;
         }
-        if def.stacks() {
+        if def.is_kiln() || def.fires().is_some() {
+            return BlockRole::Kiln;
+        }
+        // What a kiln has made of a stack only comes apart.
+        if def.stacks() && !def.no_item {
             return BlockRole::Column;
         }
         if def.is_rope() {
@@ -260,10 +267,6 @@ impl Content {
         }
         if def.anvil().is_some() {
             return BlockRole::Anvil;
-        }
-        let raw = def.craft.as_ref().and_then(|craft| craft.fires_into);
-        if def.is_kiln() || raw.is_some() {
-            return BlockRole::Kiln;
         }
         if def.bellows().is_some() {
             return BlockRole::Bellows;

@@ -213,6 +213,8 @@ fn kilns_hold_raw_pieces_only() {
             ("storage-vessel-raw", true),
             ("flowerpot-raw", true),
             ("storage-vessel", false),
+            // It takes more heat than a pit has.
+            ("glass-batch", false),
             ("clay-lump", false),
             ("grass-short", false),
             ("kiln-grass", false),
@@ -478,8 +480,28 @@ fn shipped_kiln_is_complete() {
             Some((raw, blocks.def(raw.craft.as_ref()?.fires_into?)?))
         })
         .collect();
-    assert_eq!(fired.len(), 23);
+    assert_eq!(fired.len(), 28);
     for (raw, fired) in fired {
+        let made = [
+            ("base:brick-stack", "bricks", 4),
+            ("base:tile-stack", "terracotta", 4),
+            ("base:quicklime-heap", "lime", 8),
+            ("base:glass-cake", "glass", 4),
+            ("base:clinker-heap", "clinker", 2),
+        ];
+        let made = made.iter().find(|it| it.0 == fired.code);
+        if let Some(&(_, item, count)) = made {
+            // Heaps settle in the heat, and all of these come apart into something else.
+            let item = items.id(&format!("base:{item}")).unwrap();
+            let drops = DropEntry {
+                count: count..=count,
+                ..DropEntry::one(item)
+            };
+            assert_eq!(fired.mining.drops, [drops], "{}", fired.code);
+            assert_eq!(fired.support, raw.support);
+            assert!(fired.solid && fired.fires().is_none());
+            continue;
+        }
         // Fire changes the material and leaves the shape alone.
         assert_eq!(raw.shape.faces(), fired.shape.faces());
         let drops = if fired.code == "base:bowls" {
@@ -513,7 +535,9 @@ fn shipped_kiln_is_complete() {
             DropEntry::one(item.expect("fired pottery is an item"))
         };
         assert_eq!(fired.mining.drops, [drops], "{}", fired.code);
-        assert_eq!(fired.support, Some(BlockSupport::Below));
+        assert_eq!(fired.support, raw.support);
+        let stacks = fired.code.starts_with("base:refractory-stack-");
+        assert_eq!(fired.stacks(), stacks, "{}", fired.code);
         assert!(
             fired.solid
                 && !fired
@@ -648,6 +672,44 @@ fn raw_pieces_outlive_their_kiln() {
     Fixtures::write_block(&dir, "pot", Fixtures::pot());
     check();
     Fixtures::change(&dir, "blocks/pot", "craft.fires_into", "fired");
+    // Or it needs a hotter fire than that.
+    Fixtures::change(&dir, "blocks/pot", "craft.fires_at", 1200);
+    check();
+    Fixtures::change(&dir, "blocks/pot", "craft.fires_at", 0);
     std::fs::remove_dir_all(dir.path().join("test/kilns")).unwrap();
     check();
+}
+
+/// The same bricks are as good in every furnace, and cracked ones never pass for whole ones.
+#[test]
+fn furnaces_agree_about_their_bricks() {
+    for (field, value, place) in [
+        ("dome.walls.1.breaks", json!(0.7), "dome.walls[1]"),
+        (
+            "dome.walls.1.cracked",
+            json!("bricks-cracked"),
+            "dome.walls[1]",
+        ),
+        (
+            "dome.walls.0.cracked",
+            json!("bricks"),
+            "dome.walls[0].cracked",
+        ),
+        (
+            "dome.walls.0.cracked",
+            json!("refractory-bricks-3"),
+            "dome.walls[0].cracked",
+        ),
+        (
+            "dome.walls.0.block",
+            json!("refractory-bricks-cracked"),
+            "dome.walls[0].cracked",
+        ),
+    ] {
+        let change = [("hearths/fire", field, value.clone())];
+        let error = Fixtures::shipped_with(&change);
+        let error = error.expect_err(&format!("{field} {value}"));
+        let error = error.to_string();
+        assert!(error.contains(&format!("fire.json at {place}")), "{error}");
+    }
 }

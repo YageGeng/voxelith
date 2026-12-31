@@ -1,0 +1,23 @@
+{
+  "code": "beehive-kiln",
+  "order": 53,
+  "icon": "kiln-hearth",
+  "about": [
+    "kiln-hearth",
+    "bricks",
+    "bricks-cracked",
+    "brick-stack-raw",
+    "brick-stack",
+    "tile-stack-raw",
+    "tile-stack",
+    "terracotta",
+    "limestone-heap",
+    "quicklime-heap"
+  ],
+  "goals": [
+    {
+      "code": "kiln",
+      "feat": "kiln"
+    }
+  ]
+}

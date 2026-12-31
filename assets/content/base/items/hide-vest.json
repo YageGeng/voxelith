@@ -1,13 +1,10 @@
 {
   "code": "hide-vest",
   "texture": "item/hide_vest",
-  "model": {"boxes": [
-    [4, 0, 6, 12, 9, 7],
-    [4, 0, 9, 12, 9, 10],
-    [4, 9, 6, 6, 12, 10],
-    [10, 9, 6, 12, 12, 10],
-    [4, 0, 7, 5, 6, 9],
-    [11, 0, 7, 12, 6, 9]
-  ]},
-  "textures": {"all": "item3d/raw_hide"}
+  "garment": {
+    "slot": "lining",
+    "blows": 60,
+    "armor": {"flat": 0.5, "share": 0.1, "level": 1},
+    "texture": "entity/hide_vest"
+  }
 }

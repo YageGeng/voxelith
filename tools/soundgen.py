@@ -2357,6 +2357,188 @@ def grease() -> np.ndarray:
     return one_pole_hp(one_pole_lp(one_pole_lp(y, 2400.0), 3100.0), 80.0)
 
 
+def power_loom() -> np.ndarray:
+    """Synthesize a rhythmic power loom: sley slams, shuttle whoosh, and wooden shaft hum (loop)."""
+    rng = np.random.default_rng(760)
+    dur = 1.60
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    u = t / dur
+    xfade = 0.18
+    n_xf = int(xfade * SR)
+
+    # Continuous oiled wooden shaft & gearing bed circularly crossfaded for flat loop edges.
+    raw_a = rng.standard_normal(n + n_xf).astype(np.float32)
+    raw_b = rng.standard_normal(n + n_xf).astype(np.float32)
+    shaft_lo = biquad_bandpass(raw_a, 148.0, q=1.7) * 0.62
+    shaft_wood = biquad_bandpass(raw_a, 310.0, q=1.5) * 0.52
+    shaft_roll = biquad_bandpass(raw_b, 580.0, q=1.5) * 0.24
+    bed_ext = one_pole_hp(one_pole_lp(shaft_lo + shaft_wood + shaft_roll, 1800.0), 75.0)
+    w_in = np.sin(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    w_out = np.cos(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    bed = bed_ext[:n].copy()
+    bed[:n_xf] = bed_ext[:n_xf] * w_in + bed_ext[n : n + n_xf] * w_out
+    # Subtle four-cycle rotational pulse underneath the alternating beater beats.
+    bed *= 0.84 - 0.16 * np.cos(2.0 * np.pi * 4.0 * u)
+    shaft_hum = (
+        np.sin(2.0 * np.pi * 65.0 * t) * 0.13
+        + np.sin(2.0 * np.pi * 130.0 * t + 0.4) * 0.08
+    ) * (0.85 + 0.15 * np.cos(2.0 * np.pi * 4.0 * u))
+    y = bed + shaft_hum
+
+    # Two alternating loom strokes per 1.60 s loop: shuttle zip followed by heavy sley slam.
+    for idx, (shuttle_t, slam_t, pitch_scale) in enumerate(
+        (
+            (0.08, 0.44, 1.00),
+            (0.88, 1.24, 0.94),
+        )
+    ):
+        # Quick shuttle "shua" gliding across the warp threads.
+        i_sh = int(shuttle_t * SR)
+        m_sh = min(n - i_sh, int(0.24 * SR))
+        ss = np.arange(m_sh, dtype=np.float32) / SR
+        us = ss / 0.24
+        zip_env = (np.sin(np.pi * us) ** 1.15) * (
+            0.88 + 0.12 * np.sin(2.0 * np.pi * 12.0 * ss)
+        )
+        sn = rng.standard_normal(m_sh).astype(np.float32)
+        shuttle_body = biquad_bandpass(sn, 780.0 * pitch_scale, q=1.2) * 0.85
+        shuttle_air = biquad_bandpass(sn, 1560.0 * pitch_scale, q=1.35) * 0.78
+        shuttle_silk = (
+            biquad_bandpass(rng.standard_normal(m_sh).astype(np.float32), 2350.0, q=1.5)
+            * 0.28
+        )
+        y[i_sh : i_sh + m_sh] += (
+            (shuttle_body + shuttle_air + shuttle_silk) * zip_env * 1.05
+        )
+
+        # Soft wooden picker catch "tock" when the shuttle lands in the box.
+        i_pk = i_sh + int(0.22 * SR)
+        m_pk = min(n - i_pk, int(0.055 * SR))
+        if m_pk > 0:
+            sp = np.arange(m_pk, dtype=np.float32) / SR
+            pick_body = np.sin(2.0 * np.pi * (340.0 * pitch_scale) * sp) * np.exp(
+                -sp * 58.0
+            )
+            pick_tap = biquad_bandpass(
+                rng.standard_normal(m_pk).astype(np.float32), 920.0, q=2.0
+            ) * np.exp(-sp * 82.0)
+            y[i_pk : i_pk + m_pk] += 0.36 * (pick_body * 0.55 + pick_tap * 0.72)
+
+        # Heavy sley beater slamming forward: warm "kuang-dang" double wooden knock.
+        i_sl = int(slam_t * SR)
+        m_sl = min(n - i_sl, int(0.30 * SR))
+        s = np.arange(m_sl, dtype=np.float32) / SR
+        amp = 0.96 if idx == 0 else 0.88
+        thump_f = (165.0 * pitch_scale) * np.exp(-s * 18.0) + 78.0 * pitch_scale
+        thump = np.sin(2.0 * np.pi * np.cumsum(thump_f) / SR) * np.exp(-s * 16.0)
+        batten_mode = (
+            0.70 * np.sin(2.0 * np.pi * (285.0 * pitch_scale) * s)
+            + 0.44 * np.sin(2.0 * np.pi * (470.0 * pitch_scale) * s)
+        ) * np.exp(-s * 22.0)
+        sn_sl = rng.standard_normal(m_sl).astype(np.float32)
+        wood_clack = (
+            biquad_bandpass(sn_sl, 510.0 * pitch_scale, q=1.5)
+            * np.exp(-s * 32.0)
+            * 1.15
+            + biquad_bandpass(sn_sl, 1020.0 * pitch_scale, q=1.7)
+            * np.exp(-s * 48.0)
+            * 0.72
+            + biquad_bandpass(sn_sl, 1520.0, q=2.1) * np.exp(-s * 76.0) * 0.26
+        )
+        y[i_sl : i_sl + m_sl] += amp * (0.60 * thump + 0.46 * batten_mode + wood_clack)
+
+        # Clear softer return rebound knock ("dang") completing the rhythmic double-beat.
+        i_rb = i_sl + int(0.115 * SR)
+        m_rb = min(n - i_rb, int(0.16 * SR))
+        if m_rb > 0:
+            sr = np.arange(m_rb, dtype=np.float32) / SR
+            rb_body = np.sin(2.0 * np.pi * (225.0 * pitch_scale) * sr) * np.exp(
+                -sr * 24.0
+            )
+            rb_tap = biquad_bandpass(
+                rng.standard_normal(m_rb).astype(np.float32),
+                740.0 * pitch_scale,
+                q=1.8,
+            ) * np.exp(-sr * 40.0)
+            y[i_rb : i_rb + m_rb] += amp * (0.48 * rb_body + 0.62 * rb_tap)
+
+    # Soft saturation tames peak transients so shaft rumble and shuttle stay audible beside slams.
+    y = np.tanh(y * 1.35)
+    # Double low-pass softens high transients so prolonged weaving feels cozy, not piercing.
+    y = one_pole_hp(one_pole_lp(one_pole_lp(y, 2600.0), 3400.0), 65.0)
+    fade_n = int(0.08 * SR)
+    ramp = np.sin(np.linspace(0.0, 0.5 * np.pi, fade_n, dtype=np.float32)) ** 2
+    env = np.ones(n, dtype=np.float32)
+    env[:fade_n] = 0.48 + 0.52 * ramp
+    env[-fade_n:] = 0.48 + 0.52 * ramp[::-1]
+    return y * env
+
+
+def kiln_roar() -> np.ndarray:
+    """Synthesize a deep distant beehive kiln fire heard through thick brick walls (loopable)."""
+    rng = np.random.default_rng(761)
+    dur = 1.60
+    xfade = 0.26
+    n = int(dur * SR)
+    n_xf = int(xfade * SR)
+    n_ext = n + n_xf
+
+    # Build a heavily muffled low-frequency fire bed shifted lower than bloomery-roar.
+    raw = rng.standard_normal(n_ext).astype(np.float32)
+    raw2 = rng.standard_normal(n_ext).astype(np.float32)
+    brick_sub = biquad_bandpass(raw, 82.0, q=1.25) * 1.45
+    hearth_core = biquad_bandpass(raw, 152.0, q=1.05) * 1.25
+    chamber_hum = biquad_bandpass(raw2, 248.0, q=1.20) * 0.65
+    muffled_draft = biquad_bandpass(raw2, 410.0, q=1.00) * 0.16
+    # Heavy cascaded low-pass imitates thick masonry attenuation of upper flame hiss.
+    bed_ext = one_pole_hp(
+        one_pole_lp(
+            one_pole_lp(
+                one_pole_lp(
+                    brick_sub + hearth_core + chamber_hum + muffled_draft, 520.0
+                ),
+                680.0,
+            ),
+            880.0,
+        ),
+        48.0,
+    )
+
+    # Equal-power circular crossfade joins tail smoothly into the head.
+    w_in = np.sin(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    w_out = np.cos(np.linspace(0.0, 0.5 * np.pi, n_xf, dtype=np.float32))
+    bed = bed_ext[:n].copy()
+    bed[:n_xf] = bed_ext[:n_xf] * w_in + bed_ext[n : n + n_xf] * w_out
+
+    # Slow heavy breathing swell (integer cycles across 1.60 s keeps seam continuous).
+    t = np.arange(n, dtype=np.float32) / SR
+    u = t / dur
+    swell = 0.92 - 0.05 * np.cos(2.0 * np.pi * u) + 0.03 * np.cos(2.0 * np.pi * 2.0 * u)
+    y = bed * swell
+
+    # Occasional distant muffled coal pops doubly low-passed to stay behind thick masonry.
+    for t0, amp, freq in (
+        (0.52, 0.36, 560.0),
+        (1.18, 0.24, 460.0),
+    ):
+        i0 = int(t0 * SR)
+        m = min(n - i0, int(0.050 * SR))
+        s = np.arange(m, dtype=np.float32) / SR
+        pop = biquad_bandpass(rng.standard_normal(m).astype(np.float32), freq, q=1.8)
+        pop = one_pole_lp(one_pole_lp(pop, 680.0), 780.0)
+        thump = np.sin(2.0 * np.pi * (freq * 0.24) * s) * np.exp(-s * 85.0)
+        y[i0 : i0 + m] += amp * (pop * np.exp(-s * 105.0) + 0.26 * thump)
+
+    # Gentle boundary equalization so head/tail RMS and endpoints join seamlessly.
+    fade_n = int(0.06 * SR)
+    ramp = np.sin(np.linspace(0.0, 0.5 * np.pi, fade_n, dtype=np.float32)) ** 2
+    env = np.ones(n, dtype=np.float32)
+    env[:fade_n] = 0.65 + 0.35 * ramp
+    env[-fade_n:] = 0.65 + 0.35 * ramp[::-1]
+    return y * env
+
+
 # Every sound, with the length of its fade-out in milliseconds
 SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "rabbit-alarm": (rabbit_alarm, 40.0),
@@ -2408,6 +2590,8 @@ SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "mill-bellows": (mill_bellows, 12.0),
     "hopper": (hopper, 35.0),
     "grease": (grease, 55.0),
+    "power-loom": (power_loom, 12.0),
+    "kiln-roar": (kiln_roar, 12.0),
 }
 
 

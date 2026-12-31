@@ -92,7 +92,7 @@ impl ItemVisuals {
         for (id, mesh, position, resting, heading, trail, mut transform) in
             &mut items
         {
-            let Some(shape) = visuals.shapes.get(&mesh.look) else {
+            let Some(shape) = visuals.shape(mesh.look) else {
                 continue;
             };
             if let Some(heading) = heading {

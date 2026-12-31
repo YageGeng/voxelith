@@ -95,3 +95,5 @@ Only **Public Domain**, **CC0**, and **procedurally synthesized** sounds are inc
 | `mill-bellows.ogg` | Procedurally synthesized mechanical bellows: two steady hide-and-board puffs with soft intake breaths (loop-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `hopper.ogg` | Procedurally synthesized items sliding softly down a wooden hopper ending in one muted wood knock | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `grease.ogg` | Procedurally synthesized bearing greasing: thick viscous smear followed by one smooth lubricated turn | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `power-loom.ogg` | Procedurally synthesized power loom: rhythmic wooden sley beater slams, shuttle whoosh, and oiled wooden shaft hum (loop-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `kiln-roar.ogg` | Procedurally synthesized distant beehive kiln roar heard through thick brick walls with muffled occasional pops (loop-friendly) | `tools/soundgen.py` | CC0 / Public Domain (self-made) |

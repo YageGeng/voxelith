@@ -1,0 +1,6 @@
+{
+  "station": "quern",
+  "input": {"tag": "hematite", "count": 1},
+  "outputs": [{"item": "dye-red", "count": 4}],
+  "seconds": 2
+}

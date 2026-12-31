@@ -6,6 +6,7 @@ mod fire;
 mod gearing;
 mod herd;
 mod ironwork;
+mod kilnwork;
 mod metalwork;
 mod pen;
 mod pot;

@@ -147,6 +147,13 @@ impl Label<'_> {
                 parts.push(locale.format(&key, &count));
             },
             KilnStep::Fire => parts.push(locale.text("kiln.light").to_owned()),
+            KilnStep::Dome(0) => {
+                parts.push(locale.text("kiln.housed").to_owned());
+            },
+            KilnStep::Dome(needs) => {
+                let degrees = [("degrees", needs.to_string())];
+                parts.push(locale.format("kiln.dome", &degrees));
+            },
             // The title stays bare until the replica arrives.
             KilnStep::Wait => {
                 if let Insight::Fire(fire) = self.insight {

@@ -1,7 +1,7 @@
 //! Tell what a furnace for steel lacks, what bakes in it, and what glowing steel is ready for.
 use bevy::math::IVec3;
 use voxelith_core::{
-    Face, Hot, ItemStack, Quality, Quench, QuenchStop, Retort, RetortFlaw,
+    Face, Hot, ItemStack, MasonryFlaw, Quality, Quench, QuenchStop, Retort,
     RetortSpot, RetortStop, Temper,
 };
 use voxelith_protocol::ForgeWork;
@@ -18,8 +18,9 @@ pub(in crate::hud) struct Dip {
 }
 
 impl Label<'_> {
-    /// Tell in which corner of the furnace a cell is, so many steps from the grate.
-    fn place(&self, step: IVec3) -> String {
+    /// Tell where in the furnace a cell is, so many steps from the middle. A cell beside a corner
+    /// belongs to the wall that is farther away.
+    pub(super) fn place(&self, step: IVec3) -> String {
         let text = |key: &str| self.locale.text(key).to_owned();
         let layer = text(match step.y {
             0 => "retort.layer0",
@@ -30,8 +31,14 @@ impl Label<'_> {
             let side = Face::ALL.into_iter().find(|it| it.normal() == step)?;
             Some(text(&format!("retort.short.{side:?}").to_lowercase()))
         };
+        let far = step.abs();
+        let step = step.signum();
         let sides = [step.with_x(0).with_y(0), step.with_z(0).with_y(0)];
         let side = match sides.map(along) {
+            [Some(a), Some(b)] if far.x != far.z => {
+                let (a, b) = if far.z > far.x { (a, b) } else { (b, a) };
+                self.locale.format("retort.beside", &[("a", a), ("b", b)])
+            },
             [Some(a), Some(b)] => {
                 self.locale.format("retort.corner", &[("a", a), ("b", b)])
             },
@@ -45,9 +52,9 @@ impl Label<'_> {
     }
 
     /// Explain what is wrong with the furnace.
-    fn flaw(&self, flaw: RetortFlaw) -> String {
+    fn flaw(&self, flaw: MasonryFlaw) -> String {
         match flaw {
-            RetortFlaw::Wall(step) => {
+            MasonryFlaw::Wall(step) => {
                 let place = [("place", self.place(step))];
                 self.locale.format(flaw.key(), &place)
             },
@@ -108,12 +115,12 @@ impl Label<'_> {
         // An open door only matters as soon as something burns, and what nobody sees only
         // before that.
         let flaw = flaw.filter(|it| match it {
-            RetortFlaw::Ajar => lit,
-            RetortFlaw::Unknown => !lit,
+            MasonryFlaw::Ajar => lit,
+            MasonryFlaw::Unknown => !lit,
             _ => true,
         });
         parts.extend(flaw.map(|it| self.flaw(it)));
-        if flaw.is_some_and(|it| it != RetortFlaw::Ajar) && !lit {
+        if flaw.is_some_and(|it| it != MasonryFlaw::Ajar) && !lit {
             return Some(parts);
         }
         for stack in [inside.goods, inside.carbon].into_iter().flatten() {

@@ -1,0 +1,14 @@
+{
+  "code": "slab-concrete",
+  "hardness": 8.0,
+  "tool": "pickaxe",
+  "tier": 1,
+  "drops": [{"item": "slab-concrete", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "cellar_wall": true,
+  "water": "holds",
+  "shape": {
+    "boxes": [[0, 0, 0, 16, 8, 16]]
+  },
+  "textures": {"all": "block/concrete"}
+}

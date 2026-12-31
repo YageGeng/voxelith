@@ -13,19 +13,48 @@ use crate::content::Quotable;
 pub enum GarmentSlot {
     Upper,
     Lower,
-    /// Over the clothes, and against blows instead of the cold.
-    Armor,
+    /// Soft armor right over the clothes, against blows instead of the cold.
+    Lining,
+    /// Scales and rings over that.
+    Mail,
+    /// Whatever is stiff, over everything else.
+    Plate,
 }
 
 impl GarmentSlot {
     /// In the order of the slots in the inventory.
-    pub const ALL: [Self; 3] = [Self::Upper, Self::Lower, Self::Armor];
+    pub const ALL: [Self; 5] = [
+        Self::Upper,
+        Self::Lower,
+        Self::Lining,
+        Self::Mail,
+        Self::Plate,
+    ];
     /// What keeps the body warm, and wears down by the hour.
     pub const CLOTHES: [Self; 2] = [Self::Upper, Self::Lower];
+    /// The layers of armor from the inside outwards, which wear down by blows.
+    pub const ARMOR: [Self; 3] = [Self::Lining, Self::Mail, Self::Plate];
 
     /// Tell which slot of the inventory it goes into.
     pub fn index(self) -> usize {
         self as usize
+    }
+
+    /// Name the text for this part.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Upper => "garment.upper",
+            Self::Lower => "garment.lower",
+            Self::Lining => "garment.lining",
+            Self::Mail => "garment.mail",
+            Self::Plate => "garment.plate",
+        }
+    }
+
+    /// Count the layers of armor that there can be beneath this one.
+    fn beneath(self) -> usize {
+        let layers = Self::ARMOR.iter();
+        layers.take_while(|it| it.index() < self.index()).count()
     }
 }
 
@@ -45,16 +74,24 @@ pub struct Armor {
     /// And so much more food goes into carrying it.
     #[serde(default)]
     pub hunger: f32,
+    /// It takes so many layers beneath it to keep off all that it can.
+    #[serde(default)]
+    pub needs: u8,
+    /// Arrows stray by so many degrees more, because the arms are stiff in it.
+    #[serde(default)]
+    pub sways: f32,
 }
 
 impl Quotable for Armor {
     /// Tell how much of a blow always gets through, and what better teeth do to the share that
-    /// armor stops, in percent for each level and for so many levels at most.
+    /// armor stops, in percent for each level and for so many levels at most. Each missing layer
+    /// takes a part of that share as well.
     fn rule(field: &str) -> Option<f64> {
         Some(match field {
             "least" => Self::LEAST.into(),
             "pierced" => Self::percent(Self::PIERCED),
             "deepest" => Self::DEEPEST.into(),
+            "gap" => Self::percent(Self::GAP),
             _ => return None,
         })
     }
@@ -67,6 +104,21 @@ impl Armor {
     const PIERCED: f32 = 0.25;
     /// But never more than for so many levels.
     const DEEPEST: u8 = 3;
+    /// Each layer that is missing beneath it takes this part of the share away.
+    const GAP: f32 = 0.25;
+    /// All layers together never take more of the speed or of the food than this.
+    pub(crate) const HEAVIEST: f32 = 0.9;
+    /// More degrees than this would no longer be a shot.
+    const STIFFEST: f32 = 45.;
+
+    /// Tell what is left of it over so many other layers. Nothing is missing any more after
+    /// that.
+    pub fn over(mut self, layers: u8) -> Self {
+        let missing = self.needs.saturating_sub(layers);
+        self.share *= 1. - Self::GAP * f32::from(missing);
+        self.needs = 0;
+        self
+    }
 
     /// Weaken a blow.
     pub fn soften(self, Force { damage, level }: Force) -> f32 {
@@ -76,14 +128,17 @@ impl Armor {
         rest.max(Self::LEAST.min(damage))
     }
 
-    /// Check that some of every hard blow gets through.
-    fn is_valid(self) -> bool {
+    /// Check that some of every hard blow gets through, and that all that it needs fits beneath
+    /// it.
+    fn is_valid(self, slot: GarmentSlot) -> bool {
         self.flat.is_finite()
             && self.flat >= 0.
             && [self.share, self.slows]
                 .iter()
                 .all(|it| (0. ..1.).contains(it))
             && (0. ..=1.).contains(&self.hunger)
+            && (0. ..=Self::STIFFEST).contains(&self.sways)
+            && usize::from(self.needs) <= slot.beneath()
     }
 }
 
@@ -124,6 +179,8 @@ impl Quotable for Garment {
             "share" => Self::percent(self.armor?.share).to_string(),
             "slows" => Self::percent(self.armor?.slows).to_string(),
             "hunger" => Self::percent(self.armor?.hunger).to_string(),
+            "needs" => self.armor?.needs.to_string(),
+            "sways" => self.armor?.sways.to_string(),
             _ => return None,
         })
     }
@@ -177,9 +234,12 @@ impl GarmentFile {
         // Nothing soaks that does not warm either.
         let warms = warms && (!self.soaks || self.warmth > 0.);
         let life = match (self.slot, self.hours, self.blows, self.armor) {
-            (GarmentSlot::Armor, None, life, Some(armor)) => {
-                life.filter(|_| armor.is_valid() && warms)
-            },
+            (
+                GarmentSlot::Lining | GarmentSlot::Mail | GarmentSlot::Plate,
+                None,
+                life,
+                Some(armor),
+            ) => life.filter(|_| armor.is_valid(self.slot) && warms),
             (GarmentSlot::Upper | GarmentSlot::Lower, life, None, None) => {
                 life.filter(|_| warms && self.warmth > 0.)
             },

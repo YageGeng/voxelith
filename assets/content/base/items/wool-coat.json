@@ -1,5 +1,6 @@
 {
   "code": "wool-coat",
+  "dyeable": true,
   "garment": {
     "slot": "upper",
     "warmth": 7,

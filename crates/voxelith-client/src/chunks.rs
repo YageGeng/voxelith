@@ -287,6 +287,12 @@ impl TerrainQuery<'_> {
         Some(self.chunks.snapshot(pos.chunk())?.cell(pos.local()))
     }
 
+    /// Tell how fast the ground lets a player walk whose feet are here.
+    pub(crate) fn footing(&self, feet: bevy::math::DVec3) -> f64 {
+        let block = |pos| Some(self.cell(pos)?.block);
+        self.content.0.blocks.footing(feet, block)
+    }
+
     /// Name the block that a player aims at, which may stand in water.
     // Mining must restart if a different block occupies the same cell.
     pub(crate) fn target(&self, pos: BlockPos) -> Option<BlockId> {

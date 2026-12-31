@@ -1,0 +1,11 @@
+{
+  "shape": ["PAP", "PLP", "BTB"],
+  "keys": {
+    "P": {"tag": "planks"},
+    "A": "axle",
+    "L": "loom",
+    "B": {"item": "iron-bits", "count": 5},
+    "T": "leather-belt"
+  },
+  "output": {"item": "power-loom", "count": 1}
+}

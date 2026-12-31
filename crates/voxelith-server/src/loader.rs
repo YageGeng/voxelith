@@ -433,6 +433,7 @@ impl ColumnLoader {
                     terrain.after_write(pos, BlockId::AIR.into(), cell);
                 }
             }
+            terrain.inspect_domes();
         }
     }
 }

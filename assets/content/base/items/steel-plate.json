@@ -1,0 +1,17 @@
+{
+  "code": "steel-plate",
+  "texture": "item/steel_plate",
+  "display_size": 0.4,
+  "model": {
+    "boxes": [
+      [2, 0, 2, 14, 1, 14]
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_steel",
+    "up": "item3d/steel_plate",
+    "down": "item3d/steel_plate"
+  },
+  "max_stack": 16,
+  "contains": {"item": "steel-bits", "count": 20}
+}

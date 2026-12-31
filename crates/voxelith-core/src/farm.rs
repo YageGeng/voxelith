@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{BlockId, Crop, HOURS_PER_DAY, content::Quotable};
+use crate::{BlockId, Crop, HOURS_PER_DAY, Room, content::Quotable};
 
 /// How much farmland gives, from the thinnest soil to the richest.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -207,6 +207,9 @@ pub struct Farm {
     /// From dry to soaked, 0 to 1.
     pub moisture: f32,
     pub water: FarmWater,
+    /// How many degrees warmer it is here than outside, see [`Room::greenhouse`].
+    #[builder(default)]
+    pub glass: f32,
     /// The share of the current stage that has passed.
     #[builder(default)]
     pub growth: f32,
@@ -244,6 +247,7 @@ impl Quotable for Farm {
             "lethal" => return Some(Self::LETHAL.into()),
             "hungry" => return Some(Self::HUNGRY.into()),
             "warm" => return Some(Self::WARM.into()),
+            "mild" => return Some(Self::MILD.into()),
             "ash" => return Some(Self::ASH_MAX.into()),
             // Nutrients are shares of a hundred already.
             "renewal" => Self::RENEWAL * HOURS_PER_DAY as f32 / 100.,
@@ -288,6 +292,8 @@ impl Farm {
     const SHADED: f32 = 0.5;
     /// From here on the soil recovers at its full speed, and not at all at 0 °C.
     pub const WARM: f32 = 10.;
+    /// Glass never makes it any warmer than this, so nothing withers behind it.
+    pub const MILD: f32 = 20.;
     /// What goes over from the fertilizer into the soil in one hour, about 20 in four days.
     pub const RELEASE: f32 = 0.2;
     /// The most fertilizer of one kind that can lie on a cell.
@@ -317,6 +323,7 @@ impl Farm {
         let share = |value: f32| (0.0..=1.0).contains(&value);
         share(self.moisture)
             && share(self.growth)
+            && (0.0..=Room::GREENHOUSE).contains(&self.glass)
             && (0.0..=Self::LETHAL).contains(&self.damage)
             && self.nutrients.iter().all(|it| (0.0..=100.).contains(it))
             && self
@@ -332,17 +339,22 @@ impl Farm {
             }
     }
 
-    /// Start over with a new seed at this temperature. The soil keeps its water.
+    /// Tell how warm it is here at some temperature outside.
+    pub fn warmed(&self, outside: f32) -> f32 {
+        outside.max((outside + self.glass).min(Self::MILD))
+    }
+
+    /// Start over with a new seed at this temperature outside. The soil keeps its water.
     pub fn sow(&mut self, crop: &Crop, temperature: f32) {
         self.growth = 0.;
         self.damage = 0.;
-        self.stall = self.judge(Some(crop), temperature);
+        self.stall = self.judge(Some(crop), self.warmed(temperature));
     }
 
     /// Soak the soil with a pot of water.
     pub fn soak(&mut self, crop: Option<&Crop>, temperature: f32) {
         self.moisture = 1.;
-        self.stall = self.judge(crop, temperature);
+        self.stall = self.judge(crop, self.warmed(temperature));
     }
 
     /// Tell the most of each nutrient that this cell holds.
@@ -411,7 +423,11 @@ impl Farm {
         };
         let plant =
             plant.and_then(|(crop, block)| Some((crop, crop.stage(block)?)));
-        let temperature = weather.temperature;
+        let temperature = self.warmed(weather.temperature);
+        let weather = FarmWeather {
+            temperature,
+            ..weather
+        };
         self.stall = self.judge(plant.map(|(crop, _)| crop), temperature);
         let Some((crop, stage)) = plant else {
             self.renew(fertility, None, temperature);
@@ -599,6 +615,43 @@ mod tests {
             rain: false,
             buried: false,
         };
+    }
+
+    /// Saltpeter brings a field without nitrogen nearly back to its full speed.
+    #[test]
+    fn saltpeter_wakes_a_tired_field() {
+        let content = crate::Content::load(
+            crate::BlockRegistry::BUNDLED_CONTENT.as_ref(),
+        )
+        .unwrap();
+        let saltpeter = content.items.id("base:saltpeter").unwrap();
+        let saltpeter = content.items.def(saltpeter).unwrap();
+        let fertilizer = saltpeter.fertilizer.unwrap();
+        let hours = |feeds: u32| {
+            let water = FarmWater::Fresh(1);
+            let mut farm = Farm::tilled(Fertility::Medium, water, 0);
+            farm.nutrients = [5., 60., 60.];
+            for _ in 0..feeds {
+                assert!(farm.feed(&fertilizer));
+            }
+            farm.seasons(&[[25., 0., 0.]])[0]
+        };
+        let [none, once, twice] = [0, 1, 2].map(hours);
+        println!("takes {none}, {once} and {twice} hours");
+        assert!(once * 3 < none * 2, "{once} of {none}");
+        assert!(twice <= once);
+    }
+
+    /// Glass warms a field in the cold, up to a mild day and no further.
+    #[test]
+    fn glass_helps_only_against_the_cold() {
+        let mut farm = Farm::tilled(Fertility::Medium, FarmWater::Fresh(1), 0);
+        farm.glass = 10.;
+        for (outside, inside) in
+            [(-12., -2.), (0., 10.), (12., 20.), (20., 20.), (31., 31.)]
+        {
+            assert_eq!(farm.warmed(outside).to_bits(), f32::to_bits(inside));
+        }
     }
 
     /// Every step of the fertility and of the moisture shows in the time to harvest.

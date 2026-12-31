@@ -30,7 +30,7 @@ pub use terrain::*;
 pub use trade::*;
 
 /// Version 47 shows water wheels with their water, and what pumps and presses are missing.
-pub const PROTOCOL_VERSION: u32 = 47;
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

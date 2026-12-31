@@ -1,0 +1,22 @@
+{
+  "code": "cement",
+  "order": 55,
+  "icon": "concrete",
+  "about": [
+    "cement-meal",
+    "clinker-heap",
+    "clinker",
+    "cement",
+    "concrete",
+    "slab-concrete",
+    "pavement"
+  ],
+  "goals": [
+    {
+      "code": "cement",
+      "obtain": [
+        "cement"
+      ]
+    }
+  ]
+}

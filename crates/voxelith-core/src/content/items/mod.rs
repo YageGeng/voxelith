@@ -33,7 +33,7 @@ use typed_builder::TypedBuilder;
 use super::{
     BlockRegistry, ContentError, ItemDisplay, ItemModel, Metal, Quotable,
 };
-use crate::{BlockId, Coal, Fertilizer, ItemStack, Quality, ShapeBox};
+use crate::{BlockId, Coal, Dye, Fertilizer, ItemStack, Quality, ShapeBox};
 
 /// One-based runtime ID. Zero is reserved for air and never resolves.
 #[derive(
@@ -146,6 +146,12 @@ pub struct ItemDef {
     /// The bits of metal in a new one, by which players repair it and take it apart.
     #[builder(default)]
     pub contains: Option<(ItemId, u16)>,
+    /// The color that one portion of this gives to clothes.
+    #[builder(default)]
+    pub dye: Option<Dye>,
+    /// Whether a dye gives its color to this.
+    #[builder(default)]
+    pub dyeable: bool,
 }
 
 impl Quotable for ItemDef {
@@ -301,6 +307,8 @@ impl ItemDef {
             seasoning: _,
             fertilizer: _,
             bait: _,
+            dye: _,
+            dyeable: _,
         } = self;
         *block = block.and_then(&blocks);
         *places = places.and_then(&blocks);

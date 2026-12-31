@@ -478,8 +478,18 @@ impl Movement<'_, '_> {
             let in_water = wet && world.soaks(&pose);
             // A body in the cold is slower, and nobody can make up for it with many moves.
             // So is one in heavy armor.
-            let pace =
+            let load =
                 state.vitals.pace() * inventory.inventory.pace(world.content());
+            // Nobody swims or flies faster over a road. Whoever only begins or ends that with
+            // this step may still have walked.
+            let flies = [&pose, &next].map(|it| it.posture == Posture::Flying)
+                == [true; 2];
+            let ground = if in_water || flies {
+                1.
+            } else {
+                world.footing([&pose, &next])
+            };
+            let pace = load * ground;
             let speed = Allowance::speed(
                 inventory.mode,
                 pace,

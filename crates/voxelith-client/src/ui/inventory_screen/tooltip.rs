@@ -1,6 +1,8 @@
 //! What hangs from the pointer over an open container: the carried stack and a label.
 use bevy::{prelude::*, ui::RelativeCursorPosition};
-use voxelith_core::{Content, FoodDef, Hot, ItemStack, Quality, SlotRef, Work};
+use voxelith_core::{
+    Content, FoodDef, Hot, Inventory, ItemStack, Quality, SlotRef, Work,
+};
 
 use super::trade::Desk;
 use crate::{
@@ -20,11 +22,17 @@ pub(super) struct FloatingStack;
 pub(super) struct Tooltip;
 
 impl Tooltip {
+    /// How far the label stands to the right of the slot under the pointer.
+    const ASIDE: f32 = 36.;
+    /// It stays this far away from the edge of the window.
+    const MARGIN: f32 = 4.;
+
     /// Describe a stack with whatever a player cannot see in its icon.
     ///
-    /// `rate` tells how fast food spoils in its place, by its own share in that.
+    /// `rate` tells how fast food spoils in its place, by its own share in that, and `own` what
+    /// the player wears already.
     fn label(
-        stack: &ItemStack,
+        (stack, own): (&ItemStack, &Inventory),
         hours: f64,
         rate: impl FnOnce(&FoodDef) -> f32,
         ItemNames { content, locale }: &ItemNames<'_>,
@@ -64,6 +72,8 @@ impl Tooltip {
             def.garment.as_ref().zip(stack.durability)
         {
             lines.push(words.garment(garment, Some(left)));
+            let beneath = own.padding(garment.slot, &content.0);
+            lines.extend(words.layer(garment, Some(beneath)));
         }
         lines.extend(words.shield(def));
         if stack.quality != Quality::Plain {
@@ -162,8 +172,18 @@ impl Tooltip {
         ),
         (names, mut larder, desk): (ItemNames<'_>, Larder<'_>, Desk<'_>),
         slots: Query<'_, '_, (&Slot, &Displayed, &RelativeCursorPosition)>,
-        mut floating: Single<'_, '_, &mut Node, With<FloatingStack>>,
-        tooltip: Single<'_, '_, (&mut Text, &mut Visibility), With<Self>>,
+        mut floating: Single<
+            '_,
+            '_,
+            &mut Node,
+            (With<FloatingStack>, Without<Self>),
+        >,
+        tooltip: Single<
+            '_,
+            '_,
+            (&mut Text, &mut Visibility, &mut Node, &ComputedNode),
+            With<Self>,
+        >,
     ) {
         // Layout lengths grow with the interface scale, but the pointer does not.
         let Some(mouse) = window.cursor_position().map(|p| p / scale.0) else {
@@ -203,8 +223,8 @@ impl Tooltip {
                     })
                 };
                 let hours = clock.now().total_hours;
-                let label =
-                    Self::label(shown.0.as_ref()?, hours, rate, &names)?;
+                let stack = (shown.0.as_ref()?, &player.inventory);
+                let label = Self::label(stack, hours, rate, &names)?;
                 let Slot::Offer { side, item, .. } = *slot else {
                     return Some(label);
                 };
@@ -220,7 +240,15 @@ impl Tooltip {
                     None => label,
                 })
             });
-        let (mut text, mut visibility) = tooltip.into_inner();
+        let (mut text, mut visibility, mut node, size) = tooltip.into_inner();
+        // A long line moves to the left as far as it has to, by its width in the last frame.
+        let corner = mouse.x - Slot::SIZE / 2.;
+        let width = size.size().x * size.inverse_scale_factor();
+        let room = window.width() / scale.0 - Self::MARGIN - width - corner;
+        let aside = px(Self::ASIDE.min(room).max(Self::MARGIN - corner));
+        if node.left != aside {
+            node.left = aside;
+        }
         visibility.set_if_neq(Visibility::shown(label.is_some()));
         // Only a different text schedules another layout.
         if let Some(label) = label {
@@ -251,7 +279,7 @@ impl Tooltip {
                 BackgroundColor(Color::srgba(0.015, 0.03, 0.04, 0.96)),
                 Node {
                     position_type: PositionType::Absolute,
-                    left: px(36),
+                    left: px(Self::ASIDE),
                     bottom: px(36),
                     padding: UiRect::axes(px(8), px(4)),
                     ..default()
@@ -407,6 +435,98 @@ mod tests {
             session.0.update();
             session.0.update();
             assert_eq!(tooltip.single(session.0.world()).unwrap().0, expected);
+        }
+    }
+
+    /// The label of a layer tells what is missing beneath it right now, and a dyed garment has
+    /// its color before its name. Even the longest one stays in the window.
+    #[test]
+    fn armor_tooltip_follows_the_layers() {
+        let (mut session, _, _) = Harness::with_catalog();
+        session.player().mode = voxelith_core::GameMode::Survival;
+        let plates = session.stack("base:iron-plate-armor", 1);
+        let chains = session.stack("base:tin-bronze-chain-armor", 1);
+        let mut quilt = session.stack("base:gambeson", 1);
+        quilt.as_mut().unwrap().tint = Some(voxelith_core::Dye::Red);
+        let content = std::sync::Arc::clone(
+            &session.0.world().resource::<ClientContent>().0,
+        );
+        let garment = |stack: Option<ItemStack>| {
+            let def = content.items.def(stack.unwrap().item).unwrap();
+            (def, def.garment.as_ref().unwrap())
+        };
+        // Each step puts one more layer on, and hovers the plates in the last slot of the bar.
+        for (code, width, height) in [
+            ("zh_cn", 1280, 720),
+            ("en_us", 1280, 720),
+            ("en_us", 2560, 1440),
+        ] {
+            let mut settings =
+                session.0.world_mut().resource_mut::<crate::Settings>();
+            settings.language = code.into();
+            session.player().inventory.garments = [None; 5];
+            session.player().inventory.hotbar[9] = plates;
+            session.resize(width, height);
+            for (beneath, layer) in [(0, None), (1, chains), (2, quilt)] {
+                if let Some(layer) = layer {
+                    let part = garment(Some(layer)).1.slot.index();
+                    session.player().inventory.garments[part] = Some(layer);
+                }
+                // The slots show it before anything can hover them.
+                session.0.update();
+                let hovered = [
+                    (SlotRef::Hotbar(9), plates),
+                    (SlotRef::Garment(2), quilt.filter(|_| beneath == 2)),
+                ];
+                for (place, stack) in hovered {
+                    let Some(stack) = stack else { continue };
+                    let world = session.0.world_mut();
+                    let mut slots = world.query::<(
+                        &Slot,
+                        &mut RelativeCursorPosition,
+                        &ComputedNode,
+                        &bevy::ui::UiGlobalTransform,
+                    )>();
+                    let mut middle = Vec2::ZERO;
+                    for (slot, mut at, _, place_of) in slots.iter_mut(world) {
+                        at.cursor_over = *slot == Slot::Cell(place);
+                        if at.cursor_over && middle == Vec2::ZERO {
+                            middle = place_of.translation;
+                        }
+                    }
+                    world
+                        .query::<&mut Window>()
+                        .single_mut(world)
+                        .unwrap()
+                        .set_cursor_position(Some(middle));
+                    for _ in 0..3 {
+                        world.run_system_once(Tooltip::follow).unwrap();
+                        world.run_schedule(PostUpdate);
+                    }
+                    let world = session.0.world_mut();
+                    let text = world
+                        .query_filtered::<&Text, With<Tooltip>>()
+                        .single(world)
+                        .unwrap()
+                        .0
+                        .clone();
+                    let lang = &world.resource::<crate::i18n::Lang>().0;
+                    let words = crate::i18n::Words { lang, code };
+                    let (def, garment) = garment(Some(stack));
+                    let layer = words.layer(garment, Some(beneath)).unwrap();
+                    assert!(text.contains(&layer), "{text}: {layer}");
+                    let name = words.item(def).to_owned();
+                    let name = stack.tint.map_or(name.clone(), |dye| {
+                        words.format(dye.key(), &[("item", name)])
+                    });
+                    assert_eq!(text.lines().next(), Some(&*name));
+                    let area = session.area::<Tooltip>();
+                    let window = Rect::new(0., 0., width as f32, height as f32);
+                    let shown = window.intersect(area).size();
+                    let whole = shown.abs_diff_eq(area.size(), 0.5);
+                    assert!(whole, "{width}: {area:?} {text}");
+                }
+            }
         }
     }
 

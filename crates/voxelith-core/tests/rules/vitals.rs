@@ -97,7 +97,8 @@ fn armor_costs_food() {
     };
     for (armor, spent) in [
         ("base:wooden-armor", 5.),
-        ("base:copper-scale-armor", 5.5),
+        ("base:copper-scale-armor", 5.25),
+        ("base:iron-plate-armor", 5.75),
         ("base:tin-bronze-chain-armor", 5.),
     ] {
         let mut player = Vitals::fresh();

@@ -1,0 +1,17 @@
+{
+  "code": "iron-plate",
+  "texture": "item/iron_plate",
+  "display_size": 0.4,
+  "model": {
+    "boxes": [
+      [2, 0, 2, 14, 1, 14]
+    ]
+  },
+  "textures": {
+    "all": "item3d/tool_iron",
+    "up": "item3d/iron_plate",
+    "down": "item3d/iron_plate"
+  },
+  "max_stack": 16,
+  "contains": {"item": "iron-bits", "count": 20}
+}

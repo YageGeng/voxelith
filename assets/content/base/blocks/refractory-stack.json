@@ -1,14 +1,12 @@
 {
-  "variants": {
-    "1": {},
-    "2": {},
-    "3": {}
-  },
+  "variants": {"1": {}, "2": {}, "3": {}},
   "code": "refractory-stack-{variant}",
   "no_item": true,
-  "drops": [{"item": "refractory-bricks-{variant}", "count": [4, 4], "chance": 1.0}],
+  "drops": [
+    {"item": "refractory-bricks-{variant}", "count": [4, 4], "chance": 1.0}
+  ],
   "hardness": 0.5,
-  "support": "below",
+  "support": "stack",
   "solid": true,
   "shape": {
     "boxes": [

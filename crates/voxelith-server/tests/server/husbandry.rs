@@ -764,7 +764,7 @@ fn shields_and_armor_stop_spears() {
             let mut victim = h.player(1);
             victim.mode = GameMode::Survival;
             victim.inventory.offhand = Some(shield);
-            victim.inventory.garments[2] = armor.then_some(suit);
+            victim.inventory.garments[4] = armor.then_some(suit);
         }
         // The first player looks north at the other one.
         let turn = if behind { 0. } else { std::f32::consts::PI };
@@ -788,7 +788,7 @@ fn shields_and_armor_stop_spears() {
         let worn = own.held(Offhand).and_then(|it| it.durability);
         let used = u16::from(!behind);
         assert_eq!(worn, shield.durability.map(|it| it - used), "{context}");
-        let worn = own.garments[2].and_then(|it| it.durability);
+        let worn = own.garments[4].and_then(|it| it.durability);
         let used = suit.durability.map(|it| it - 1);
         assert_eq!(worn, used.filter(|_| armor), "{context}");
     }

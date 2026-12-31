@@ -1,5 +1,6 @@
 {
   "code": "reed",
+  "tags": ["weavable"],
   "texture": "item/reed",
   "model": {
     "boxes": [

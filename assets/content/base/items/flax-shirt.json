@@ -1,5 +1,6 @@
 {
   "code": "flax-shirt",
+  "dyeable": true,
   "texture": "item/flax_shirt",
   "garment": {"slot": "upper", "warmth": 2, "hours": 480, "texture": "entity/flax_shirt"}
 }

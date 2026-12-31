@@ -182,9 +182,11 @@ impl TerrainWriter<'_, '_> {
             // An edit can affect another cell by sheltering a surface or a lake.
             environment.edited(pos.column());
         }
+        self.inspect_domes();
         // The next hours can pass on the disk, where nobody looks for water.
         for column in banks {
             self.chunks.irrigate(column, &simulation);
+            self.glaze(column);
             environment.edited(column);
         }
     }
@@ -220,10 +222,18 @@ impl TerrainWriter<'_, '_> {
 
     /// Publish a durable edit and settle its neighbors.
     pub(crate) fn write(&mut self, pos: BlockPos, cell: impl Into<CellState>) {
-        let cell = cell.into();
-        let old = self.put(pos, cell);
-        self.publish(&[(pos, cell)]);
-        self.after_write(pos, old, cell);
+        self.write_all(&[(pos, cell.into())]);
+    }
+
+    /// Do the same with cells that hold each other up, all at once.
+    pub(crate) fn write_all(&mut self, cells: &[(BlockPos, CellState)]) {
+        let puts = cells.iter().map(|&(pos, cell)| self.put(pos, cell));
+        let replaced: Vec<_> = puts.collect();
+        self.publish(cells);
+        for (&(pos, cell), old) in cells.iter().zip(replaced) {
+            self.after_write(pos, old, cell);
+        }
+        self.inspect_domes();
     }
 
     /// Tell clients what cells hold now. A large edit, such as a whole tree, travels as one
@@ -336,7 +346,8 @@ impl TerrainWriter<'_, '_> {
         {
             self.opened.0.push(pos);
         }
-        if old != cell {
+        let blocks = &self.registry.0.blocks;
+        if !blocks.airs_alike(old.block, cell.block) {
             self.rooms.edit(pos.chunk(), [pos.local()]);
         }
         // Thousands of channels can fill at once above as many fields and kilns, which do not
@@ -446,7 +457,8 @@ impl TerrainWriter<'_, '_> {
         });
     }
 
-    /// Reconcile an edit or a newly resident cell before checking the next layer.
+    /// Reconcile an edit or a newly resident cell before checking the next layer. After the last
+    /// one the caller has to look at the walled kilns, see [`Self::inspect_domes`].
     pub(crate) fn after_write(
         &mut self,
         pos: BlockPos,
@@ -458,6 +470,7 @@ impl TerrainWriter<'_, '_> {
         if old.block != cell.block {
             self.stifle(pos);
             self.touch_retorts(pos, [old.block, cell.block]);
+            self.touch_domes(pos, [old.block, cell.block]);
         }
         self.channels.note(pos, old.block, cell.block);
         let power = &self.registry.0.power;

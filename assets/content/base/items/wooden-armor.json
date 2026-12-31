@@ -2,7 +2,7 @@
   "code": "wooden-armor",
   "texture": "item/wooden_armor",
   "garment": {
-    "slot": "armor",
+    "slot": "plate",
     "blows": 80,
     "armor": {"flat": 0.5, "share": 0.2, "level": 1},
     "texture": "entity/wooden_armor"

@@ -238,7 +238,9 @@ fn only_metal_on_the_body_counts() {
         let chest = None;
         h.send(0, InventoryRequest { seq, action, chest });
         h.pump(2);
-        assert!(h.player(0).inventory.garments[2].take().is_some(), "{code}");
+        let garments = &mut h.player(0).inventory.garments;
+        let worn = garments.iter_mut().find_map(Option::take);
+        assert!(worn.is_some(), "{code}");
         assert_eq!(h.deeds().feats.contains(&Feat::Armor), counts, "{code}");
     }
 }

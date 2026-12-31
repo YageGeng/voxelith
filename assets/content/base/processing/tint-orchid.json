@@ -1,0 +1,6 @@
+{
+  "station": "quern",
+  "input": {"item": "flower-orchid", "count": 1},
+  "outputs": [{"item": "dye-magenta", "count": 1}],
+  "seconds": 2
+}

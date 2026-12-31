@@ -2,14 +2,18 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use voxelith_core::{ItemId, ItemStack, RenderLayer};
+use voxelith_core::{Dye, ItemId, ItemStack, RenderLayer};
 
 use super::{Freshness, UiFont, palette};
-use crate::{ClientAssets, ClientContent, render::Terrain};
+use crate::{ClientAssets, ClientContent, avatar::AvatarSkin, render::Terrain};
 
 /// Every UI slot keeps using a ready-to-draw crop indexed by negotiated item ID.
 #[derive(Resource)]
-pub(crate) struct ItemIcons(HashMap<ItemId, ImageNode>);
+pub(crate) struct ItemIcons {
+    crops: HashMap<ItemId, ImageNode>,
+    /// What a dye is multiplied with for each garment that takes one, see `Wardrobe::bleach`.
+    bleach: HashMap<ItemId, Vec3>,
+}
 
 impl ItemIcons {
     /// Resolve codes again on each handshake without reloading or redrawing any image.
@@ -18,8 +22,15 @@ impl ItemIcons {
         content: Res<'_, ClientContent>,
         assets: Res<'_, ClientAssets>,
         terrain: Res<'_, Terrain>,
+        skin: Option<Res<'_, AvatarSkin>>,
     ) {
-        let icons = content
+        let bleach = content.0.items.iter().filter(|(_, item)| item.dyeable);
+        let bleach = bleach.filter_map(|(id, item)| {
+            let garment = item.garment.as_ref()?;
+            // Without a window nobody wears anything.
+            Some((id, skin.as_ref()?.wardrobe.bleach(&garment.texture)))
+        });
+        let crops = content
             .0
             .items
             .iter()
@@ -41,12 +52,24 @@ impl ItemIcons {
                 )
             })
             .collect();
-        commands.insert_resource(Self(icons));
+        commands.insert_resource(Self {
+            crops,
+            bleach: bleach.collect(),
+        });
     }
 
     /// Look up the picture of an item.
     pub(crate) fn get(&self, item: ItemId) -> Option<&ImageNode> {
-        self.0.get(&item)
+        self.crops.get(&item)
+    }
+
+    /// Choose what the picture of a garment is multiplied with to show a dye. It can be brighter
+    /// than white.
+    fn dyed(&self, item: ItemId, dye: Dye) -> Color {
+        let [red, green, blue] = dye.rgb();
+        let bleach = self.bleach.get(&item).copied().unwrap_or(Vec3::ONE);
+        let dye = Color::srgb_u8(red, green, blue).to_linear().to_vec3();
+        LinearRgba::from_vec3(dye * bleach).into()
     }
 
     /// Overlay counts on stackable items and show remaining uses against the tool maximum.
@@ -58,10 +81,14 @@ impl ItemIcons {
         font: &UiFont,
     ) {
         // Picking checks each decoration separately, including those under the carried stack.
-        if let Some(icon) = self.0.get(&stack.item) {
+        if let Some(icon) = self.crops.get(&stack.item) {
+            let mut icon = icon.clone();
+            if let Some(dye) = stack.tint {
+                icon.color = self.dyed(stack.item, dye);
+            }
             parent.spawn((
                 Pickable::IGNORE,
-                icon.clone(),
+                icon,
                 Node {
                     width: px(32),
                     height: px(32),
@@ -186,7 +213,7 @@ mod tests {
             .items
             .iter()
             .map(|(id, item)| {
-                let icon = &before.0[&id];
+                let icon = &before.crops[&id];
                 (
                     item.code.clone(),
                     (icon.image.clone(), icon.rect, icon.color),
@@ -212,7 +239,7 @@ mod tests {
         let terrain = world.resource::<Terrain>();
         let content = &world.resource::<ClientContent>().0;
         for (id, item) in content.items.iter() {
-            let icon = &after.0[&id];
+            let icon = &after.crops[&id];
             assert_eq!(
                 (icon.image.clone(), icon.rect, icon.color),
                 first[&item.code],
@@ -240,7 +267,7 @@ mod tests {
         session.0.update();
         let world = session.0.world();
         let content = &world.resource::<ClientContent>().0;
-        let icons = &world.resource::<ItemIcons>().0;
+        let icons = &world.resource::<ItemIcons>().crops;
         let terrain = world.resource::<Terrain>();
         let layout = &world.resource::<ClientAssets>().atlas;
         for code in ["base:torch", "base:torch-out", "base:fire-pit"] {
@@ -292,7 +319,7 @@ mod tests {
                         .build(),
                 ),
             );
-            let icon = &world.resource::<ItemIcons>().0[&item];
+            let icon = &world.resource::<ItemIcons>().crops[&item];
             // The tint is baked per face, so the UI must not multiply it a second time.
             let color = Vec3::from(<[f32; 3]>::from(expected));
             assert_eq!(icon.color, Color::WHITE);
@@ -347,6 +374,36 @@ mod tests {
             assert_eq!(colors.len(), 24);
             assert_eq!(colors, faces.as_flattened(), "{code}");
         }
+    }
+
+    /// A dye multiplies the picture of a garment, and its own color comes back without one.
+    #[test]
+    fn dyed_clothes_have_dyed_icons() {
+        let mut session = Harness::bundled(None);
+        let world = session.0.world_mut();
+        world.insert_resource(Harness::skin());
+        world.run_system_once(ItemIcons::load).unwrap();
+        for tint in [None, Some(Dye::Cyan), Some(Dye::Black), None] {
+            let mut coat = session.stack("base:wool-coat", 1).unwrap();
+            coat.tint = tint;
+            session.player().inventory.hotbar[3] = Some(coat);
+            session.0.update();
+            let world = session.0.world_mut();
+            let icons = world.resource::<ItemIcons>();
+            let icon = icons.crops[&coat.item].clone();
+            let expected =
+                tint.map_or(Color::WHITE, |dye| icons.dyed(coat.item, dye));
+            let mut icons = world.query::<&ImageNode>();
+            let mut shown = icons.iter(world).filter(|it| it.rect == icon.rect);
+            assert_eq!(shown.next().unwrap().color, expected, "{tint:?}");
+        }
+        // Wool is nearly white and leather is brown, so that needs more light and most of all blue.
+        let [coat, leather] = ["base:wool-coat", "base:leather-armor"]
+            .map(|code| session.stack(code, 1).unwrap().item);
+        let icons = session.0.world().resource::<ItemIcons>();
+        let [coat, leather] = [coat, leather].map(|it| icons.bleach[&it]);
+        assert!(coat.max_element() < 2., "{coat}");
+        assert!(leather.x > 1. && leather.z > 2. * leather.x, "{leather}");
     }
 
     /// Only a tool in its last uses gets a bar that glows and fades with the clock.

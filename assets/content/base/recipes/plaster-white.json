@@ -1,0 +1,5 @@
+{
+  "shape": ["SLS"],
+  "keys": {"S": {"item": "sand", "count": 2}, "L": {"item": "lime", "count": 2}},
+  "output": {"item": "plaster-white", "count": 4}
+}

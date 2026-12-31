@@ -14,8 +14,7 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     AnvilView, Barrel, BlockId, BlockPos, ChestSlots, Container, Content, Face,
-    Feat, Forgework, Ingredient, ItemStack, Process, Tub, Workpiece,
-    content::Quotable,
+    Feat, Ingredient, ItemStack, Process, Tub, Workpiece, content::Quotable,
 };
 pub use network::{Balance, Drive, PowerNetwork, PowerNode, Pull};
 pub use race::{Bed, Race, WaterFlaw, WaterSite};
@@ -163,7 +162,7 @@ pub enum Labor {
     Grind,
     /// Cuts wood.
     Saw,
-    /// Beats the slag out of blooms.
+    /// Beats the slag out of blooms, and ingots flat.
     Hammer,
     /// Breaks stones into powder.
     Crush,
@@ -173,6 +172,8 @@ pub enum Labor {
     Blow,
     /// Lifts water.
     Lift,
+    /// Spins and weaves.
+    Weave,
 }
 
 /// Where a machine finds its work.
@@ -448,16 +449,14 @@ impl Machine {
         process.is_at(station) && process.is_automatic(tool)
     }
 
-    /// Find the bloom on an anvil that this hammer can work on, whether it is still hot enough
-    /// or not.
-    pub fn bloom<'a>(&self, anvil: &AnvilView<'a>) -> Option<Forgework<'a>> {
+    /// Find the bloom or the ingot on an anvil that this hammer can work on, with what becomes
+    /// of it, whether it is still hot enough or not.
+    pub fn beats<'a>(&self, anvil: &AnvilView<'a>) -> Option<Workpiece<'a>> {
         let Task::Beats { tier, .. } = self.task else {
             return None;
         };
-        let Workpiece { metal, shape, .. } = anvil.piece().ok()?;
-        let (shape, billet) = shape?;
-        (shape.refines && metal.yields_to(tier))
-            .then_some((metal, shape, billet))
+        let piece = anvil.beaten()?;
+        piece.metal.yields_to(tier).then_some(piece)
     }
 
     /// List every batch that has everything it takes, whether there is room for what comes of it
@@ -566,6 +565,7 @@ impl Labor {
             Self::Press => Feat::Press,
             Self::Blow => Feat::Draft,
             Self::Lift => Feat::Pump,
+            Self::Weave => Feat::Weave,
         }
     }
 }

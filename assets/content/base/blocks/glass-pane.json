@@ -1,0 +1,23 @@
+{
+  "code": "glass-pane",
+  "state": {"facing": true},
+  "hardness": 0.3,
+  "tier": 0,
+  "drops": [],
+  "solid": true,
+  "render": "translucent",
+  "item_texture": "item/glass_pane",
+  "shape": {
+    "boxes": [
+      [0, 0, 13, 16, 16, 16]
+    ]
+  },
+  "textures": {
+    "north": "block/glass_pane",
+    "south": "block/glass_pane",
+    "east": "block/glass_pane_edge",
+    "west": "block/glass_pane_edge",
+    "up": "block/glass_pane_edge",
+    "down": "block/glass_pane_edge"
+  }
+}

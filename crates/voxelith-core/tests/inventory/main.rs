@@ -1,5 +1,7 @@
 mod basket;
+mod dyeing;
 mod keeping;
+mod layers;
 mod mending;
 mod menu;
 mod quality;

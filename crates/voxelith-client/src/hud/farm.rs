@@ -57,6 +57,8 @@ struct FarmLine {
     limit: (f32, u8),
     #[builder(default)]
     lack: Option<Nutrient>,
+    /// How many degrees glass adds.
+    glass: u8,
     /// Compost is still at work.
     fed: bool,
     /// Why the soil refuses the fertilizer in the hand.
@@ -112,6 +114,7 @@ impl FarmLine {
                 .nutrients(view.map(|view| view.nutrients))
                 .limit((soil.nutrients(), ash))
                 .lack(lack.map(|(nutrient, _)| nutrient))
+                .glass(view.map_or(0, |view| view.glass))
                 .fed(view.is_some_and(|view| view.feed != [0; 3]))
                 .glut(glut)
                 .fertility(fertility)
@@ -255,7 +258,17 @@ impl FarmPanel {
         for (part, mut text, mut color) in &mut texts {
             let (words, tone) = match part {
                 FarmPart::Fertility => {
-                    (locale.text(line.fertility).to_owned(), palette::TEXT)
+                    let soil = locale.text(line.fertility).to_owned();
+                    let words = if line.glass > 0 {
+                        let args = [
+                            ("soil", soil),
+                            ("degrees", line.glass.to_string()),
+                        ];
+                        locale.format("farm.glass", &args)
+                    } else {
+                        soil
+                    };
+                    (words, palette::TEXT)
                 },
                 FarmPart::Moisture => (
                     line.moisture

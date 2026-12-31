@@ -62,6 +62,7 @@ mod husbandry;
 // Pick bushes once a year, also as two players and after a restart.
 mod harvest;
 // Click on pits, racks and beds through the same ordered channel as the game.
+mod industry;
 mod interact;
 // Keep food in cellars and crocks, and people warm in winter.
 mod keeping;
@@ -100,6 +101,8 @@ mod session;
 mod signs;
 // Shear sheep, and wait for the wool to grow back.
 mod shearing;
+// Wear armor in layers, and dye clothes.
+mod layers;
 // Hammer ingots on an anvil, alone, in company and against the rules.
 mod smithing;
 // Sleep through the night, and return to the bed after death.

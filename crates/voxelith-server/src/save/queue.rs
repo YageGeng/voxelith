@@ -189,6 +189,10 @@ impl Capture<'_, '_> {
         }
         // No file may hold a new wall together with what the old one did to the food.
         rooms.note_cellars(chunks, &queue.registry.blocks, |_| true);
+        // As long as the fields stay in memory, the next hour looks at the glass anyway.
+        if last {
+            rooms.note_glass(chunks, &queue.registry.blocks, |_| true);
+        }
         // Include item-only changes and removals on autosave and shutdown.
         for (&pos, chunk) in &mut chunks.0 {
             snapshots.capture(pos, chunk, None);

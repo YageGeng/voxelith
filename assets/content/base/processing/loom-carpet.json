@@ -1,0 +1,6 @@
+{
+  "station": "power-loom",
+  "input": {"item": "wool-yarn", "count": 4},
+  "outputs": [{"item": "wool-carpet", "count": 3}],
+  "seconds": 6
+}

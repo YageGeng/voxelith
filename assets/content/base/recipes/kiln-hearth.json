@@ -1,0 +1,5 @@
+{
+  "shape": ["BIB", "BBB"],
+  "keys": {"B": "bricks", "I": "iron-ingot"},
+  "output": {"item": "kiln-hearth", "count": 1}
+}

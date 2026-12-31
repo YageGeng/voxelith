@@ -6,7 +6,7 @@
     "bountiful": {"crushes.count": 9}
   },
   "code": "chunk-malachite-{variant}",
-  "tags": ["ore-chunks", "crushable"],
+  "tags": ["ore-chunks", "crushable", "malachite", "millable"],
   "texture": "item/chunk_malachite_{variant}",
   "display_size": 0.32,
   "crushes": {"item": "copper-nugget", "count": 3},

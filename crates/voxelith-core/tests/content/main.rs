@@ -20,6 +20,8 @@ mod items;
 mod kilns;
 mod knapping;
 mod lang;
+// Wear armor in layers, and clothes in other colors.
+mod layers;
 // What one file claims about the blocks and items of another one.
 mod links;
 mod looks;

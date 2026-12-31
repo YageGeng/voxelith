@@ -68,7 +68,7 @@ fn fire_content_loads() {
                 "base:fire-pit-lit" | "base:kiln-lit" => 15,
                 "base:forge-lit" => 14,
                 "base:bloomery-lit" => 12,
-                "base:fire-grate-lit" => 13,
+                "base:fire-grate-lit" | "base:kiln-hearth-lit" => 13,
                 "base:firewood-pile-lit" => 6,
                 _ => 0,
             }

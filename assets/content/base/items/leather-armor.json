@@ -1,8 +1,9 @@
 {
   "code": "leather-armor",
+  "dyeable": true,
   "texture": "item/leather_armor",
   "garment": {
-    "slot": "armor",
+    "slot": "lining",
     "blows": 120,
     "armor": {"flat": 0.5, "share": 0.25, "level": 2, "slows": 0.05, "hunger": 0.05},
     "texture": "entity/leather_armor"

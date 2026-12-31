@@ -745,6 +745,28 @@ fn bricks_wait_for_their_grate() {
     assert_eq!(h.cracked_around(grate), 23);
 }
 
+/// While a furnace waits for a part of itself, its bricks stay, and everything beside it may go.
+#[test]
+fn a_waiting_furnace_holds_only_its_own() {
+    let mut h = Harness::yard(1);
+    let grate = h.brick_up_at_a_corner(1);
+    let brick = BlockPos(grate.0 + IVec3::new(1, 0, 1));
+    let beside = BlockPos(brick.0 + IVec3::X);
+    h.stamp(beside, h.id("base:granite"));
+    h.survival();
+    h.move_player(beside.0.as_dvec3() + DVec3::new(2.5, 0., 0.5));
+    let away = h.shelve(BlockPos(grate.0 - IVec3::X - IVec3::Z));
+    h.set_retort(grate, Retort::builder().worn(0.1).build());
+    h.in_hand(0, "base:steel-pickaxe", 1);
+    for at in [beside, brick] {
+        h.send(0, MiningTarget::from(Some(at)));
+        h.pump(Harness::ticks(std::time::Duration::from_secs(4)));
+    }
+    assert_eq!(h.code(beside), "air");
+    assert_eq!(h.code(brick), "refractory-bricks-1");
+    h.unshelve(away);
+}
+
 /// A helve hammer with an iron anvil makes steel, and that alone counts.
 #[test]
 fn the_wind_hammers_steel() {
