@@ -10,9 +10,9 @@ use std::{
 use glam::IVec3;
 use serde_json::{Value, json};
 use voxelith_core::{
-    Bargain, BlockId, BlockPos, BlockRegistry, Content, Dealings, Inventory,
-    ItemId, ItemStack, Offer, SavedDealings, Stall, TradeSide, TradeStop,
-    Trader,
+    Bargain, BlockId, BlockPos, BlockRegistry, Content, Dealings, Ingredient,
+    Inventory, ItemId, ItemStack, Lead, Offer, Quality, Recipe, SavedDealings,
+    Signpost, Stall, TradeSide, TradeStop, Trader,
 };
 
 use crate::Fixtures;
@@ -160,6 +160,158 @@ fn nobody_gets_rich_by_walking_in_circles() {
     }
 }
 
+/// The prices of single pieces in the luckiest week of all.
+struct Prices<'a>(&'a Content);
+
+impl Prices<'_> {
+    /// Find the least that anybody asks for one piece.
+    fn asked(&self, item: ItemId) -> Option<f64> {
+        let wares = self.0.traders.iter().flat_map(|it| &it.sells.all);
+        let wares = wares.filter(|ware| ware.item == item);
+        let each =
+            wares.map(|it| f64::from(it.haggled(0.)) / f64::from(it.count));
+        each.reduce(f64::min)
+    }
+
+    /// Find the most that anybody pays for one piece.
+    fn paid(&self, item: ItemId) -> Option<f64> {
+        let wares = self.0.traders.iter().flat_map(|it| &it.buys.all);
+        let wares = wares.filter(|ware| ware.item == item);
+        let each =
+            wares.map(|it| f64::from(it.haggled(1.)) / f64::from(it.count));
+        each.reduce(f64::max)
+    }
+
+    /// Add up what the parts of a recipe cost, if all of them are for sale. Tools stay.
+    fn parts(&self, recipe: &Recipe) -> Option<f64> {
+        let inputs = recipe.shape.inputs();
+        let parts =
+            inputs.filter(|it| !matches!(it.item, Ingredient::Tool(..)));
+        parts
+            .map(|part| {
+                let all = self.0.items.iter();
+                let all = all.filter(|(id, def)| part.item.matches(*id, def));
+                let least = all.filter_map(|(id, _)| self.asked(id));
+                Some(least.reduce(f64::min)? * f64::from(part.count))
+            })
+            .sum()
+    }
+
+    /// Name the item with this code.
+    fn item(&self, code: &str) -> ItemId {
+        self.0.items.id(&format!("base:{code}")).expect(code)
+    }
+}
+
+/// Nobody gets rich at a workbench beside a trader either: whatever is made of bought parts
+/// brings no more than these parts have cost.
+#[test]
+fn nobody_gets_rich_at_a_workbench() {
+    let prices = Prices(Fixtures::shared());
+    let mut known = 0;
+    for recipe in prices.0.recipes.all() {
+        // These return the same thing in another state, for which nobody pays more.
+        if recipe.dyes || recipe.coats.is_some() {
+            continue;
+        }
+        let (item, count) = recipe.output;
+        let Some((paid, cost)) = prices.paid(item).zip(prices.parts(recipe))
+        else {
+            continue;
+        };
+        known += 1;
+        let paid = paid * f64::from(count);
+        let code = &prices.0.items.def(item).unwrap().code;
+        assert!(paid <= cost, "{code}: costs {cost}, brings {paid}");
+    }
+    assert!(known > 1, "{known}");
+}
+
+/// Whoever smelts their own iron pays less than somebody who buys it in the luckiest week, even
+/// with all of the ore and charcoal from traders in the worst one. Steel and tools cost more
+/// again, and the best things are not for sale.
+#[test]
+fn iron_is_cheaper_to_make_than_to_buy() {
+    let prices = Prices(Fixtures::shared());
+    let traders = || prices.0.traders.iter();
+    let sold = |code| {
+        let item = prices.item(code);
+        let wares = traders().flat_map(|it| &it.sells.all);
+        wares.filter(move |ware| ware.item == item)
+    };
+    // Whole lots only, because nobody sells a part of one.
+    let dearest = |code, count: u16| {
+        let lots = sold(code).map(|it| {
+            u32::from(it.haggled(1.)) * u32::from(count.div_ceil(it.count))
+        });
+        f64::from(lots.max().expect(code))
+    };
+    let asked = |code| prices.asked(prices.item(code)).expect(code);
+    // A bloom takes twenty nuggets and one piece of fuel, and the forge another one.
+    let own = dearest("iron-nugget", 20) + dearest("charcoal", 2);
+    assert!(own < asked("iron-ingot"), "{own}");
+    assert!(asked("steel-ingot") > 1.5 * dearest("iron-ingot", 1));
+    for tool in ["iron-pickaxe", "iron-axe", "iron-hammer"] {
+        assert!(asked(tool) > 2.5 * own, "{tool}");
+    }
+    for code in [
+        "steel-pickaxe",
+        "steel-plate",
+        "iron-plate",
+        "iron-plate-armor",
+        "steel-plate-armor",
+        "iron-anvil",
+        "leather-armor",
+    ] {
+        assert_eq!(prices.asked(prices.item(code)), None, "{code}");
+    }
+    // The iron and the ore of a whole village in a week are less than half of an anvil.
+    let weekly = |code| -> u32 {
+        sold(code).map(|it| u32::from(it.count * it.lots[1])).sum()
+    };
+    assert!(20 * weekly("iron-ingot") + weekly("iron-nugget") < 100);
+}
+
+/// Iron cannot be cast, so whatever a smith sells is as good as from an anvil.
+#[test]
+fn a_smith_sells_forged_tools() {
+    let content = Fixtures::shared();
+    let (mut visit, offer) =
+        Visit::about(content, TradeSide::Sells, "base:iron-pickaxe");
+    visit.give(visit.stall.trader.coin, 100);
+    visit.give(visit.stall.trader.coin, 100);
+    visit.give(visit.stall.trader.coin, 100);
+    visit.give(visit.stall.trader.coin, 100);
+    let mut book = visit.stall.untouched();
+    let one = Visit::one(TradeSide::Sells, offer.item);
+    let deal = visit.stall.strike(one, &mut book, &mut visit.bags, content);
+    assert_eq!(deal, Ok(Vec::new()));
+    let pick = visit.bags.stacks().find(|it| it.item == offer.item);
+    let def = content.items.def(offer.item).unwrap();
+    let pick = pick.unwrap();
+    assert_eq!(pick.quality, Quality::Forged);
+    assert_eq!(pick.durability, def.lasts(Quality::Forged));
+}
+
+/// Somebody who shares a place talks about every cellar in turn, not only about those that
+/// the calendar happens to bring up.
+#[test]
+fn a_shared_place_counts_its_rounds() {
+    let content = Fixtures::shared();
+    let post = Visit::post(content, "camp");
+    let foot = BlockPos(IVec3::new(612, 164, 61));
+    let posts = (0..60).map(|week| {
+        let hours = f64::from(week) * Stall::WEEK;
+        Signpost::from(&Stall::at(foot, post, hours, content).unwrap())
+    });
+    let (cellars, villages): (Vec<_>, Vec<_>) =
+        posts.partition(|it| it.lead == Lead::Cellar);
+    assert!(villages.iter().all(|it| it.round == 0));
+    let rounds: Vec<_> = cellars.iter().map(|it| it.round).collect();
+    assert!(rounds.len() >= 9);
+    assert!(rounds.windows(2).all(|it| it[1] == it[0] + 1), "{rounds:?}");
+}
+
 /// Both ends of a session find the same goods, which stay for a week and then change.
 #[test]
 fn goods_stay_for_a_week() {
@@ -197,7 +349,7 @@ fn goods_stay_for_a_week() {
             .clone()
     });
     assert_eq!(starts.collect::<BTreeSet<_>>().len(), kinds);
-    for name in ["ore", "farm", "cloth"] {
+    for name in ["ore", "farm", "cloth", "smith", "sundries", "relic"] {
         let post = Visit::post(content, name);
         for week in 0..20 {
             let hours = f64::from(week) * Stall::WEEK;
@@ -393,7 +545,7 @@ fn several_lots_change_hands_at_once() {
 #[test]
 fn a_new_list_keeps_the_deals() {
     let old = Fixtures::shared();
-    let foot = BlockPos(IVec3::new(-2, 168, 33));
+    let foot = BlockPos(IVec3::new(0, 168, 33));
     let at = |content: &Content| {
         let post = Visit::post(content, "ore");
         Stall::at(foot, post, 60., content).unwrap()
@@ -598,6 +750,8 @@ fn impossible_price_lists_are_refused() {
         ("sells.all.0.price", json!(0), "1 to 1000"),
         ("sells.all.0.lots", json!([3, 2]), "growing"),
         ("sells.all.0.weight", json!(0), "positive"),
+        ("sells.all.0.quality", json!("forged"), "on sale that wears"),
+        ("buys.all.13.quality", json!("forged"), "on sale that wears"),
         ("sells.all.1.item", json!("copper-nugget"), "twice"),
         (
             "buys.all.0.item",

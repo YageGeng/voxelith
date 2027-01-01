@@ -95,20 +95,31 @@ impl Settlement {
             WorldSeed::SETTLEMENT + kind as u32 * WorldSeed::SETTLEMENT_KIND;
         let empty = draw.unit(first) >= f64::from(self.chance);
         let tries = if empty { 0 } else { self.tries };
-        // The whole settlement stays inside of its square, so two of a kind never overlap.
-        let room = [self.reach, self.spacing - self.reach - 1];
+        let IRect { min, max } = self.middles(square);
         let places = (0..tries).map(|attempt| {
             let first = first + 1 + attempt * WorldSeed::SETTLEMENT_TRY;
-            let shift =
-                [first, first + 1].map(|channel| draw.between(channel, room));
+            let middle = IVec2::new(
+                draw.between(first, [min.x, max.x]),
+                draw.between(first + 1, [min.y, max.y]),
+            );
             Place {
-                middle: square * self.spacing + IVec2::from(shift),
+                middle,
                 turn: Turn::new(draw.hash(first + 2)),
                 colony: OnceLock::new(),
             }
         });
         Plot {
             places: places.collect(),
+        }
+    }
+
+    /// Tell where the middle of the settlement of a square can be. The whole of it stays inside
+    /// of its square, so two of a kind never overlap.
+    fn middles(&self, square: IVec2) -> IRect {
+        let corner = square * self.spacing;
+        IRect {
+            min: corner + self.reach,
+            max: corner + self.spacing - self.reach - 1,
         }
     }
 
@@ -147,12 +158,34 @@ impl Generator {
                     // look at all the others would take far longer.
                     let last = plot.places.iter().rposition(|place| {
                         settlement.bounds(place.middle).touches(land)
+                            && self.reaches(settlement, place, land)
                     });
                     let colony =
                         self.colony(kind, plot.places.get(..=last?)?)?;
                     colony.claims(area).then_some(colony)
                 })
             })
+    }
+
+    /// Tell whether any house of a settlement at this place would reach into an area. The
+    /// corners between them are wide.
+    fn reaches(
+        &self,
+        settlement: &Settlement,
+        place: &Place,
+        area: IRect,
+    ) -> bool {
+        let settlements = self.rules().settlements.as_ref();
+        settlements.is_some_and(|all| {
+            settlement.lots.iter().any(|lot| {
+                let IRect { min, max } = lot.area(&all.houses, place.turn);
+                let house = IRect {
+                    min: place.middle + min,
+                    max: place.middle + max,
+                };
+                house.touches(area)
+            })
+        })
     }
 
     /// Share the places of a square, so nobody has to draw them again.
@@ -277,6 +310,14 @@ impl Generator {
                         break;
                     }
                     for square in Self::ring(ring).map(|at| own + at) {
+                        // Its middle keeps away from the edges, so many squares cannot have
+                        // a nearer one. To look at all of them would take far longer.
+                        let room = settlement.middles(square);
+                        let gap = from.clamp(room.min, room.max) - from;
+                        let least = gap.as_dvec2().length_squared();
+                        if best.is_some_and(|(near, _)| near <= least) {
+                            continue;
+                        }
                         let plot = self.plot(settlement, (kind, square));
                         let Some(village) = self.colony(kind, &plot.places)
                         else {
@@ -436,7 +477,7 @@ mod tests {
         let settlements = pack.config.settlements.clone().unwrap();
         for seed in 1..=4 {
             let world = pack.world(seed);
-            for code in ["camp", "village"] {
+            for code in ["camp", "hamlet", "village"] {
                 let village = world.first(code);
                 for building in &village.buildings {
                     let area = building.area;
@@ -469,15 +510,23 @@ mod tests {
                             assert_eq!(land.at(at), block, "{place} {name}");
                             let below = land.at(at - IVec3::Y);
                             let above = land.at(at + IVec3::Y);
-                            assert!(
-                                blocks.is_attached(
-                                    block,
-                                    CellState::from(below),
-                                    Some(above)
-                                ),
-                                "{place}: {name}"
-                            );
                             let def = blocks.def(block).unwrap();
+                            // Signs hang on the wall behind them.
+                            let held = def.back().map_or_else(
+                                || {
+                                    let below = CellState::from(below);
+                                    blocks.is_attached(
+                                        block,
+                                        below,
+                                        Some(above),
+                                    )
+                                },
+                                |side| {
+                                    let wall = land.at(at + side.normal());
+                                    blocks.leans(block, wall)
+                                },
+                            );
+                            assert!(held, "{place}: {name}");
                             if let Some(half) = def.partner() {
                                 let other = at + half.side.normal();
                                 assert_eq!(
@@ -585,10 +634,10 @@ mod tests {
             world.colonies(1500).map(|(_, at)| at).collect()
         };
         // One camp of this world lies beside a cave that not every rule has.
-        let asked = pack.world(35).with_ores(Abundance::Scarce);
+        let asked = pack.world(16).with_ores(Abundance::Scarce);
         let scarce = homes(&asked);
         let old = homes(&asked.with_ores(Abundance::Rich));
-        let new = homes(&pack.world(35).with_ores(Abundance::Rich));
+        let new = homes(&pack.world(16).with_ores(Abundance::Rich));
         assert_eq!(old, new);
         assert_ne!(scarce, new);
     }
@@ -615,7 +664,7 @@ mod tests {
     fn settlements_are_within_reach() {
         const SEEDS: i64 = 100;
         let pack = Bundled::load();
-        let near: Vec<[f64; 2]> = thread::scope(|scope| {
+        let near: Vec<[f64; 3]> = thread::scope(|scope| {
             let jobs: Vec<_> = (0..8)
                 .map(|worker| {
                     let pack = &pack;
@@ -626,7 +675,7 @@ mod tests {
                                 let world = pack.world(seed);
                                 let spawn = world.spawn_point();
                                 let spawn = spawn.floor().as_ivec3().xz();
-                                ["camp", "village"].map(|code| {
+                                ["camp", "hamlet", "village"].map(|code| {
                                     let all = world.colonies(2000);
                                     let all = all.filter(|it| it.0 == code);
                                     let away = all.map(|(_, at)| {
@@ -641,13 +690,15 @@ mod tests {
                 .collect();
             jobs.into_iter().flat_map(|it| it.join().unwrap()).collect()
         });
-        for (index, code) in ["camp", "village"].into_iter().enumerate() {
+        for (index, code) in
+            ["camp", "hamlet", "village"].into_iter().enumerate()
+        {
             let mut all: Vec<_> = near.iter().map(|it| it[index]).collect();
             all.sort_by(f64::total_cmp);
             let parts = [0, 10, 25, 50, 75, 90, 100];
             let parts = parts.map(|it| all[it * (all.len() - 1) / 100].round());
             eprintln!("from the spawn to the nearest {code}: {parts:?}");
-            assert!(parts[5] < [900., 2500.][index], "{code}");
+            assert!(parts[5] < [900., 1600., 2500.][index], "{code}");
         }
     }
 }

@@ -5,12 +5,12 @@ use bevy::{math::DVec3, prelude::*};
 use serde_json::json;
 use voxelith_core::{
     Bargain, BlockId, BlockPos, ColumnPos, Dealings, Feat, GameMode,
-    HeldSlot::Hotbar, ItemId, SavedDealings, Stall, TradeSide, Visit,
-    WorldBorder,
+    HeldSlot::Hotbar, ItemId, Lead, SavedDealings, Signpost, Stall, TradeSide,
+    Visit, WorldBorder,
 };
 use voxelith_protocol::{
     BedNotice, FellingTime, LandTaken, MiningTarget, StallView, TradeRequest,
-    VillageHint,
+    WayHint,
 };
 
 use super::harness::Harness;
@@ -50,6 +50,17 @@ impl Harness {
         let most = NonZeroU16::MIN;
         let bargain = Bargain { side, item, most };
         self.send(player, TradeRequest { visit, bargain });
+    }
+
+    /// Look the way up that the trader of this week tells.
+    fn way(&self, foot: BlockPos) -> WayHint {
+        let post = Signpost::from(&self.goods(foot));
+        let (land, from) = (self.generator(), foot.0.xz());
+        let place = match post.lead {
+            Lead::Village => land.nearest_village(from),
+            Lead::Cellar => land.old_cellar(from, post.round),
+        };
+        WayHint { post, place }
     }
 
     /// Read the last news about the trader.
@@ -108,14 +119,9 @@ fn a_click_opens_the_goods() {
         assert_eq!((view.foot, &view.dealings), (foot, &expected));
     }
     // The way to a village comes as soon as somebody has found it, and the game goes on.
-    h.pump_until(|h| !h.received::<VillageHint>(0).is_empty(), 200);
-    let village = h.generator().nearest_village(foot.0.xz());
-    assert!(village.is_some());
-    assert_eq!(
-        h.received::<VillageHint>(0)[0],
-        VillageHint { foot, village }
-    );
-    assert!(h.received::<VillageHint>(1).is_empty());
+    h.pump_until(|h| !h.received::<WayHint>(0).is_empty(), 200);
+    assert_eq!(h.received::<WayHint>(0)[0], h.way(foot));
+    assert!(h.received::<WayHint>(1).is_empty());
     assert!(h.received::<StallView>(1).is_empty());
     // Nobody can click from far away.
     let away = h.spawn + DVec3::X * 12.;
@@ -206,8 +212,8 @@ fn nobody_waits_twice_for_the_way() {
     h.put_up(second, "base:trader-camp");
     h.put_up(BlockPos(second.0 + IVec3::Y), "base:trader-camp-upper");
     let heard = |h: &Harness, client, foot| {
-        let all = h.received::<VillageHint>(client).iter();
-        all.filter(|it| it.foot == foot).count()
+        let all = h.received::<WayHint>(client).iter();
+        all.filter(|it| it.post.foot == foot).count()
     };
     for (player, at) in [(0, foot), (0, second), (1, foot), (0, foot)] {
         h.interact(player, at, Hotbar(0));
@@ -223,10 +229,36 @@ fn nobody_waits_twice_for_the_way() {
     }
     h.pump(3);
     assert_eq!((heard(&h, 0, foot), heard(&h, 1, second)), (2, 1));
-    let from = |foot: BlockPos| h.generator().nearest_village(foot.0.xz());
-    for hint in h.received::<VillageHint>(1) {
-        assert_eq!(hint.village, from(hint.foot));
+    for hint in h.received::<WayHint>(1) {
+        assert_eq!(*hint, h.way(hint.post.foot));
     }
+}
+
+/// Somebody who looks for old things tells the way to a cellar, which is another one in the
+/// next week. Everybody else knows the nearest village.
+#[test]
+fn every_week_has_another_cellar() {
+    let (mut h, foot) = Harness::market(1);
+    // Nobody eats in all that time.
+    h.player(0).mode = GameMode::Creative;
+    let mut told = Vec::new();
+    for _ in 0..h.content.traders.iter().count() {
+        let known = h.received::<WayHint>(0).len();
+        h.interact(0, foot, Hotbar(0));
+        h.pump_until(|h| h.received::<WayHint>(0).len() > known, 400);
+        let hint = *h.received::<WayHint>(0).last().unwrap();
+        assert_eq!(hint, h.way(foot));
+        assert!(hint.place.is_some(), "{hint:?}");
+        told.push(hint.post.lead);
+        let left = h.goods(foot).left(h.hours());
+        h.jump_to((h.hours() + left).ceil() + 1.);
+    }
+    let cellars = told.iter().filter(|it| **it == Lead::Cellar);
+    assert_eq!(cellars.count(), 1);
+    let from = foot.0.xz();
+    let week = |week| h.generator().old_cellar(from, week).unwrap();
+    assert_ne!(week(0), week(1));
+    assert_eq!(week(0), week(-4));
 }
 
 /// A damaged list of trades keeps nobody out of a world, and nothing impossible of it gets

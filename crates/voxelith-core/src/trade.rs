@@ -6,7 +6,7 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     BlockId, BlockPos, Content, Face, Furniture, HOURS_PER_DAY, Inventory,
-    ItemId, ItemStack, Trader, Ware, Wares, content::Quotable,
+    ItemId, ItemStack, Lead, Quality, Trader, Ware, Wares, content::Quotable,
 };
 
 /// The two sides of a price list, named by what the trader does.
@@ -25,6 +25,9 @@ pub struct Offer {
     pub price: u16,
     /// How many times in this week.
     pub lots: u16,
+    /// How the piece was made, which counts for tools of iron.
+    #[builder(default)]
+    pub quality: Quality,
 }
 
 impl Offer {
@@ -43,6 +46,29 @@ pub struct Visit {
     /// The code of the profession.
     pub trader: String,
     pub week: i64,
+}
+
+/// Somebody who tells a way: the place, what the way leads to, and which of several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Signpost {
+    pub foot: BlockPos,
+    pub lead: Lead,
+    /// Counts the visits of this one. There is only one nearest village, whoever stands here.
+    pub round: i64,
+}
+
+impl From<&Stall> for Signpost {
+    /// Ask whoever stands there in this week.
+    fn from(stall: &Stall) -> Self {
+        Self {
+            foot: stall.foot,
+            lead: stall.trader.knows,
+            round: match stall.trader.knows {
+                Lead::Village => 0,
+                Lead::Cellar => stall.round,
+            },
+        }
+    }
 }
 
 /// A wish of a player: one ware of the list, which each side has only once.
@@ -76,6 +102,9 @@ pub struct Stall {
     pub foot: BlockPos,
     pub trader: Arc<Trader>,
     pub week: i64,
+    /// How often everybody who takes turns here has come and gone.
+    #[builder(default)]
+    pub round: i64,
     /// The hour in which somebody else or something else is here.
     pub ends: f64,
     /// The coins of the trader at the beginning of the week.
@@ -266,6 +295,7 @@ impl Stall {
                 .foot(foot)
                 .trader(Arc::clone(trader))
                 .week(week)
+                .round(week.div_euclid(known.len() as i64))
                 .ends((week as f64 + 1. - Self::shift(foot)) * Self::WEEK)
                 .purse(purse)
                 .sells(sells)
@@ -413,7 +443,10 @@ impl Stall {
         };
         // Nobody pays for something that does not exist, or gets it for too little.
         let given = ItemStack::fresh(given, 1, content);
-        let given = given.ok_or(TradeStop::Out)?;
+        let mut given = given.ok_or(TradeStop::Out)?;
+        if side == TradeSide::Sells {
+            given = given.of_quality(offer.quality, content);
+        }
         let (paid, stop) = match side {
             TradeSide::Sells => (
                 inventory.spend(coins, content, |it| it.item == coin),
@@ -509,7 +542,8 @@ impl Draws {
         let offers = chosen.into_iter().map(|(_, ware)| {
             let price = ware.haggled(self.unit());
             let offer = Offer::builder().item(ware.item).count(ware.count);
-            offer.price(price).lots(self.between(ware.lots)).build()
+            let offer = offer.price(price).lots(self.between(ware.lots));
+            offer.quality(ware.quality).build()
         });
         offers.collect()
     }

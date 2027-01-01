@@ -4,9 +4,9 @@
   "skin": "entity/trader_ore",
   "holds": "copper-hammer",
   "coin": "copper-coin",
-  "purse": [60, 110],
+  "purse": [80, 140],
   "sells": {
-    "shown": 7,
+    "shown": 8,
     "all": [
       {"item": "copper-nugget", "count": 5, "price": 14, "lots": [2, 4], "weight": 30},
       {"item": "tin-nugget", "count": 3, "price": 21, "lots": [1, 3], "weight": 14},
@@ -14,9 +14,12 @@
       {"item": "zinc-nugget", "count": 4, "price": 16, "lots": [1, 3], "weight": 10},
       {"item": "silver-nugget", "count": 2, "price": 18, "lots": [1, 2], "weight": 8},
       {"item": "gold-nugget", "count": 1, "price": 14, "lots": [1, 2], "weight": 6},
+      {"item": "iron-nugget", "count": 5, "price": 12, "lots": [1, 3], "weight": 10},
       {"item": "charcoal", "count": 4, "price": 5, "lots": [3, 6], "weight": 14},
       {"item": "coal", "count": 4, "price": 7, "lots": [2, 4], "weight": 8},
+      {"item": "anthracite", "count": 4, "price": 10, "lots": [1, 3], "weight": 6},
       {"item": "quartz-shard", "count": 4, "price": 4, "lots": [2, 4], "weight": 8},
+      {"item": "bauxite-powder", "count": 1, "price": 8, "lots": [1, 2], "weight": 5},
       {"item": "wooden-tongs", "count": 1, "price": 6, "lots": [1, 1], "weight": 8},
       {"item": "crucible", "count": 1, "price": 8, "lots": [1, 2], "weight": 8},
       {"item": "copper-pickaxe", "count": 1, "price": 110, "lots": [1, 1], "weight": 2},
@@ -24,7 +27,7 @@
     ]
   },
   "buys": {
-    "shown": 6,
+    "shown": 7,
     "all": [
       {"item": "copper-nugget", "count": 5, "price": 6, "lots": [2, 4], "weight": 10},
       {"item": "tin-nugget", "count": 2, "price": 7, "lots": [2, 4], "weight": 12},
@@ -32,11 +35,14 @@
       {"item": "zinc-nugget", "count": 3, "price": 6, "lots": [2, 4], "weight": 10},
       {"item": "silver-nugget", "count": 2, "price": 9, "lots": [1, 3], "weight": 8},
       {"item": "gold-nugget", "count": 1, "price": 7, "lots": [1, 3], "weight": 8},
+      {"item": "iron-nugget", "count": 5, "price": 6, "lots": [2, 4], "weight": 10},
       {"item": "saltpeter", "count": 2, "price": 4, "lots": [2, 4], "weight": 8},
       {"item": "coal", "count": 4, "price": 3, "lots": [2, 5], "weight": 8},
+      {"item": "anthracite", "count": 4, "price": 4, "lots": [2, 4], "weight": 6},
       {"item": "quartz-shard", "count": 4, "price": 1, "lots": [3, 6], "weight": 8},
       {"item": "copper-prospecting-pick", "count": 1, "price": 34, "lots": [1, 1], "weight": 4},
-      {"item": "tin-bronze-pickaxe", "count": 1, "price": 70, "lots": [1, 1], "weight": 3}
+      {"item": "tin-bronze-pickaxe", "count": 1, "price": 70, "lots": [1, 1], "weight": 3},
+      {"item": "iron-pickaxe", "count": 1, "price": 95, "lots": [1, 1], "weight": 2}
     ]
   }
 }

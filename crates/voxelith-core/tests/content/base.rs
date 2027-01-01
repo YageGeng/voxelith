@@ -450,6 +450,8 @@ fn only_rooted_blocks_need_support() {
                 "base:clinker-heap",
                 "base:kiln-hearth",
                 "base:power-loom",
+                "base:shop-sign-",
+                "base:tool-rack",
             ]
             .iter()
             .any(|prefix| code.starts_with(prefix))
@@ -471,12 +473,13 @@ fn only_rooted_blocks_need_support() {
             | "base:shaft-hanger-dry"
             | "base:iron-hanger"
             | "base:iron-hanger-dry" => BlockSupport::Above,
-            "base:ladder" => BlockSupport::Wall,
+            "base:ladder" | "base:tool-rack" => BlockSupport::Wall,
             "base:bloomery-chimney" => {
                 BlockSupport::BelowAny(Box::new(furnace))
             },
             "base:casket" => BlockSupport::BelowAny(Box::new(grate)),
             "base:rope-hanging" => BlockSupport::Hang,
+            _ if code.starts_with("base:shop-sign-") => BlockSupport::Wall,
             _ if ["refractory-stack-", "brick-stack", "tile-stack"]
                 .iter()
                 .any(|it| code.trim_start_matches("base:").starts_with(it)) =>

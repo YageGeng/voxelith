@@ -1,0 +1,37 @@
+{
+  "code": "shop-shelf",
+  "state": {
+    "facing": true
+  },
+  "hardness": 1.5,
+  "tool": "axe",
+  "no_item": true,
+  "solid": true,
+  "light_opacity": 0,
+  "drops": [
+    {"item": "planks", "count": [2, 3], "chance": 1.0}
+  ],
+  "shape": {
+    "boxes": [
+      {"box": [0, 0, 0, 16, 16, 1], "texture": "block/shelf_back"},
+      [0, 0, 1, 1, 16, 8],
+      [15, 0, 1, 16, 16, 8],
+      [1, 0, 1, 15, 1, 8],
+      [1, 5, 1, 15, 6, 8],
+      [1, 10, 1, 15, 11, 8],
+      [1, 15, 1, 15, 16, 8],
+      {"box": [2, 1, 2, 7, 4, 7], "texture": "block/shelf_box_wood"},
+      {"box": [9, 1, 2, 13, 4, 6], "texture": "block/shelf_jar_clay"},
+      {"box": [10, 4, 3, 12, 5, 5], "texture": "block/shelf_jar_clay"},
+      {"box": [2, 6, 2, 6, 8, 7], "texture": "block/shelf_cloth_indigo"},
+      {"box": [3, 8, 2, 7, 10, 7], "texture": "block/shelf_cloth_madder"},
+      {"box": [9, 6, 2, 14, 9, 6], "texture": "block/shelf_box_dark"},
+      {"box": [2, 11, 2, 5, 14, 5], "texture": "block/shelf_jar_sage"},
+      {"box": [6, 11, 3, 10, 13, 7], "texture": "block/shelf_box_wood"},
+      {"box": [11, 11, 2, 14, 13, 7], "texture": "block/shelf_cloth_ochre"}
+    ]
+  },
+  "textures": {
+    "all": "block/shelf_wood"
+  }
+}

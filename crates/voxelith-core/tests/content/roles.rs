@@ -42,7 +42,9 @@ fn every_block_has_its_role() {
         (
             "Trader",
             "trader-ore trader-ore-upper trader-farm trader-farm-upper \
-             trader-cloth trader-cloth-upper trader-camp trader-camp-upper",
+             trader-cloth trader-cloth-upper trader-smith trader-smith-upper \
+             trader-sundries trader-sundries-upper trader-relic trader-relic-upper \
+             trader-camp trader-camp-upper",
         ),
         ("Trap", "basket-trap-shut cage-trap-shut"),
         ("Bed", "hay-bed hay-bed-head wool-bed wool-bed-head"),

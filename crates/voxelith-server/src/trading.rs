@@ -9,11 +9,11 @@ use bevy::{
 };
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockPos, Content, Dealings, Feat, ItemStack, SavedDealings, Stall,
-    WorldBorder,
+    BlockPos, Content, Dealings, Feat, ItemStack, Lead, SavedDealings,
+    Signpost, Stall, WorldBorder,
 };
 use voxelith_protocol::{
-    LandTaken, PlayerPose, StallView, TradeRequest, VillageHint,
+    LandTaken, PlayerPose, StallView, TradeRequest, WayHint,
 };
 use voxelith_worldgen::Generator;
 
@@ -81,33 +81,41 @@ impl Stalls {
     }
 }
 
-/// What the traders know about the way to the nearest village.
+/// The ways that traders tell, to a village or to an old cellar.
 ///
 /// Nobody else can wait for that, because it may take looks at land far away. The answer
-/// follows from the place and the seed alone, so every trader only thinks about it once.
+/// follows from the place, the visit and the seed, so nobody has to think about it twice.
 #[derive(Resource, Default)]
 pub(crate) struct Hints {
-    /// One small entry for each trader that somebody has ever clicked on in this session.
-    known: HashMap<BlockPos, Option<IVec2>>,
+    /// The last way of each kind that anybody has told at a place.
+    known: HashMap<Signpost, Option<IVec2>>,
     /// Those who still think, with everybody who waits for the answer.
-    sought: HashMap<BlockPos, (Task<Option<IVec2>>, EntityHashSet)>,
+    sought: HashMap<Signpost, (Task<Option<IVec2>>, EntityHashSet)>,
 }
 
 impl Hints {
+    /// Look for a way. This can take a second in a new world.
+    fn search(post: Signpost, land: &Generator) -> Option<IVec2> {
+        let from = post.foot.0.xz();
+        match post.lead {
+            Lead::Village => land.nearest_village(from),
+            Lead::Cellar => land.old_cellar(from, post.round),
+        }
+    }
+
     /// Return what a trader knows already, or let the player wait for it.
     fn ask(
         &mut self,
         player: Entity,
-        foot: BlockPos,
+        post: Signpost,
         land: &Arc<Generator>,
-    ) -> Option<VillageHint> {
-        if let Some(&village) = self.known.get(&foot) {
-            return Some(VillageHint { foot, village });
+    ) -> Option<WayHint> {
+        if let Some(&place) = self.known.get(&post) {
+            return Some(WayHint { post, place });
         }
-        let (_, waiting) = self.sought.entry(foot).or_insert_with(|| {
+        let (_, waiting) = self.sought.entry(post).or_insert_with(|| {
             let land = Arc::clone(land);
-            let from = foot.0.xz();
-            let job = async move { land.nearest_village(from) };
+            let job = async move { Self::search(post, &land) };
             let task = AsyncComputeTaskPool::get().spawn(job);
             (task, EntityHashSet::default())
         });
@@ -119,20 +127,22 @@ impl Hints {
     pub(crate) fn tell(
         mut hints: ResMut<'_, Self>,
         peers: Peers<'_, '_>,
-        mut answers: MessageWriter<'_, ToClients<VillageHint>>,
+        mut answers: MessageWriter<'_, ToClients<WayHint>>,
     ) {
         if hints.sought.is_empty() {
             return;
         }
         let Self { known, sought } = &mut *hints;
-        sought.retain(|&foot, (task, waiting)| {
-            let Some(village) = check_ready(task) else {
+        sought.retain(|&post, (task, waiting)| {
+            let Some(place) = check_ready(task) else {
                 return true;
             };
-            known.insert(foot, village);
+            // Nobody asks for the way of an earlier visit any more.
+            known.retain(|it, _| (it.foot, it.lead) != (post.foot, post.lead));
+            known.insert(post, place);
             // Whoever has left in the meantime does not wait any longer.
             for client in waiting.iter().filter_map(|&it| peers.client(it)) {
-                answers.tell(client, VillageHint { foot, village });
+                answers.tell(client, WayHint { post, place });
             }
             false
         });
@@ -146,7 +156,7 @@ pub(crate) struct Market<'w> {
     hints: ResMut<'w, Hints>,
     save: Res<'w, WorldSave>,
     views: MessageWriter<'w, ToClients<StallView>>,
-    answers: MessageWriter<'w, ToClients<VillageHint>>,
+    answers: MessageWriter<'w, ToClients<WayHint>>,
 }
 
 impl Market<'_> {
@@ -160,6 +170,7 @@ impl Market<'_> {
         let stall = Self::stall(edits, pos)?;
         let foot = stall.foot;
         Self::meet(&edits.reach(), player, foot)?;
+        let post = Signpost::from(&stall);
         let dealings = self.stalls.dealings(&stall);
         self.views.tell(
             client,
@@ -170,7 +181,7 @@ impl Market<'_> {
             },
         );
         if let Some(message) =
-            self.hints.ask(player, foot, &self.save.generator)
+            self.hints.ask(player, post, &self.save.generator)
         {
             self.answers.tell(client, message);
         }

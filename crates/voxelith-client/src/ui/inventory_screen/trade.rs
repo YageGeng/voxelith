@@ -4,9 +4,9 @@ use std::{borrow::Cow, num::NonZeroU16};
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{
     Bargain, BlockId, BlockPos, Dealings, Inventory, InventoryAction, ItemId,
-    ItemStack, Stall, TradeSide, TradeStop, Trader, Visit,
+    Lead, Signpost, Stall, TradeSide, TradeStop, Trader, Visit,
 };
-use voxelith_protocol::{StallView, TradeRequest, VillageHint};
+use voxelith_protocol::{StallView, TradeRequest, WayHint};
 
 use super::{InventoryScreen, InventoryView, Slot};
 use crate::{
@@ -23,8 +23,8 @@ use crate::{
 #[derive(Resource, Default)]
 pub(crate) struct Counter {
     deal: Option<Deal>,
-    /// The last way to a village that anybody has told, which can come before the goods.
-    road: Option<VillageHint>,
+    /// The last way that anybody has told, which can come before the goods.
+    road: Option<WayHint>,
 }
 
 /// The goods of one week, and what is left of them.
@@ -148,7 +148,7 @@ impl TradePart {
         mut view: InventoryView<'_, '_>,
         (mut news, mut hints): (
             MessageReader<'_, '_, StallView>,
-            MessageReader<'_, '_, VillageHint>,
+            MessageReader<'_, '_, WayHint>,
         ),
         mut counter: ResMut<'_, Counter>,
         (motion, terrain, clock): (
@@ -186,9 +186,9 @@ impl TradePart {
             }
         }
         for hint in hints.read() {
-            // While somebody is here, only that way matters.
+            // While somebody is here, only the way that this one tells matters.
             let deal = counter.deal.as_ref();
-            if deal.is_none_or(|it| it.stall.foot == hint.foot) {
+            if deal.is_none_or(|it| Signpost::from(&it.stall) == hint.post) {
                 counter.road = Some(*hint);
             }
         }
@@ -296,6 +296,7 @@ impl TradePart {
                         side,
                         item: offer.item,
                         count: offer.count,
+                        quality: offer.quality,
                     };
                     let ware = (side, offer.item);
                     Tag::spawn(row, slot, ware, coin.clone(), &font);
@@ -343,8 +344,8 @@ impl TradePart {
                 },
                 Self::Road => counter
                     .road
-                    .filter(|it| it.foot == stall.foot)
-                    .and_then(|it| Self::road(it.foot, it.village?, locale))
+                    .filter(|it| it.post == Signpost::from(stall))
+                    .and_then(|hint| Self::road(hint, locale))
                     .unwrap_or_default(),
                 Self::Row(_) => continue,
             };
@@ -375,14 +376,10 @@ impl TradePart {
         }
     }
 
-    /// Tell the way to a village as people do: a direction, and about how far. Right there
+    /// Tell the way to a place as people do: a direction, and about how far. Right there
     /// is no direction to tell.
-    fn road(
-        foot: BlockPos,
-        village: IVec2,
-        locale: &Locale<'_>,
-    ) -> Option<String> {
-        let way = village - foot.0.xz();
+    fn road(hint: WayHint, locale: &Locale<'_>) -> Option<String> {
+        let way = hint.place? - hint.post.foot.0.xz();
         if way == IVec2::ZERO {
             return None;
         }
@@ -393,7 +390,11 @@ impl TradePart {
             ("wind", locale.text(wind).to_owned()),
             ("steps", steps.to_string()),
         ];
-        Some(locale.format("trade.village", &args))
+        let key = match hint.post.lead {
+            Lead::Village => "trade.village",
+            Lead::Cellar => "trade.cellar",
+        };
+        Some(locale.format(key, &args))
     }
 }
 
@@ -451,22 +452,12 @@ impl Tag {
     }
 }
 
-impl Slot {
-    /// Show a lot of goods as a new one, in the count that changes hands at once.
-    pub(in crate::ui) fn goods(
-        (item, count): (ItemId, u16),
-        content: &ClientContent,
-    ) -> Option<ItemStack> {
-        ItemStack::fresh(item, count, &content.0)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use bevy::{ecs::system::RunSystemOnce, ui::RelativeCursorPosition};
-    use voxelith_core::{BlockId, ChunkStorage};
+    use voxelith_core::{BlockId, ChunkStorage, ItemStack};
     use voxelith_protocol::{BlockChanged, TerrainEvent};
 
     use super::{
@@ -513,7 +504,7 @@ mod tests {
         fn learn(&mut self, opens: bool, change: impl Fn(&mut Dealings)) {
             let mut dealings = self.goods(|it| it.untouched());
             change(&mut dealings);
-            let village = opens.then_some(IVec2::new(-2 + 300, 33 - 310));
+            let place = opens.then_some(IVec2::new(-2 + 300, 33 - 310));
             let foot = Self::FOOT;
             let view = StallView {
                 foot,
@@ -521,8 +512,9 @@ mod tests {
                 opens,
             };
             self.0.world_mut().write_message(view);
-            if village.is_some() {
-                let hint = VillageHint { foot, village };
+            if place.is_some() {
+                let post = self.goods(|it| Signpost::from(it));
+                let hint = WayHint { post, place };
                 self.0.world_mut().write_message(hint);
             }
             self.0.update();
@@ -586,7 +578,7 @@ mod tests {
         assert_eq!(session.offers(TradeSide::Sells).len(), sells.len());
         assert_eq!(session.offers(TradeSide::Buys).len(), buys.len());
         let road = session.notice_of(TradePart::Road);
-        assert_eq!(road, "最近的聚落在东北方，大约 450 格");
+        assert_eq!(road, "最近的村子在东北方，大约 450 格");
         let price = session.tag(TradeSide::Sells, sells[0].item, false);
         assert_eq!(price, sells[0].price.to_string());
         session.layout_inventory();
@@ -780,10 +772,12 @@ mod tests {
             }),
             opens: true,
         };
-        let hint = VillageHint {
+        let post = Signpost {
             foot: next.foot,
-            village: Some(IVec2::ZERO),
+            ..session.goods(|it| Signpost::from(it))
         };
+        let place = Some(IVec2::ZERO);
+        let hint = WayHint { post, place };
         let purse = session.notice_of(TradePart::Purse);
         let road = session.notice_of(TradePart::Road);
         assert!(!road.is_empty());
@@ -796,31 +790,54 @@ mod tests {
         assert_eq!(left, format!("剩 {}", price.lots));
     }
 
-    /// The way to a village can come before the goods, and right there is nothing to tell.
+    /// The way to a place can come before the goods, and right there is nothing to tell. Nobody
+    /// tells the way of the week before, or of whoever stood there then.
     #[test]
-    fn the_way_can_come_first() {
-        let foot = Harness::FOOT;
-        let here = foot.0.xz();
-        for (village, told) in [(here + 200, true), (here, false)] {
-            let mut session = Harness::beside_a_trader(Harness::bundled(None));
-            let village = Some(village);
-            let hint = VillageHint { foot, village };
-            session.0.world_mut().write_message(hint);
-            session.0.update();
-            session.learn(false, |_| {});
-            let dealings = session.goods(Stall::untouched);
-            let opens = true;
-            let view = StallView {
-                foot,
-                dealings,
-                opens,
+    fn every_week_has_its_own_way() {
+        let here = Harness::FOOT.0.xz();
+        let mut session = Harness::beside_a_trader(Harness::bundled(None));
+        let mut old: Option<Signpost> = None;
+        for week in 0..12 {
+            let stall = session.goods(Stall::clone);
+            let post = Signpost::from(&stall);
+            let told = match post.lead {
+                Lead::Village => "最近的村子在东南方，大约 300 格",
+                Lead::Cellar => "听说东南方大约 300 格有座带地下室的旧屋",
             };
-            session.0.world_mut().write_message(view);
+            // The screen stays open from the first week on.
+            let opens = week == 0;
+            // The nearest village is still the same one.
+            old = old.filter(|it| *it != post);
+            if old.is_some() {
+                assert_eq!(session.notice_of(TradePart::Road), "");
+            }
+            for (post, place, expected) in [
+                (Some(post), here, ""),
+                (Some(post), here + 200, told),
+                (old, here - 200, told),
+            ] {
+                let Some(post) = post else { continue };
+                let place = Some(place);
+                let hint = WayHint { post, place };
+                session.0.world_mut().write_message(hint);
+                session.0.update();
+                let view = StallView {
+                    foot: Harness::FOOT,
+                    dealings: stall.untouched(),
+                    opens,
+                };
+                session.0.world_mut().write_message(view);
+                session.0.update();
+                session.0.update();
+                assert_eq!(session.shown(), InventoryScreen::Trade);
+                assert_eq!(session.notice_of(TradePart::Road), expected);
+            }
+            old = Some(post);
+            let mut welcome = Harness::welcome(&Harness::layers());
+            welcome.time.total_hours = stall.ends + 0.1;
+            session.0.insert_resource(ClientClock::from(&welcome));
             session.0.update();
             session.0.update();
-            assert_eq!(session.shown(), InventoryScreen::Trade);
-            let road = session.notice_of(TradePart::Road);
-            assert_eq!(!road.is_empty(), told, "{road}");
         }
     }
 

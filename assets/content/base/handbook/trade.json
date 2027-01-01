@@ -10,6 +10,12 @@
     "trader-farm-upper",
     "trader-cloth",
     "trader-cloth-upper",
+    "trader-smith",
+    "trader-smith-upper",
+    "trader-sundries",
+    "trader-sundries-upper",
+    "trader-relic",
+    "trader-relic-upper",
     "trader-camp",
     "trader-camp-upper",
     "lantern",
@@ -21,7 +27,15 @@
     "barrel",
     "stall-counter",
     "cart-wheel",
-    "awning"
+    "awning",
+    "shop-sign-ore",
+    "shop-sign-farm",
+    "shop-sign-cloth",
+    "shop-sign-smith",
+    "shop-sign-sundries",
+    "shop-sign-relic",
+    "tool-rack",
+    "shop-shelf"
   ],
   "goals": [
     {

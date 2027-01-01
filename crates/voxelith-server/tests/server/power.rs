@@ -521,5 +521,33 @@ fn shafts_go_on_from_the_clicked_side() {
         h.pump(3);
         assert_eq!(h.code(pos), code, "{face:?}");
     }
+    // A hub sits on the end of a shaft, wherever the player stands.
+    for (face, code) in [
+        (Face::South, "windmill-rotor"),
+        (Face::North, "windmill-rotor-south"),
+        (Face::East, "windmill-rotor-west"),
+        (Face::West, "windmill-rotor-east"),
+    ] {
+        h.set(pos, BlockId::AIR.into());
+        h.in_hand(0, "base:windmill-rotor", 1);
+        h.place_on(0, pos, face, Hotbar(0));
+        h.pump(3);
+        assert_eq!(h.code(pos), code, "{face:?}");
+    }
+    // These give their power onwards, away from the shaft that somebody puts them on.
+    for (face, code) in [
+        (Face::South, "gearbox-south"),
+        (Face::North, "gearbox"),
+        (Face::East, "gearbox-east"),
+        (Face::West, "gearbox-west"),
+        (Face::East, "freewheel-east"),
+    ] {
+        h.set(pos, BlockId::AIR.into());
+        let item = code.split('-').next().unwrap();
+        h.in_hand(0, &format!("base:{item}"), 1);
+        h.place_on(0, pos, face, Hotbar(0));
+        h.pump(3);
+        assert_eq!(h.code(pos), code, "{face:?}");
+    }
     assert!((PowerPart::RATIO - 5.5).abs() < f32::EPSILON);
 }

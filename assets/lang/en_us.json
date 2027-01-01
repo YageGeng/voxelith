@@ -617,6 +617,7 @@
   "trade.buys": "Wanted",
   "trade.purses": "You have {own} coins · The trader has {purse} coins · New goods in {days} days",
   "trade.village": "The nearest village lies to the {wind}, about {steps} blocks away",
+  "trade.cellar": "They say an old house with a cellar stands about {steps} blocks to the {wind}",
   "trade.left": "{count} left",
   "trade.buy": "Click: buy {count} for {price} coins",
   "trade.buy_all": "Shift-click: buy {count} for {price} coins",

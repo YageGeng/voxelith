@@ -9,6 +9,7 @@ import numpy as np
 from canvas import OPAQUE, Grid, skin_face
 from common import PACK
 from figure import PARTS, PLACES
+from settlers import SETTLERS
 from skin import FACES, SIDES, SKIN, traveler_skin
 from traders import TRADERS
 
@@ -108,14 +109,18 @@ class TraderTest(unittest.TestCase):
 
     def setUp(self) -> None:
         """Paint them all once."""
-        self.traders = {name: trader().paint() for name, trader in TRADERS.items()}
+        self.traders = {
+            name: trader().paint() for name, trader in (TRADERS | SETTLERS).items()
+        }
 
     def test_every_price_list_has_a_skin(self) -> None:
         """Whoever trades in the game wears the sheet of the same name, and nobody else has one."""
         lists = Path(__file__).parents[1].glob(f"assets/{PACK}/traders/*.json")
         traders = [json.loads(path.read_text()) for path in lists]
         skins = {trader["code"]: trader["skin"] for trader in traders}
-        self.assertEqual(skins, {name: f"entity/trader_{name}" for name in TRADERS})
+        self.assertEqual(
+            skins, {name: f"entity/trader_{name}" for name in TRADERS | SETTLERS}
+        )
 
     def test_the_skin_has_no_holes(self) -> None:
         """The game refuses a skin with an empty texel, or with a half transparent one anywhere."""
@@ -139,7 +144,7 @@ class TraderTest(unittest.TestCase):
 
     def test_faces_are_even_and_in_sight(self) -> None:
         """Both halves of a face are alike, and no hat, hair or beard covers the eyes."""
-        for name, trader in TRADERS.items():
+        for name, trader in (TRADERS | SETTLERS).items():
             sheet = self.traders[name]
             face = SkinTest.face(sheet, "head", "north")
             cover = SkinTest.face(sheet, "head", "north", outer=True)

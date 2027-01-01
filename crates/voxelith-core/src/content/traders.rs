@@ -1,7 +1,7 @@
 //! Read who trades with players, and what they sell and buy.
 use std::{path::PathBuf, sync::Arc};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use super::{
@@ -9,7 +9,7 @@ use super::{
     def::Remap,
     pack::{Known, PackBook, PackFile},
 };
-use crate::BlockId;
+use crate::{BlockId, Quality};
 
 /// Something that a trader sells or buys in some weeks.
 #[derive(Debug, Clone, Copy, PartialEq, TypedBuilder)]
@@ -23,6 +23,8 @@ pub struct Ware {
     pub lots: [u16; 2],
     /// How often it comes up, compared with the others of the list.
     pub weight: f32,
+    #[builder(default)]
+    pub quality: Quality,
 }
 
 /// One side of a price list, of which every week shows a part.
@@ -31,6 +33,19 @@ pub struct Wares {
     /// How many of them a week has. There can be fewer on a server that knows less.
     pub shown: usize,
     pub all: Box<[Ware]>,
+}
+
+/// What a trader tells about the land around.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Lead {
+    /// The way to the nearest village.
+    #[default]
+    Village,
+    /// The way to an old cellar, which is another one every week.
+    Cellar,
 }
 
 /// One profession with its price list.
@@ -48,6 +63,8 @@ pub struct Trader {
     pub coin: ItemId,
     /// The least and the most coins at the beginning of a week.
     pub purse: [u16; 2],
+    /// What this trader knows about the land around.
+    pub knows: Lead,
     pub sells: Wares,
     pub buys: Wares,
 }
@@ -65,6 +82,8 @@ struct TraderFile {
     holds: Option<String>,
     coin: String,
     purse: [u16; 2],
+    #[serde(default)]
+    knows: Lead,
     sells: WaresFile,
     buys: WaresFile,
 }
@@ -84,6 +103,8 @@ struct WareFile {
     price: u16,
     lots: [u16; 2],
     weight: f32,
+    #[serde(default)]
+    quality: Quality,
 }
 
 impl WaresFile {
@@ -134,6 +155,18 @@ impl WaresFile {
                     key(i, "weight"),
                     "expected a positive finite number",
                 ),
+                (
+                    match ware.quality {
+                        Quality::Plain => true,
+                        // Whoever buys something takes it in any quality.
+                        Quality::Forged => side == "sells" && items
+                            .def(item)
+                            .is_some_and(|def| def.durability().is_some()),
+                        Quality::Fine(_) => false,
+                    },
+                    key(i, "quality"),
+                    "expected \"plain\", or \"forged\" for something on sale that wears",
+                ),
             ])?;
             Ok(Ware::builder()
                 .item(item)
@@ -141,6 +174,7 @@ impl WaresFile {
                 .price(ware.price)
                 .lots(ware.lots)
                 .weight(ware.weight)
+                .quality(ware.quality)
                 .build())
         });
         let all = wares.collect::<Result<Box<[_]>, ContentError>>()?;
@@ -214,6 +248,7 @@ impl PackBook for TraderBook {
                 .holds(holds.transpose()?)
                 .coin(coin)
                 .purse(raw.purse)
+                .knows(raw.knows)
                 .sells(raw.sells.link("sells", coin, file, items)?)
                 .buys(raw.buys.link("buys", coin, file, items)?)
                 .build(),
@@ -263,6 +298,7 @@ impl Trader {
             holds,
             coin,
             purse,
+            knows,
             sells,
             buys,
         } = self;
@@ -277,6 +313,7 @@ impl Trader {
                 .holds(holds.and_then(ids.item))
                 .coin((ids.item)(*coin)?)
                 .purse(*purse)
+                .knows(*knows)
                 .sells(sells.remapped(ids))
                 .buys(buys.remapped(ids))
                 .build(),

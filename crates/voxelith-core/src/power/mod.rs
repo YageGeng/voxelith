@@ -84,6 +84,11 @@ impl PartKind {
         )
     }
 
+    /// Tell whether the front of this is where its power goes, as the arrow on top says.
+    pub fn is_directed(self) -> bool {
+        matches!(self, Self::Gearbox { .. } | Self::Freewheel { .. })
+    }
+
     /// Count the sails on a hub.
     pub fn sails(self) -> u8 {
         match self {

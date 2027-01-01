@@ -1,0 +1,35 @@
+{
+  "code": "tool-rack",
+  "state": {
+    "facing": true
+  },
+  "hardness": 1.5,
+  "tool": "axe",
+  "support": "wall",
+  "no_item": true,
+  "solid": true,
+  "render": "cutout",
+  "light_opacity": 0,
+  "drops": [
+    {"item": "planks", "count": [1, 2], "chance": 1.0}
+  ],
+  "shape": {
+    "boxes": [
+      [1, 10, 0, 15, 13, 1],
+      [1, 3, 0, 15, 5, 1],
+      [1, 5, 0, 2, 10, 1],
+      [14, 5, 0, 15, 10, 1],
+      {"box": [3, 4, 1, 4, 11, 2], "texture": "block/tool_handle"},
+      {"box": [2, 11, 1, 6, 13, 3], "texture": "block/tool_hammer_head"},
+      {"box": [7, 4, 1, 8, 10, 2], "texture": "block/shop_iron"},
+      {"box": [9, 4, 1, 10, 10, 2], "texture": "block/shop_iron"},
+      {"box": [7, 10, 1, 10, 12, 2], "texture": "block/tool_tongs_pivot"},
+      {"box": [7, 12, 1, 10, 14, 2], "texture": "block/tool_tongs_jaw"},
+      {"box": [11, 10, 1, 14, 13, 3], "texture": "block/tool_saw_handle"},
+      {"box": [11, 2, 1, 14, 10, 2], "texture": "block/saw_blade"}
+    ]
+  },
+  "textures": {
+    "all": "block/tool_rack_wood"
+  }
+}

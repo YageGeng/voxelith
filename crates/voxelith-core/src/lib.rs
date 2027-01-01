@@ -102,16 +102,16 @@ pub use content::{
     Furniture, Gait, Garment, GarmentSlot, Gear, Goal, Guide, GuideText,
     GuideWriter, Habit, Habitat, Handbook, Heat, Husbandry, Ingredient,
     ItemDef, ItemDisplay, ItemGrip, ItemId, ItemModel, ItemRegistry, Junk,
-    Laying, LiquidBook, Loot, LootEntry, MealBook, MealRecipe, MealVessel,
-    Metal, MetalBook, Milk, MixError, ModelCard, Molten, MotionBook, Page, Pan,
-    Panful, Paragraph, ParticleColor, Particles, Partner, PatternBook,
-    PlainFood, PowerBook, Predator, Process, ProcessBook, ProcessId, Prowl,
-    Recipe, RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer,
-    SeasonTint, Shield, Shot, Sickness, Slide, SmithingBook, StableBook, Steep,
-    SteepBook, Step, StoreKind, StrapBook, StrapKind, SwordDef, TagId,
-    Territory, TextureRef, Thrust, TintSample, ToolDef, ToolKind, Trader,
-    TraderBook, Translations, Trap, TrapBook, Vessel, Ware, Wares, WaterUse,
-    Way, Ways, WeaponDef, WildCrop, WindMode, Wool, Yield,
+    Laying, Lead, LiquidBook, Loot, LootEntry, MealBook, MealRecipe,
+    MealVessel, Metal, MetalBook, Milk, MixError, ModelCard, Molten,
+    MotionBook, Page, Pan, Panful, Paragraph, ParticleColor, Particles,
+    Partner, PatternBook, PlainFood, PowerBook, Predator, Process, ProcessBook,
+    ProcessId, Prowl, Recipe, RecipeBook, RecipeInput, RecipeShape, Regrowth,
+    RenderLayer, SeasonTint, Shield, Shot, Sickness, Slide, SmithingBook,
+    StableBook, Steep, SteepBook, Step, StoreKind, StrapBook, StrapKind,
+    SwordDef, TagId, Territory, TextureRef, Thrust, TintSample, ToolDef,
+    ToolKind, Trader, TraderBook, Translations, Trap, TrapBook, Vessel, Ware,
+    Wares, WaterUse, Way, Ways, WeaponDef, WildCrop, WindMode, Wool, Yield,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -178,7 +178,8 @@ pub use smithing::{
 pub use temper::{Quench, QuenchStop, Temper};
 // Let both ends work out the same goods and prices.
 pub use trade::{
-    Bargain, Dealings, Offer, SavedDealings, Stall, TradeSide, TradeStop, Visit,
+    Bargain, Dealings, Offer, SavedDealings, Signpost, Stall, TradeSide,
+    TradeStop, Visit,
 };
 // Expose the same vitals types to simulation, saves and replication.
 pub use vitals::{

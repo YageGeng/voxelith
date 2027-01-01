@@ -231,7 +231,7 @@ impl Harness {
         Inbox::<BedNotice>::install(&mut app);
         Inbox::<WorkStopped>::install(&mut app);
         Inbox::<StallView>::install(&mut app);
-        Inbox::<VillageHint>::install(&mut app);
+        Inbox::<WayHint>::install(&mut app);
         Inbox::<LandTaken>::install(&mut app);
         Inbox::<FellingTime>::install(&mut app);
         Inbox::<LineLanded>::install(&mut app);

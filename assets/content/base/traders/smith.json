@@ -1,0 +1,41 @@
+{
+  "code": "smith",
+  "posts": ["trader-smith", "trader-camp"],
+  "skin": "entity/trader_smith",
+  "holds": "iron-hammer",
+  "coin": "copper-coin",
+  "purse": [120, 220],
+  "sells": {
+    "shown": 8,
+    "all": [
+      {"item": "iron-bits", "count": 5, "price": 26, "lots": [1, 3], "weight": 12},
+      {"item": "iron-ingot", "count": 1, "price": 95, "lots": [1, 2], "weight": 12},
+      {"item": "steel-ingot", "count": 1, "price": 240, "lots": [1, 1], "weight": 4},
+      {"item": "coke", "count": 4, "price": 12, "lots": [1, 3], "weight": 8},
+      {"item": "fire-clay", "count": 8, "price": 8, "lots": [2, 4], "weight": 12},
+      {"item": "leather-belt", "count": 1, "price": 34, "lots": [1, 2], "weight": 8},
+      {"item": "wooden-gears", "count": 2, "price": 8, "lots": [1, 2], "weight": 8},
+      {"item": "oil", "count": 1, "price": 8, "lots": [1, 3], "weight": 8},
+      {"item": "wooden-tongs", "count": 1, "price": 6, "lots": [1, 1], "weight": 6},
+      {"item": "iron-axe", "count": 1, "price": 230, "lots": [1, 1], "weight": 2, "quality": "forged"},
+      {"item": "iron-pickaxe", "count": 1, "price": 260, "lots": [1, 1], "weight": 2, "quality": "forged"},
+      {"item": "iron-hammer", "count": 1, "price": 250, "lots": [1, 1], "weight": 2, "quality": "forged"}
+    ]
+  },
+  "buys": {
+    "shown": 7,
+    "all": [
+      {"item": "tin-bronze-ingot", "count": 1, "price": 30, "lots": [1, 3], "weight": 8},
+      {"item": "iron-ingot", "count": 1, "price": 40, "lots": [1, 3], "weight": 12},
+      {"item": "iron-plate", "count": 1, "price": 46, "lots": [1, 2], "weight": 8},
+      {"item": "steel-ingot", "count": 1, "price": 100, "lots": [1, 2], "weight": 10},
+      {"item": "steel-plate", "count": 1, "price": 110, "lots": [1, 1], "weight": 6},
+      {"item": "charcoal", "count": 4, "price": 2, "lots": [2, 5], "weight": 8},
+      {"item": "coke", "count": 4, "price": 6, "lots": [2, 4], "weight": 8},
+      {"item": "leather", "count": 1, "price": 8, "lots": [1, 3], "weight": 8},
+      {"item": "wooden-tongs", "count": 1, "price": 2, "lots": [1, 2], "weight": 4},
+      {"item": "iron-shovel", "count": 1, "price": 85, "lots": [1, 1], "weight": 3},
+      {"item": "steel-pickaxe", "count": 1, "price": 190, "lots": [1, 1], "weight": 2}
+    ]
+  }
+}

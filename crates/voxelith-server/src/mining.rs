@@ -325,6 +325,18 @@ impl Mining {
         if ripe {
             edits.reports.did(id, Feat::Char);
         }
+        // Loose stones with coal lie on the ground, but this came out of the rock.
+        let coal = edits.content().blocks.def(block).is_some_and(|def| {
+            let mut drops = def.mining.drops.iter();
+            let items = &edits.content().items;
+            def.solid
+                && drops.any(|it| {
+                    items.def(it.item).is_some_and(|it| it.coal.is_some())
+                })
+        });
+        if coal {
+            edits.reports.did(id, Feat::Coal);
+        }
         edits.mine(pos, player, tool);
         for (at, old) in around {
             let old = old.filter(|_| edits.terrain.block(at) != old);

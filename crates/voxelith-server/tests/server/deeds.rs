@@ -304,3 +304,22 @@ fn deeds_are_kept_for_good() {
     json.as_object_mut().unwrap().remove("deeds");
     serde_json::from_value::<PlayerSave>(json).unwrap_err();
 }
+
+/// Only coal out of the rock counts, not the loose stones above it, nor what a trader sells.
+#[test]
+fn coal_has_to_come_out_of_the_rock() {
+    let mut h = Harness::yard(1);
+    let pos = BlockPos(h.spawn.floor().as_ivec3() + 2 * IVec3::X);
+    let coal = h.stack("base:coal", 4);
+    h.player(0).inventory.hotbar[1] = Some(coal);
+    for (code, counts) in [
+        ("base:ore-stones-coal", false),
+        ("base:ore-lignite-poor-sandstone", true),
+    ] {
+        h.in_hand(0, "base:tin-bronze-pickaxe", 1);
+        h.put_up(pos, code);
+        h.pump(2);
+        h.break_down(pos);
+        assert_eq!(h.deeds().feats.contains(&Feat::Coal), counts, "{code}");
+    }
+}

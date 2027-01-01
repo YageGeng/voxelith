@@ -3,8 +3,8 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, BlockRegistry, CellState, ChestSlots,
     Container, Content, DomeDef, Duct, Face, Facing, Feat, FireContent,
-    FireState, GameMode, HeldSlot, ItemStack, Ray, RetortDef, ToolKind,
-    WorldBorder,
+    FireState, GameMode, HeldSlot, ItemStack, PartKind, Ray, RetortDef,
+    ToolKind, WorldBorder,
 };
 use voxelith_protocol::{Carrying, PlaceBlock, PlayerPose};
 
@@ -670,8 +670,8 @@ impl Edits<'_, '_> {
     ///
     /// It looks the way that the player does. A shaft and whatever sits on one go on from the
     /// side that was clicked, if there is a look for that, and a tap belongs to the barrel
-    /// there. A ladder leans on the wall that was clicked if that can hold it, and a rope goes
-    /// on as it hangs above.
+    /// there. A gearbox and a freewheel turn their arrow away from that side. A ladder leans on
+    /// the wall that was clicked if that can hold it, and a rope goes on as it hangs above.
     fn turned(
         &self,
         player: Entity,
@@ -683,20 +683,27 @@ impl Edits<'_, '_> {
         let (pose, ..) = self.players.get(player).ok()?;
         let ahead = blocks.faced(block, Facing::from_yaw(pose.yaw))?;
         let def = blocks.def(block)?;
+        // Machines stand beside their shaft, and everything else lies along it or sits on its
+        // end.
+        let part = self.content().power.part(block).filter(|it| {
+            let hub =
+                matches!(it.kind, PartKind::Rotor(_) | PartKind::Wheel(_));
+            (it.through || hub)
+                && def.facing().map(Face::from) == Some(it.front)
+        });
+        // Builders work their way from the mill to the machines, so what gives its power to
+        // the front looks onwards from there.
+        let onwards = part.is_some_and(|it| it.kind.is_directed());
+        let front = if onwards { clicked } else { clicked.opposite() };
         let along = Facing::ALL
             .into_iter()
-            .find(|&side| Face::from(side) == clicked.opposite());
-        let along = along.and_then(|side| blocks.faced(block, side));
+            .find(|&side| Face::from(side) == front)
+            .and_then(|side| blocks.faced(block, side));
         if let Some(upright) = def.upright() {
             return Some(along.unwrap_or(upright));
         }
         let tap = matches!(def.duct(), Some(Duct::Tap | Duct::OpenTap));
-        // Machines stand beside their shaft, and everything else lies along it.
-        let part = self.content().power.part(block);
-        let lies = part.is_some_and(|it| {
-            it.through && def.facing().map(Face::from) == Some(it.front)
-        });
-        if tap || lies {
+        if tap || part.is_some() {
             return Some(along.unwrap_or(ahead));
         }
         if def.back().is_none() {

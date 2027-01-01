@@ -24,7 +24,7 @@ use bevy::{
 };
 use death_screen::DeathScreen;
 pub(crate) use vitals::VitalBar;
-use voxelith_core::{FoodDef, ItemId, ItemStack, SlotRef, TradeSide};
+use voxelith_core::{FoodDef, ItemId, ItemStack, Quality, SlotRef, TradeSide};
 pub(crate) use widgets::{Embedded, ScrollTrack, Style};
 
 use crate::{ClientContent, ClientInventory, ClientSet, ClientState};
@@ -146,6 +146,7 @@ pub(crate) enum Slot {
         side: TradeSide,
         item: ItemId,
         count: u16,
+        quality: Quality,
     },
     Cursor,
 }
@@ -207,9 +208,13 @@ impl Slot {
                     .spoil(content.0.items.def(item)?.food.map(|_| 0))
                     .build(),
             ),
-            Self::Offer { item, count, .. } => {
-                Self::goods((item, count), content)
-            },
+            Self::Offer {
+                item,
+                count,
+                quality,
+                ..
+            } => ItemStack::fresh(item, count, &content.0)
+                .map(|it| it.of_quality(quality, &content.0)),
             Self::Cursor => player.inventory.cursor,
         }
     }

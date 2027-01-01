@@ -44,7 +44,28 @@
     "z": {"block": "base:cloth-yellow"},
     "~": {"block": "base:water-fresh"},
     "S": {"block": "base:planks-spruce"},
-    "R": {"block": "base:cloth-brown"}
+    "R": {"block": "base:cloth-brown"},
+    "I": {"block": "base:bricks"},
+    "U": {"block": "base:forge"},
+    "V": {"block": "base:tin-bronze-anvil"},
+    "X": {"block": "base:tool-rack", "facing": "north"},
+    "H": {"block": "base:shop-shelf", "facing": "north"},
+    "j": {"block": "base:old-planks"},
+    "J": {"block": "base:old-table"},
+    "K": {"block": "base:old-chair", "facing": "south"},
+    "L": {"block": "base:painted-vessel"},
+    "M": {"block": "base:trader-smith", "facing": "south"},
+    "5": {"block": "base:trader-smith-upper", "facing": "south"},
+    "G": {"block": "base:trader-sundries", "facing": "south"},
+    "6": {"block": "base:trader-sundries-upper", "facing": "south"},
+    "Z": {"block": "base:trader-relic", "facing": "south"},
+    "7": {"block": "base:trader-relic-upper", "facing": "south"},
+    "α": {"block": "base:shop-sign-ore", "facing": "north"},
+    "β": {"block": "base:shop-sign-farm", "facing": "north"},
+    "γ": {"block": "base:shop-sign-cloth", "facing": "north"},
+    "δ": {"block": "base:shop-sign-smith", "facing": "north"},
+    "ε": {"block": "base:shop-sign-sundries", "facing": "north"},
+    "ζ": {"block": "base:shop-sign-relic", "facing": "north"}
   },
   "houses": [
     {
@@ -82,7 +103,7 @@
           "w       w",
           "w       w",
           "lwgwdwgwl",
-          ".... ...."
+          "...β ...."
         ],
         [
           "hhhhhhhhh",
@@ -176,7 +197,7 @@
           "y       y",
           "y       y",
           "lygydygyl",
-          ".... ...."
+          "...γ ...."
         ],
         [
           "SSSSSSSSS",
@@ -353,7 +374,7 @@
           ".. fub suf ..",
           ".     O     .",
           "    kkkkk    ",
-          "   f     f   ",
+          "   l     l   ",
           " P         P ",
           "             ",
           "     ccc     ",
@@ -368,8 +389,8 @@
           ".. f     f ..",
           ".     2     .",
           "             ",
-          "   f     f   ",
-          " Q         Q ",
+          "   l     l   ",
+          " Q α       Q ",
           "             ",
           "             ",
           "     f f     ",
@@ -383,7 +404,7 @@
           ".. f     f ..",
           ".           .",
           "             ",
-          "   f     f   ",
+          "   l     l   ",
           "             ",
           "             ",
           "             ",
@@ -493,6 +514,288 @@
           "............."
         ]
       ]
+    },
+    {
+      "code": "smithy",
+      "buried": 1,
+      "layers": [
+        [
+          ".........",
+          "ccccccccc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "ccccccccc",
+          "....c...."
+        ],
+        [
+          ".........",
+          "lcccccIcl",
+          "cu b  Usc",
+          "c V M   c",
+          "c  kkk  c",
+          "c       c",
+          "cs     uc",
+          "lcccDcccl",
+          ".... ...."
+        ],
+        [
+          ".........",
+          "lcccccIcl",
+          "cXXX  I c",
+          "c   5   c",
+          "g     N g",
+          "c       c",
+          "c       c",
+          "lcgcdcgcl",
+          "...δ ...."
+        ],
+        [
+          "SSSSSSSSS",
+          "lcccccIcl",
+          "c       c",
+          "c       c",
+          "clllllllc",
+          "c       c",
+          "c       c",
+          "lcccccccl",
+          "SSSSSSSSS"
+        ],
+        [
+          ".........",
+          "SSSSSSISS",
+          "c       c",
+          "c       c",
+          "c       c",
+          "c       c",
+          "c       c",
+          "SSSSSSSSS",
+          "........."
+        ],
+        [
+          ".........",
+          "      I  ",
+          "SSSSSSSSS",
+          "c       c",
+          "c       c",
+          "c       c",
+          "SSSSSSSSS",
+          "         ",
+          "........."
+        ],
+        [
+          ".........",
+          "      I  ",
+          "         ",
+          "SSSSSSSSS",
+          "c       c",
+          "SSSSSSSSS",
+          "         ",
+          "         ",
+          "........."
+        ],
+        [
+          ".........",
+          "......I..",
+          ".........",
+          ".........",
+          "SSSSSSSSS",
+          ".........",
+          ".........",
+          ".........",
+          "........."
+        ]
+      ]
+    },
+    {
+      "code": "store",
+      "buried": 1,
+      "layers": [
+        [
+          ".........",
+          "ccccccccc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "ccccccccc",
+          "....c...."
+        ],
+        [
+          ".........",
+          "lcccccccl",
+          "cHHH HHHc",
+          "c   G   c",
+          "c  kkk  c",
+          "cb     sc",
+          "cb     uc",
+          "lcccDcccl",
+          ".... ...."
+        ],
+        [
+          ".........",
+          "lpppppppl",
+          "pHHH HHHp",
+          "p   6   p",
+          "g     N g",
+          "p       p",
+          "p       p",
+          "lpgpdpgpl",
+          "...ε ...."
+        ],
+        [
+          "hhhhhhhhh",
+          "lpppppppl",
+          "p       p",
+          "p       p",
+          "plllllllp",
+          "p       p",
+          "p       p",
+          "lpppppppl",
+          "hhhhhhhhh"
+        ],
+        [
+          ".........",
+          "hhhhhhhhh",
+          "p       p",
+          "p       p",
+          "p       p",
+          "p       p",
+          "p       p",
+          "hhhhhhhhh",
+          "........."
+        ],
+        [
+          ".........",
+          "         ",
+          "hhhhhhhhh",
+          "p       p",
+          "p       p",
+          "p       p",
+          "hhhhhhhhh",
+          "         ",
+          "........."
+        ],
+        [
+          ".........",
+          "         ",
+          "         ",
+          "hhhhhhhhh",
+          "p       p",
+          "hhhhhhhhh",
+          "         ",
+          "         ",
+          "........."
+        ],
+        [
+          ".........",
+          ".........",
+          ".........",
+          ".........",
+          "hhhhhhhhh",
+          ".........",
+          ".........",
+          ".........",
+          "........."
+        ]
+      ]
+    },
+    {
+      "code": "relic-hut",
+      "buried": 1,
+      "layers": [
+        [
+          ".........",
+          "ccccccccc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "cpppppppc",
+          "ccccccccc",
+          "....c...."
+        ],
+        [
+          ".........",
+          "lcccccccl",
+          "cL L uLLc",
+          "c   Z   c",
+          "c  kkk  c",
+          "cJ      c",
+          "cK mmm bc",
+          "lcccDcccl",
+          ".... ...."
+        ],
+        [
+          ".........",
+          "ljjjjjjjl",
+          "j       j",
+          "j   7   j",
+          "g     N g",
+          "j       j",
+          "j       j",
+          "ljgjdjgjl",
+          "...ζ ...."
+        ],
+        [
+          "SSSSSSSSS",
+          "ljjjjjjjl",
+          "j       j",
+          "j       j",
+          "jlllllllj",
+          "j       j",
+          "j       j",
+          "ljjjjjjjl",
+          "SSSSSSSSS"
+        ],
+        [
+          ".........",
+          "SSSSSSSSS",
+          "j       j",
+          "j       j",
+          "j       j",
+          "j       j",
+          "j       j",
+          "SSSSSSSSS",
+          "........."
+        ],
+        [
+          ".........",
+          "         ",
+          "SSSSSSSSS",
+          "j       j",
+          "j       j",
+          "j       j",
+          "SSSSSSSSS",
+          "         ",
+          "........."
+        ],
+        [
+          ".........",
+          "         ",
+          "         ",
+          "SSSSSSSSS",
+          "j       j",
+          "SSSSSSSSS",
+          "         ",
+          "         ",
+          "........."
+        ],
+        [
+          ".........",
+          ".........",
+          ".........",
+          ".........",
+          "SSSSSSSSS",
+          ".........",
+          ".........",
+          ".........",
+          "........."
+        ]
+      ]
     }
   ],
   "kinds": [
@@ -506,7 +809,20 @@
         {"house": "village-square", "at": [0, 0]},
         {"house": "farmhouse", "at": [-15, 1], "turn": 3},
         {"house": "weaver-house", "at": [15, 1], "turn": 1},
+        {"house": "smithy", "at": [15, 16], "turn": 1},
+        {"house": "store", "at": [-15, 16], "turn": 3},
         {"house": "guest-house", "at": [0, -15], "optional": true}
+      ]
+    },
+    {
+      "code": "hamlet",
+      "spacing": 1024,
+      "chance": 1,
+      "tries": 32,
+      "lots": [
+        {"house": "traveller-camp", "at": [0, 0]},
+        {"house": "store", "at": [-15, 2], "turn": 3},
+        {"house": "relic-hut", "at": [15, 2], "turn": 1}
       ]
     },
     {

@@ -15,6 +15,7 @@ from pathlib import Path
 import figure
 import garments
 import pottery
+import settlers
 import skin
 import sky
 import soundgen
@@ -40,6 +41,7 @@ from blocks import (
     pens,
     power,
     ruins,
+    shops,
     signs,
     smithing,
     soil,
@@ -105,6 +107,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
             traps,
             hives,
             ruins,
+            shops,
             smithing,
             weaving,
             mining,
@@ -139,7 +142,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
             industry,
         ),
         *(rabbit, chicken, pig, deer, wolf, sheep, goat, cow, bear),
-        *(figure, skin, garments, traders, sky, ui, soundgen),
+        *(figure, skin, garments, traders, settlers, sky, ui, soundgen),
     )
 }
 

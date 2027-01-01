@@ -29,6 +29,13 @@ pub(crate) struct Ruin {
     level: Option<i32>,
 }
 
+/// The plan of a ruin at its place, before anybody has looked at the land there.
+struct Sketch<'r> {
+    plan: &'r Arc<Plan>,
+    turn: Turn,
+    area: IRect,
+}
+
 impl Ruin {
     /// Find the cell of the plan that lies at a place inside of the area.
     fn cell(&self, p: IVec2) -> IVec2 {
@@ -69,19 +76,22 @@ impl Generator {
         let ruins = self.rules().ruins.as_ref();
         ruins.into_iter().flat_map(move |ruins| {
             let squares = area.squares(ruins.spacing);
-            squares.filter_map(move |square| self.ruin(ruins, square, area))
+            squares.filter_map(move |square| {
+                let sketch = self.sketch(ruins, square)?;
+                let near = sketch.area.touches(area);
+                near.then(|| self.ruin(ruins, square, sketch)).flatten()
+            })
         })
     }
 
-    /// Settle the only candidate of a square, unless its plan stays out of the area.
+    /// Draw the only candidate of a square, without a look at the land.
     ///
-    /// Everything comes from the seed and the bare terrain, so all columns agree about it.
-    fn ruin(
+    /// Everything comes from the seed, so all columns agree about it.
+    fn sketch<'r>(
         &self,
-        ruins: &Ruins,
+        ruins: &'r Ruins,
         square: IVec2,
-        near: IRect,
-    ) -> Option<Arc<Ruin>> {
+    ) -> Option<Sketch<'r>> {
         let draw = self.rules().seed.at(square, 0);
         if draw.unit(WorldSeed::RUIN) >= f64::from(ruins.chance) {
             return None;
@@ -104,10 +114,18 @@ impl Generator {
             max: min + size - 1,
         };
         // A world without any land to choose from begins at its origin.
-        if !area.touches(near) || area.contains(IVec2::ZERO) {
-            return None;
-        }
-        // The land takes far longer to look at than all of these draws.
+        let free = !area.contains(IVec2::ZERO);
+        free.then_some(Sketch { plan, turn, area })
+    }
+
+    /// Settle the candidate of a square if the bare terrain allows it, which takes far longer
+    /// to find out than to draw it.
+    fn ruin(
+        &self,
+        ruins: &Ruins,
+        square: IVec2,
+        Sketch { plan, turn, area }: Sketch<'_>,
+    ) -> Option<Arc<Ruin>> {
         self.ruins.get_or_build(square, || {
             let (level, rock, bricks) =
                 self.building_site(ruins, plan, area)?;
@@ -147,6 +165,51 @@ impl Generator {
         let &(rock, bricks) = ruins.rocks.iter().find(|it| it.0 == rock)?;
         // People who still live here have cleared away everything old.
         (!self.is_settled(area)).then_some((high, rock, bricks))
+    }
+
+    /// Find the middle of an old cellar that somebody here has heard of. Every visit it is the
+    /// next one of the nearest few, and after the last the first again. This may have to look
+    /// at a lot of land.
+    pub fn old_cellar(&self, from: IVec2, visit: i64) -> Option<IVec2> {
+        /// How far away somebody still knows of one, in blocks.
+        const FAR: i32 = 1500;
+        /// How many of them are talked about.
+        const KNOWN: usize = 4;
+        let rules = self.rules();
+        let ruins = rules.ruins.as_ref()?;
+        // Nobody asks from beyond the border, where the numbers may not have room for this.
+        if !rules.border.contains_block(BlockPos::level(from)) {
+            return None;
+        }
+        let near = IRect::at(from).grown(FAR);
+        let squares = near.squares(ruins.spacing);
+        let mut sketches: Vec<_> = squares
+            .filter_map(|square| {
+                let sketch = self.sketch(ruins, square)?;
+                let IRect { min, max } = sketch.area;
+                let inside =
+                    |at| rules.border.contains_block(BlockPos::level(at));
+                let middle = (min + max).div_euclid(IVec2::splat(2));
+                let far = (middle - from).as_i64vec2().length_squared();
+                let known = sketch.plan.cellar
+                    && far <= i64::from(FAR).pow(2)
+                    && inside(min)
+                    && inside(max);
+                known.then_some((far, middle, square, sketch))
+            })
+            .collect();
+        sketches.sort_unstable_by_key(|(far, middle, ..)| {
+            (*far, middle.to_array())
+        });
+        let cellars = sketches.into_iter().filter_map(|it| {
+            let (_, middle, square, sketch) = it;
+            self.ruin(ruins, square, sketch).map(|_| middle)
+        });
+        // The first visits need no more than the nearest ones.
+        let most = usize::try_from(visit).map_or(KNOWN, |it| it + 1);
+        let cellars: Vec<_> = cellars.take(most.min(KNOWN)).collect();
+        let turn = visit.checked_rem_euclid(cellars.len() as i64)?;
+        cellars.get(usize::try_from(turn).ok()?).copied()
     }
 
     /// Tell whether a place belongs to a building, also where nothing is left of it, or lies

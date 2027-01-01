@@ -685,7 +685,10 @@ mod tests {
 
     use super::*;
     use crate::{config::RockStrata, tests::Bundled};
-    use voxelith_core::{CELL_COUNT, CellState, ChunkCells, LocalIndex};
+    use voxelith_core::{
+        CELL_COUNT, CellState, ChunkCells, LocalIndex, Race, SEA_LEVEL,
+        WindSite,
+    };
 
     impl IRect {
         /// Reach so far from a place on every side.
@@ -1415,6 +1418,228 @@ mod tests {
         });
         let share = rich.count() as f64 / WORLDS as f64;
         assert!((share - cover).abs() < 0.12, "{share}");
+    }
+
+    /// How far somebody walks from the spawn of one world for everything that iron needs.
+    #[derive(Debug, Default)]
+    struct Prospects {
+        /// The way to the nearest lode worth a shaft, how deep that lies, and the cells of ore
+        /// within half a kilometre.
+        lodes: Vec<Option<(f64, i32, usize)>>,
+        /// The best share of the fair wind on a tower of ten blocks.
+        wind: f32,
+        /// The way to a lake that can feed a water wheel.
+        lake: Option<f64>,
+    }
+
+    impl Prospects {
+        const GOODS: [(&'static str, &'static [&'static str]); 3] = [
+            ("iron", &["hematite", "magnetite"]),
+            ("coal", &["lignite", "coal", "anthracite"]),
+            ("bauxite", &["bauxite"]),
+        ];
+
+        /// Look around the spawn of a world.
+        fn of(world: &Generator) -> Self {
+            let spawn = world.spawn_point().floor().as_ivec3().xz();
+            let away = |p: IVec2| (p - spawn).as_dvec2().length();
+            let ids = Self::GOODS.map(|(_, codes)| {
+                codes.iter().map(|it| world.ore(it)).collect()
+            });
+            let ids: [Vec<OreId>; 3] = ids;
+            let mut all: Vec<_> = world
+                .lodes_near(IRect::near(spawn, 1000))
+                .map(|it| (away(it.center.xz()), it))
+                .collect();
+            all.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut columns = HashMap::new();
+            let mut seen = HashSet::new();
+            let find = |ids: &Vec<OreId>| {
+                let mut near: Option<(f64, i32)> = None;
+                let mut sum = 0;
+                for (way, lode) in &all {
+                    if !ids.contains(&lode.ore) {
+                        continue;
+                    }
+                    // The nearest one is all that counts farther away.
+                    if *way > 520. && near.is_some() {
+                        break;
+                    }
+                    // Caves and other lodes can have taken some of it, so look at what is
+                    // really there.
+                    let cells = lode.cells.iter().map(|p| p + lode.center);
+                    let holds = |p: &IVec3| {
+                        let column = BlockPos(*p).column();
+                        let land = columns
+                            .entry(column)
+                            .or_insert_with(|| Finished::of(world, column));
+                        (1..WORLD_HEIGHT).contains(&p.y)
+                            && ids.iter().any(|&id| {
+                                let ore = world.kinds().get(id).unwrap();
+                                ore.owns(land.at(*p).block)
+                            })
+                    };
+                    let cells: Vec<_> = cells.filter(holds).collect();
+                    let ground = Self::ground(world, lode.center.xz());
+                    if cells.len() < 20 || ground.water_depth() > 0 {
+                        continue;
+                    }
+                    let close = cells.iter().filter(|p| away(p.xz()) < 500.);
+                    sum += close.filter(|p| seen.insert(**p)).count();
+                    near.get_or_insert((*way, ground.y - lode.center.y));
+                }
+                near.map(|(way, depth)| (way, depth, sum))
+            };
+            let lodes = ids.iter().map(find).collect();
+            Self {
+                lodes,
+                wind: Self::wind(world, spawn),
+                lake: Self::lake(world, spawn).map(away),
+            }
+        }
+
+        /// Look at the surface of a place with the pools of the marshes, which are carved last.
+        fn ground(world: &Generator, p: IVec2) -> Surface {
+            let pos = BlockPos::level(p);
+            let terrain = world.terrain(pos.column());
+            terrain.surfaces()[pos.local().column()]
+        }
+
+        /// Try towers in a grid around a place, by the ground alone. Trees do not count.
+        fn wind(world: &Generator, spawn: IVec2) -> f32 {
+            const STEP: i32 = 3;
+            let mut known = HashMap::new();
+            let mut height = |p: IVec2| {
+                let p = p.div_euclid(IVec2::splat(STEP));
+                *known
+                    .entry(p)
+                    .or_insert_with(|| world.bare_surface(p * STEP).y)
+            };
+            let grid = || (-300..=300).step_by(12);
+            let mut best = 0_f32;
+            for p in grid().flat_map(|x| grid().map(move |z| IVec2::new(x, z)))
+            {
+                let p = spawn + p;
+                let ground = height(p);
+                if ground < SEA_LEVEL {
+                    continue;
+                }
+                let hub = BlockPos(p.extend(ground + 10).xzy());
+                let land = std::cell::RefCell::new(&mut height);
+                let open = WindSite::view(hub, |at| {
+                    at.0.y <= (land.borrow_mut())(at.0.xz())
+                });
+                let site = WindSite::builder().height(hub.0.y).open(open);
+                let site = site.coast(0.).crowd(0).roofed(false).build();
+                best = best.max(site.factor());
+            }
+            best
+        }
+
+        /// Find the nearest cell of a lake that is large enough for a water wheel.
+        fn lake(world: &Generator, spawn: IVec2) -> Option<IVec2> {
+            /// Look at every third place only. A lake of that size is hardly thinner.
+            const STEP: i32 = 3;
+            /// Nobody has to see all of a great lake.
+            const MOST: usize = 20_000;
+            let mut seen = HashSet::new();
+            let mut levels = HashMap::new();
+            // The height of the fresh water in a place, if there is any.
+            let mut level = |p: IVec2| {
+                *levels.entry(p).or_insert_with(|| {
+                    let ground = Self::ground(world, p);
+                    let depth = ground.water_depth();
+                    (depth > 0 && !ground.seaside).then_some(ground.y + depth)
+                })
+            };
+            let away = |p: IVec2| (p - spawn).length_squared();
+            let mut best: Option<IVec2> = None;
+            for ring in 0..400 {
+                // Nothing in this ring lies nearer than its middle.
+                let edge = ring * STEP;
+                if best.is_some_and(|it| away(it) <= edge * edge) {
+                    break;
+                }
+                for p in Generator::ring(ring).map(|p| spawn + p * STEP) {
+                    if best.is_some_and(|it| away(it) <= away(p)) {
+                        continue;
+                    }
+                    let Some(own) = level(p) else { continue };
+                    if !seen.insert(p) {
+                        continue;
+                    }
+                    // The nearest shore of a lake can lie between the places.
+                    let mut open = vec![p];
+                    let mut next = 0;
+                    while let Some(&at) = open.get(next)
+                        && open.len() < MOST
+                    {
+                        next += 1;
+                        for side in Race::SIDES.map(|it| at + it.xz()) {
+                            if level(side) == Some(own) && seen.insert(side) {
+                                open.push(side);
+                            }
+                        }
+                    }
+                    if open.len() >= Race::LAKE {
+                        let near = open.into_iter().chain(best);
+                        best = near.min_by_key(|at| away(*at));
+                    }
+                }
+            }
+            best
+        }
+    }
+
+    /// Nobody has to begin the age of iron from traders: ore, coal, a windy hill and a lake lie
+    /// within a day of walking from every spawn.
+    #[test]
+    #[ignore = "a survey of many worlds for release builds"]
+    fn iron_and_power_are_within_reach() {
+        const WORLDS: i64 = 20;
+        const WORKERS: i64 = 10;
+        let pack = Bundled::load();
+        let mut all: Vec<(i64, Prospects)> = thread::scope(|scope| {
+            let jobs: Vec<_> = (0..WORKERS)
+                .map(|worker| {
+                    let pack = &pack;
+                    let seeds =
+                        (1..=WORLDS).filter(move |it| it % WORKERS == worker);
+                    scope.spawn(move || {
+                        seeds
+                            .map(|it| (it, Prospects::of(&pack.world(it))))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            jobs.into_iter().flat_map(|it| it.join().unwrap()).collect()
+        });
+        all.sort_by_key(|(seed, _)| *seed);
+        for (seed, it) in &all {
+            eprint!("seed {seed:2}:");
+            for ((name, _), lode) in Prospects::GOODS.iter().zip(&it.lodes) {
+                match lode {
+                    Some((way, depth, sum)) => {
+                        eprint!(" {name} {way:.0} deep {depth} cells {sum},");
+                    },
+                    None => eprint!(" no {name},"),
+                }
+            }
+            eprintln!(
+                " wind {:.2}, lake {:?}",
+                it.wind,
+                it.lake.map(f64::round)
+            );
+        }
+        for (seed, it) in &all {
+            for ((name, _), lode) in Prospects::GOODS.iter().zip(&it.lodes) {
+                let near = lode.is_some_and(|it| it.0 < 1000.);
+                assert!(near, "seed {seed}: no {name}");
+            }
+            assert!(it.wind > 0.8, "seed {seed}: no wind");
+            let near = it.lake.is_some_and(|it| it < 500.);
+            assert!(near, "seed {seed}: no lake");
+        }
     }
 
     /// Nearly every world has a field of copper within half a kilometre of its spawn, and stones

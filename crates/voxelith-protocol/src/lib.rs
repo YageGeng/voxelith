@@ -29,8 +29,8 @@ pub use session::*;
 pub use terrain::*;
 pub use trade::*;
 
-/// Version 47 shows water wheels with their water, and what pumps and presses are missing.
-pub const PROTOCOL_VERSION: u32 = 48;
+/// Version 49 has traders who tell the way to old cellars, another one each week.
+pub const PROTOCOL_VERSION: u32 = 49;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -75,7 +75,7 @@ impl Plugin for ProtocolPlugin {
             .add_server_message::<BodyWarmth>(Channel::Ordered)
             .add_server_message::<Progress>(Channel::Ordered)
             .add_server_message::<StallView>(Channel::Ordered)
-            .add_server_message::<VillageHint>(Channel::Ordered)
+            .add_server_message::<WayHint>(Channel::Ordered)
             .add_server_message::<LandTaken>(Channel::Ordered)
             .add_server_message::<Welcome>(Channel::Ordered)
             // Confirm the effective radius before publishing the new subscription.

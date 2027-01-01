@@ -129,6 +129,8 @@ pub enum Feat {
     Glass,
     /// Wore armor in all three layers, with plates of metal on top.
     Plate,
+    /// Dug coal out of a seam.
+    Coal,
 }
 
 /// Everything that a player has done for the first time in survival mode.

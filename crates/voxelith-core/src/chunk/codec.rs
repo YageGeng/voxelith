@@ -254,8 +254,8 @@ impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
     ///
-    /// Version 42 has walled kilns, fields below glass, and armor in three layers.
-    pub const SAVE_FORMAT: u32 = 42;
+    /// Version 43 has hamlets, and villages with a smithy and a store.
+    pub const SAVE_FORMAT: u32 = 43;
 
     /// Every hour that a world can reach. Beyond that they get too coarse to count them one
     /// by one, and nobody could replay the time since a much earlier one.

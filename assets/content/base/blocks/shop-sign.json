@@ -1,0 +1,33 @@
+{
+  "variants": ["ore", "farm", "cloth", "smith", "sundries", "relic"],
+  "code": "shop-sign-{variant}",
+  "state": {
+    "facing": true
+  },
+  "hardness": 1.0,
+  "tool": "axe",
+  "support": "wall",
+  "no_item": true,
+  "solid": false,
+  "porous": true,
+  "light_opacity": 0,
+  "drops": [
+    {"item": "planks", "count": [1, 1], "chance": 1.0}
+  ],
+  "shape": {
+    "boxes": [
+      {"box": [7, 11, 0, 9, 15, 1], "texture": "block/shop_iron"},
+      {"box": [7, 13, 1, 9, 14, 15], "texture": "block/shop_iron"},
+      {"box": [7, 12, 1, 9, 13, 4], "texture": "block/shop_iron"},
+      {"box": [7, 13, 15, 9, 15, 16], "texture": "block/shop_iron"},
+      {"box": [7, 11, 4, 9, 13, 5], "texture": "block/shop_iron"},
+      {"box": [7, 11, 11, 9, 13, 12], "texture": "block/shop_iron"},
+      [7, 2, 2, 9, 12, 14]
+    ]
+  },
+  "textures": {
+    "all": "block/shop_sign_wood",
+    "east": "block/shop_sign_{variant}",
+    "west": "block/shop_sign_{variant}"
+  }
+}

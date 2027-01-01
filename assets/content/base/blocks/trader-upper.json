@@ -1,5 +1,5 @@
 {
-  "variants": ["ore", "farm", "cloth", "camp"],
+  "variants": ["ore", "farm", "cloth", "smith", "sundries", "relic", "camp"],
   "code": "trader-{variant}-upper",
   "no_item": true,
   "hardness": -1,

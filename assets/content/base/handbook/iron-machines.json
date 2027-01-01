@@ -52,6 +52,18 @@
       ]
     },
     {
+      "code": "iron-set",
+      "obtain": [
+        "iron-axe",
+        "iron-hammer",
+        "iron-sword"
+      ]
+    },
+    {
+      "code": "coal",
+      "feat": "coal"
+    },
+    {
       "code": "helve",
       "feat": "helve"
     },

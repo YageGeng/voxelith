@@ -1,7 +1,7 @@
 //! What a client and the server say about traders and their land.
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use voxelith_core::{Bargain, BlockPos, Dealings, Visit};
+use voxelith_core::{Bargain, BlockPos, Dealings, Signpost, Visit};
 
 /// Strike a bargain with a trader.
 #[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,14 +23,14 @@ pub struct StallView {
     pub opens: bool,
 }
 
-/// What the trader who stands here knows of the nearest village, if there is one. It can come
-/// a little after the goods, because the server may have to look for it.
+/// The way that the trader who stands here tells, if there is any. It can come a little after
+/// the goods, because the server may have to look for it.
 #[derive(
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
-pub struct VillageHint {
-    pub foot: BlockPos,
-    pub village: Option<IVec2>,
+pub struct WayHint {
+    pub post: Signpost,
+    pub place: Option<IVec2>,
 }
 
 /// The server has refused to change land that belongs to people who live there.

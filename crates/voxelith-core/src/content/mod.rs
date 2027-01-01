@@ -89,7 +89,7 @@ pub use stables::{StableBook, StoreKind};
 pub use steeping::{LiquidBook, Steep, SteepBook, Vessel};
 pub use straps::{StrapBook, StrapKind};
 use thiserror::Error;
-pub use traders::{Trader, TraderBook, Ware, Wares};
+pub use traders::{Lead, Trader, TraderBook, Ware, Wares};
 pub use traps::{Trap, TrapBook};
 use typed_builder::TypedBuilder;
 
